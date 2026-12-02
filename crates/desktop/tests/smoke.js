@@ -685,6 +685,64 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Connectors"]').click();
     (await waitFor(()=>button('Add MCP server'),'Connector settings did not open')).click();
     const connectorLabel=name=>Array.from(document.querySelectorAll('div[aria-label="Connectors"] label')).find(label=>label.textContent.trim().startsWith(name));
+    const choosePreset=async name=>{
+      const trigger=await waitFor(()=>document.querySelector('[aria-label="Connectors"] [aria-label="Server preset"]'),'MCP server presets were unavailable');
+      trigger.focus();
+      pressKey(trigger,'ArrowDown');
+      const option=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(item=>item.textContent.trim()===name),'Missing MCP preset '+name);
+      option.focus();
+      pressKey(option,'Enter');
+      await waitFor(()=>trigger.textContent.trim()===name,'Could not select MCP preset '+name);
+    };
+    await choosePreset('Slack');
+    const slackClient=await waitFor(()=>connectorLabel('Client ID')?.querySelector('input'),'Slack did not show its registered client ID field');
+    if(!slackClient.required||!button('Add server').disabled||!button('Add and sign in').disabled)
+      throw Error('Slack could be added from its preset without a registered client ID');
+    inputValue(slackClient,'fixture-public-client');
+    const slackCallback=connectorLabel('Registered callback URL').querySelector('input');
+    if(!slackCallback.required||!button('Add server').disabled)throw Error('Slack did not require its registered callback');
+    inputValue(slackCallback,'http://localhost:8765/callback');
+    if(button('Add server').disabled)throw Error('Slack preset rejected its public client settings');
+    await choosePreset('Notion');
+    if(connectorLabel('Client ID').querySelector('input').value||connectorLabel('Registered callback URL').querySelector('input').value
+      ||connectorLabel('Server URL').querySelector('input').value!=='https://mcp.notion.com/mcp')
+      throw Error('Switching presets did not replace the URL and clear the prior OAuth client');
+    button('Add server').click();
+    (await waitFor(()=>button('notion'),'Notion preset could not be saved')).click();
+    const presets=await (await fetch('/api/connectors')).json();
+    if(presets.servers.notion?.url!=='https://mcp.notion.com/mcp'||presets.servers.notion?.oauth
+      ||presets.sign_in.notion||Object.values(presets.projects).some(project=>project.notion))
+      throw Error('Saving a preset unexpectedly changed OAuth state or granted a project tool');
+    (await waitFor(()=>button('Remove server'),'Saved preset did not offer removal')).click();
+    (await waitFor(()=>button('Remove'),'Preset removal had no confirmation')).click();
+    await waitFor(()=>!button('notion'),'Removing a saved preset did not clear it');
+    button('Add MCP server').click();
+    await choosePreset('Atlassian');
+    const originalFetch=window.fetch;
+    let signInRequests=0;
+    window.fetch=async(input,init)=>{
+      const url=new URL(typeof input==='string'?input:input.url,location.href);
+      if(url.pathname==='/api/connectors/server/atlassian'&&JSON.parse(init?.body||'{}').action==='login'){
+        const saved=await (await originalFetch('/api/connectors')).json();
+        if(saved.servers.atlassian?.url!=='https://mcp.atlassian.com/v2/mcp'
+          ||Object.values(saved.projects).some(project=>project.atlassian))
+          throw Error('Sign-in started before storing the server with no project grants');
+        signInRequests++;
+        return new Response(JSON.stringify({pending:true}),{headers:{'content-type':'application/json'}});
+      }
+      return originalFetch(input,init);
+    };
+    try{
+      button('Add and sign in').click();
+      await waitFor(()=>signInRequests===1&&button('Remove server')&&!button('Remove server').disabled,'Add and sign in did not request browser OAuth for the saved server');
+    }finally{
+      window.fetch=originalFetch;
+    }
+    button('Remove server').click();
+    (await waitFor(()=>button('Remove'),'Atlassian preset removal had no confirmation')).click();
+    await waitFor(()=>!button('atlassian'),'Removing the Atlassian preset did not clear it');
+    window.ipc.postMessage('TRACE MCP presets, saved grants and sign-in dispatch verified');
+    button('Add MCP server').click();
     const serverName=await waitFor(()=>connectorLabel('Server name')?.querySelector('input'),'MCP server name field did not open');
     inputValue(serverName,'fixture');
     const transport=document.querySelector('div[aria-label="Connectors"] [aria-label="Transport"]');

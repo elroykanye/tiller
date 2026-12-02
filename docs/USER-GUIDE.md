@@ -97,7 +97,7 @@ Browser OAuth sign-ins in **Integrations** use the default system keyring on Lin
 
 ## Use MCP connectors
 
-From a project, open **Connectors**, choose **Add MCP server**, and enter a Streamable HTTP endpoint or a local executable with its arguments. **Check connection** lists the server’s tools. For remote servers that offer OAuth, **Sign in with browser** starts Pi’s sign-in flow. Servers that require a preregistered public client can use the optional OAuth client settings.
+From a project, open **Connectors**, choose **Add MCP server**, and enter a Streamable HTTP endpoint or a local executable with its arguments. **Check connection** lists the server’s tools. Choose the Atlassian, Linear, Notion, or Slack preset to fill in its official endpoint. **Add and sign in** saves the server and starts Pi’s browser OAuth flow. You can also choose **Add server** and sign in later. Slack requires a PKCE-enabled app, its client ID, and its registered localhost callback URL. Use **Provider setup** for the provider’s requirements.
 
 Check the tools you want for the open project. Chats and Build runs can use those tools with either subscription model. The parent chat shows each requested call and its arguments. Choose **Allow once** or **Deny**. **Approval history** is available from Connectors and from the chat toolbar. It records which tool was allowed or denied and any result reported by Pi. Call arguments and result bodies stay out of the history. Automatic edit delivery controls how files reach the working project. Connector approval is required in every delivery mode. Plan and Review runs use read-only project tools.
 

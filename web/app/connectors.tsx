@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, ScrollArea, Text, TextArea, TextField } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField } from '@radix-ui/themes';
 import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
@@ -15,11 +15,24 @@ type Catalog = {
 type Probe = {state:string;tools:string[];error?:string};
 const endpoint=(name:string)=>'connectors/server/'+encodeURIComponent(name);
 
+const presets=[
+  {id:'atlassian',label:'Atlassian',url:'https://mcp.atlassian.com/v2/mcp',docs:'https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/',requiresClientId:false},
+  {id:'linear',label:'Linear',url:'https://mcp.linear.app/mcp',docs:'https://linear.app/docs/mcp',requiresClientId:false},
+  {id:'notion',label:'Notion',url:'https://mcp.notion.com/mcp',docs:'https://developers.notion.com/guides/mcp/get-started-with-mcp',requiresClientId:false},
+  {id:'slack',label:'Slack',url:'https://mcp.slack.com/mcp',docs:'https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/',requiresClientId:true},
+] as const;
+type Preset = 'custom' | typeof presets[number]['id'];
+const presetChoices: readonly (readonly [Preset,string])[]=[
+  ['custom','Custom server'],...presets.map(preset=>[preset.id,preset.label] as const),
+];
+
+
 export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}) {
   const [catalog,setCatalog]=useState<Catalog>();
   const [selected,setSelected]=useState('');
   const [showHistory,setShowHistory]=useState(false);
   const [adding,setAdding]=useState(false);
+  const [presetId,setPresetId]=useState<Preset>('custom');
   const [type,setType]=useState<Transport['type']>('http');
   const [name,setName]=useState('');
   const [target,setTarget]=useState('');
@@ -36,6 +49,11 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   const auth=catalog?.sign_in[selected];
   const granted=project?catalog?.projects[project.id]?.[selected]||[]:[];
   const available=Array.from(new Set([...(probe?.tools||[]),...granted])).sort();
+  const preset=presets.find(entry=>entry.id===presetId);
+  const requiresClientId=preset?.requiresClientId===true;
+  const canAdd=!busy&&Boolean(name.trim()&&target.trim())
+    &&(type==='http'?(!requiresClientId||Boolean(clientId.trim()&&callbackUrl.trim())):trusted);
+
 
   useEffect(()=>{
     let active=true;
@@ -73,16 +91,40 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     catch(failure){setProblem((failure as Error).message);}
     finally {setBusy(false);}
   }
+  function choosePreset(value:Preset){
+    const chosen=presets.find(entry=>entry.id===value);
+    setPresetId(value);setType('http');setName(chosen?.id||'');setTarget(chosen?.url||'');
+    setArgs('');setMounts('');setClientId('');setCallbackUrl('');setTrusted(false);
+  }
+  function changeTarget(value:string){
+    setTarget(value);
+    if(preset&&value!==preset.url){
+      setPresetId('custom');setClientId('');setCallbackUrl('');
+    }
+  }
+  async function signIn(serverName:string){
+    setProbe(undefined);
+    await request(endpoint(serverName),{action:'login'});
+    setCatalog(await request<Catalog>('connectors'));
+  }
   function add(event:FormEvent){
     event.preventDefault();
+    if(!canAdd)return;
+    const login=type==='http'&&(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='login';
     void perform(async()=>{
       const entry:Server=type==='http'
         ? {name:name.trim(),type,url:target.trim(),oauth:clientId.trim()?{clientId:clientId.trim(),callbackUrl:callbackUrl.trim()||undefined}:undefined}
         : {name:name.trim(),type,command:target.trim(),args:args.split('\n').filter(Boolean),mounts:mounts.split('\n').map(path=>path.trim()).filter(Boolean)};
       await request('connectors',{...entry,trusted});
-      setCatalog(await request<Catalog>('connectors'));
+      setCatalog(previous=>({
+        servers:{...previous?.servers,[entry.name]:entry},
+        projects:previous?.projects??{},
+        sign_in:previous?.sign_in??{},
+      }));
       select(entry.name);
-      setName('');setTarget('');setArgs('');setMounts('');setClientId('');setCallbackUrl('');setTrusted(false);
+      choosePreset('custom');
+      if(login)await signIn(entry.name);
+      else setCatalog(await request<Catalog>('connectors'));
     });
   }
   async function setTool(tool:string,allow:boolean){
@@ -106,15 +148,19 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
       </Flex>
       {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
       {adding?<Card><form onSubmit={add}><Flex direction="column" gap="3">
+        <Flex gap="2" wrap="wrap" align="center">
+          <Choice size="2" label="Server preset" value={presetId} items={presetChoices} onChange={choosePreset}/>
+          {preset&&<Link size="2" href={preset.docs} target="_blank" rel="noreferrer" aria-label={preset.label+' setup documentation'}>Provider setup</Link>}
+        </Flex>
         <Text as="label" size="2">Server name<TextField.Root value={name} onChange={event=>setName(event.target.value)} required maxLength={48}/></Text>
-        <Choice size="2" label="Transport" value={type} items={[[ 'http','Streamable HTTP' ],[ 'stdio','Local executable' ]]} onChange={value=>{setType(value as Transport['type']);setTarget('');setTrusted(false);}}/>
-        <Text as="label" size="2">{type==='http'?'Server URL':'Executable'}<TextField.Root value={target} onChange={event=>setTarget(event.target.value)} required type={type==='http'?'url':'text'} placeholder={type==='http'?'https://example.com/mcp':'npx'}/></Text>
-        {type==='http'&&<details>
+        <Choice size="2" label="Transport" value={type} items={[[ 'http','Streamable HTTP' ],[ 'stdio','Local executable' ]]} onChange={value=>{setType(value as Transport['type']);setPresetId('custom');setTarget('');setClientId('');setCallbackUrl('');setTrusted(false);}}/>
+        <Text as="label" size="2">{type==='http'?'Server URL':'Executable'}<TextField.Root value={target} onChange={event=>changeTarget(event.target.value)} required type={type==='http'?'url':'text'} placeholder={type==='http'?'https://example.com/mcp':'npx'}/></Text>
+        {type==='http'&&<details open={requiresClientId||undefined}>
           <summary>OAuth client settings</summary>
           <Flex direction="column" gap="2" mt="2">
-            <Text as="label" size="2">Client ID<TextField.Root value={clientId} onChange={event=>setClientId(event.target.value)} maxLength={256}/></Text>
-            <Text as="label" size="2">Registered callback URL<TextField.Root value={callbackUrl} onChange={event=>setCallbackUrl(event.target.value)} disabled={!clientId.trim()} type="url" placeholder="http://127.0.0.1:8080/callback"/></Text>
-            <Text size="1" color="gray">Use these settings if the server requires a preregistered public OAuth client.</Text>
+            <Text as="label" size="2">Client ID<TextField.Root value={clientId} onChange={event=>setClientId(event.target.value)} required={requiresClientId} maxLength={256}/></Text>
+            <Text as="label" size="2">Registered callback URL<TextField.Root value={callbackUrl} onChange={event=>setCallbackUrl(event.target.value)} disabled={!clientId.trim()} required={requiresClientId} type="url" placeholder="http://localhost:8765/callback"/></Text>
+            <Text size="1" color="gray">{requiresClientId?'Use the client ID for a PKCE-enabled Slack app and the localhost callback URL registered for that app.':'Use these settings if the server requires a preregistered public OAuth client.'}</Text>
           </Flex>
         </details>}
         {type==='stdio'&&<>
@@ -124,7 +170,11 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
             <label><Checkbox checked={trusted} onCheckedChange={value=>setTrusted(value===true)}/><Text size="2">I trust this executable to use the paths I selected and access the network.</Text></label>
           </Flex>
         </>}
-        <Flex gap="2"><Button size="2" disabled={busy||type==='stdio'&&!trusted}>Add server</Button><Button type="button" size="2" variant="ghost" color="gray" onClick={()=>setAdding(false)}>Cancel</Button></Flex>
+        <Flex gap="2" wrap="wrap">
+          <Button type="submit" size="2" disabled={!canAdd}>Add server</Button>
+          {type==='http'&&<Button type="submit" value="login" size="2" variant="soft" disabled={!canAdd}>Add and sign in</Button>}
+          <Button type="button" size="2" variant="ghost" color="gray" disabled={busy} onClick={()=>setAdding(false)}>Cancel</Button>
+        </Flex>
       </Flex></form></Card>:server?<Card><Flex direction="column" gap="3">
         <Flex justify="between" gap="2" align="start">
           <Box minWidth="0"><Heading size="2">{server.name}</Heading><Text size="1" color="gray" style={{overflowWrap:'anywhere'}}>{server.type==='http'?server.url:server.command}</Text></Box>
@@ -133,7 +183,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
         <Flex gap="2" wrap="wrap">
           <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>setProbe(await request<Probe>(endpoint(selected),{action:'inspect'})))}><RefreshCw size={13}/> Check connection</Button>
           {server.type==='http'&&<>
-            <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{setProbe(undefined);await request(endpoint(selected),{action:'login'});setCatalog(await request<Catalog>('connectors'));})}><LogIn size={13}/> Sign in with browser</Button>
+            <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(()=>signIn(selected))}><LogIn size={13}/> Sign in with browser</Button>
             <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'logout'});setProbe(undefined);setCatalog(await request<Catalog>('connectors'));})}>Sign out</Button>
           </>}
           <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>setRemove(!remove)}>Remove server</Button>
