@@ -9,6 +9,7 @@ import { languages } from '@codemirror/language-data';
 import { LanguageDescription } from '@codemirror/language';
 import { EditorView, keymap } from '@codemirror/view';
 import { Dialog, request } from './workspace';
+import { tabId, tabPanelId } from './workspace-tabs';
 
 export type EditorFile = {text:string;version:string;line_ending:'\n'|'\r\n'};
 export type EditorTab = {id:string;projectId:string;path:string;session:{file:EditorFile;draft:string};line?:number;dirty:boolean;saving:boolean};
@@ -123,11 +124,11 @@ export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
   useEffect(()=>{
     if(visible){
       editor.current?.requestMeasure();
-      editor.current?.focus();
+      if(!document.activeElement?.matches('[data-workspace-tab]'))editor.current?.focus();
     }
   },[visible,initial]);
 
-  return <section aria-label={'Editor for '+path} style={{display:visible?'flex':'none',flexDirection:'column',flex:'1 1 0%',minHeight:0,minWidth:0}}>
+  return <section id={tabPanelId('file',id)} role="tabpanel" hidden={!visible} tabIndex={visible?0:undefined} aria-labelledby={tabId('file',id)} aria-label={'Editor for '+path} style={{display:visible?'flex':'none',flexDirection:'column',flex:'1 1 0%',minHeight:0,minWidth:0}}>
     <Flex align="center" justify="between" gap="2" px="3" py="2" style={{borderBottom:'1px solid var(--gray-a5)'}}>
       <Flex align="center" gap="2" minWidth="0"><Code truncate title={path}>{path}</Code>{tab.dirty&&<Text size="1" color="gray">Unsaved</Text>}</Flex>
       <Flex gap="2" flexShrink="0">

@@ -9,6 +9,13 @@ const waitFor = async (read, description, attempts = 100) => {
 };
 
 const button = text => Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === text);
+const pressKey = (node,key) => node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+const tabPanel = tab => document.getElementById(tab.getAttribute('aria-controls'));
+// WebKit reports SVG intrinsic dimensions multiplied by its page zoom.
+const fixtureSvgLoaded = alt => {
+  const image = Array.from(document.images).find(entry=>entry.alt===alt);
+  return image?.naturalWidth===16*window.testZoom&&image.naturalHeight===8*window.testZoom;
+};
 const runTab = name => document.querySelector(`[role="complementary"] [role="tab"][aria-label="${name}"]`);
 const selectRunTab = name => runTab(name)?.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
 const heading = text => Array.from(document.querySelectorAll('h1')).find(h => h.textContent === text);
@@ -116,7 +123,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(() => !fileRow('diagram test.svg'), 'Clearing the filter changed the folder expansion');
     folder.click();
     (await waitFor(() => fileRow('diagram test.svg'), 'The subfolder did not remember its expanded state')).click();
-    await waitFor(() => document.querySelector('img[alt="images/examples/diagram test.svg"]')?.naturalWidth === 16, 'Opening a file from the tree did not show its preview');
+    await waitFor(() => fixtureSvgLoaded('images/examples/diagram test.svg'), 'Opening a file from the tree did not show its preview');
     fileRow('more').click();
     const treeScroll = document.querySelector('[aria-label="Scrollable project files"]');
     await waitFor(() => treeScroll.scrollHeight > treeScroll.clientHeight + 50, 'The tree did not have vertical overflow');
@@ -138,7 +145,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     button('Wrap lines').click();
     (await waitFor(() => fileRow('README.md'), 'File list did not load')).click();
     await waitFor(() => heading('Desktop Markdown'), 'Markdown heading was not rendered');
-    await waitFor(() => document.querySelector('img[alt="Local diagram"]')?.naturalWidth === 16, 'Repo image did not render');
+    await waitFor(() => fixtureSvgLoaded('Local diagram'), 'Repo image did not render');
     if (getComputedStyle(files).color !== 'rgb(140, 186, 154)') throw Error('The active view did not use the fern accent');
     if (!document.querySelector('strong') || !document.querySelector('table') ||
         !document.querySelector('input[type=checkbox]:checked')) throw Error('GFM elements were not rendered');
@@ -173,7 +180,25 @@ window.addEventListener('DOMContentLoaded', async () => {
     const secondEditor=await openEditor('README.md');
     if(firstEditor.getBoundingClientRect().height||!secondEditor.getBoundingClientRect().height)throw Error('Selecting an editor tab did not switch the visible file.');
     const fileTab=path=>Array.from(document.querySelectorAll('[aria-label="Open files"] [role="tab"]')).find(node=>node.title===path);
-    fileTab('next.md').click();
+    const fileTabs=document.querySelector('[aria-label="Open files"]');
+    const secondTab=fileTab('README.md');
+    if(fileTabs.querySelectorAll('[role="tab"][tabindex="0"]').length!==1||secondTab.tabIndex!==0)
+      throw Error('Open files must have one Tab stop on the selected editor');
+    if(tabPanel(secondTab)?.getAttribute('aria-labelledby')!==secondTab.id||tabPanel(secondTab)?.hidden!==false
+      ||tabPanel(secondTab)?.tabIndex!==0||!tabPanel(fileTab('next.md'))?.hidden
+      ||tabPanel(fileTab('next.md'))?.hasAttribute('tabindex'))
+      throw Error('The selected editor tab did not label the only reachable panel');
+    secondTab.focus();
+    pressKey(secondTab,'Home');
+    const firstTab=fileTab('next.md');
+    if(document.activeElement!==firstTab||secondTab.getAttribute('aria-selected')!=='true')
+      throw Error('Home should focus the first file tab without switching files');
+    pressKey(firstTab,'ArrowLeft');
+    if(document.activeElement!==secondTab)throw Error('Left did not wrap through the file tabs');
+    pressKey(secondTab,'ArrowRight');
+    if(document.activeElement!==firstTab)throw Error('Right did not wrap through the file tabs');
+    pressKey(firstTab,'Enter');
+    await waitFor(()=>document.activeElement===firstTab&&firstTab.getAttribute('aria-selected')==='true','Activating an editor stole focus from the file tab');
     await waitFor(()=>firstEditor.getBoundingClientRect().height&&fileTab('next.md').getAttribute('aria-label').includes('unsaved'),'Tab switch lost the unsaved draft');
     const saveEditor=()=>Array.from(document.querySelectorAll('section[aria-label="Editor for next.md"] button')).find(node=>node.textContent.trim()==='Save');
     firstEditor.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
@@ -188,12 +213,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     saveEditor().click();
     await waitFor(()=>document.querySelector('section[aria-label="Editor for next.md"] [role="alert"]')?.textContent.includes('changed on disk'),'Editor silently accepted a stale save');
     if(!(await readEditor('next.md')).text.includes('External update on disk')||!firstEditor.textContent.includes('keep this unsaved'))throw Error('A conflict lost the disk change or the draft.');
-    document.querySelector('button[aria-label="Close editor next.md"]').click();
+    firstTab.focus();
+    pressKey(firstTab,'Delete');
     (await waitFor(()=>button('Keep editing'),'Closing a dirty editor must ask before discarding')).click();
+    await waitFor(()=>document.activeElement===firstTab,'Cancelling close lost focus on the editor tab');
     if(!fileTab('next.md')||!firstEditor.textContent.includes('keep this unsaved'))throw Error('Cancelling editor close lost the draft.');
-    document.querySelector('button[aria-label="Close editor next.md"]').click();
+    pressKey(firstTab,'Delete');
     (await waitFor(()=>button('Discard changes'),'Discard edits was unavailable')).click();
-    document.querySelector('button[aria-label="Close editor README.md"]').click();
+    await waitFor(()=>document.activeElement===secondTab,'Closing an editor tab did not focus its neighbour');
+    pressKey(secondTab,'Delete');
+    await waitFor(()=>document.activeElement?.matches('button[aria-label="Open new chat tab"],[aria-label="Open chats"] [role="tab"]'),'Closing the last editor did not move focus back to chats');
     document.querySelector('button[aria-label="Integrations"]').click();
     const tab = name => document.querySelector(`[role="tab"][aria-label="${name}"]`);
     const github = await waitFor(() => button('Sign in with GitHub'), 'GitHub pane did not load');
@@ -274,7 +303,26 @@ window.addEventListener('DOMContentLoaded', async () => {
     button('Save name').click();
     const openChats = document.querySelector('[aria-label="Open chats"]');
     if(getComputedStyle(openChats).scrollbarWidth!=='none')throw Error('The chat strip still shows a horizontal scrollbar');
-    await waitFor(() => openChats.querySelector('[role="tab"][title="Workspace review"]'), 'Rename did not update the chat tab');
+    const renamedTab=await waitFor(() => openChats.querySelector('[role="tab"][title="Workspace review"]'), 'Rename did not update the chat tab');
+    const chatCount=openChats.querySelectorAll('[role="tab"]').length;
+    document.querySelector('button[aria-label="Open new chat tab"]').click();
+    const extraTab=await waitFor(()=>{
+      const nodes=openChats.querySelectorAll('[role="tab"]');
+      return nodes.length===chatCount+1&&nodes[nodes.length-1].getAttribute('aria-selected')==='true'&&nodes[nodes.length-1];
+    },'Opening a chat did not add its tab');
+    if(openChats.querySelectorAll('[role="tab"][tabindex="0"]').length!==1||extraTab.tabIndex!==0
+      ||tabPanel(extraTab)?.getAttribute('aria-labelledby')!==extraTab.id)
+      throw Error('Open chats must have one Tab stop and a labelled active panel');
+    extraTab.focus();
+    pressKey(extraTab,'ArrowLeft');
+    if(document.activeElement!==renamedTab||extraTab.getAttribute('aria-selected')!=='true')
+      throw Error('Left should focus the previous chat tab without switching chats');
+    pressKey(renamedTab,' ');
+    await waitFor(()=>renamedTab.getAttribute('aria-selected')==='true','Space did not activate the chat tab');
+    pressKey(renamedTab,'End');
+    if(document.activeElement!==extraTab)throw Error('End did not focus the last chat tab');
+    pressKey(extraTab,'Delete');
+    await waitFor(()=>!extraTab.isConnected&&document.activeElement===renamedTab,'Closing a chat tab did not focus its neighbour');
     await chatMenu('Workspace review','Pin chat');
     const sample = async () => (await (await fetch('/api/state')).json()).chats.find(chat => chat.id==='sample-chat');
     for(let i=0;i<25&&!(await sample()).pinned;i++)await new Promise(resolve=>setTimeout(resolve,80));

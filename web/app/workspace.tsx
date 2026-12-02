@@ -84,10 +84,10 @@ export function ProviderPicker({label,value,onChange,size}:{label:string;value:P
   return <Choice size={size} label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
 }
 
-export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1'}:{
-  label:string;children:ReactNode;onClick:()=>void;pressed?:boolean;disabled?:boolean;indicator?:boolean;size?:'1'|'2'|'3';
+export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1',tabIndex}:{
+  label:string;children:ReactNode;onClick:()=>void;pressed?:boolean;disabled?:boolean;indicator?:boolean;size?:'1'|'2'|'3';tabIndex?:number;
 }) {
-  return <Tooltip content={label}><IconButton type="button" size={size} variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
+  return <Tooltip content={label}><IconButton type="button" size={size} variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} tabIndex={tabIndex} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
 }
 
 export function RunStatus({run}:{run:Run}) {
@@ -99,9 +99,9 @@ export function RunStatus({run}:{run:Run}) {
   return <Badge color={color} variant="soft">{run.status==='Completed'&&<Check size={12}/>} {run.status}</Badge>;
 }
 
-export function Dialog({title,subtitle,children,onClose,maxWidth='460px'}: {title:string;subtitle?:string;children:ReactNode;onClose:()=>void;maxWidth?:string}) {
+export function Dialog({title,subtitle,children,onClose,onCloseAutoFocus,maxWidth='460px'}: {title:string;subtitle?:string;children:ReactNode;onClose:()=>void;onCloseAutoFocus?:(event:Event)=>void;maxWidth?:string}) {
   return <RadixDialog.Root open onOpenChange={(open)=>{if(!open)onClose();}}>
-    <RadixDialog.Content maxWidth={maxWidth} aria-describedby={subtitle?'tiller-dialog-description':undefined}>
+    <RadixDialog.Content maxWidth={maxWidth} onCloseAutoFocus={onCloseAutoFocus} aria-describedby={subtitle?'tiller-dialog-description':undefined}>
       <Flex justify="between" align="start" mb="3">
         <Box><RadixDialog.Title mb="0">{title}</RadixDialog.Title>{subtitle&&<RadixDialog.Description id="tiller-dialog-description" size="2" mt="1" color="gray">{subtitle}</RadixDialog.Description>}</Box>
         <Glyph label={`Close ${title.toLowerCase()}`} onClick={onClose}><X size={15}/></Glyph>

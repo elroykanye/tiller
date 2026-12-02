@@ -8,6 +8,7 @@ import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
+import { WorkspaceTabs, tabId, tabPanelId, type WorkspaceTabKind } from './workspace-tabs';
 import { RunQueue } from './run-queue';
 import { RunEvidencePanel } from './run-evidence';
 import { ReferencePreview, attachableImage, type ReferenceTarget } from './reference-preview';
@@ -111,7 +112,6 @@ export default function Tiller() {
   const [handoffRevision,setHandoffRevision]=useState(0);
   const bottom=useRef<HTMLDivElement>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
-  const chatTabs=useRef<HTMLDivElement>(null);
   const previewMatch=useRef<HTMLElement>(null);
   const stickToLatest=useRef(true);
   const submittingQueued=useRef(new Set<string>());
@@ -351,16 +351,28 @@ export default function Tiller() {
     } catch(error){showProblem(error);}
   }
 
+  function adjacentTab<T extends {id:string}>(items:T[],id:string){
+    const position=items.findIndex(item=>item.id===id);
+    return position<0?items[0]:items[position+1]??items[position-1];
+  }
+
+  function focusTab(kind:WorkspaceTabKind,id?:string){
+    requestAnimationFrame(()=>{
+      const tab=id?document.getElementById(tabId(kind,id)):null;
+      (tab??document.querySelector<HTMLElement>('[aria-label="Open chats"] [aria-selected="true"]')
+        ??document.querySelector<HTMLElement>('button[aria-label="Open new chat tab"]'))?.focus();
+    });
+  }
+
   function closeTab(id:string,remember=true){
-    const index=tabs.indexOf(id);
-    if(index>=0&&remember)setClosedTabs((old)=>[id,...old.filter((entry)=>entry!==id)].slice(0,20));
-    const next=tabs.filter((tab)=>tab!==id);
-    setTabs(next);
+    if(tabs.includes(id)&&remember)setClosedTabs((old)=>[id,...old.filter((entry)=>entry!==id)].slice(0,20));
+    const neighbour=adjacentTab(openTabs,id);
+    setTabs(old=>old.filter(tab=>tab!==id));
     if(selected===id){
-      const matching=next.filter((tab)=>scopedChats.some((entry)=>entry.id===tab&&!entry.archived));
-      setSelected(matching[Math.min(index,matching.length-1)]);
+      setSelected(neighbour?.id);
       setPreview(undefined);
     }
+    if(remember)focusTab('chat',neighbour?.id);
   }
 
   function reopenChat(){
@@ -586,9 +598,11 @@ export default function Tiller() {
     const current=editorTabs.find(entry=>entry.id===tab.id);
     if(!current||current.saving)return;
     if(current.dirty&&!confirmed){setDiscardEditor(current);return;}
+    const neighbour=adjacentTab(projectEditors,current.id);
     setEditorTabs(previous=>previous.filter(entry=>entry.id!==current.id));
-    if(editorId===current.id)setEditorId(projectEditors.find(entry=>entry.id!==current.id)?.id);
+    if(editorId===current.id)setEditorId(neighbour?.id);
     setDiscardEditor(undefined);
+    focusTab('file',neighbour?.id);
   }
 
   function followFileLink(link:string){
@@ -641,9 +655,8 @@ export default function Tiller() {
   const lastRunMessage=new Map(chat?.messages.flatMap((message,index)=>message.run_id?[[message.run_id,index] as const]:[])||[]);
   const matches=(value:string)=>value.toLowerCase().includes(filter.toLowerCase());
   const openTabs=tabs.map((id)=>activeChats.find((entry)=>entry.id===id)).filter((entry)=>entry!==undefined);
-  useEffect(()=>{
-    chatTabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({inline:'nearest',block:'nearest'});
-  },[selected,tabs,preview,toolPanel]);
+  const currentChatTab=!preview&&!toolPanel&&!activeEditor&&openTabs.some(entry=>entry.id===chat?.id)?chat?.id:undefined;
+  const currentEditorTab=toolPanel?undefined:activeEditor?.id;
 
   function chatRows(entries:Chat[]){
     return entries.toReversed()
@@ -906,11 +919,10 @@ export default function Tiller() {
               <Panel id="chat" minSize="230px">
                 <Flex direction="column" height="100%" minHeight="0" role="main">
                   <Flex align="center" justify="between" height="44px" px="2" style={top}>
-                    <Flex ref={chatTabs} gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" style={{flex:1,minWidth:0}} role="tablist" aria-label="Open chats">{openTabs.map((entry)=>
-                      <Flex key={entry.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
-                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!toolPanel&&!activeEditor} variant={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?'soft':'ghost'} color={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
-                        <Glyph size="2" label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
-                      </Flex>)}</Flex>
+                    <WorkspaceTabs kind="chat" label="Open chats" selected={currentChatTab} style={{flex:1,minWidth:0}}
+                      tabs={openTabs.map(entry=>({id:entry.id,label:entry.title,title:entry.title,icon:<MessageSquare size={12}/>,closeLabel:'Close '+entry.title}))}
+                      onActivate={id=>{const entry=openTabs.find(tab=>tab.id===id);if(entry)openChat(entry);}}
+                      onClose={closeTab}/>
                     <Flex gap="1" align="center">
                       {openTabs.length>1&&<DropdownMenu.Root>
                         <DropdownMenu.Trigger><IconButton size="1" variant="ghost" color="gray" aria-label="Show open chat tabs"><ChevronDown size={15}/></IconButton></DropdownMenu.Trigger>
@@ -920,15 +932,16 @@ export default function Tiller() {
                     </Flex>
                   </Flex>
                   {problem&&<Callout.Root size="1" color="red" m="2" role="alert"><Callout.Icon><AlertCircle size={15}/></Callout.Icon><Callout.Text>{problem}</Callout.Text><Glyph label="Dismiss error" onClick={()=>setProblem('')}><X size={13}/></Glyph></Callout.Root>}
-                  {projectEditors.length>0&&<Flex px="2" py="1" gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" role="tablist" aria-label="Open files" style={top}>
-                    {projectEditors.map(tab=><Flex key={tab.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
-                      <Button size="1" role="tab" title={tab.path} aria-label={tab.path+(tab.dirty?' (unsaved)':'')} aria-selected={!toolPanel&&activeEditor?.id===tab.id}
-                        variant={!toolPanel&&activeEditor?.id===tab.id?'soft':'ghost'} color="gray" onClick={()=>activateEditor(tab.id)} style={{minWidth:0}}>
-                        {tab.dirty?<Circle size={8} fill="currentColor"/>:<Files size={12}/>}<Text truncate>{tab.path.split('/').at(-1)}</Text>
-                      </Button>
-                      <Glyph label={'Close editor '+tab.path} disabled={tab.saving} onClick={()=>closeEditor(tab)}><X size={12}/></Glyph>
-                    </Flex>)}
-                  </Flex>}
+                  {projectEditors.length>0&&<WorkspaceTabs kind="file" label="Open files" selected={currentEditorTab}
+                    style={{...top,padding:'var(--space-1) var(--space-2)'}}
+                    tabs={projectEditors.map(tab=>({id:tab.id,title:tab.path,label:tab.path.split('/').at(-1)||tab.path,
+                      accessibleLabel:tab.path+(tab.dirty?' (unsaved)':''),
+                      icon:tab.dirty?<Circle size={8} fill="currentColor"/>:<Files size={12}/>,
+                      closeLabel:'Close editor '+tab.path,closeDisabled:tab.saving}))}
+                    onActivate={activateEditor}
+                    onClose={id=>{const tab=projectEditors.find(entry=>entry.id===id);if(tab)closeEditor(tab);}}/>}
+                  {openTabs.filter(entry=>entry.id!==currentChatTab).map(entry=><div key={entry.id} hidden
+                    role="tabpanel" id={tabPanelId('chat',entry.id)} aria-labelledby={tabId('chat',entry.id)}/>)}
                   {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor} onAttach={chat&&!chat.archived&&tab.projectId===projectId&&(attachments[chat.id]?.length||0)<5?(start,end)=>previewAttachment(tab.path,start,end):undefined}/>)}
                   {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
@@ -947,7 +960,10 @@ export default function Tiller() {
                           ? <HighlightedLine text={preview.text} line={preview.line} mark={previewMatch}/>
                           : preview.text}</pre>}
                     </Box></Box>
-                  </Flex>:chat?<>
+                  </Flex>:chat?<Flex direction="column" flexGrow="1" minHeight="0"
+                    role={currentChatTab?'tabpanel':undefined} tabIndex={currentChatTab?0:undefined}
+                    id={currentChatTab?tabPanelId('chat',currentChatTab):undefined}
+                    aria-labelledby={currentChatTab?tabId('chat',currentChatTab):undefined}>
                     <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2"><ChatContextMeter samples={chat.context_seed?[]:chat.messages.flatMap(message=>message.context_usage?[message.context_usage]:[])} selection={model}/>{chat.context_seed&&<Badge variant="soft" color="green">Fresh context</Badge>}{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{project&&<Glyph size="1" label="Connector approval history" onClick={()=>setApprovalHistoryChat(chat.id)}><History size={14}/></Glyph>}{showChatActions(chat)}</Flex></Flex>
                     {chatRuns.length>0&&<Box role="region" aria-label="Runs in this chat" style={{maxHeight:'27%',overflow:'auto',borderBottom:'1px solid var(--gray-a5)'}}><Box px="3" pt="2"><Text size="1" weight="medium" color="gray">Runs in this chat</Text></Box>{chatRuns.map((entry)=>runRow(entry,true))}</Box>}
                     <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}} onScroll={event=>{
@@ -1040,7 +1056,7 @@ export default function Tiller() {
                         <Button size="2" title={chat.busy?'Queue (Enter)':'Send (Enter)'} data-tiller-accent-fill="send" disabled={submitting||!!queued[chat.id]}>{chat.busy?'Queue':'Send'} <ArrowUp size={13}/></Button>
                       </Flex>
                     </form></Box>}
-                  </>:<Flex flexGrow="1" direction="column" align="center" justify="center" gap="2" p="3">
+                  </Flex>:<Flex flexGrow="1" direction="column" align="center" justify="center" gap="2" p="3">
                     <Avatar size="3" fallback={<MessageSquare size={18}/>} color="gray" variant="soft"/>
                     <Heading size="4">{project?.name||'Calendar fixture'}</Heading>
                     <Flex gap="2" mt="1"><Button size="2" onClick={()=>void newChat()}><Plus size={15}/> New chat</Button>{activeChats.length>0&&<Button size="2" color="gray" variant="soft" onClick={()=>openChat(activeChats.at(-1)!)}>Resume latest chat</Button>}</Flex>
@@ -1076,7 +1092,11 @@ export default function Tiller() {
         <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
       </Dialog>}
       {referenceTarget&&<ReferencePreview key={JSON.stringify(referenceTarget)} target={referenceTarget} onClose={()=>setReferenceTarget(undefined)} onAttach={attachFile}/>}
-      {discardEditor&&<Dialog title="Discard edits" subtitle={'Close '+discardEditor.path+' and discard its unsaved changes?'} onClose={()=>setDiscardEditor(undefined)}>
+      {discardEditor&&<Dialog title="Discard edits" subtitle={'Close '+discardEditor.path+' and discard its unsaved changes?'} onClose={()=>setDiscardEditor(undefined)}
+        onCloseAutoFocus={event=>{
+          event.preventDefault();
+          requestAnimationFrame(()=>document.getElementById(tabId('file',discardEditor.id))?.focus());
+        }}>
         <Flex justify="end" gap="2"><Button color="gray" variant="soft" onClick={()=>setDiscardEditor(undefined)}>Keep editing</Button><Button color="red" onClick={()=>closeEditor(discardEditor,true)}>Discard changes</Button></Flex>
       </Dialog>}
       {modal==='run-queue'&&<RunQueue workspace={state} onClose={()=>setModal(undefined)} onOpen={entry=>{

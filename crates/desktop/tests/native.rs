@@ -222,8 +222,13 @@ fn main() {
     let verify_context_delivery = std::env::var_os("TILLER_VERIFY_CONTEXT_DELIVERY").is_some();
     let verify_run_inputs = std::env::var_os("TILLER_VERIFY_RUN_INPUTS").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
+    let zoom = if std::env::var_os("TILLER_NATIVE_ZOOM_125").is_some() {
+        1.25
+    } else {
+        1.0
+    };
     let setup = format!(
-        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
+        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -268,6 +273,9 @@ fn main() {
         })
         .build_gtk(&container)
         .unwrap();
+    if zoom != 1.0 {
+        view.zoom(zoom).expect("set native webview zoom to 125%");
+    }
     window.show_all();
     let project_for_picker = project.clone();
     gtk::glib::timeout_add_local(Duration::from_millis(150), move || {

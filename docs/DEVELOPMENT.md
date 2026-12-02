@@ -32,6 +32,8 @@ For routine use, open **Connections**. ChatGPT uses Pi’s OAuth flow. Claude us
 
 Pi and Claude Code own their credentials. Subscription authorization can open the system browser when a provider needs it. For standalone HTTP use, install Pi and set a Claude bridge path separately.
 
+For a native accessibility layout check, run the desktop smoke test with `TILLER_NATIVE_ZOOM_125=1` along with `TILLER_NATIVE_SMOKE=1` in a graphical session or under Xvfb. This sets the embedded WebKit view to 125% zoom.
+
 ## Build a Linux package
 
 On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. Run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
