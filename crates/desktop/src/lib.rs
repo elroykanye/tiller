@@ -8,7 +8,7 @@ pub use bundle::install as install_pi;
 use gtk::{gio, prelude::*};
 use include_dir::{Dir, include_dir};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -24,6 +24,8 @@ const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
 const SHELL: &str = "/api/desktop/shell";
 const EXPORT_RUN: &str = "/api/desktop/export-run";
+const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
+const IMPORT_WORKSPACE: &str = "/api/desktop/import-workspace";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
 fn is_app_url(uri: &Uri) -> bool {
@@ -243,8 +245,9 @@ fn write_evidence(path: &Path, content: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn save_run_evidence(
-    id: &str,
+fn save_artifact(
+    title: &str,
+    filename: &str,
     reply: Response<Vec<u8>>,
     responder: RequestAsyncResponder,
     handle: tokio::runtime::Handle,
@@ -258,7 +261,7 @@ fn save_run_evidence(
         .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
         .find(|window| window.is_active());
     let dialog = gtk::FileChooserDialog::with_buttons(
-        Some("Save run evidence"),
+        Some(title),
         parent.as_ref(),
         gtk::FileChooserAction::Save,
         &[
@@ -268,7 +271,7 @@ fn save_run_evidence(
     );
     dialog.set_modal(true);
     dialog.set_destroy_with_parent(true);
-    dialog.set_current_name(&format!("tiller-run-{id}.json"));
+    dialog.set_current_name(filename);
     let pending = std::cell::RefCell::new(Some((responder, reply.into_body())));
     dialog.connect_response(move |dialog, choice| {
         let Some((responder, content)) = pending.borrow_mut().take() else {
@@ -303,13 +306,90 @@ fn save_run_evidence(
                 _ => response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "application/json",
-                    br#"{"error":"Could not save the run evidence."}"#.to_vec(),
+                    br#"{"error":"Could not save the file."}"#.to_vec(),
                 ),
             };
             responder.respond(reply);
         });
     });
     dialog.show();
+}
+
+fn choose_backup(responder: RequestAsyncResponder, handle: tokio::runtime::Handle, routes: Router) {
+    let parent = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.is_active());
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Open workspace backup"),
+        parent.as_ref(),
+        gtk::FileChooserAction::Open,
+        &[
+            ("Cancel", gtk::ResponseType::Cancel),
+            ("Open", gtk::ResponseType::Accept),
+        ],
+    );
+    dialog.set_modal(true);
+    dialog.set_destroy_with_parent(true);
+    let pending = std::cell::RefCell::new(Some(responder));
+    dialog.connect_response(move |dialog, choice| {
+        let Some(responder) = pending.borrow_mut().take() else {
+            return;
+        };
+        let path = (choice == gtk::ResponseType::Accept)
+            .then(|| dialog.filename())
+            .flatten();
+        dialog.close();
+        let Some(path) = path else {
+            responder.respond(response(
+                StatusCode::OK,
+                "application/json",
+                br#"{"cancelled":true}"#.to_vec(),
+            ));
+            return;
+        };
+        let routes = routes.clone();
+        let read = handle.spawn_blocking(move || read_backup(&path));
+        let worker = handle.spawn(async move {
+            let Ok(Ok(bytes)) = read.await else {
+                return response(
+                    StatusCode::BAD_REQUEST,
+                    "application/json",
+                    br#"{"error":"Choose a readable workspace backup of at most 12 MiB."}"#
+                        .to_vec(),
+                );
+            };
+            let request = Request::post(format!("{ORIGIN}/api/workspace/backup/preview"))
+                .body(bytes)
+                .expect("valid workspace backup request");
+            dispatch(request, routes).await
+        });
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let reply = worker.await.unwrap_or_else(|_| {
+                response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
+            });
+            responder.respond(reply);
+        });
+    });
+    dialog.show();
+}
+
+fn read_backup(path: &Path) -> io::Result<Vec<u8>> {
+    let limit = tiller_server::MAX_BACKUP_BYTES;
+    let metadata = path.metadata()?;
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err(io::Error::other(
+            "Choose a regular backup file within the size limit.",
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("Backup file exceeds the size limit."));
+    }
+    Ok(bytes)
 }
 
 pub fn webview<'a>(
@@ -345,6 +425,14 @@ pub fn webview<'a>(
                 responder.respond(reply);
                 return;
             }
+            if is_app_url(request.uri()) && request.uri().path() == IMPORT_WORKSPACE {
+                if trusted_desktop_request(&request, "import-workspace") {
+                    choose_backup(responder, handle.clone(), routes.clone());
+                } else {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                }
+                return;
+            }
             let mut export = None;
             let request = if is_app_url(request.uri()) && request.uri().path() == EXPORT_RUN {
                 if !trusted_desktop_request(&request, "export-run") {
@@ -363,8 +451,17 @@ pub fn webview<'a>(
                     .uri(format!("{ORIGIN}/api/runs/{id}/evidence"))
                     .body(Vec::new())
                     .expect("validated run evidence request");
-                export = Some(id);
+                export = Some(("Save run evidence", format!("tiller-run-{id}.json")));
                 evidence
+            } else if is_app_url(request.uri()) && request.uri().path() == EXPORT_WORKSPACE {
+                if !trusted_desktop_request(&request, "export-workspace") {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                    return;
+                }
+                export = Some(("Save workspace backup", "tiller-workspace.json".into()));
+                Request::get(format!("{ORIGIN}/api/workspace/backup"))
+                    .body(Vec::new())
+                    .expect("valid workspace backup request")
             } else {
                 request
             };
@@ -392,8 +489,8 @@ pub fn webview<'a>(
                 let reply = reply.await.unwrap_or_else(|_| {
                     response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
                 });
-                if let Some(id) = export {
-                    save_run_evidence(&id, reply, responder, export_handle);
+                if let Some((title, filename)) = export {
+                    save_artifact(title, &filename, reply, responder, export_handle);
                 } else {
                     responder.respond(reply);
                 }
@@ -500,6 +597,38 @@ mod tests {
             runner.router().oneshot(request).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn standalone_runner_hides_workspace_backup_routes() {
+        let runtime = tempfile::tempdir().unwrap();
+        let origin = "http://127.0.0.1:8790";
+        let runner = tiller_server::Runner::open(runtime.path(), origin.into()).unwrap();
+        for (method, path, payload) in [
+            (Method::GET, "/api/workspace/backup", ""),
+            (
+                Method::POST,
+                "/api/workspace/backup/preview",
+                r#"{"chats":[],"runs":[]}"#,
+            ),
+            (
+                Method::POST,
+                "/api/workspace/backup/confirm",
+                r#"{"token":"00000000-0000-0000-0000-000000000000"}"#,
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .unwrap();
+            assert_eq!(
+                runner.router().oneshot(request).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 
     #[tokio::test]

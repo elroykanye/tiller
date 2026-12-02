@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
-import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
+import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
@@ -16,6 +16,7 @@ import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
 import { ProjectRunDialog, type ProjectRunInput } from './project-run';
 import { ProjectManager } from './project-manager';
+import { WorkspaceBackup } from './workspace-backup';
 import { RunActivity } from './run-activity';
 import { RunChanges } from './run-changes';
 import { RunHandoff } from './run-handoff';
@@ -34,7 +35,7 @@ import {
 } from './workspace';
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
-type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'run-queue' | 'chat-search' | 'file-search';
+type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'workspace-backup' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'run-queue' | 'chat-search' | 'file-search';
 type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
@@ -113,6 +114,7 @@ export default function Tiller() {
   const stickToLatest=useRef(true);
   const submittingQueued=useRef(new Set<string>());
 
+  const nativeApp=remembered&&window.location.protocol==='tiller:';
   const project=state.projects.find((entry)=>entry.id===projectId);
   const projectEditors=editorTabs.filter(tab=>tab.projectId===projectId);
   const activeEditor=projectEditors.find(tab=>tab.id===editorId);
@@ -124,6 +126,8 @@ export default function Tiller() {
   const lastClosed=closedTabs.map((id)=>state.chats.find((entry)=>entry.id===id&&!entry.archived&&!tabs.includes(id))).find((entry)=>entry!==undefined);
   const scopedRuns=state.runs.filter((entry)=>(entry.project_id||'')===projectId);
   const run=scopedRuns.find((entry)=>entry.id===runId);
+  const historicalRun=run?.status==='Imported';
+  const inspectorPlan=run&&(run.source_plan||historicalRun?run.plan:proposalFor(run));
   const approval=scopedRuns.find((entry)=>entry.id===approvalId);
   const linkedBuilds=new Map(scopedRuns.filter((entry)=>entry.source_plan).map((entry)=>[entry.source_plan,entry]));
   const model=chat?(chatModels[chat.id]||chat.model):prefs.model;
@@ -656,6 +660,7 @@ export default function Tiller() {
     ...(lastClosed?[{label:'Reopen closed chat',hint:'Ctrl+Shift+T',action:reopenChat}]:[]),
     {label:'Add project',hint:'Workspace',action:()=>setModal('project-new')},
     {label:'Manage projects',hint:'Workspace',action:()=>setModal('project-manager')},
+    ...(nativeApp?[{label:'Workspace backups',hint:'Workspace',action:()=>setModal('workspace-backup')}]:[]),
     {label:'Appearance',hint:'Settings',action:()=>setModal('appearance')},
     {label:'Subscription connections',hint:'Settings',action:()=>{setModal('connections');void refreshConnections();}},
     {label:'Open connectors',hint:'MCP servers and project tools',action:()=>setToolPanel('connectors')},
@@ -750,10 +755,10 @@ export default function Tiller() {
       <Separator size="4"/>
       <ScrollArea scrollbars="vertical" style={{flex:1,minHeight:0,minWidth:0}}>
         {inspector==='Run'&&<>
-          <Flex px="3" pt="2"><ManageCheckoutButton runId={run.id} onChanged={refreshHandoff}/></Flex>
+          {!historicalRun&&<Flex px="3" pt="2"><ManageCheckoutButton runId={run.id} onChanged={refreshHandoff}/></Flex>}
           <RunEvidencePanel key={run.id} run={run}/>
           <RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
-            onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>
+            onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project&&!historicalRun?path=>void readFile(path,run.id):undefined}/>
         </>}
         {inspector==='Changes'&&<RunChanges key={run.id} run={run} wrap={prefs.wrap} onApplied={()=>{
           refreshHandoff();
@@ -761,19 +766,21 @@ export default function Tiller() {
         }}/>}
         {inspector==='Checks'&&<Box p="2">
           {run.model_review&&<Text as="div" size="2" color={run.model_review==='Passed'?'green':'amber'} mb="2">Model review · {run.model_review}</Text>}
-          <pre style={code}>{run.checks||(check?'No test output yet.':'No test command configured.')}</pre>{check&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');setTerminalScope('Run checkout');void command(check,run);}}><Play size={12}/> Re-run checks</Button>}</Box>}
+          <pre style={code}>{run.checks||(historicalRun?'No recorded check output.':check?'No test output yet.':'No test command configured.')}</pre>{check&&!historicalRun&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');setTerminalScope('Run checkout');void command(check,run);}}><Play size={12}/> Re-run checks</Button>}</Box>}
         {inspector==='Plan'&&<Flex p="3" direction="column" gap="3">
-          {(proposalFor(run)||run.source_plan&&run.plan)&&<Box>
-            <Text as="div" size="1" color="gray">{run.source_plan?'Approved plan':'Proposed plan'}</Text>
-            <FormattedMarkdown text={run.source_plan?run.plan||'':proposalFor(run)} size={prefs.font}/>
+          {inspectorPlan&&<Box>
+            <Text as="div" size="1" color="gray">{historicalRun?'Historical plan':run.source_plan?'Approved plan':'Proposed plan'}</Text>
+            <FormattedMarkdown text={inspectorPlan} size={prefs.font}/>
           </Box>}
-          <Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{check||'No test command configured.'}</Code></Box>
+          {!historicalRun&&<Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{check||'No test command configured.'}</Code></Box>}
           {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
           <RunContextMeter samples={run.context_usage||[]}/>
-          <RunPreparedInputs key={run.id} id={run.id} status={run.status} count={run.context_usage?.length||0}/>
-          <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')} onApplied={refreshHandoff}/>
+          {!historicalRun&&<>
+            <RunPreparedInputs key={run.id} id={run.id} status={run.status} count={run.context_usage?.length||0}/>
+            <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')} onApplied={refreshHandoff}/>
+          </>}
           {run.base_revision&&<Box><Text as="div" size="1" color="gray">Base commit</Text><Code size="1" style={{overflowWrap:'anywhere'}}>{run.base_revision}</Code></Box>}
           <Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
       </ScrollArea>
@@ -841,6 +848,7 @@ export default function Tiller() {
               .map((entry)=>[entry.id,entry.archived?entry.name+' · Archived':entry.name] as const)]}/>
           <Glyph size="2" label="Add project" onClick={()=>setModal('project-new')}><Plus size={15}/></Glyph>
           <Glyph size="2" label="Manage projects" onClick={()=>setModal('project-manager')}><Settings2 size={15}/></Glyph>
+          {nativeApp&&<Glyph size="2" label="Workspace backups" onClick={()=>setModal('workspace-backup')}><HardDrive size={15}/></Glyph>}
           {project&&<Button size="2" variant="soft" onClick={()=>setModal('project-run')}><Play size={13}/> New run</Button>}
         </Flex>
         <Button variant="soft" color="gray" size="2" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
@@ -1044,6 +1052,7 @@ export default function Tiller() {
       }}/>}
       {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
       {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
+      {modal==='workspace-backup'&&<WorkspaceBackup onClose={()=>setModal(undefined)} onImport={()=>void refresh()} onManage={()=>setModal('project-manager')}/>}
       {modal==='project-manager'&&<ProjectManager projects={state.projects} active={projectId} onClose={()=>setModal(undefined)} onUpdate={projects=>{
         void refresh();
         if(projects.some(entry=>entry.id===projectId&&entry.archived))chooseProject('');

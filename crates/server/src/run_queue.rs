@@ -141,6 +141,7 @@ mod tests {
             name: id.into(),
             root: format!("/tmp/{id}"),
             check: String::new(),
+            backup_folder: None,
             archived: false,
             run_limit,
         };

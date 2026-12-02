@@ -26,6 +26,7 @@ fn main() {
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path().join("repo");
     let export_file = folder.path().join("exported-run.json");
+    let backup_file = folder.path().join("workspace-backup.json");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(project.join("images/examples")).unwrap();
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
@@ -183,6 +184,10 @@ fn main() {
     let view = webview(&mut context, &runtime, routes)
         .with_initialization_script(setup + include_str!("smoke.js"))
         .with_ipc_handler(move |request| {
+            if request.body().starts_with("TRACE ") {
+                eprintln!("{}", request.body());
+                return;
+            }
             if request.body() == "SNAPSHOT" {
                 if let Some(path) = &screenshot_path
                     && let Some(window) = screenshot_window.window()
@@ -203,7 +208,9 @@ fn main() {
     let project_for_picker = project.clone();
     gtk::glib::timeout_add_local(Duration::from_millis(150), move || {
         for window in gtk::Window::list_toplevels() {
-            if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>() {
+            if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>()
+                && chooser.action() == gtk::FileChooserAction::SelectFolder
+            {
                 if chooser.filename().as_deref() == Some(project_for_picker.as_path()) {
                     chooser.response(gtk::ResponseType::Accept);
                     return gtk::glib::ControlFlow::Break;
@@ -217,7 +224,7 @@ fn main() {
     gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
         for window in gtk::Window::list_toplevels() {
             if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>()
-                && chooser.action() == gtk::FileChooserAction::Save
+                && chooser.title().as_deref() == Some("Save run evidence")
             {
                 if chooser.filename().as_deref() == Some(requested_export.as_path()) {
                     chooser.response(gtk::ResponseType::Accept);
@@ -225,6 +232,33 @@ fn main() {
                 }
                 chooser.set_current_folder(requested_export.parent().unwrap());
                 chooser.set_current_name("exported-run.json");
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+    let selected_backup = backup_file.clone();
+    gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+        for window in gtk::Window::list_toplevels() {
+            let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>() else {
+                continue;
+            };
+            match chooser.title().as_deref() {
+                Some("Save workspace backup") => {
+                    if chooser.filename().as_deref() == Some(selected_backup.as_path()) {
+                        chooser.response(gtk::ResponseType::Accept);
+                    } else {
+                        chooser.set_current_folder(selected_backup.parent().unwrap());
+                        chooser.set_current_name("workspace-backup.json");
+                    }
+                }
+                Some("Open workspace backup") => {
+                    if chooser.filename().as_deref() == Some(selected_backup.as_path()) {
+                        chooser.response(gtk::ResponseType::Accept);
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    chooser.set_filename(&selected_backup);
+                }
+                _ => {}
             }
         }
         gtk::glib::ControlFlow::Continue
@@ -252,6 +286,25 @@ fn main() {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    let backup: serde_json::Value =
+        serde_json::from_slice(&fs::read(backup_file).unwrap()).unwrap();
+    assert_eq!(backup["format"], "tiller-workspace");
+    assert_eq!(backup["version"], 1);
+    assert!(
+        backup["workspace"]["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|chat| chat["id"] == "sample-chat")
+    );
+    assert!(
+        backup["workspace"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|project| project["check"] == "")
+    );
+
     for name in ["runs", "preserved-runs", "checkout-cleanup"] {
         assert!(!state_dir.join(name).join("sample-html").exists());
     }

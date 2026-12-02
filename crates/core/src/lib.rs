@@ -1,4 +1,5 @@
 mod run_evidence;
+pub mod workspace_backup;
 pub use run_evidence::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -62,7 +63,10 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub root: String,
+    #[serde(default)]
     pub check: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_folder: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     #[serde(default = "default_project_run_limit")]

@@ -9,7 +9,7 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
 export type DeliveryMode = 'review' | 'automatic';
-export type Project = { id: string; name: string; root: string; check: string; archived?: boolean; run_limit?:number };
+export type Project = { id: string; name: string; root: string; check: string; backup_folder?:string; archived?: boolean; run_limit?:number };
 export type TokenContext = {
   model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
   stage?:Mode;

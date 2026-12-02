@@ -537,6 +537,7 @@ mod tests {
                 name: "Registered".into(),
                 root: root.to_str().unwrap().into(),
                 archived: true,
+                backup_folder: None,
                 check: String::new(),
                 run_limit: 1,
             }],

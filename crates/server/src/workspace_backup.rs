@@ -1,0 +1,242 @@
+use super::{App, ResultJson, error, origin, save};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::HashMap, sync::Arc};
+use tiller_core::{Workbench, workspace_backup};
+use uuid::Uuid;
+
+pub(super) struct Pending {
+    token: Uuid,
+    workspace: Workbench,
+}
+
+pub(super) async fn export(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    origin(&app, &headers)?;
+    let workspace = app.data.lock().await.clone();
+    let bytes = workspace_backup::encode(&workspace)
+        .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes))
+}
+
+pub(super) async fn preview(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let mut pending = app.workspace_import.lock().await;
+    *pending = None;
+    let workspace = workspace_backup::decode(&bytes)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let token = Uuid::new_v4();
+    let summary = json!({
+        "token": token.to_string(),
+        "projects": workspace.projects.len(),
+        "chats": workspace.chats.len(),
+        "runs": workspace.runs.len(),
+    });
+    *pending = Some(Pending { token, workspace });
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Confirmation {
+    token: String,
+}
+
+pub(super) async fn confirm(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<Confirmation>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let mut pending = app.workspace_import.lock().await;
+    let token = Uuid::parse_str(&input.token).ok();
+    let approved = pending
+        .as_ref()
+        .filter(|preview| Some(preview.token) == token)
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "Choose the backup again to confirm this import.",
+            )
+        })?;
+    let mut data = app.data.lock().await;
+    let mut next = data.clone();
+    let unlocated = merge(&mut next, approved.workspace.clone());
+    check_workspace_size(&next)?;
+    save(&app, &next)?;
+    *data = next;
+    *pending = None;
+    Ok(Json(json!({"imported":true,"unlocated":unlocated})))
+}
+
+fn check_workspace_size(data: &Workbench) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    // Leave room for the export envelope and the change feed's snapshot cursor.
+    let bytes = serde_json::to_vec(data).map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not prepare the workspace import.",
+        )
+    })?;
+    if bytes.len() > workspace_backup::MAX_BACKUP_BYTES - 256 {
+        return Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Import would exceed the 12 MiB workspace backup limit.",
+        ));
+    }
+    Ok(())
+}
+
+fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
+    fn ids<'a>(values: impl Iterator<Item = &'a String>) -> HashMap<String, String> {
+        values
+            .map(|id| (id.clone(), Uuid::new_v4().to_string()))
+            .collect()
+    }
+    let chat_ids = ids(incoming.chats.iter().map(|chat| &chat.id));
+    let run_ids = ids(incoming.runs.iter().map(|run| &run.id));
+    let mut project_ids = HashMap::new();
+    let mut unlocated = 0;
+    for mut project in incoming.projects {
+        let destination = if project.backup_folder.is_none() && !project.root.is_empty() {
+            data.projects
+                .iter()
+                .find(|known| known.root == project.root)
+        } else {
+            None
+        };
+        if let Some(known) = destination {
+            project_ids.insert(project.id, known.id.clone());
+        } else {
+            let id = Uuid::new_v4().to_string();
+            project_ids.insert(std::mem::replace(&mut project.id, id), project.id.clone());
+            let original = std::mem::take(&mut project.root);
+            project.backup_folder = Some(project.backup_folder.unwrap_or(original));
+            project.archived = true;
+            project.run_limit = project.run_limit.clamp(1, super::run_queue::MAX_WORKERS);
+            data.projects.push(project);
+            unlocated += 1;
+        }
+    }
+    for chat in &mut incoming.chats {
+        chat.id = chat_ids[&chat.id].clone();
+        chat.project_id = chat.project_id.take().map(|id| project_ids[&id].clone());
+        chat.context_start = chat
+            .context_start
+            .map(|start| start.min(chat.messages.len()));
+        chat.context_seed = true;
+        if let Some(branch) = &mut chat.branch {
+            branch.chat_id = chat_ids[&branch.chat_id].clone();
+        }
+        for message in &mut chat.messages {
+            message.run_id = message.run_id.take().map(|id| run_ids[&id].clone());
+        }
+    }
+    for run in &mut incoming.runs {
+        run.id = run_ids[&run.id].clone();
+        run.chat_id = chat_ids[&run.chat_id].clone();
+        run.project_id = run.project_id.take().map(|id| project_ids[&id].clone());
+        run.source_plan = run.source_plan.take().map(|id| run_ids[&id].clone());
+        if run.status != "Imported" {
+            run.events.push(format!(
+                "Imported run history. Original status: {}.",
+                run.status
+            ));
+        }
+        run.status = "Imported".into();
+        run.verified_files.clear();
+    }
+    data.chats.extend(incoming.chats);
+    data.runs.extend(incoming.runs);
+    unlocated
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_bounds_the_combined_workspace() {
+        let mut live = Workbench {
+            runs: vec![tiller_core::Run {
+                after: "a".repeat(7 * 1024 * 1024),
+                ..Default::default()
+            }],
+            ..Workbench::default()
+        };
+        let extra = live.runs[0].clone();
+        assert!(check_workspace_size(&live).is_ok());
+        live.runs.push(extra);
+        assert_eq!(
+            check_workspace_size(&live).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn import_keeps_known_projects_and_remaps_history_to_inactive_records() {
+        let known = serde_json::from_value(json!({
+            "id":"known","name":"Current","root":"/valid/repo","check":"local script"
+        }))
+        .unwrap();
+        let mut live = Workbench {
+            projects: vec![known],
+            ..Workbench::default()
+        };
+        let import = json!({
+            "projects":[
+                {"id":"source","name":"Other name","root":"/valid/repo"},
+                {"id":"missing","name":"Other machine","root":"/some/other/repo","check":"untrusted script"}
+            ],
+            "chats":[
+                {"id":"one","title":"Main","project_id":"source","model":"GPT","busy":false,
+                "messages":[{"speaker":"Tiller","text":"Plan","run_id":"plan"}]},
+                {"id":"two","title":"Branch","project_id":"missing","model":"Claude","busy":true,
+                "branch":{"chat_id":"one","message_count":1,"needs_seed":true},"messages":[]}
+            ],
+            "runs":[
+                {"id":"plan","goal":"Plan","chat_id":"one","project_id":"source","model":"GPT",
+                "status":"Completed","checks":"","before":"","after":"","events":[]},
+                {"id":"child","goal":"Implement","chat_id":"two","project_id":"missing","model":"Claude",
+                "status":"Queued","queue_order":1,"source_plan":"plan","verified_files":["index.html"],
+                "checks":"","before":"","after":"","events":[]}
+            ]
+        });
+        let decoded = workspace_backup::decode(&serde_json::to_vec(&import).unwrap()).unwrap();
+        assert_eq!(merge(&mut live, decoded), 1);
+        assert_eq!(live.projects[0].name, "Current");
+        assert_eq!(live.projects[0].check, "local script");
+        let project = &live.projects[1];
+        assert!(project.archived && project.root.is_empty() && project.check.is_empty());
+        assert_eq!(project.backup_folder.as_deref(), Some("/some/other/repo"));
+        let parent = &live.chats[0];
+        let child = &live.chats[1];
+        assert_ne!(parent.id, "one");
+        assert_eq!(parent.project_id.as_deref(), Some("known"));
+        assert_eq!(child.project_id.as_ref(), Some(&project.id));
+        assert_eq!(child.branch.as_ref().unwrap().chat_id, parent.id);
+        assert!(child.context_seed && !child.busy);
+        assert_eq!(parent.messages[0].run_id.as_ref(), Some(&live.runs[0].id));
+        assert_eq!(live.runs[1].chat_id, child.id);
+        assert_eq!(live.runs[1].source_plan.as_ref(), Some(&live.runs[0].id));
+        assert_eq!(live.runs[1].project_id.as_ref(), Some(&project.id));
+        assert!(
+            live.runs
+                .iter()
+                .all(|run| run.status == "Imported" && run.queue_order.is_none())
+        );
+        assert!(live.runs[1].verified_files.is_empty());
+        assert!(live.runs[1].events[0].contains("Original status: Queued"));
+    }
+}

@@ -957,6 +957,77 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Close pi request context"]')?.click();
     document.querySelector('button[aria-label="Chats"]').click();
     await waitFor(()=>button('Change feed renamed'),'The sidebar missed a workspace change made outside its own controls');
+    window.ipc.postMessage('TRACE backup desktop controls');
+    (await waitFor(()=>document.querySelector('button[aria-label="Workspace backups"]'),'Workspace backups were unavailable')).click();
+    (await waitFor(()=>button('Export backup'),'The workspace backup dialog did not open')).click();
+    await waitFor(()=>[...document.querySelectorAll('[role=status]')].some(e=>e.textContent==='Workspace backup saved.'),'Native workspace export failed');
+    window.ipc.postMessage('TRACE backup exported');
+    const beforeImport = await (await fetch('/api/state')).json();
+    (await waitFor(()=>button('Choose backup'),'The workspace file chooser was unavailable')).click();
+    await waitFor(()=>button('Confirm import'),'The backup did not open for preview');
+    window.ipc.postMessage('TRACE backup opened');
+    const duringPreview = await (await fetch('/api/state')).json();
+    if (duringPreview.chats.length!==beforeImport.chats.length || duringPreview.runs.length!==beforeImport.runs.length)
+      throw Error('Preview imported records without confirmation');
+    button('Confirm import').click();
+    await waitFor(()=>[...document.querySelectorAll('[role=status]')].some(e=>e.textContent.startsWith('Backup imported.')),'Backup import did not confirm');
+    window.ipc.postMessage('TRACE backup imported');
+    const afterImport = await (await fetch('/api/state')).json();
+    if (afterImport.chats.length!==2*beforeImport.chats.length || afterImport.runs.length!==2*beforeImport.runs.length)
+      throw Error('Confirmed backup did not add the chats and runs');
+    const originalIds = new Set(beforeImport.runs.map(run=>run.id));
+    const copies = afterImport.runs.filter(run=>!originalIds.has(run.id));
+    if (!copies.length || copies.some(run=>run.status!=='Imported'||run.queue_order))
+      throw Error('Imported runs were eligible to resume');
+    if (!afterImport.chats.some(chat=>chat.id==='sample-chat'&&chat.title==='Change feed renamed') ||
+        afterImport.projects.length!==beforeImport.projects.length)
+      throw Error('Import overwrote a chat or duplicated the registered folders');
+    const legacyBackup = {
+      projects:[{id:'moved-project',name:'Moved test project',root:'/old/test/moved-project'}],
+      chats:[{id:'legacy-chat',title:'Moved chat',model:'GPT',busy:false,project_id:'moved-project',messages:[]}],
+      runs:[{id:'legacy-run',goal:'Moved plan',chat_id:'legacy-chat',project_id:'moved-project',
+        model:'GPT',status:'Queued',checks:'',before:'',after:'',events:[],mode:'Plan',plan:'Inspect the existing interface.'}]
+    };
+    window.ipc.postMessage('TRACE legacy preview');
+    const legacyPreview = await post('/api/workspace/backup/preview',legacyBackup);
+    if (!legacyPreview.ok) throw Error('The private native runner did not migrate a legacy workspace');
+    const {token:importToken} = await legacyPreview.json();
+    window.ipc.postMessage('TRACE legacy preview token returned');
+    const wrongToken = await post('/api/workspace/backup/confirm',{token:'00000000-0000-0000-0000-000000000000'});
+    if (wrongToken.status!==409) throw Error('Import accepted the wrong confirmation token');
+    const confirmed = await post('/api/workspace/backup/confirm',{token:importToken});
+    if (!confirmed.ok || (await confirmed.json()).unlocated!==1) throw Error('A different project path was activated implicitly');
+    if ((await post('/api/workspace/backup/confirm',{token:importToken})).status!==409) throw Error('Import accepted a replayed confirmation');
+    window.ipc.postMessage('TRACE legacy import confirmed');
+    const pendingState = await (await fetch('/api/state')).json();
+    const pendingProject = pendingState.projects.find(project=>project.backup_folder==='/old/test/moved-project');
+    const history = pendingState.runs.find(run=>run.goal==='Moved plan');
+    if (!pendingProject?.archived || pendingProject.root || history.status!=='Imported' ||
+        (await fetch('/api/projects/'+pendingProject.id+'/git')).status!==409 ||
+        (await post('/api/projects/'+pendingProject.id,{action:'archive',archived:false})).status!==409 ||
+        (await post('/api/runs/'+history.id,{action:'resume'})).status!==409)
+      throw Error('Imported paths or queued runs could execute');
+    document.querySelector('button[aria-label="Close workspace backups"]').click();
+    document.querySelector('button[aria-label="Manage projects"]').click();
+    (await waitFor(()=>button('Locate Moved test project'),'The relocated entry was not offered in project management')).click();
+    window.ipc.postMessage('TRACE locating imported project');
+    const destinationPicker=await waitFor(()=>document.querySelector('[aria-label="Existing project"]'),'The existing folder could not be selected');
+    destinationPicker.focus();
+    destinationPicker.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowDown'}));
+    const destinationProject = pendingState.projects.find(project=>project.root===window.testProject);
+    window.ipc.postMessage('TRACE project picker opened');
+    const destinationOption=await waitFor(()=>[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===destinationProject.name),'The registered destination was not offered');
+    destinationOption.focus();
+    destinationOption.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'}));
+    (await waitFor(()=>button('Link history'),'The imported project could not link its history')).click();
+    await waitFor(()=>!button('Locate Moved test project'),'The linked project still appeared as missing');
+    window.ipc.postMessage('TRACE project history linked');
+    const linkedState = await (await fetch('/api/state')).json();
+    if (linkedState.projects.some(project=>project.id===pendingProject.id) ||
+        linkedState.chats.find(chat=>chat.title==='Moved chat')?.project_id!==destinationProject.id ||
+        linkedState.runs.find(run=>run.id===history.id)?.project_id!==destinationProject.id)
+      throw Error('Linking a project did not move its chat and run history together');
+
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

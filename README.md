@@ -82,6 +82,14 @@ Choose **Plan only** to get a read-only proposal. Open **Review plan**, edit the
 
 Press **Enter** to send or **Shift+Enter** to start a new line. Type **@** at the start of the composer or after a space to pick a project file. The paperclip opens the same picker. Tiller attaches up to five text excerpts and keeps their paths in the chat. Runs read attached files from the committed checkout.
 
+## Back up a workspace
+
+Open **Workspace backups** in the desktop toolbar to export project entries, chats, and run history. The JSON backup contains conversation text, recorded checks, and saved patches. It may contain sensitive text. Tiller keeps project files, executable test commands, account sessions, connector grants and credentials, shell history, and private Pi request captures in their original locations.
+
+Choose a backup and review its record counts before confirming. Import adds copies of chats and runs alongside the current workspace. Imported runs retain their recorded plan and activity as history. Tiller matches already registered project paths. In **Manage projects**, select **Locate** to choose the Git folder for a moved project or **Link history** to attach its history to an existing project.
+
+Tiller writes version 1 workspace backups and can import older unversioned Tiller workspace state files. The backup file and the combined workspace after import must each fit within 12 MiB.
+
 ## Integrations
 
 Open **Integrations** in the left rail. Choose a service and click **Sign in**. The provider opens in your system browser. After you approve access, return to Tiller.

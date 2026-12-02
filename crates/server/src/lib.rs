@@ -7,6 +7,7 @@ mod project;
 mod run_inputs;
 mod run_queue;
 mod shell;
+mod workspace_backup;
 mod workspace_sync;
 
 use axum::{
@@ -31,6 +32,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, Message, Project, ProjectReference, Run, RunEnd, RunEvidence,
     RunFailure, RunPhase, RunToolActivity, Workbench, active, add_message, confirmed_goal, load,
@@ -53,6 +55,7 @@ struct App {
     ui_origin: String,
     data: Mutex<Workbench>,
     workspace_sync: workspace_sync::WorkspaceSync,
+    workspace_import: Mutex<Option<workspace_backup::Pending>>,
     file: PathBuf,
     engine: Engine,
     integrations: Integrations,
@@ -2019,6 +2022,7 @@ async fn register_project(
             name,
             root: root.into(),
             check: check.unwrap_or_default().into(),
+            backup_folder: None,
             archived: false,
             run_limit: tiller_core::default_project_run_limit(),
         });
@@ -2033,6 +2037,7 @@ async fn register_project(
 enum ProjectAction {
     Rename { name: String },
     Relocate { path: String },
+    LinkBackup { project_id: String },
     Archive { archived: bool },
     Move { direction: ProjectDirection },
     RunLimit { limit: usize },
@@ -2118,8 +2123,44 @@ async fn manage_project(
                 ));
             }
             data.projects[index].root = root;
+            if data.projects[index].backup_folder.take().is_some() {
+                data.projects[index].archived = false;
+            }
+        }
+        ProjectAction::LinkBackup { project_id } => {
+            if data.projects[index].backup_folder.is_none()
+                || !data.projects.iter().any(|project| {
+                    project.id == project_id && !project.archived && project.backup_folder.is_none()
+                })
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Choose an active, registered project for this imported history.",
+                ));
+            }
+            let mut next = data.clone();
+            next.projects.remove(index);
+            for chat in &mut next.chats {
+                if chat.project_id.as_deref() == Some(&id) {
+                    chat.project_id = Some(project_id.clone());
+                }
+            }
+            for run in &mut next.runs {
+                if run.project_id.as_deref() == Some(&id) {
+                    run.project_id = Some(project_id.clone());
+                }
+            }
+            save(&app, &next)?;
+            *data = next;
+            return Ok(Json(json!({"projects":data.projects})));
         }
         ProjectAction::Archive { archived } => {
+            if !archived && data.projects[index].backup_folder.is_some() {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Locate the project folder before restoring it.",
+                ));
+            }
             if archived && app.shells.is_active(&format!("project-{id}")) {
                 return Err(error(
                     StatusCode::CONFLICT,
@@ -3090,6 +3131,12 @@ async fn project_folder(
         .iter()
         .find(|p| p.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project not found."))?;
+    if project.backup_folder.is_some() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Locate this imported project before accessing its folder.",
+        ));
+    }
     let folder = if let Some(run_id) = run_id {
         let run = data
             .runs
@@ -3234,6 +3281,12 @@ fn terminal_folder(
                     "Run checkout not found for this project.",
                 )
             })?;
+        if run.status == "Imported" {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "Imported runs have no local checkout.",
+            ));
+        }
         if jobs.contains_key(&run.id) || active(&run.status) || run.status == "Delivering" {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -3706,6 +3759,7 @@ impl Runner {
             ui_origin,
             data: Mutex::new(data),
             workspace_sync,
+            workspace_import: Mutex::new(None),
             file,
             engine,
             integrations,
@@ -3725,6 +3779,15 @@ impl Runner {
         let mut routes = Router::new();
         if private_connector_host {
             routes = routes
+                .route("/api/workspace/backup", get(workspace_backup::export))
+                .route(
+                    "/api/workspace/backup/preview",
+                    post(workspace_backup::preview).layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES)),
+                )
+                .route(
+                    "/api/workspace/backup/confirm",
+                    post(workspace_backup::confirm),
+                )
                 .route("/api/pi-context/{id}", post(pi_context::inspect))
                 .route("/api/runs/{id}/inputs", post(run_inputs::get))
                 .route(
@@ -3901,6 +3964,7 @@ mod queue_restart_tests {
                 name: "Offline fixture".into(),
                 root: temp.path().join("missing-project").to_string_lossy().into(),
                 check: String::new(),
+                backup_folder: None,
                 archived: false,
                 run_limit: 1,
             }],
