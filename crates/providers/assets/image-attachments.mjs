@@ -6,11 +6,19 @@ export default function imageAttachments(pi) {
   }));
   const count = images.length;
   let restoreLiteral = process.env.TILLER_LITERAL_AT === '1';
-  if (!count && !restoreLiteral) return;
+  let framedStdin = process.env.TILLER_FRAMED_STDIN === '1';
+  if (!count && !restoreLiteral && !framedStdin) return;
   pi.on('input', (event, ctx) => {
-    if (!images.length && !restoreLiteral) return {action:'continue'};
+    if (!images.length && !restoreLiteral && !framedStdin) return {action:'continue'};
     if (images.length && ctx.model && !ctx.model.input?.includes('image')) return {action:'handled'};
-    const text = restoreLiteral && event.text.startsWith(' @') ? event.text.slice(1) : event.text;
+    let text = event.text;
+    if (framedStdin) {
+      if (text.length < 2 || !text.startsWith('.') || !text.endsWith('.')) return {action:'handled'};
+      text = text.slice(1, -1);
+      framedStdin = false;
+    } else if (restoreLiteral && text.startsWith(' @')) {
+      text = text.slice(1);
+    }
     restoreLiteral = false;
     const attachments = [...(event.images ?? []), ...images];
     images = [];

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -710,8 +710,11 @@ impl Engine {
                     .arg(self.assets.join("guard.ts"));
             }
         }
-        let literal_at = prompt.starts_with('@');
-        if !images.is_empty() || literal_at {
+        // Leave headroom below Linux's limit for a single argument. The frame
+        // keeps whitespace intact when Pi trims the piped input before hooks.
+        let framed_stdin = prompt.len() >= 96 * 1024 || prompt.contains('\0');
+        let literal_at = !framed_stdin && prompt.starts_with('@');
+        if !images.is_empty() || literal_at || framed_stdin {
             let encoded =
                 serde_json::to_string(images).map_err(|_| "Could not stage image attachments.")?;
             command
@@ -720,6 +723,9 @@ impl Engine {
                 .arg(self.assets.join("image-attachments.mjs"));
             if literal_at {
                 command.env("TILLER_LITERAL_AT", "1");
+            }
+            if framed_stdin {
+                command.env("TILLER_FRAMED_STDIN", "1");
             }
         }
         // Pi treats a positional argument starting with @ as a file. Restore the
@@ -732,10 +738,13 @@ impl Engine {
         command
             .current_dir(dir)
             .arg("--")
-            .arg(prompt.as_ref())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::null());
+            .stderr(Stdio::piped());
+        if framed_stdin {
+            command.stdin(Stdio::piped());
+        } else {
+            command.arg(prompt.as_ref()).stdin(Stdio::null());
+        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
@@ -744,7 +753,16 @@ impl Engine {
             .stderr
             .take()
             .ok_or("Could not read Pi diagnostics.")?;
+        let stdin = child.stdin.take();
         tokio::time::timeout(Duration::from_secs(115), async {
+            let send_prompt = async {
+                if let Some(mut stdin) = stdin {
+                    stdin.write_all(b".").await?;
+                    stdin.write_all(prompt.as_bytes()).await?;
+                    stdin.write_all(b".").await?;
+                }
+                Ok::<_, std::io::Error>(())
+            };
             let read_turn = async {
                 let mut lines = BufReader::new(stdout).lines();
                 let mut result = PiEvents::default();
@@ -817,12 +835,14 @@ impl Engine {
                 }
                 (context, assembly, attached)
             };
-            let (turn, (context, assembly, attached)) = tokio::join!(read_turn, read_context);
+            let (turn, (context, assembly, attached), sent) =
+                tokio::join!(read_turn, read_context, send_prompt);
             let (turn, success) = turn?;
             if attached != images.len() {
                 return Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into());
             }
             let mut response = turn.finish(success, context)?;
+            sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
             response.assembly = assembly;
             Ok(response)
         })
