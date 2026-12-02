@@ -90,6 +90,15 @@ export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1
   return <Tooltip content={label}><IconButton type="button" size={size} variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} tabIndex={tabIndex} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
 }
 
+export function CloseControl({label,onClick,disabled,size='2',tabIndex}:{
+  label:string;onClick:()=>void;disabled?:boolean;size?:'1'|'2';tabIndex?:number;
+}) {
+  return <Tooltip content={label}><IconButton type="button" size={size} variant="ghost" color="gray"
+    className="tiller-close-control" aria-label={label} tabIndex={tabIndex} disabled={disabled} onClick={onClick}>
+    <X size={size==='1'?12:15}/>
+  </IconButton></Tooltip>;
+}
+
 export function RunStatus({run}:{run:Run}) {
   if(run.status==='Completed'&&run.mode==='Build'&&run.project_id&&!run.delivery&&!run.verified_files?.length)
     return <Badge color="gray" variant="soft">Build saved</Badge>;
@@ -102,9 +111,9 @@ export function RunStatus({run}:{run:Run}) {
 export function Dialog({title,subtitle,children,onClose,onCloseAutoFocus,maxWidth='460px'}: {title:string;subtitle?:string;children:ReactNode;onClose:()=>void;onCloseAutoFocus?:(event:Event)=>void;maxWidth?:string}) {
   return <RadixDialog.Root open onOpenChange={(open)=>{if(!open)onClose();}}>
     <RadixDialog.Content maxWidth={maxWidth} onCloseAutoFocus={onCloseAutoFocus} aria-describedby={subtitle?'tiller-dialog-description':undefined}>
-      <Flex justify="between" align="start" mb="3">
-        <Box><RadixDialog.Title mb="0">{title}</RadixDialog.Title>{subtitle&&<RadixDialog.Description id="tiller-dialog-description" size="2" mt="1" color="gray">{subtitle}</RadixDialog.Description>}</Box>
-        <Glyph label={`Close ${title.toLowerCase()}`} onClick={onClose}><X size={15}/></Glyph>
+      <Flex justify="between" align="start" gap="2" mb="3">
+        <Box minWidth="0" style={{overflowWrap:'anywhere'}}><RadixDialog.Title mb="0">{title}</RadixDialog.Title>{subtitle&&<RadixDialog.Description id="tiller-dialog-description" size="2" mt="1" color="gray">{subtitle}</RadixDialog.Description>}</Box>
+        <CloseControl label={`Close ${title.toLowerCase()}`} onClick={onClose}/>
       </Flex>
       {children}
     </RadixDialog.Content>

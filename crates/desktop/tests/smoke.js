@@ -134,11 +134,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if(registered.projects.find(project=>project.id==='sample-project')?.check!=='')throw Error('A project could not be added with no verification');
     terminalToggle.click();
     pressKey(await waitFor(()=>document.querySelector('[role="tab"][aria-label="Interactive shell"]'),'The embedded shell tab did not open'),'Enter');
-    const shellInput=await waitFor(()=>document.querySelector('.tiller-shell-surface .xterm-helper-textarea'),'The terminal keyboard input was unavailable');
-    shellInput.focus();
-    focusPane(true);
-    if(!paneFocused('workspace'))throw Error('Shift+F6 did not leave the xterm keyboard input');
-    pressKey(document.querySelector('[role="tab"][aria-label="Terminal"]'),'Enter');
+    await waitFor(()=>button('New terminal'),'The terminal dock did not offer a new session');
     terminalToggle.click();
     if(window.verifyPlanBuild&&!window.verifySkipChecks){
       const configured=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:window.testProject,check:'node --test'})});
@@ -392,8 +388,21 @@ window.addEventListener('DOMContentLoaded', async () => {
       throw Error('Left should focus the previous chat tab without switching chats');
     pressKey(renamedTab,' ');
     await waitFor(()=>renamedTab.getAttribute('aria-selected')==='true','Space did not activate the chat tab');
-    pressKey(renamedTab,'End');
-    if(document.activeElement!==extraTab)throw Error('End did not focus the last chat tab');
+    openChats.style.maxWidth='145px';
+    try{
+      openChats.scrollLeft=0;
+      pressKey(renamedTab,'End');
+      if(document.activeElement!==extraTab)throw Error('End did not focus the last chat tab');
+      const close=extraTab.parentElement.querySelector('button[aria-label^="Close "]');
+      const strip=openChats.getBoundingClientRect();
+      const tabBounds=extraTab.getBoundingClientRect();
+      const closeBounds=close.getBoundingClientRect();
+      if(closeBounds.left<tabBounds.right-1||closeBounds.right>strip.right+1
+        ||Math.abs((closeBounds.top+closeBounds.bottom)-(tabBounds.top+tabBounds.bottom))>2)
+        throw Error('The last chat tab close button was clipped or out of alignment');
+    }finally{
+      openChats.style.maxWidth='';
+    }
     pressKey(extraTab,'Delete');
     await waitFor(()=>!extraTab.isConnected&&document.activeElement===renamedTab,'Closing a chat tab did not focus its neighbour');
     await chatMenu('Workspace review','Pin chat');
@@ -1242,54 +1251,193 @@ window.addEventListener('DOMContentLoaded', async () => {
     const retainedHandoff = () => Array.from(document.querySelectorAll('[aria-label="Run handoff"]'))
       .find(card => card.textContent.includes('rendered-hello.html') && card.textContent.includes('Open in working project'));
     await waitFor(retainedHandoff, 'The delivered file link disappeared when the checkout was removed');
-    if (!document.querySelector('[aria-label="Terminal dock"]')) {
-      document.querySelector('button[aria-label="Toggle terminal dock"]').click();
+    {
+      if (!document.querySelector('[aria-label="Terminal dock"]')) {
+        document.querySelector('button[aria-label="Toggle terminal dock"]').click();
+      }
+      (await waitFor(() => document.querySelector('[role="tab"][aria-label="Interactive shell"]'), 'The terminal dock offered no interactive shell'))
+        .dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,key:'Enter'}));
+      const sessionStrip=()=>document.querySelector('[aria-label="Terminal sessions"]');
+      const activeSession=()=>sessionStrip()?.querySelector('[role="tab"][aria-selected="true"]');
+      const activeShell=()=>document.querySelector('[aria-label="Interactive shell session"] .xterm');
+      const shellText=()=>activeShell()?.querySelector('.xterm-rows')?.textContent || '';
+      const paste = (command, enter=true) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', command);
+        const input = activeShell().querySelector('textarea');
+        input.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}));
+        if(enter)input.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,cancelable:true,key:'Enter',code:'Enter',keyCode:13}));
+      };
+      const newTerminal=async()=>{
+        (await waitFor(()=>button('New terminal')&&!button('New terminal').disabled&&button('New terminal'),
+          'The dock did not offer a new terminal')).click();
+        return await waitFor(()=>activeShell()?.querySelector('textarea')&&shellText().includes('$ ')&&activeSession(),
+          'The new terminal did not attach to its shell');
+      };
+      const firstTab=await newTerminal();
+      const firstName=firstTab.textContent.trim();
+      const workingFolder=()=>document.querySelector('[aria-label="Terminal working folder"]')?.textContent.trim();
+      if(workingFolder()!==window.testProject)throw Error('The working folder was not shown for the new terminal');
+      const terminalInput=activeShell().querySelector('textarea');
+      terminalInput.focus();
+      focusPane(true);
+      if(!paneFocused('workspace'))throw Error('Shift+F6 did not leave the xterm keyboard input');
+      paste("pwd; printf '%s%s\\n' 'first-' 'session-only'");
+      await waitFor(()=>shellText().includes('first-session-only'),'The interactive terminal did not accept input');
+      const shellRequest = (data, guarded = true) => fetch('/api/desktop/shell', {method:'POST',
+        headers:{'Content-Type':'application/json',...(guarded ? {'x-tiller-desktop':'shell'} : {})},body:JSON.stringify(data)});
+      const projectTarget = {project_id:'sample-project'};
+      const projectTabs = async ()=> (await (await shellRequest({action:'list',project_id:'sample-project'})).json()).tabs;
+      if ((await shellRequest({action:'attach',target:projectTarget}, false)).status !== 403)
+        throw Error('The native terminal protocol accepted an unguarded request');
+      const [firstShell]=await projectTabs();
+      button('New terminal').click();
+      const secondTab=await waitFor(()=>{
+        const selected=activeSession();
+        return selected?.id!==firstTab.id&&selected&&shellText().includes('$ ')&&selected;
+      }, 'A second terminal did not open in its own tab');
+      const secondName=secondTab.textContent.trim();
+      if(firstName===secondName||shellText().includes('first-session-only')||workingFolder()!==window.testProject)
+        throw Error('The named terminals shared output or did not start in the working project');
+      paste("printf '%s%s\\n' 'second-' 'session-only'");
+      await waitFor(()=>shellText().includes('second-session-only'),'The second terminal did not accept input');
+      const closeDock=()=>document.querySelector('button[aria-label="Close terminal"]');
+      const dock=document.querySelector('[aria-label="Terminal dock"]');
+      dock.style.maxWidth='230px';
+      try{
+        const commands=document.querySelector('[role="tab"][aria-label="Commands"]');
+        const interactive=document.querySelector('[role="tab"][aria-label="Interactive shell"]');
+        pressKey(commands,'Enter');
+        await waitFor(()=>commands.getAttribute('aria-selected')==='true','Could not switch the narrow dock to Commands');
+        const bounds=dock.getBoundingClientRect(), close=closeDock().getBoundingClientRect();
+        if(close.left<bounds.left||close.right>bounds.right+1)throw Error('The terminal close button was outside a narrow dock');
+        pressKey(interactive,'Enter');
+        await waitFor(()=>interactive.getAttribute('aria-selected')==='true','Could not switch the narrow dock back to the shell');
+      }finally{dock.style.maxWidth='';}
+      closeDock().click();
+      await waitFor(()=>!document.querySelector('[aria-label="Terminal dock"]'),'Terminal dock did not hide');
+      terminalToggle.click();
+      await waitFor(()=>activeSession()?.id===secondTab.id&&shellText().includes('second-session-only'),
+        'The selected terminal and its scrollback did not return with the dock');
+      document.querySelector('button[aria-label="Reconnect terminal"]').click();
+      await waitFor(()=>shellText().includes('second-session-only'),'Reconnect did not restore the selected shell');
+      if (!(await projectTabs()).some(tab=>tab.id===firstShell.id))throw Error('Reopening the dock replaced a live shell');
+
+      const registerFixture=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({path:window.testTerminalProject})});
+      if(!registerFixture.ok)throw Error('Could not register the second terminal project');
+      const pickProject=async name=>{
+        const picker=document.querySelector('[aria-label="Active project"]');
+        picker.focus();
+        pressKey(picker,'ArrowDown');
+        const option=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(item=>item.textContent.trim()===name),
+          'Missing terminal project '+name);
+        option.focus();
+        pressKey(option,'Enter');
+        await waitFor(()=>picker.textContent.includes(name),'Could not switch to '+name);
+      };
+      const originalProject=document.querySelector('[aria-label="Active project"]').textContent.trim();
+      await pickProject('terminal-fixture');
+      await waitFor(()=>sessionStrip()&&!activeSession(),'Switching projects exposed another project’s terminal');
+      const otherTab=await newTerminal();
+      if(workingFolder()!==window.testTerminalProject)throw Error('New terminal used the previous project after switching');
+      sessionStrip().querySelector('button[aria-label="Close '+otherTab.textContent.trim()+'"]').click();
+      await waitFor(()=>!activeSession(),'Closing the other project terminal did not remove its tab');
+      await pickProject(originalProject);
+      await waitFor(()=>activeSession()?.id===secondTab.id&&shellText().includes('second-session-only'),
+        'The earlier project did not reconnect to its selected terminal');
+      (await waitFor(()=>button('Browser output fixture'),'Could not return to the browser output chat')).click();
+      document.getElementById(firstTab.id).click();
+      await waitFor(()=>shellText().includes('first-session-only')&&!shellText().includes('second-session-only'),
+        'Returning to the first terminal did not restore its own output');
+
+      const rows=async tag=>{
+        paste(`printf '%s%s ' 'terminal-size-' '${tag}'; stty size`);
+        return await waitFor(()=>shellText().match(new RegExp(`terminal-size-${tag} (\\d+) (\\d+)`)),
+          'The shell did not report its PTY geometry');
+      };
+      const beforeSize=await rows('before');
+      await verifyPaneDrag('Resize terminal dock','terminal','height',-48,'consoleHeight');
+      await new Promise(resolve=>setTimeout(resolve,250));
+      const afterSize=await rows('after');
+      if(Number(afterSize[1])<=Number(beforeSize[1]))throw Error('The live shell did not receive the dock resize');
+      paste(`printf '%s%s\\n' 'original-' 'shell-screen'; python3 -c 'import curses; curses.wrapper(lambda s: (s.addstr("TILLER-"+"FULLSCREEN"),s.refresh(),s.getch()))'`);
+      await waitFor(()=>shellText().includes('TILLER-FULLSCREEN')&&!shellText().includes('original-shell-screen'),
+        'A full-screen terminal program did not enter the alternate screen');
+      paste('q',false);
+      await waitFor(()=>!shellText().includes('TILLER-FULLSCREEN')&&shellText().includes('original-shell-screen'),
+        'The terminal did not return to the original screen after exiting a full-screen program');
+      for(const name of [firstName,secondName]){
+        sessionStrip().querySelector('button[aria-label="Close '+name+'"]').click();
+        await waitFor(()=>!sessionStrip().querySelector('button[aria-label="Close '+name+'"]'),'Closing a terminal did not remove its tab');
+      }
+      await newTerminal();
+      const historyInput=activeShell().querySelector('textarea');
+      historyInput.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowUp',code:'ArrowUp',keyCode:38}));
+      await waitFor(()=>shellText().includes('curses.wrapper'),'The new terminal did not recall private Bash history');
+      sessionStrip().querySelector('button[aria-label="Close '+activeSession().textContent.trim()+'"]').click();
+      await waitFor(()=>!activeSession(),'Closing the last session did not restore an empty dock');
+
+      const openSystemTerminal=async cwd=>{
+        if(!window.verifyTerminal)return;
+        const fetchBeforeOpen=window.fetch;
+        let launch;
+        window.fetch=async(input,init)=>{
+          const response=await fetchBeforeOpen(input,init);
+          if(input==='/api/desktop/open-terminal')launch={status:response.status,body:await response.clone().json()};
+          return response;
+        };
+        try{
+          document.querySelector('button[aria-label="Open in system terminal"]').click();
+          await waitFor(()=>launch,'The system terminal did not respond');
+          if(launch.status!==200||launch.body.cwd!==cwd)throw Error('The system terminal opened in the wrong folder');
+        }finally{window.fetch=fetchBeforeOpen;}
+      };
+      await newTerminal();
+      await openSystemTerminal(window.testProject);
+      const projectTabName=activeSession().textContent.trim();
+      sessionStrip().querySelector('button[aria-label="Close '+projectTabName+'"]').click();
+      await waitFor(()=>!activeSession(),'The system terminal test left a tab selected');
+
+      const planGoal='Fix double(value) in math.mjs so it returns twice the input. Leave the tests unchanged.';
+      document.querySelector('button[aria-label="Runs"]').click();
+      (await waitFor(()=>button(planGoal),'The checkout run was unavailable')).click();
+      const destinations=await waitFor(()=>document.querySelector('button[aria-label="Terminal destinations"]'),'No terminal destination selector');
+      destinations.focus();
+      pressKey(destinations,'ArrowDown');
+      const checkoutOption=await waitFor(()=>document.querySelector('[role="menuitem"]')?.textContent.includes('New terminal in run checkout')
+        &&document.querySelector('[role="menuitem"]'),'The dock did not offer an explicit checkout destination');
+      checkoutOption.click();
+      const runShell=await (async()=>{
+        for(let attempt=0;attempt<40;attempt++){
+          const sessions=await projectTabs();
+          const target=sessions.find(tab=>tab.run_id==='sample-plan');
+          if(target?.active&&target.cwd.endsWith('/runs/sample-plan'))return target;
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        throw Error('The checkout terminal did not start in the selected run');
+      })();
+      const runTarget = {...projectTarget,run_id:'sample-plan'};
+      if ((await shellRequest({action:'attach',target:{...runTarget,project_id:'unrelated'},id:runShell.id})).status !== 404)
+        throw Error('A different project could attach to the run terminal');
+      const preserve = () => fetch('/api/runs/sample-plan/checkout', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'preserve'})});
+      if ((await preserve()).status !== 409) throw Error('An open terminal did not protect its run checkout');
+      const checkoutTab=await waitFor(()=>Array.from(sessionStrip()?.querySelectorAll('[role="tab"]')||[]).find(node=>node.textContent.includes('Checkout')),
+        'The checkout session did not appear with the project terminals');
+      checkoutTab.click();
+      await waitFor(()=>workingFolder()===runShell.cwd,'The checkout tab did not show its own folder');
+      await openSystemTerminal(runShell.cwd);
+      sessionStrip().querySelector('button[aria-label="Close '+checkoutTab.textContent.trim()+'"]').click();
+      let released=false;
+      for (let attempt=0;attempt<40&&!released;attempt++) {
+        released=(await preserve()).ok;
+        if(!released)await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      if(!released)throw Error('The terminal did not release the checkout after exiting');
+      closeDock().click();
+      document.querySelector('button[aria-label="Chats"]').click();
+      window.ipc.postMessage('TRACE named terminal tabs, project switch, reconnect, history, resize and alternate screen verified');
     }
-    (await waitFor(() => document.querySelector('[role="tab"][aria-label="Interactive shell"]'), 'The terminal dock offered no interactive shell'))
-      .dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,key:'Enter'}));
-    (await waitFor(() => button('Start shell') && !button('Start shell').disabled && button('Start shell'), 'The interactive shell could not start from the dock')).click();
-    await waitFor(() => button('End shell'), 'The shell process did not start');
-    const shell = await waitFor(() => document.querySelector('[aria-label="Interactive shell session"] .xterm'), 'The embedded terminal emulator did not open');
-    const paste = command => {
-      const data = new DataTransfer();
-      data.setData('text/plain', command);
-      const input = shell.querySelector('textarea');
-      input.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}));
-      input.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,cancelable:true,key:'Enter',code:'Enter',keyCode:13}));
-    };
-    paste('p'+'wd');
-    await waitFor(() => shell.querySelector('.xterm-rows')?.textContent.includes(window.testProject), 'The interactive shell did not report the working project');
-    const shellRequest = (data, guarded = true) => fetch('/api/desktop/shell', {method:'POST',
-      headers:{'Content-Type':'application/json',...(guarded ? {'x-tiller-desktop':'shell'} : {})},body:JSON.stringify(data)});
-    const projectTarget = {project_id:'sample-project'};
-    if ((await shellRequest({action:'attach',target:projectTarget}, false)).status !== 403)
-      throw Error('The native terminal protocol accepted an unguarded request');
-    const openedShell = await (await shellRequest({action:'attach',target:projectTarget})).json();
-    document.querySelector('button[aria-label="Close terminal"]').click();
-    await waitFor(() => !document.querySelector('[aria-label="Terminal dock"]'), 'Terminal dock did not hide');
-    document.querySelector('button[aria-label="Toggle terminal dock"]').click();
-    await waitFor(() => document.querySelector('.xterm-rows')?.textContent.includes(window.testProject), 'Shell scrollback did not return with the dock');
-    const reattachedShell = await (await shellRequest({action:'attach',target:projectTarget})).json();
-    if (openedShell.id !== reattachedShell.id) throw Error('Reopening the dock started another shell');
-    const runTarget = {...projectTarget,run_id:'sample-plan'};
-    const runShell = await (await shellRequest({action:'start',target:runTarget,size:{cols:80,rows:24}})).json();
-    if (!runShell.active || !runShell.cwd.endsWith('/runs/sample-plan'))
-      throw Error('The checkout shell did not start in the selected run');
-    if ((await shellRequest({action:'attach',target:{...runTarget,project_id:'unrelated'}})).status !== 404)
-      throw Error('A different project could attach to the run shell');
-    const preserve = () => fetch('/api/runs/sample-plan/checkout', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'preserve'})});
-    if ((await preserve()).status !== 409) throw Error('An open shell did not protect its run checkout');
-    await shellRequest({action:'end',id:runShell.id});
-    for (let attempt=0;attempt<40;attempt++) {
-      const state = await (await shellRequest({action:'exchange',id:runShell.id,cursor:0})).json();
-      if (!state.active) break;
-      if (attempt===39) throw Error('The checkout shell did not exit');
-      await new Promise(resolve => setTimeout(resolve,100));
-    }
-    if (!(await preserve()).ok) throw Error('The shell did not release the checkout after exiting');
-    button('End shell').click();
-    await waitFor(() => button('Start shell'), 'Ending the shell did not release its terminal session');
-    document.querySelector('button[aria-label="Close terminal"]').click();
     const reviewedText = window.verifyContextDelivery
       ? 'Create no files. Reply with exactly CONTEXT-REVIEW-794103 and use no tools.'
       : 'Show the checked input for this turn.';

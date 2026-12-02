@@ -8,6 +8,7 @@ edition.workspace = true
 libc = "0.2"
 portable-pty = "0.9"
 rustix = { version = "1", features = ["event", "process"] }
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

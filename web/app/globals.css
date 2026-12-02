@@ -50,9 +50,13 @@ body { margin: 0; }
 }
 [data-tiller-pane]:focus-visible { outline: 2px solid var(--accent-9); outline-offset: -2px; }
 .tiller-tabstrip { scrollbar-width: none; }
+.tiller-tabstrip > [role="presentation"] { max-width: min(220px, 100%); }
+.radix-themes .tiller-tabstrip [role="tab"] { min-width: 0; flex-shrink: 1; margin: 0; }
+.radix-themes .tiller-close-control { flex-shrink: 0; margin: 0; }
 .tiller-tabstrip [role="tab"]:focus-visible { outline-offset: -2px; }
 .tiller-tabstrip::-webkit-scrollbar { display: none; }
-.tiller-shell-surface { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 0 6px; background: #141719; }
+.tiller-shell-surface { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding-inline: var(--space-2); background: #161618; }
+.tiller-shell-surface[data-terminal-theme="light"] { background: #f5f5f0; }
 .tiller-mcp { container-type: inline-size; }
 .tiller-mcp-header { border-bottom: 1px solid var(--gray-a5); }
 .tiller-mcp-layout {

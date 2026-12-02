@@ -30,8 +30,16 @@ impl From<Size> for Geometry {
 pub(super) enum Request {
     Attach {
         target: TerminalTarget,
+        id: Option<String>,
     },
     Start {
+        target: TerminalTarget,
+        size: Size,
+    },
+    List {
+        project_id: Option<String>,
+    },
+    New {
         target: TerminalTarget,
         size: Size,
     },
@@ -43,6 +51,9 @@ pub(super) enum Request {
         size: Option<Size>,
     },
     End {
+        id: String,
+    },
+    Close {
         id: String,
     },
 }
@@ -85,7 +96,34 @@ pub(super) async fn handle(
     }
 
     let result = match request {
-        Request::Attach { target } => {
+        Request::List { project_id } => {
+            let data = app.data.lock().await;
+            if let Some(id) = &project_id
+                && !data
+                    .projects
+                    .iter()
+                    .any(|project| &project.id == id && !project.archived)
+            {
+                return Err(error(StatusCode::NOT_FOUND, "Select an open project."));
+            }
+            let mut tabs = Vec::new();
+            let mut collect = |target: String, run: Option<&str>| {
+                for tab in app.shells.tabs(&target) {
+                    tabs.push(
+                        json!({"id":tab.id,"cwd":tab.cwd,"number":tab.number,"run_id":run,
+                        "active":tab.active,"stopping":tab.stopping}),
+                    );
+                }
+            };
+            if let Some(id) = &project_id {
+                collect(format!("project-{id}"), None);
+            }
+            for run in data.runs.iter().filter(|run| run.project_id == project_id) {
+                collect(format!("run-{}", run.id), Some(&run.id));
+            }
+            json!({ "tabs": tabs })
+        }
+        Request::Attach { target, id } => {
             if let Some(id) = &target.run_id {
                 let data = app.data.lock().await;
                 if !data
@@ -102,19 +140,14 @@ pub(super) async fn handle(
             let key = target
                 .key()
                 .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a terminal folder."))?;
-            app.shells
-                .attach(&key)
-                .map(frame)
-                .unwrap_or(serde_json::Value::Null)
+            let session = match id {
+                Some(id) => app.shells.attach_tab(&key, &id),
+                None => app.shells.attach(&key),
+            };
+            session.map(frame).unwrap_or(serde_json::Value::Null)
         }
-        Request::Start { target, size } => tokio::spawn(start(app, target, size.into()))
-            .await
-            .map_err(|_| {
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The shell startup stopped.",
-            )
-        })??,
+        Request::Start { target, size } => open(app, target, size.into(), false).await?,
+        Request::New { target, size } => open(app, target, size.into(), true).await?,
         Request::Exchange {
             id,
             cursor,
@@ -129,14 +162,35 @@ pub(super) async fn handle(
             app.shells.end(&id).map_err(shell_error)?;
             json!({"ended":true})
         }
+        Request::Close { id } => {
+            app.shells.close(&id).map_err(shell_error)?;
+            json!({"closed":true})
+        }
     };
     Ok(Json(result))
+}
+
+async fn open(
+    app: Arc<App>,
+    target: TerminalTarget,
+    size: Geometry,
+    new_tab: bool,
+) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
+    tokio::spawn(start(app, target, size, new_tab))
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The shell startup stopped.",
+            )
+        })?
 }
 
 async fn start(
     app: Arc<App>,
     target: TerminalTarget,
     size: Geometry,
+    new_tab: bool,
 ) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
     let key = target
         .key()
@@ -147,14 +201,20 @@ async fn start(
     let data = app.data.lock().await;
     let folder = terminal_folder(&app, &target, &jobs, &data)?;
     let shell_host = app.clone();
-    let opened = tokio::task::spawn_blocking(move || shell_host.shells.start(&key, &folder, size))
-        .await
-        .map_err(|_| {
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The shell startup stopped.",
-            )
-        })?;
+    let opened = tokio::task::spawn_blocking(move || {
+        if new_tab {
+            shell_host.shells.start_tab(&key, &folder, size)
+        } else {
+            shell_host.shells.start(&key, &folder, size)
+        }
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The shell startup stopped.",
+        )
+    })?;
     opened.map(frame).map_err(shell_error)
 }
 

@@ -2890,6 +2890,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "rustix",
+ "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]

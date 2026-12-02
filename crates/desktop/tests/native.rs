@@ -26,6 +26,7 @@ fn main() {
     let project = folder.path().join("repo");
     let export_file = folder.path().join("exported-run.json");
     let backup_file = folder.path().join("workspace-backup.json");
+    let terminal_project = folder.path().join("terminal-fixture");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(project.join("images/examples")).unwrap();
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
@@ -104,6 +105,15 @@ fn main() {
                 .success()
         );
     }
+    assert!(
+        Command::new("git")
+            .args(["clone", "--quiet", "--no-hardlinks"])
+            .arg(&project)
+            .arg(&terminal_project)
+            .status()
+            .unwrap()
+            .success()
+    );
     let verify_routing = std::env::var_os("TILLER_VERIFY_ROUTING").is_some();
     let routing_node = folder.path().join("routing-provider");
     if verify_routing {
@@ -228,8 +238,9 @@ fn main() {
         1.0
     };
     let setup = format!(
-        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
+        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
         project.to_str().unwrap(),
+        terminal_project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));

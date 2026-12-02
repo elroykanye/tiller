@@ -6,15 +6,16 @@ use rustix::{
     fd::{AsFd, OwnedFd},
     process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     env, fs,
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -25,6 +26,7 @@ use uuid::Uuid;
 const SCROLLBACK: usize = 256 * 1024;
 const CHUNK: usize = 32 * 1024;
 const MAX_SESSIONS: usize = 8;
+const MAX_RETAINED_SESSIONS: usize = 16;
 pub const INPUT_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
@@ -125,17 +127,35 @@ impl Session {
     }
 }
 
-/// One interactive session per selected project or run. Dropping the store closes its shells.
+/// A shell's location and lifecycle without transferring its transcript.
+pub struct Tab {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub number: Option<u64>,
+    pub active: bool,
+    pub stopping: bool,
+}
+
+struct OpenTab {
+    target: String,
+    number: Option<u64>,
+    closed: bool,
+    session: Session,
+}
+
+/// Interactive sessions grouped by project or run. Dropping the store closes the shells.
 pub struct Sessions {
     history: PathBuf,
-    sessions: Mutex<HashMap<String, Session>>,
+    next_number: AtomicU64,
+    sessions: Mutex<Vec<OpenTab>>,
 }
 
 impl Sessions {
     pub fn new(history: PathBuf) -> Self {
         Self {
             history,
-            sessions: Mutex::new(HashMap::new()),
+            next_number: AtomicU64::new(1),
+            sessions: Mutex::new(Vec::new()),
         }
     }
 
@@ -143,19 +163,68 @@ impl Sessions {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(target)
-            .is_some_and(Session::is_active)
+            .iter()
+            .any(|entry| entry.target == target && entry.session.is_active())
     }
 
     pub fn attach(&self, target: &str) -> Option<Frame> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(target)
-            .map(|session| session.frame(0))
+            .iter()
+            .find(|entry| entry.target == target && entry.number.is_none() && !entry.closed)
+            .map(|entry| entry.session.frame(0))
+    }
+
+    pub fn attach_tab(&self, target: &str, id: &str) -> Option<Frame> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|entry| entry.target == target && entry.session.id == id && !entry.closed)
+            .map(|entry| entry.session.frame(0))
+    }
+
+    pub fn tabs(&self, target: &str) -> Vec<Tab> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|entry| entry.target == target && !entry.closed)
+            .map(|entry| {
+                let active = entry.session.is_active();
+                Tab {
+                    id: entry.session.id.clone(),
+                    cwd: entry.session.cwd.clone(),
+                    number: entry.number,
+                    active,
+                    stopping: active && entry.session.stop.load(Ordering::Acquire),
+                }
+            })
+            .collect()
     }
 
     pub fn start(&self, target: &str, cwd: &Path, size: Geometry) -> io::Result<Frame> {
+        self.start_session(target, cwd, size, None)
+    }
+
+    pub fn start_tab(&self, target: &str, cwd: &Path, size: Geometry) -> io::Result<Frame> {
+        let number = self.next_number.fetch_add(1, Ordering::Relaxed);
+        self.start_session(target, cwd, size, Some(number))
+    }
+
+    fn history_file(&self, target: &str, cwd: &Path) -> PathBuf {
+        let folder = Sha256::digest(cwd.as_os_str().as_encoded_bytes());
+        self.history.join(format!("{target}-{folder:x}.history"))
+    }
+
+    fn start_session(
+        &self,
+        target: &str,
+        cwd: &Path,
+        size: Geometry,
+        number: Option<u64>,
+    ) -> io::Result<Frame> {
         if target.is_empty()
             || target.len() > 100
             || !target
@@ -168,11 +237,25 @@ impl Sessions {
             ));
         }
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(session) = sessions.get(target).filter(|session| session.is_active()) {
-            return Ok(session.frame(0));
+        if number.is_none()
+            && let Some(entry) = sessions.iter().find(|entry| {
+                entry.target == target && entry.number.is_none() && entry.session.is_active()
+            })
+        {
+            if entry.closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The previous shell is closing.",
+                ));
+            }
+            return Ok(entry.session.frame(0));
         }
-        sessions.retain(|_, session| session.is_active());
-        if sessions.len() >= MAX_SESSIONS {
+        if sessions
+            .iter()
+            .filter(|entry| entry.session.is_active())
+            .count()
+            >= MAX_SESSIONS
+        {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "End another shell before opening a new one.",
@@ -185,7 +268,7 @@ impl Sessions {
             ));
         }
         fs::set_permissions(&self.history, fs::Permissions::from_mode(0o700))?;
-        let history = self.history.join(format!("{target}.history"));
+        let history = self.history_file(target, cwd);
         let history_file = fs::OpenOptions::new()
             .append(true)
             .create(true)
@@ -199,7 +282,19 @@ impl Sessions {
         history_file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let session = launch(cwd.to_owned(), history, size)?;
         let frame = session.frame(0);
-        sessions.insert(target.into(), session);
+        sessions
+            .retain(|entry| entry.session.is_active() || (!entry.closed && entry.number.is_some()));
+        if sessions.len() >= MAX_RETAINED_SESSIONS
+            && let Some(oldest) = sessions.iter().position(|entry| !entry.session.is_active())
+        {
+            sessions.remove(oldest);
+        }
+        sessions.push(OpenTab {
+            target: target.into(),
+            number,
+            closed: false,
+            session,
+        });
         Ok(frame)
     }
 
@@ -218,8 +313,9 @@ impl Sessions {
         }
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let session = sessions
-            .values()
-            .find(|session| session.id == id)
+            .iter()
+            .find(|entry| !entry.closed && entry.session.id == id)
+            .map(|entry| &entry.session)
             .ok_or_else(missing)?;
         if session.is_active()
             && !session.stop.load(Ordering::Acquire)
@@ -241,10 +337,23 @@ impl Sessions {
     pub fn end(&self, id: &str) -> io::Result<()> {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let session = sessions
-            .values()
-            .find(|session| session.id == id)
+            .iter()
+            .find(|entry| !entry.closed && entry.session.id == id)
+            .map(|entry| &entry.session)
             .ok_or_else(missing)?;
         session.stop.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn close(&self, id: &str) -> io::Result<()> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = sessions
+            .iter_mut()
+            .find(|entry| entry.session.id == id)
+            .ok_or_else(missing)?;
+        entry.closed = true;
+        // Keep the entry until its process stops, so its checkout remains guarded in the meantime.
+        entry.session.stop.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -368,7 +477,7 @@ fn launch(cwd: PathBuf, history: PathBuf, size: Geometry) -> io::Result<Session>
                     command.env("HISTSIZE", "1000");
                     command.env("HISTFILESIZE", "2000");
                     command.env("HISTCONTROL", "ignorespace:ignoredups");
-                    command.env("PROMPT_COMMAND", "history -a");
+                    command.env("PROMPT_COMMAND", "shopt -s histappend; history -a");
                     command.env("PS1", "\\W \\$ ");
                     let mut child = pair
                         .slave
@@ -540,14 +649,20 @@ mod tests {
         assert!(text.contains("37 121"));
         collect_until(&sessions, &mut shell, "$ ");
         assert_eq!(sessions.attach("project-test").unwrap().id, shell.id);
+        let history_file = sessions.history_file("project-test", target.path());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&history_file)
+            .unwrap()
+            .contains("stty size")
+        {
+            assert!(
+                Instant::now() < deadline,
+                "Bash did not append the latest command"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         sessions.end(&shell.id).unwrap();
         wait_for_exit(&sessions, "project-test");
-        let history_file = history.join("project-test.history");
-        assert!(
-            fs::read_to_string(&history_file)
-                .unwrap()
-                .contains("stty size")
-        );
         assert_eq!(
             fs::metadata(&history_file).unwrap().permissions().mode() & 0o777,
             0o600
@@ -569,6 +684,65 @@ mod tests {
         assert!(recalled.contains("25 90"));
         sessions.end(&restarted.id).unwrap();
         wait_for_exit(&sessions, "project-test");
+
+        let relocated = tempfile::tempdir().unwrap();
+        let mut moved = sessions
+            .start(
+                "project-test",
+                relocated.path(),
+                Geometry { cols: 90, rows: 25 },
+            )
+            .unwrap();
+        collect_until(&sessions, &mut moved, "$ ");
+        moved = sessions
+            .exchange(
+                &moved.id,
+                moved.next,
+                "history; printf '%s%s\\n' 'relocated-' 'ready'\r".into(),
+                None,
+            )
+            .unwrap();
+        let new_history = collect_until(&sessions, &mut moved, "relocated-ready");
+        assert!(
+            !new_history.contains("stty size"),
+            "commands from the previous folder crossed a relocation"
+        );
+    }
+
+    #[test]
+    fn independent_tabs_keep_output_and_guard_their_target_until_closed() {
+        let runtime = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(runtime.path().join("history"));
+        let size = Geometry { cols: 90, rows: 25 };
+        let mut first = sessions.start_tab("run-test", target.path(), size).unwrap();
+        let second = sessions.start_tab("run-test", target.path(), size).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(sessions.tabs("run-test").len(), 2);
+        assert!(sessions.attach_tab("run-other", &first.id).is_none());
+        collect_until(&sessions, &mut first, "$ ");
+        first = sessions
+            .exchange(
+                &first.id,
+                first.next,
+                "printf '%s%s\\n' 'first-' 'only'; exit\r".into(),
+                None,
+            )
+            .unwrap();
+        collect_until(&sessions, &mut first, "first-only");
+        sessions
+            .start_tab("project-other", target.path(), size)
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&sessions.attach_tab("run-test", &first.id).unwrap().bytes)
+                .contains("first-only")
+        );
+        sessions.close(&first.id).unwrap();
+        assert!(sessions.attach_tab("run-test", &first.id).is_none());
+        assert!(sessions.is_active("run-test"));
+        sessions.close(&second.id).unwrap();
+        assert!(sessions.tabs("run-test").is_empty());
+        wait_for_exit(&sessions, "run-test");
     }
 
     #[test]

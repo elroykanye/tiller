@@ -2,10 +2,9 @@
 
 import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
-import { X } from 'lucide-react';
-import { Glyph } from './workspace';
+import { CloseControl } from './workspace';
 
-export type WorkspaceTabKind = 'chat' | 'file';
+export type WorkspaceTabKind = 'chat' | 'file' | 'terminal';
 
 export function tabId(kind:WorkspaceTabKind,id:string) {
   return `tiller-${kind}-tab-${encodeURIComponent(id)}`;
@@ -36,10 +35,10 @@ export function WorkspaceTabs({kind,label,tabs,selected,onActivate,onClose,style
 }) {
   const [focused,setFocused]=useState<string>();
   const entry=tabs.find(tab=>tab.id===focused)??tabs.find(tab=>tab.id===selected)??tabs[0];
-  const size=kind==='chat'?'2':'1';
+  const size=kind==='file'?'1':'2';
 
   useEffect(()=>{
-    if(selected)document.getElementById(tabId(kind,selected))?.scrollIntoView({inline:'nearest',block:'nearest'});
+    if(selected)document.getElementById(tabId(kind,selected))?.parentElement?.scrollIntoView({inline:'nearest',block:'nearest'});
   },[kind,selected,tabs.length]);
 
   function onKey(event:KeyboardEvent<HTMLButtonElement>,index:number) {
@@ -61,7 +60,7 @@ export function WorkspaceTabs({kind,label,tabs,selected,onActivate,onClose,style
     if(target){
       const button=document.getElementById(tabId(kind,target.id));
       button?.focus({preventScroll:true});
-      button?.scrollIntoView({inline:'nearest',block:'nearest'});
+      button?.parentElement?.scrollIntoView({inline:'nearest',block:'nearest'});
     }
   }
 
@@ -71,18 +70,18 @@ export function WorkspaceTabs({kind,label,tabs,selected,onActivate,onClose,style
     }}>
     {tabs.map((tab,index)=>{
       const active=tab.id===selected;
-      return <Flex key={tab.id} align="center" gap="1" flexShrink="0" maxWidth="220px" role="presentation">
+      return <Flex key={tab.id} align="center" gap="1" flexShrink="0" role="presentation">
         <Button size={size} role="tab" id={tabId(kind,tab.id)} data-workspace-tab="" title={tab.title}
           aria-selected={active} aria-controls={tabPanelId(kind,tab.id)} aria-label={tab.accessibleLabel}
           aria-keyshortcuts={tab.closeDisabled?undefined:'Delete'} tabIndex={tab===entry?0:-1}
-          data-tiller-indicator={active&&kind==='chat'?'tab':undefined} variant={active?'soft':'ghost'}
-          color={active&&kind==='chat'?undefined:'gray'} style={{minWidth:0}}
+          data-tiller-indicator={active&&kind!=='file'?'tab':undefined} variant={active?'soft':'ghost'}
+          color={active&&kind!=='file'?undefined:'gray'} style={{minWidth:0}}
           onFocus={()=>setFocused(tab.id)} onKeyDown={event=>onKey(event,index)}
           onClick={event=>{event.currentTarget.focus();onActivate(tab.id);}}>
           {tab.icon}<Text truncate>{tab.label}</Text>
         </Button>
-        <Glyph size={size} tabIndex={-1} label={tab.closeLabel} disabled={tab.closeDisabled}
-          onClick={()=>onClose(tab.id)}><X size={12}/></Glyph>
+        <CloseControl size={size} tabIndex={-1} label={tab.closeLabel} disabled={tab.closeDisabled}
+          onClick={()=>onClose(tab.id)}/>
       </Flex>;
     })}
   </Flex>;

@@ -22,7 +22,7 @@ import { RunActivity } from './run-activity';
 import { RunChanges } from './run-changes';
 import { RunHandoff } from './run-handoff';
 import { ManageCheckoutButton } from './checkout-storage';
-import { InteractiveShell } from './interactive-shell';
+import { TerminalSessions } from './terminal-sessions';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatInputPreview } from './chat-input-preview';
 import { RunPreparedInputs } from './run-prepared-inputs';
@@ -30,7 +30,7 @@ import { PiContextInspector } from './pi-context-inspector';
 import { applyWorkspaceFeed, workspaceResponseIsCurrent, type WorkspaceCursor, type WorkspaceFeed } from './workspace-sync';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
-  Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
+  Appearance, Choice, CloseControl, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
   defaults, deliveryChoices, isProjectReference, referenceLabel, referencePath, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
   type PaletteEntry, type Preferences, type ProjectReference, type ReviewedReference, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
@@ -123,7 +123,8 @@ export default function Tiller() {
   const [commandBusy,setCommandBusy]=useState(false);
   const [terminal,setTerminal]=useState<Record<string,string>>({});
   const [terminalScope,setTerminalScope]=useState<'Project'|'Run checkout'>('Project');
-  const [dockTab,setDockTab]=useState<'Terminal'|'Shell'|'Output'>('Terminal');
+  const [dockTab,setDockTab]=useState<'Terminal'|'Shell'|'Output'>('Shell');
+  const terminalSelection=useRef(new Map<string,string>());
   const [layoutRevision,setLayoutRevision]=useState(0);
   const [handoffRevision,setHandoffRevision]=useState(0);
   const bottom=useRef<HTMLDivElement>(null);
@@ -644,14 +645,14 @@ export default function Tiller() {
   const commandKey=terminalTarget?.id||(projectId?'project:'+projectId:'');
   const commandDisabled=commandBusy||!!terminalTarget&&(running(terminalTarget)||terminalTarget.status==='Delivering');
 
-  async function openTerminal(target:Run|null|undefined=terminalTarget){
+  async function openSystemTerminal(runId?:string){
     if(location.protocol!=='tiller:'){
       setProblem('Open Tiller Desktop to launch a system terminal.');
       return;
     }
     setProblem('');
     try {
-      await request('desktop/open-terminal',{project_id:projectId||undefined,run_id:target?.id},
+      await request('desktop/open-terminal',{project_id:projectId||undefined,run_id:runId},
         {'x-tiller-desktop':'open-terminal'});
     } catch(error){showProblem(error);}
   }
@@ -727,7 +728,8 @@ export default function Tiller() {
     {label:'Toggle sidebar',hint:'Layout',action:()=>updatePrefs({sidebar:!prefs.sidebar})},
     {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
     {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
-    ...(project?[{label:'Open project terminal',hint:project.name,action:()=>void openTerminal(null)}]:[]),
+    ...(project?[{label:'Open project terminal',hint:project.name,action:()=>{setDockTab('Shell');updatePrefs({console:true});}},
+      {label:'Open project in system terminal',hint:project.name,action:()=>void openSystemTerminal()}]:[]),
     {label:'Open run queue',hint:'All projects',action:()=>setModal('run-queue')},
     {label:'Show runs',hint:'Workspace',action:()=>{setSidebar('Runs');updatePrefs({sidebar:true});}},
     {label:'Show project files',hint:'Workspace',action:()=>{setSidebar('Files');updatePrefs({sidebar:true});}},
@@ -802,13 +804,13 @@ export default function Tiller() {
 
   const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" panelRef={inspectorRef} defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Run details" role="complementary" data-tiller-pane="inspector" tabIndex={-1}>
-      <Flex align="center" justify="between" px="2" height="42px" style={top}>
-        <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
+      <Flex align="center" justify="between" px="2" gap="2" height="42px" style={top}>
+        <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{flex:1,minWidth:0}}>
           <Tabs.List size="2" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
             {(['Run','Plan','Changes','Checks','Context'] as const).map((view)=><Tabs.Trigger key={view} value={view} aria-label={view} data-tiller-tab="">{view}</Tabs.Trigger>)}
           </Tabs.List>
         </Tabs.Root>
-        <Glyph label="Close run details" onClick={()=>updatePrefs({inspector:false})}><X size={14}/></Glyph>
+        <CloseControl label="Close run details" onClick={()=>updatePrefs({inspector:false})}/>
       </Flex>
       <Box p="3"><Flex align="center" gap="2" mb="1"><RunStatus run={run}/><Text size="1" color="gray">{run.model} · {run.mode||'Build'}</Text></Flex><Heading size="2">{run.goal}</Heading></Box>
       <Separator size="4"/>
@@ -873,22 +875,22 @@ export default function Tiller() {
     </Flex>
   </Panel>;
 
-  const consolePanel=prefs.console&&<Panel id="terminal" panelRef={terminalRef} defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" groupResizeBehavior="preserve-pixel-size">
+  const consolePanel=prefs.console&&<Panel id="terminal" panelRef={terminalRef} defaultSize={prefs.consoleHeight+'px'} minSize="135px" maxSize="65%" groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Terminal dock" role="region" data-tiller-pane="terminal" tabIndex={-1}>
-      <Flex align="center" justify="between" px="2" height="38px" style={top}>
-        <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')}><Tabs.List size="1">
-          <Tabs.Trigger value="Terminal" aria-label="Terminal"><Terminal size={14}/> Commands</Tabs.Trigger>
-          <Tabs.Trigger value="Shell" aria-label="Interactive shell">Shell</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+      <Flex align="center" justify="between" gap="2" px="2" height="38px" style={top}>
+        <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')} style={{flex:1,minWidth:0}}>
+          <Tabs.List size="2" className="tiller-tabstrip" style={{overflow:'auto'}}>
+          <Tabs.Trigger value="Shell" aria-label="Interactive shell"><Terminal size={15}/> Terminal</Tabs.Trigger>
+          <Tabs.Trigger value="Terminal" aria-label="Commands">Commands</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
         </Tabs.List></Tabs.Root>
-        <Flex gap="2" align="center">
-          {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}
-          {!!commandKey&&<Button size="1" variant="soft" disabled={commandDisabled} onClick={()=>void openTerminal()}><Terminal size={13}/> Open terminal</Button>}
-          <Glyph label="Clear command output" onClick={()=>{if(commandKey)setTerminal(old=>({...old,[commandKey]:''}));}}><Trash2 size={13}/></Glyph>
-          <Glyph label="Close terminal" onClick={()=>updatePrefs({console:false})}><X size={14}/></Glyph>
-        </Flex>
+        {dockTab==='Terminal'&&<Flex gap="2" align="center" minWidth="0" overflowX="auto" className="tiller-tabstrip">
+            {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}
+            <Glyph label="Clear command output" onClick={()=>{if(commandKey)setTerminal(old=>({...old,[commandKey]:''}));}}><Trash2 size={13}/></Glyph>
+        </Flex>}
+        <CloseControl label="Close terminal" onClick={()=>updatePrefs({console:false})}/>
       </Flex>
-      {commandKey?dockTab==='Shell'?<InteractiveShell key={commandKey} projectId={projectId||undefined} runId={terminalTarget?.id}
-        disabled={!!terminalTarget&&(running(terminalTarget)||terminalTarget.status==='Delivering')}/>:<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
+      {dockTab==='Shell'?<TerminalSessions key={projectId} project={project} run={run} nativeApp={nativeApp} dark={prefs.theme!=='light'}
+        font={prefs.font} selection={terminalSelection} onSystemTerminal={runId=>void openSystemTerminal(runId)}/>:commandKey?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
         <Text as="div" size="1" color="gray">{terminalTarget?'Run checkout':project?.root} · Read-only commands</Text>
         <pre style={code}>{dockTab==='Output'?run?.checks||'No check output yet.':terminal[commandKey]||'Run a command here or open an interactive terminal.'}</pre>
       </Box></ScrollArea>
@@ -968,7 +970,7 @@ export default function Tiller() {
                       tabs={openTabs.map(entry=>({id:entry.id,label:entry.title,title:entry.title,icon:<MessageSquare size={12}/>,closeLabel:'Close '+entry.title}))}
                       onActivate={id=>{const entry=openTabs.find(tab=>tab.id===id);if(entry)openChat(entry);}}
                       onClose={closeTab}/>
-                    <Flex gap="1" align="center">
+                    <Flex gap="2" align="center" flexShrink="0">
                       {openTabs.length>1&&<DropdownMenu.Root>
                         <DropdownMenu.Trigger><IconButton size="1" variant="ghost" color="gray" aria-label="Show open chat tabs"><ChevronDown size={15}/></IconButton></DropdownMenu.Trigger>
                         <DropdownMenu.Content align="end" size="1">{openTabs.map(entry=><DropdownMenu.Item key={entry.id} onSelect={()=>openChat(entry)}>{entry.title}</DropdownMenu.Item>)}</DropdownMenu.Content>
@@ -989,12 +991,12 @@ export default function Tiller() {
                     role="tabpanel" id={tabPanelId('chat',entry.id)} aria-labelledby={tabId('chat',entry.id)}/>)}
                   {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor} onAttach={chat&&!chat.archived&&tab.projectId===projectId&&(attachments[chat.id]?.length||0)<5?(start,end)=>previewAttachment(tab.path,start,end):undefined}/>)}
                   {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
-                    <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
+                    <Flex align="center" justify="between" px="3" py="2" gap="2"><Code truncate style={{minWidth:0}}>{preview.path}</Code><Flex gap="2" align="center" justify="end" wrap="wrap" style={{minWidth:0}}>
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
                     {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&!pdfFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
                     {chat&&!chat.archived&&!preview.runId&&(!imageFile.test(preview.path)||attachableImage.test(preview.path))&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
-                    <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
+                    </Flex><CloseControl label="Close file preview" onClick={()=>setPreview(undefined)}/></Flex><Separator size="4"/>
                     <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
                       {pdfFile.test(preview.path)&&<Text as="div" size="1" color="gray" mb="2">Extracted PDF text · Choose Add reference to review a line range.</Text>}
                       {imageFile.test(preview.path)

@@ -2566,10 +2566,16 @@ async fn manage_project(
                     "Locate the project folder before restoring it.",
                 ));
             }
-            if archived && app.shells.is_active(&format!("project-{id}")) {
+            if archived
+                && (app.shells.is_active(&format!("project-{id}"))
+                    || data.runs.iter().any(|run| {
+                        run.project_id.as_deref() == Some(&id)
+                            && app.shells.is_active(&format!("run-{}", run.id))
+                    }))
+            {
                 return Err(error(
                     StatusCode::CONFLICT,
-                    "End the project's interactive shell before archiving it.",
+                    "Close the project's terminal sessions before archiving it.",
                 ));
             }
             if archived
@@ -3709,6 +3715,16 @@ fn terminal_folder(
     jobs: &HashMap<String, RunJob>,
     data: &Workbench,
 ) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    let project = target
+        .project_id
+        .as_ref()
+        .map(|id| {
+            data.projects
+                .iter()
+                .find(|project| &project.id == id && !project.archived)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Select an open project."))
+        })
+        .transpose()?;
     let cwd = if let Some(id) = &target.run_id {
         let run = data
             .runs
@@ -3734,11 +3750,8 @@ fn terminal_folder(
         }
         app.runtime.join("runs").join(&run.id)
     } else {
-        let project = data
-            .projects
-            .iter()
-            .find(|project| Some(&project.id) == target.project_id.as_ref() && !project.archived)
-            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Select a project first."))?;
+        let project =
+            project.ok_or_else(|| error(StatusCode::NOT_FOUND, "Select a project first."))?;
         PathBuf::from(&project.root)
     };
     if !cwd.is_dir() || !cwd.canonicalize().is_ok_and(|path| path == cwd) {
