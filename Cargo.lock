@@ -2393,11 +2393,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiller-connectors"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "tiller-core"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2453,6 +2464,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tiller-connectors",
  "tiller-core",
  "tiller-integrations",
  "tiller-providers",

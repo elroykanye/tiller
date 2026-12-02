@@ -1,0 +1,92 @@
+import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { homedir } from "node:os";
+
+export async function piMcp() {
+  const sdk = pathToFileURL(process.env.WORKBENCH_PI_SDK ||
+    join(homedir(), ".pi/agent/install/releases/1.4.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js"));
+  const root = process.env.TILLER_MCP_HOME;
+  const [{ McpOAuthCredentialStore }, { FileAuthStorageBackend }] = await Promise.all([
+    import(new URL("extensions/mcp/oauth.js", sdk)),
+    import(new URL("core/auth-storage.js", sdk)),
+  ]);
+  const credentials = new McpOAuthCredentialStore(new FileAuthStorageBackend(join(root, "mcp-auth.json")), root);
+  return { sdk, credentials, root };
+}
+
+
+const systemPaths = ["/usr", "/bin", "/lib", "/lib64"];
+const systemFiles = [
+  "/etc/ssl", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
+  "/etc/passwd", "/etc/group", "/etc/alternatives",
+];
+const inside = (path, root) => path === root || path.startsWith(root + sep);
+
+function expandHome(path) {
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+function findExecutable(command) {
+  const expanded = expandHome(command);
+  const candidates = isAbsolute(expanded) ? [expanded] : (process.env.PATH || "").split(delimiter)
+    .filter(isAbsolute).map(directory => join(directory, expanded));
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return realpathSync(candidate);
+    } catch { /* Continue to the next absolute PATH entry. */ }
+  }
+  throw new Error("Local MCP executable was not found.");
+}
+
+// Keep local connector code outside the agent's approval and credential directories.
+export function sandboxStdio(name, config, root, mounts = []) {
+  if (!config.command) return config;
+  if (!/^[A-Za-z0-9_-]{1,48}$/.test(name)) throw new Error("Invalid local MCP server name.");
+  const storage = join(root, "stdio", name);
+  mkdirSync(storage, { recursive: true, mode: 0o700 });
+  const agentState = dirname(root);
+  if ([...systemPaths, ...systemFiles].some(path => inside(agentState, path) || inside(path, agentState))) {
+    throw new Error("Local connectors require a Tiller data directory outside the system mounts.");
+  }
+  const work = "/tmp/tiller-mcp";
+  const args = [
+    "--die-with-parent", "--new-session", "--unshare-user", "--unshare-all", "--share-net", "--disable-userns",
+    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+  ];
+  for (const path of [...systemPaths, ...systemFiles]) args.push("--ro-bind-try", path, path);
+  const blocked = [
+    agentState, "/proc", "/dev", "/sys", "/run", "/tmp/tiller-mcp",
+    ...[".pi", ".claude", ".claude.json", ".ssh", ".gnupg", ".aws", ".config", ".local/share/keyrings", ".netrc", ".npmrc", ".gitconfig"].map(name => join(homedir(), name)),
+  ];
+  const exe = findExecutable(config.command);
+  const node = realpathSync(process.execPath);
+  if (exe !== node && blocked.some(directory => inside(exe, directory))) {
+    throw new Error("Local connector executables must be outside credential and private state directories.");
+  }
+  for (const path of new Set([exe, node])) {
+    if (!systemPaths.some(directory => inside(path, directory))) args.push("--ro-bind", path, path);
+  }
+  for (const requested of mounts) {
+    const target = resolve(expandHome(requested));
+    let source;
+    try {
+      source = realpathSync(target);
+    } catch {
+      throw new Error("A read-only connector path could not be found.");
+    }
+    if ([source, target].some(path => path === "/" ||
+        blocked.some(directory => inside(path, directory) || inside(directory, path)))) {
+      throw new Error("Local MCP folders may not expose credentials or private state.");
+    }
+    args.push("--ro-bind", source, target);
+  }
+  args.push(
+    "--bind", storage, work, "--chdir", work, "--setenv", "HOME", work, "--setenv", "TMPDIR", "/tmp",
+    "--setenv", "PATH", dirname(node) + ":/usr/local/bin:/usr/bin:/bin",
+    "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
+    "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...(config.args ?? []),
+  );
+  return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
+}

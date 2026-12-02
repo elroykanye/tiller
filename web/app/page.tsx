@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
-import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
+import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
+import { Connectors, ConnectorApprovals } from './connectors';
 import { FileTree } from './file-tree';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
@@ -54,7 +55,7 @@ export default function Tiller() {
   const [filter,setFilter]=useState('');
   const [runFilter,setRunFilter]=useState<'All runs'|'In progress'|'Ready to apply'>('All runs');
   const [modal,setModal]=useState<Modal>();
-  const [showIntegrations,setShowIntegrations]=useState(false);
+  const [toolPanel,setToolPanel]=useState<false|'integrations'|'connectors'>(false);
   const [inspector,setInspector]=useState<View>('Run');
   const [status,setStatus]=useState<ConnectionStatus>();
   const [login,setLogin]=useState<{provider:Provider;progress:Login}>();
@@ -259,20 +260,20 @@ export default function Tiller() {
   },[]);
 
   function openChat(entry:Chat){
-    setShowIntegrations(false);
+    setToolPanel(false);
     if((entry.project_id||'')!==projectId){setProjectId(entry.project_id||'');setRunId(undefined);setFiles([]);}
     if(!entry.archived)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
     setSelected(entry.id);setSidebar('Chats');if(entry.archived)setShowArchived(true);setPreview(undefined);
   }
 
   function chooseProject(id:string){
-    setShowIntegrations(false);setShowArchived(false);
+    setToolPanel(false);setShowArchived(false);
     setProjectId(id);setSelected(undefined);setRunId(undefined);setPreview(undefined);setFilter('');setFiles([]);
     setSidebar('Chats');
   }
 
   async function newChat(){
-    setShowIntegrations(false);
+    setToolPanel(false);
     setProblem('');
     try {
       const {id}=await request<{id:string}>('chats',{project_id:projectId||undefined});
@@ -388,7 +389,7 @@ export default function Tiller() {
   async function startProjectRun(input:ProjectRunInput){
     const {runId:newRun,chatId}=await request<{runId:string;chatId:string}>(`projects/${projectId}/runs`,input);
     await refresh();
-    setShowIntegrations(false);setPreview(undefined);
+    setToolPanel(false);setPreview(undefined);
     setTabs(old=>old.includes(chatId)?old:[...old,chatId]);
     setSelected(chatId);setRunId(newRun);setResumeModel(input.model);setInspector('Run');setSidebar('Runs');
     updatePrefs({sidebar:true,inspector:true});
@@ -448,7 +449,7 @@ export default function Tiller() {
 
   async function readFile(path:string,runId?:string,line?:number){
     if(!projectId)return;
-    setShowIntegrations(false);
+    setToolPanel(false);
     try {
       const q=new URLSearchParams({path});
       if(runId)q.set('run_id',runId);
@@ -510,7 +511,7 @@ export default function Tiller() {
   const openTabs=tabs.map((id)=>activeChats.find((entry)=>entry.id===id)).filter((entry)=>entry!==undefined);
   useEffect(()=>{
     chatTabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({inline:'nearest',block:'nearest'});
-  },[selected,tabs,preview,showIntegrations]);
+  },[selected,tabs,preview,toolPanel]);
 
   function chatRows(entries:Chat[]){
     return entries.toReversed()
@@ -527,7 +528,7 @@ export default function Tiller() {
 
   const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
     if(event.defaultPrevented||modal||renameTarget||approval)return;
-    if(event.key==='F2'&&chat&&!preview&&!showIntegrations){event.preventDefault();setRenameId(chat.id);}
+    if(event.key==='F2'&&chat&&!preview&&!toolPanel){event.preventDefault();setRenameId(chat.id);}
     else if(event.shiftKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='t'&&lastClosed){
       event.preventDefault();reopenChat();
     }
@@ -550,7 +551,8 @@ export default function Tiller() {
     {label:'Manage projects',hint:'Workspace',action:()=>setModal('project-manager')},
     {label:'Appearance',hint:'Settings',action:()=>setModal('appearance')},
     {label:'Subscription connections',hint:'Settings',action:()=>{setModal('connections');void refreshConnections();}},
-    {label:'Open integrations',hint:'GitHub, Slack, Jira and more',action:()=>setShowIntegrations(true)},
+    {label:'Open connectors',hint:'MCP servers and project tools',action:()=>setToolPanel('connectors')},
+    {label:'Open integrations',hint:'GitHub, Slack, Jira and more',action:()=>setToolPanel('integrations')},
     {label:'Toggle sidebar',hint:'Layout',action:()=>updatePrefs({sidebar:!prefs.sidebar})},
     {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
     {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
@@ -732,9 +734,10 @@ export default function Tiller() {
 
       <Flex flexGrow="1" minHeight="0">
         <Flex direction="column" width="54px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views">
-          {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph size="3" key={view} label={view} pressed={!showIntegrations&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setShowIntegrations(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={22}/></Glyph>)}
+          {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph size="3" key={view} label={view} pressed={!toolPanel&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setToolPanel(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={22}/></Glyph>)}
           <Separator size="2" my="1"/>
-          <Glyph size="3" label="Integrations" pressed={showIntegrations} indicator onClick={()=>setShowIntegrations(!showIntegrations)}><Plug size={22}/></Glyph>
+          <Glyph size="3" label="Connectors" pressed={toolPanel==='connectors'} indicator onClick={()=>setToolPanel(toolPanel==='connectors'?false:'connectors')}><Cable size={22}/></Glyph>
+          <Glyph size="3" label="Integrations" pressed={toolPanel==='integrations'} indicator onClick={()=>setToolPanel(toolPanel==='integrations'?false:'integrations')}><Plug size={22}/></Glyph>
           <Flex flexGrow="1"/><Glyph size="3" label="Open command palette" onClick={()=>setModal('commands')}><CommandIcon size={21}/></Glyph>
         </Flex>
         <Group key={`${remembered}-${prefs.dock}-${layoutRevision}`} orientation="horizontal" style={{flex:1,minWidth:0}}>
@@ -747,7 +750,7 @@ export default function Tiller() {
                   <Flex align="center" justify="between" height="44px" px="2" style={top}>
                     <Flex ref={chatTabs} gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" style={{flex:1,minWidth:0}} role="tablist" aria-label="Open chats">{openTabs.map((entry)=>
                       <Flex key={entry.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
-                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!showIntegrations?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!showIntegrations} variant={entry.id===selected&&!preview&&!showIntegrations?'soft':'ghost'} color={entry.id===selected&&!preview&&!showIntegrations?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
+                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!toolPanel?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!toolPanel} variant={entry.id===selected&&!preview&&!toolPanel?'soft':'ghost'} color={entry.id===selected&&!preview&&!toolPanel?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
                         <Glyph size="2" label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
                       </Flex>)}</Flex>
                     <Flex gap="1" align="center">
@@ -759,7 +762,7 @@ export default function Tiller() {
                     </Flex>
                   </Flex>
                   {problem&&<Callout.Root size="1" color="red" m="2" role="alert"><Callout.Icon><AlertCircle size={15}/></Callout.Icon><Callout.Text>{problem}</Callout.Text><Glyph label="Dismiss error" onClick={()=>setProblem('')}><X size={13}/></Glyph></Callout.Root>}
-                  {showIntegrations?<IntegrationsHub onClose={()=>setShowIntegrations(false)}/>:preview?<Flex direction="column" flexGrow="1" minHeight="0">
+                  {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
@@ -820,6 +823,7 @@ export default function Tiller() {
                         :<Text role="status" size="2" color="gray">Waiting for {chat.model}…</Text>)}
                       <div ref={bottom}/>
                     </Flex></Box>
+                    {project&&<ConnectorApprovals key={chat.id} chat={chat.id} busy={chat.busy} runs={chatRuns.filter(running).map(entry=>entry.id)}/>}
                     {chat.archived?<Flex px="3" py="2" align="center" justify="between" gap="2">
                       <Text size="2" color="gray">Archived chat</Text>
                       <Button size="1" variant="soft" onClick={()=>void updateChat(chat,{action:'archive',archived:false}).catch(showProblem)}>Restore chat</Button>

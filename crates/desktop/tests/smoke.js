@@ -1,6 +1,6 @@
 // Runs inside the same desktop WebKit view and uses its real in-process routes.
-const waitFor = async (read, description) => {
-  for (let i = 0; i < 100; i++) {
+const waitFor = async (read, description, attempts = 100) => {
+  for (let i = 0; i < attempts; i++) {
     const result = read();
     if (result) return result;
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -486,6 +486,96 @@ window.addEventListener('DOMContentLoaded', async () => {
     button('Connections').click();
     (await waitFor(()=>button('Check setup'),'Workspace checks were missing from Connections')).click();
     await waitFor(()=>document.querySelector('[aria-label="Workspace readiness"]')?.textContent.includes('PiReady'),'Workspace readiness did not detect bundled Pi');
+    document.querySelector('[aria-label="Close subscription connections"]').click();
+    const projectPicker=document.querySelector('[aria-label="Active project"]');
+    projectPicker.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
+    const projectOption=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(item=>item.textContent.includes('Fixture renamed')),'Could not select the restored project');
+    projectOption.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
+    await waitFor(()=>projectPicker.textContent.includes('Fixture renamed'),'Restored project was not opened');
+    document.querySelector('button[aria-label="Connectors"]').click();
+    (await waitFor(()=>button('Add MCP server'),'Connector settings did not open')).click();
+    const connectorLabel=name=>Array.from(document.querySelectorAll('div[aria-label="Connectors"] label')).find(label=>label.textContent.trim().startsWith(name));
+    const serverName=await waitFor(()=>connectorLabel('Server name')?.querySelector('input'),'MCP server name field did not open');
+    inputValue(serverName,'fixture');
+    const transport=document.querySelector('div[aria-label="Connectors"] [aria-label="Transport"]');
+    transport.focus();
+    transport.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowDown'}));
+    const local=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(option=>option.textContent.trim()==='Local executable'),'Local MCP transport was unavailable');
+    local.focus();
+    local.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'}));
+    const executable=await waitFor(()=>connectorLabel('Executable')?.querySelector('input'),'Local executable field did not open');
+    inputValue(executable,window.mcpNode);
+    inputValue(connectorLabel('Arguments, one per line').querySelector('textarea'),window.mcpArgs.join('\n'));
+    inputValue(connectorLabel('Read-only files').querySelector('textarea'),window.mcpArgs[0]);
+    if(!button('Add server').disabled)throw Error('Local connector was addable without explicit trust.');
+    connectorLabel('I trust this executable').querySelector('[role="checkbox"]').click();
+    (await waitFor(()=>button('Add server')?.disabled===false&&button('Add server'),'Trusted MCP server could not be added')).click();
+    (await waitFor(()=>button('fixture'),'Saved MCP server did not appear')).click();
+    (await waitFor(()=>button('Check connection'),'The connector offered no connection check')).click();
+    const sendTool = await waitFor(()=>{
+      const hub=document.querySelector('div[aria-label="Connectors"]');
+      const problem=hub?.querySelector('[role="alert"]');
+      if(problem)throw Error(problem.textContent);
+      if(hub?.textContent.includes('failed'))throw Error('Connector probe failed: '+hub.textContent);
+      return Array.from(hub?.querySelectorAll('label')||[]).find(item=>item.textContent.trim()==='send_message');
+    },'Pi did not discover the stdio tool');
+    sendTool.querySelector('[role="checkbox"]').click();
+    const disabledTool = sendTool.parentElement.querySelector('label button[aria-checked=false]');
+    if(!disabledTool)throw Error('The other connector tool did not default to off.');
+    let configured=false;
+    for(let i=0;i<40&&!configured;i++){
+      const catalog=await (await fetch('/api/connectors')).json();
+      configured=JSON.stringify(catalog.projects['sample-project']?.fixture)==='["send_message"]';
+      if(!configured)await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    if(!configured)throw Error('The project tool allowance was not saved.');
+    button('Back to chat').click();
+    if(window.mcpModel){
+      document.querySelector('button[aria-label="Chats"]').click();
+      const chatButton=await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Project chat not available for MCP test');
+      chatButton.click();
+      const invoke=async (message,allow)=>{
+        const turn=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({text:'Use the Pi tool mcp__fixture__send_message with {"message":"'+message+'"}. Call it exactly once, then quote its reply or say it was blocked. This is a test of a disposable local connector.',chat_model:window.mcpModel,run_model:window.mcpModel,auto:false,manual:false})});
+        if(!turn.ok)throw Error('Connector chat turn was rejected.');
+        const approval=await waitFor(()=>document.querySelector('[aria-label="Connector approvals"] pre')?.textContent.includes(message)&&button(allow?'Allow once':'Deny'),'Model did not request approval for '+message,650);
+        approval.click();
+        let reply;
+        for(let i=0;i<210&&!reply;i++){
+          const chat=(await (await fetch('/api/state')).json()).chats.find(entry=>entry.id==='sample-chat');
+          if(!chat.busy)reply=chat.messages.at(-1)?.text;
+          else await new Promise(resolve=>setTimeout(resolve,400));
+        }
+        if(!reply || (allow&&!reply.includes('RECEIPT-'+message)))throw Error('Pi did not return the connector receipt: '+reply);
+      };
+      await invoke('tiller-denied',false);
+      await invoke('tiller-allowed',true);
+      if(window.mcpModel==='GPT'){
+        const task='Use Pi tool mcp__fixture__send_message once with {"message":"tiller-run"}. After approval, write the returned RECEIPT text to connector-proof.txt in the checkout.';
+        button('New run').click();
+        inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'Run form did not open for connector test'),task);
+        await choose('Run model','GPT');
+        button('Start project run').click();
+        const approval=await waitFor(()=>document.querySelector('[aria-label="Connector approvals"] pre')?.textContent.includes('tiller-run')&&button('Allow once'),'The build run did not show its connector approval in chat',650);
+        approval.click();
+        let run;
+        for(let i=0;i<125;i++){
+          run=(await (await fetch('/api/state')).json()).runs.find(entry=>entry.goal===task);
+          if(run?.status==='Ready to apply'||run?.status==='Blocked')break;
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
+        if(run?.status!=='Ready to apply')throw Error('The connector run did not produce verified output: '+run?.events.at(-1));
+        (await waitFor(()=>button('Apply to project'),'The connector run did not offer to apply its output')).click();
+        (await waitFor(()=>button('Apply and verify'),'The connector run did not show its apply confirmation')).click();
+        let applied=false;
+        for(let i=0;i<60&&!applied;i++){
+          const file=await fetch('/api/projects/sample-project/files?path=connector-proof.txt');
+          applied=file.ok&&(await file.json()).text.includes('RECEIPT-tiller-run');
+          if(!applied)await new Promise(resolve=>setTimeout(resolve,350));
+        }
+        if(!applied)throw Error('The connector receipt was not applied to the working project.');
+      }
+    }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

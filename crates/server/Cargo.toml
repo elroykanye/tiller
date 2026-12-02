@@ -15,5 +15,6 @@ tiller-core = { path = "../core" }
 tiller-integrations = { path = "../integrations" }
 tiller-providers = { path = "../providers" }
 
-[dev-dependencies]
+tiller-connectors = { path = "../connectors" }
+
 tempfile = "3"

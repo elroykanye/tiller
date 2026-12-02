@@ -1,3 +1,4 @@
+mod connectors;
 mod fixture;
 mod project;
 
@@ -22,7 +23,7 @@ use std::{
 };
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, Message, Project, Run, RunToolActivity, Workbench, active,
-    add_message, confirmed_goal, store,
+    add_message, confirmed_goal, load, store,
 };
 use tiller_integrations::{Integrations, Tool};
 pub use tiller_providers::PiRuntime;
@@ -43,6 +44,10 @@ struct App {
     file: PathBuf,
     engine: Engine,
     integrations: Integrations,
+    connectors: tiller_connectors::Store,
+    private_connector_host: bool,
+    connector_update: Mutex<()>,
+    connector_sign_in: Mutex<HashMap<String, Value>>,
     auth: Mutex<HashMap<String, Value>>,
     jobs: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     applying: Mutex<()>,
@@ -613,26 +618,39 @@ fn launch_chat(
     let active_preview = Arc::clone(&preview);
     let job_id = id.clone();
     let task = tokio::spawn(async move {
-        let (folder, access, context) = chat_run_context(&app, &job_id).await;
+        let (folder, access, context, project) = chat_run_context(&app, &job_id).await;
         let prompt = prompt + &context;
-        let response = app
-            .engine
-            .call_streaming(&provider, &folder, &session, &prompt, access, |delta| {
-                let mut text = active_preview
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let Some(delta) = delta else {
-                    text.clear();
-                    return;
-                };
-                let remaining = 32_000usize.saturating_sub(text.len());
-                let mut length = remaining.min(delta.len());
-                while !delta.is_char_boundary(length) {
-                    length -= 1;
-                }
-                text.push_str(&delta[..length]);
-            })
-            .await;
+        let response = match connectors::operation(&app, project.as_deref(), &job_id, "chat") {
+            Ok(operation) => {
+                app.engine
+                    .call_reporting(
+                        &provider,
+                        &folder,
+                        &session,
+                        &prompt,
+                        access,
+                        connectors::session(&app, operation.as_ref().map(|lease| lease.path())),
+                        |_, _| {},
+                        |delta| {
+                            let mut text = active_preview
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            let Some(delta) = delta else {
+                                text.clear();
+                                return;
+                            };
+                            let remaining = 32_000usize.saturating_sub(text.len());
+                            let mut length = remaining.min(delta.len());
+                            while !delta.is_char_boundary(length) {
+                                length -= 1;
+                            }
+                            text.push_str(&delta[..length]);
+                        },
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let mut jobs = app.chat_jobs.lock().await;
         if !jobs
             .get(&job_id)
@@ -1295,11 +1313,30 @@ async fn observed_turn(
     access: ToolAccess,
 ) -> Result<tiller_providers::Response, String> {
     let (send, mut events) = mpsc::unbounded_channel();
-    let call = app
-        .engine
-        .call_with_activity(model, dir, id, prompt, access, |summary, tool| {
+    let project = if matches!(access, ToolAccess::Project) {
+        app.data
+            .lock()
+            .await
+            .runs
+            .iter()
+            .find(|run| run.id == id)
+            .and_then(|run| run.project_id.clone())
+    } else {
+        None
+    };
+    let operation = connectors::operation(app, project.as_deref(), id, "run")?;
+    let call = app.engine.call_reporting(
+        model,
+        dir,
+        id,
+        prompt,
+        access,
+        connectors::session(app, operation.as_ref().map(|lease| lease.path())),
+        |summary, tool| {
             let _ = send.send((summary.map(str::to_owned), tool));
-        });
+        },
+        |_| {},
+    );
     tokio::pin!(call);
     let mut pending_tools = HashMap::new();
     loop {
@@ -1984,26 +2021,49 @@ async fn run_handoff(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
     )))
 }
 
-async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String) {
-    let linked = {
+async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String, Option<String>) {
+    let (project, linked) = {
         let data = app.data.lock().await;
-        data.runs
+        let project = data
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .and_then(|chat| chat.project_id.as_deref())
+            .and_then(|id| {
+                data.projects
+                    .iter()
+                    .find(|project| project.id == id && !project.archived)
+            })
+            .map(|project| (project.id.clone(), PathBuf::from(&project.root)));
+        let linked = data
+            .runs
             .iter()
             .rev()
             .find(|run| run.chat_id == id)
-            .map(|run| {
-                let root = data
-                    .projects
-                    .iter()
-                    .find(|project| run.project_id.as_deref() == Some(&project.id))
-                    .map(|project| PathBuf::from(&project.root));
-                (run.clone(), root)
-            })
+            .cloned();
+        (project, linked)
     };
-    let Some((run, project)) = linked else {
-        return (app.runtime.join("fixture"), ToolAccess::None, String::new());
+    let project = project.filter(|(_, root)| {
+        fs::canonicalize(root).is_ok_and(|path| path == *root && path.is_dir())
+    });
+    let (folder, access, project_context) = if let Some((_, root)) = &project {
+        (
+            root.clone(),
+            ToolAccess::ReadOnly,
+            format!(
+                "\n\nThe current project is {}. Use the read tool for project questions. Changes require a Build run.",
+                root.display()
+            ),
+        )
+    } else {
+        (app.runtime.join("fixture"), ToolAccess::None, String::new())
     };
-    let handoff = inspect_handoff(&app.runtime, &run, project, false).await;
+    let Some(run) = linked else {
+        return (folder, access, project_context, project.map(|(id, _)| id));
+    };
+    let project_root = project.as_ref().map(|(_, root)| root.clone());
+    let project_id = project.map(|(id, _)| id);
+    let handoff = inspect_handoff(&app.runtime, &run, project_root, false).await;
     let outputs: Vec<_> = handoff.outputs.iter().filter(|output|output.path.len()<=300).take(12).map(|output| {
         json!({"path":output.path,"readable":output.readable,"matches_working_project":output.matches_project})
     }).collect();
@@ -2022,9 +2082,9 @@ async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String) 
             "Completed" | "Ready to apply" | "Blocked"
         )
     {
-        (handoff.cwd, ToolAccess::ReadOnly, context)
+        (handoff.cwd, ToolAccess::ReadOnly, context, project_id)
     } else {
-        (app.runtime.join("fixture"), ToolAccess::None, context)
+        (folder, access, project_context + &context, project_id)
     }
 }
 
@@ -2788,11 +2848,7 @@ impl Runner {
             fs::write(fixture.join(name), bytes)?;
         }
         let file = runtime.join("state.json");
-        let mut data: Workbench = match fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Workbench::default(),
-            Err(e) => return Err(e),
-        };
+        let mut data = load(&file)?;
         for chat in &mut data.chats {
             chat.busy = false;
         }
@@ -2817,6 +2873,9 @@ impl Runner {
             .unwrap_or_else(|| {
                 runtime.join("dependencies/node_modules/claude-code-pi/src/index.ts")
             });
+        // Connector processes can use the network. The approval routes must be reached via the
+        // desktop's in-process protocol, never via the standalone HTTP listener.
+        let private_connector_host = pi.is_some() && ui_origin == "tiller://app";
         let engine = Engine::new(runtime.clone(), claude, claude_bridge)?;
         let engine = if let Some(pi) = pi {
             engine.with_pi(pi)
@@ -2826,6 +2885,7 @@ impl Runner {
         recover_run_activity(&engine, &runtime, &mut data.runs);
         store(&file, &data)?;
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
+        let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
         let app = Arc::new(App {
             _lock: lock,
             runtime,
@@ -2834,12 +2894,27 @@ impl Runner {
             file,
             engine,
             integrations,
+            connectors,
+            private_connector_host,
+            connector_update: Mutex::new(()),
+            connector_sign_in: Mutex::new(HashMap::new()),
             auth: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
             applying: Mutex::new(()),
             chat_jobs: Mutex::new(HashMap::new()),
         });
-        let routes = Router::new()
+        let mut routes = Router::new();
+        if private_connector_host {
+            routes = routes
+                .route(
+                    "/api/connectors",
+                    get(connectors::list).post(connectors::add),
+                )
+                .route("/api/connectors/server/{name}", post(connectors::action))
+                .route("/api/connectors/approvals", get(connectors::approvals))
+                .route("/api/connectors/approvals/{id}", post(connectors::decide));
+        }
+        let routes = routes
             .route("/api/state", get(state))
             .route("/api/chats", post(create_chat))
             .route("/api/chats/{id}", post(chat_action))

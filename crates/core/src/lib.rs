@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path as FsPath};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::Path as FsPath,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -140,10 +145,75 @@ pub struct Workbench {
     pub projects: Vec<Project>,
 }
 
+pub fn load(file: &FsPath) -> io::Result<Workbench> {
+    let primary = read_state(file);
+    match primary {
+        Ok((_, data)) => Ok(data),
+        Err(problem)
+            if matches!(
+                problem.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            match read_state(&file.with_extension("previous.json")) {
+                Ok((backup, data)) => {
+                    if problem.kind() == io::ErrorKind::InvalidData {
+                        replace_state(&file.with_extension("corrupt.json"), &fs::read(file)?)?;
+                    }
+                    replace_state(file, &backup)?;
+                    Ok(data)
+                }
+                Err(backup)
+                    if problem.kind() == io::ErrorKind::NotFound
+                        && backup.kind() == io::ErrorKind::NotFound =>
+                {
+                    Ok(Workbench::default())
+                }
+                Err(backup) if problem.kind() == io::ErrorKind::NotFound => Err(backup),
+                Err(_) => Err(problem),
+            }
+        }
+        Err(problem) => Err(problem),
+    }
+}
+
+fn read_state(file: &FsPath) -> io::Result<(Vec<u8>, Workbench)> {
+    let bytes = fs::read(file)?;
+    let data = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((bytes, data))
+}
+
 pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
-    let tmp = file.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_vec(data)?)?;
-    fs::rename(tmp, file)
+    let bytes = serde_json::to_vec(data)?;
+    match read_state(file) {
+        Ok((previous, _)) if previous == bytes => return Ok(()),
+        Ok((previous, _)) => {
+            replace_state(&file.with_extension("previous.json"), &previous)?;
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) => {}
+        Err(error) => return Err(error),
+    }
+    replace_state(file, &bytes)
+}
+
+fn replace_state(file: &FsPath, bytes: &[u8]) -> io::Result<()> {
+    let directory = file
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| FsPath::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(file).map_err(|error| error.error)?;
+    // A visible rename cannot be rolled back. Treat a directory sync failure as a durability issue
+    // rather than a failed mutation that would leave the caller's in-memory state behind the file.
+    let _ = fs::File::open(directory).and_then(|directory| directory.sync_all());
+    Ok(())
 }
 
 pub fn add_message(
@@ -200,7 +270,57 @@ pub fn confirmed_goal(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::confirmed_goal;
+    use super::{Workbench, confirmed_goal, fs, load, store};
+    #[test]
+    fn restores_the_previous_workspace_when_the_primary_is_corrupt() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("state.json");
+        let mut original = Workbench::default();
+        original.projects.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"original", "name":"Original", "root":"/tmp/example", "check":""
+            }))
+            .unwrap(),
+        );
+        store(&file, &original).unwrap();
+        store(&file, &Workbench::default()).unwrap();
+        fs::write(&file, b"{interrupted").unwrap();
+
+        let restored = load(&file).unwrap();
+        assert_eq!(restored.projects[0].id, "original");
+        assert_eq!(
+            fs::read(directory.path().join("state.corrupt.json")).unwrap(),
+            b"{interrupted"
+        );
+        assert_eq!(load(&file).unwrap().projects[0].id, "original");
+    }
+
+    #[test]
+    fn saving_over_corrupt_state_keeps_the_last_valid_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("state.json");
+        let original = Workbench::default();
+        store(&file, &original).unwrap();
+        let mut next = original.clone();
+        next.projects.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"replacement", "name":"Replacement", "root":"/tmp/example", "check":""
+            }))
+            .unwrap(),
+        );
+        store(&file, &next).unwrap();
+        fs::write(&file, b"{interrupted").unwrap();
+        store(&file, &next).unwrap();
+
+        assert!(
+            load(&directory.path().join("state.previous.json"))
+                .unwrap()
+                .projects
+                .is_empty()
+        );
+        assert_eq!(load(&file).unwrap().projects[0].id, "replacement");
+    }
+
     #[test]
     fn only_direct_actions_are_automatically_queued() {
         assert_eq!(

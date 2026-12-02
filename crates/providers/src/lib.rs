@@ -37,6 +37,11 @@ pub enum ToolAccess {
     ReadOnly,
 }
 
+pub struct McpSession<'a> {
+    pub home: &'a Path,
+    pub operation: &'a Path,
+}
+
 pub struct Response {
     pub text: String,
     pub events: Vec<String>,
@@ -212,6 +217,9 @@ impl Engine {
         for (name, source) in [
             ("connect.mjs", include_str!("../assets/connect.mjs")),
             ("guard.ts", include_str!("../assets/guard.ts")),
+            ("mcp.mjs", include_str!("../assets/mcp.mjs")),
+            ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
+            ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
             ("claude-child.sh", include_str!("../assets/claude-child.sh")),
         ] {
@@ -331,6 +339,24 @@ impl Engine {
         command
     }
 
+    fn mcp_environment(&self, command: &mut Command, mcp: McpSession<'_>) {
+        if let Some(pi) = &self.pi {
+            command.env("WORKBENCH_PI_SDK", &pi.sdk);
+        }
+        command
+            .env("TILLER_MCP_HOME", mcp.home)
+            .env("TILLER_MCP_OPERATION", mcp.operation);
+    }
+
+    pub fn mcp_manage(&self, mcp: McpSession<'_>) -> Command {
+        let mut command = self.command(self.bundled_node().unwrap_or_else(|| Path::new("node")));
+        self.mcp_environment(&mut command, mcp);
+        command
+            .arg(self.assets.join("mcp-manage.mjs"))
+            .stdin(Stdio::null());
+        command
+    }
+
     pub async fn ready(&self, provider: &str) -> bool {
         let mut command = if provider == "Claude" {
             let mut cmd = self.command(&self.claude);
@@ -415,8 +441,17 @@ impl Engine {
         access: ToolAccess,
         observe: impl FnMut(Option<&str>, Option<ToolEvent>),
     ) -> Result<Response, String> {
-        self.call_reporting(provider, dir, session, prompt, access, observe, |_| {})
-            .await
+        self.call_reporting(
+            provider,
+            dir,
+            session,
+            prompt,
+            access,
+            None,
+            observe,
+            |_| {},
+        )
+        .await
     }
 
     pub async fn call_streaming(
@@ -428,17 +463,27 @@ impl Engine {
         access: ToolAccess,
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, String> {
-        self.call_reporting(provider, dir, session, prompt, access, |_, _| {}, delta)
-            .await
+        self.call_reporting(
+            provider,
+            dir,
+            session,
+            prompt,
+            access,
+            None,
+            |_, _| {},
+            delta,
+        )
+        .await
     }
 
-    async fn call_reporting(
+    pub async fn call_reporting(
         &self,
         provider: &str,
         dir: &Path,
         session: &str,
         prompt: &str,
         access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, String> {
@@ -481,9 +526,21 @@ impl Engine {
             .arg(&self.sessions)
             .args(["--session-id", session, "--extension"])
             .arg(self.assets.join("context.ts"));
+        let has_mcp = mcp.is_some();
+        if let Some(mcp) = mcp {
+            self.mcp_environment(&mut command, mcp);
+            command.env("TILLER_ALLOW_MCP", "1");
+            command
+                .arg("--extension")
+                .arg(self.assets.join("mcp-session.mjs"));
+        }
         match access {
             ToolAccess::None => {
-                command.arg("--no-tools");
+                if has_mcp {
+                    command.args(["--no-builtin-tools", "--tools", "mcp__*"]);
+                } else {
+                    command.arg("--no-tools");
+                }
             }
             scope => {
                 let (scope, tools) = match scope {
@@ -492,9 +549,18 @@ impl Engine {
                     ToolAccess::ReadOnly => ("review", "read"),
                     ToolAccess::None => unreachable!(),
                 };
+                let tools = if has_mcp {
+                    format!("{tools},mcp__*")
+                } else {
+                    tools.to_owned()
+                };
                 command
                     .env("TILLER_TOOL_ACCESS", scope)
-                    .args(["--tools", tools, "--extension"])
+                    .env(
+                        "TILLER_PRIVATE_STATE",
+                        self.assets.parent().expect("assets inside state"),
+                    )
+                    .args(["--tools", &tools, "--extension"])
                     .arg(self.assets.join("guard.ts"));
             }
         }

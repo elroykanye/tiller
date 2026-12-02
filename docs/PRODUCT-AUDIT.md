@@ -36,9 +36,9 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 26 | Model routing and fallback | Partial | Users can choose a model, switch on resume, and route to a reviewer when tests pass or are skipped. Add configurable triggers, budget limits, and clear fallback behavior. |
 | 27 | Run evidence and reproducibility | Partial | Run activity shows project-relative paths, model, timing, and read ranges, with a persisted Verbose switch. The inspector keeps the base commit, diff, and check output. Add run-level timing, artifact export, and failure categories. |
 | 28 | Terminal workflow | Partial | Run isolated commands in the working project or run checkout. Launch an interactive system terminal in the selected folder. Add embedded shell sessions and shell history. |
-| 29 | Project data durability | Partial | A private local JSON store holds chat and run state. Add backups, import/export, migration tests, and recovery after interrupted writes. Replace full-state polling as histories grow. |
+| 29 | Project data durability | Partial | The private local store keeps the previous workspace state and restores it when the primary file is corrupt or missing. Add import/export and migration tests. Replace full-state polling as histories grow. |
 | 30 | Integration activation | Partial | GitHub works through the existing CLI session. Other provider screens and OAuth routes exist. Ship registered clients, verify live read-only data for each, and retain credentials in the OS keyring. |
-| 31 | Portable connectors and write approvals | Missing | Expose explicitly enabled MCP servers as Pi tools in Tiller. Support per-project tool scopes and confirmation for sending, posting, and updating. Keep connector definitions independent of built-in integration views. |
+| 31 | Portable connectors and write approvals | Implemented | Add stdio and Streamable HTTP MCP servers in Connectors, start browser OAuth, and choose tools per project. GPT and Claude can request enabled tools in project chats and builds. Every connector call requires approval for its exact inputs. |
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
 | 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
@@ -61,6 +61,6 @@ Reproduce with a direct project run that creates `hello-world.html`. Open the li
 3. **Make the product installable and diagnosable** — signed releases, backups, and migration tests.
 4. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
 
-Pi already implements MCP clients for local and remote tool servers. Tiller currently starts Pi with MCP disabled. The connector work is to expose explicitly approved servers to Pi and give users control over where each tool can act. [Pi MCP servers](https://docs.pi.dev/latest/mcp)
+Tiller supplies the project’s connector configuration to Pi’s MCP client. The connector catalog, tool grants, and one-time approvals live in the independent Rust connector crate. [Pi MCP servers](https://docs.pi.dev/latest/mcp)
 
 Native smoke tests cover key UI paths and live probes have exercised subscription runs and GitHub. The missing and partial items are requirements for a complete workspace, with build status tracked independently of the test coverage.

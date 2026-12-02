@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 
 function reserved(segment: string) {
   const name = segment.toLowerCase();
-  return [".git", ".secrets", ".ssh", ".aws", ".gnupg", ".npmrc", ".netrc", "node_modules"].includes(name)
+  return [".git", ".pi", ".secrets", ".ssh", ".aws", ".gnupg", ".npmrc", ".netrc", "node_modules"].includes(name)
     || /^\.env(?:\.|$)/.test(name) || /\.(?:key|pem|pfx|p12)$/.test(name);
 }
 
@@ -32,8 +32,18 @@ export function authorizePath(root: string, input: string, tool: string, access:
 export default function guard(pi) {
   const root = realpathSync(process.cwd());
   const access = process.env.TILLER_TOOL_ACCESS || "fixture";
+  const state = process.env.TILLER_PRIVATE_STATE;
+  const workingCopy = state && (root === resolve(state, "fixture") || root.startsWith(resolve(state, "runs") + sep));
   pi.on("tool_call", ({ toolName, input }) => {
-    if (typeof input.path !== "string" || !authorizePath(root, input.path, toolName, access)) {
+    if (process.env.TILLER_ALLOW_MCP && toolName.startsWith("mcp__")) return;
+    if (typeof input.path !== "string") {
+      return { block: true, reason: "This file tool requires a path." };
+    }
+    const target = resolve(root, input.path);
+    if (state && !workingCopy && (target === state || target.startsWith(state + sep))) {
+      return { block: true, reason: "Tiller's private state is outside the permissions for this run." };
+    }
+    if (!authorizePath(root, input.path, toolName, access)) {
       return { block: true, reason: "Path or tool is outside the permissions for this run." };
     }
   });

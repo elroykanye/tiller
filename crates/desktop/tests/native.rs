@@ -96,6 +96,18 @@ fn main() {
         String::from_utf8_lossy(&version.stderr)
     );
     assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
+    let mcp_fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mcp-fixture.mjs");
+    let mcp_receipts = state_dir.join("connectors/stdio/fixture/mcp-receipts.jsonl");
+    let private = state_dir.join("connectors/catalog.json");
+    let mcp_args = serde_json::to_string(&[
+        mcp_fixture,
+        "/tmp/tiller-mcp/mcp-receipts.jsonl",
+        private.to_str().unwrap(),
+    ])
+    .unwrap();
+    let mcp_node = serde_json::to_string(&pi.node).unwrap();
+    let mcp_model = std::env::var("TILLER_VERIFY_MCP_MODEL").ok();
+    let model_setting = serde_json::to_string(&mcp_model).unwrap();
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -112,7 +124,7 @@ fn main() {
     let verify_delivery = std::env::var_os("TILLER_VERIFY_DELIVERY").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyTerminal = {verify_terminal};",
+        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyTerminal = {verify_terminal};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -150,9 +162,9 @@ fn main() {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_delivery {
+        Duration::from_secs(if verify_delivery || mcp_model.as_deref() == Some("GPT") {
             240
-        } else if verify_plan_build || verify_stream {
+        } else if verify_plan_build || verify_stream || mcp_model.is_some() {
             180
         } else {
             65
@@ -166,6 +178,27 @@ fn main() {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    if mcp_model.is_some() {
+        let file = fs::read_to_string(mcp_receipts).unwrap();
+        let receipts: Vec<serde_json::Value> = file
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            receipts.len(),
+            if mcp_model.as_deref() == Some("GPT") {
+                2
+            } else {
+                1
+            }
+        );
+        assert_eq!(receipts[0]["name"], "send_message");
+        assert_eq!(receipts[0]["arguments"]["message"], "tiller-allowed");
+        if mcp_model.as_deref() == Some("GPT") {
+            assert_eq!(receipts[1]["name"], "send_message");
+            assert_eq!(receipts[1]["arguments"]["message"], "tiller-run");
+        }
+    }
     println!(
         "Native folder selection, bundled Pi without PATH, GFM image preview, Source toggle, and integrations navigation passed."
     );

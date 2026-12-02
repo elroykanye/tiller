@@ -1,0 +1,398 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+use tempfile::{NamedTempFile, TempDir};
+use url::Url;
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Server {
+    pub name: String,
+    #[serde(flatten)]
+    pub transport: Transport,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Transport {
+    Http {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<OAuth>,
+    },
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mounts: Vec<String>,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuth {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_url: Option<String>,
+}
+
+pub fn browser_url(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| {
+        url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && (url.scheme() == "https"
+                || url.scheme() == "http"
+                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    })
+}
+
+impl Server {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.name.is_empty()
+            || self.name.len() > 48
+            || !self
+                .name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            return Err("Use 1–48 letters, numbers, hyphens or underscores for the name.");
+        }
+        match &self.transport {
+            Transport::Http { url, oauth } => {
+                if !browser_url(url) || url.len() > 2048 {
+                    return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
+                }
+                if let Some(oauth) = oauth {
+                    if oauth.client_id.trim().is_empty()
+                        || oauth.client_id.len() > 256
+                        || oauth.client_id.contains(char::is_control)
+                    {
+                        return Err("Enter a valid OAuth client ID.");
+                    }
+                    if oauth.callback_url.as_deref().is_some_and(|url| {
+                        !browser_url(url) || !url.starts_with("http://") || url.len() > 2048
+                    }) {
+                        return Err("The OAuth callback must use a local HTTP URL.");
+                    }
+                }
+                Ok(())
+            }
+            Transport::Stdio {
+                command,
+                args,
+                mounts,
+            } if command.trim().is_empty()
+                || command.contains(char::is_control)
+                || command.len() > 512
+                || mounts.len() > 20
+                || mounts.iter().any(|path| {
+                    path.len() > 2048
+                        || !(path.starts_with('/') || path.starts_with("~/"))
+                        || path.contains(char::is_control)
+                })
+                || args.len() > 32
+                || args
+                    .iter()
+                    .any(|arg| arg.contains('\0') || arg.len() > 2048) =>
+            {
+                Err("Enter one executable and its arguments separately.")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn config(&self) -> Value {
+        serde_json::to_value(&self.transport).expect("serializable transport")
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct Catalog {
+    pub servers: BTreeMap<String, Server>,
+    pub projects: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl Catalog {
+    pub fn add(&mut self, server: Server) -> Result<(), &'static str> {
+        server.validate()?;
+        let namespace = server.name.replace('-', "_");
+        if self
+            .servers
+            .keys()
+            .any(|key| key.replace('-', "_") == namespace)
+        {
+            return Err("A server already uses this name.");
+        }
+        if self.servers.len() >= 64 {
+            return Err("Remove a server before adding another.");
+        }
+        self.servers.insert(server.name.clone(), server);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.servers.remove(name);
+        for project in self.projects.values_mut() {
+            project.remove(name);
+        }
+    }
+
+    pub fn session_config(&self, project: &str) -> Vec<Value> {
+        self.projects.get(project).into_iter().flatten().filter_map(|(name, tools)| {
+            let server = self.servers.get(name)?;
+            if tools.is_empty() { return None; }
+            let mut config = server.config();
+            config["exposure"] = json!("hidden");
+            config["toolExposure"] = Value::Object(
+                tools.iter().map(|name| (name.clone(), json!("direct"))).collect()
+            );
+            Some(json!({"name": name, "config": config, "source": "Tiller", "scope": "extension"}))
+        }).collect()
+    }
+}
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn open(root: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(root.join("operations"))?;
+        fs::create_dir_all(root.join("stdio"))?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(root.join("operations"), fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(root.join("stdio"), fs::Permissions::from_mode(0o700))?;
+        // The desktop process holds the workspace lock before opening this store.
+        for entry in fs::read_dir(root.join("operations"))? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn load(&self) -> io::Result<Catalog> {
+        match fs::read(self.root.join("catalog.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Catalog::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save(&self, catalog: &Catalog) -> io::Result<()> {
+        atomic_json(&self.root.join("catalog.json"), catalog)
+    }
+
+    pub fn probe(&self, server: &Server) -> io::Result<TempDir> {
+        let dir = tempfile::tempdir_in(self.root.join("operations"))?;
+        atomic_json(
+            &dir.path().join("mcp.json"),
+            &json!({
+                "mcpServers": { (server.name.clone()): server.config() },
+                "autoEnableCodemode": false
+            }),
+        )?;
+        Ok(dir)
+    }
+
+    pub fn session(
+        &self,
+        config: &[Value],
+        project: &str,
+        owner: &str,
+        kind: &str,
+    ) -> io::Result<TempDir> {
+        let dir = tempfile::tempdir_in(self.root.join("operations"))?;
+        atomic_json(
+            &dir.path().join("session.json"),
+            &json!({
+                "servers": config, "project": project, "owner": owner, "kind": kind
+            }),
+        )?;
+        Ok(dir)
+    }
+
+    pub fn approvals(&self) -> io::Result<Vec<Approval>> {
+        let mut result = Vec::new();
+        for entry in fs::read_dir(self.root.join("operations"))? {
+            let dir = entry?.path();
+            let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if let Some(approval) = self.approval(id) {
+                result.push(approval);
+            }
+        }
+        Ok(result)
+    }
+
+    fn approval(&self, id: &str) -> Option<Approval> {
+        if !id.starts_with(".tmp") || !id[4..].bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let dir = self.root.join("operations").join(id);
+        let session: Value =
+            serde_json::from_slice(&fs::read(dir.join("session.json")).ok()?).ok()?;
+        let request: Value =
+            serde_json::from_slice(&fs::read(dir.join("request.json")).ok()?).ok()?;
+        if dir.join("decision.json").exists() {
+            return None;
+        }
+        Some(Approval {
+            id: id.to_owned(),
+            owner: session["owner"].as_str()?.to_owned(),
+            kind: session["kind"].as_str()?.to_owned(),
+            request,
+        })
+    }
+
+    pub fn decide(&self, id: &str, nonce: &str, allow: bool) -> io::Result<bool> {
+        let Some(approval) = self.approval(id) else {
+            return Ok(false);
+        };
+        if approval.request["nonce"].as_str() != Some(nonce) {
+            return Ok(false);
+        }
+        let dir = self.root.join("operations").join(id);
+        if allow {
+            let session: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
+            let Some(project) = session["project"].as_str() else {
+                return Ok(false);
+            };
+            if session["servers"] != json!(self.load()?.session_config(project)) {
+                return Ok(false);
+            }
+        }
+        let mut file = NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut file, &json!({ "nonce": nonce, "allow": allow }))?;
+        match file.persist_noclobber(dir.join("decision.json")) {
+            Ok(_) => Ok(true),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error.error),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Approval {
+    pub id: String,
+    pub owner: String,
+    pub kind: String,
+    pub request: Value,
+}
+
+fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut file = NamedTempFile::new_in(path.parent().expect("path inside connector store"))?;
+    serde_json::to_writer(&mut file, value)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_selected_project_tools_are_exposed() {
+        let mut catalog = Catalog::default();
+        catalog
+            .add(Server {
+                name: "shared-tools".into(),
+                transport: Transport::Http {
+                    url: "https://example.test/mcp".into(),
+                    oauth: None,
+                },
+            })
+            .unwrap();
+        assert!(catalog.session_config("first").is_empty());
+        catalog
+            .projects
+            .entry("first".into())
+            .or_default()
+            .insert("shared-tools".into(), vec!["send".into()]);
+        assert!(catalog.session_config("other").is_empty());
+        let config = catalog.session_config("first");
+        assert_eq!(config[0]["config"]["exposure"], "hidden");
+        assert_eq!(
+            config[0]["config"]["toolExposure"],
+            json!({"send":"direct"})
+        );
+        catalog.remove("shared-tools");
+        assert!(catalog.session_config("first").is_empty());
+        assert!(catalog.projects["first"].is_empty());
+    }
+
+    #[test]
+    fn revoking_a_tool_prevents_approval_of_an_existing_request() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("connectors")).unwrap();
+        let mut catalog = Catalog::default();
+        catalog
+            .add(Server {
+                name: "fixture".into(),
+                transport: Transport::Stdio {
+                    command: "fixture".into(),
+                    args: vec![],
+                    mounts: vec![],
+                },
+            })
+            .unwrap();
+        catalog
+            .projects
+            .entry("project".into())
+            .or_default()
+            .insert("fixture".into(), vec!["send".into()]);
+        store.save(&catalog).unwrap();
+        let lease = store
+            .session(
+                &catalog.session_config("project"),
+                "project",
+                "chat",
+                "chat",
+            )
+            .unwrap();
+        atomic_json(
+            &lease.path().join("request.json"),
+            &json!({"nonce":"pending","tool":"mcp__fixture__send","input":{}}),
+        )
+        .unwrap();
+        let approval = store.approvals().unwrap().pop().unwrap();
+        catalog.remove("fixture");
+        store.save(&catalog).unwrap();
+        assert!(!store.decide(&approval.id, "pending", true).unwrap());
+        assert!(store.decide(&approval.id, "pending", false).unwrap());
+    }
+
+    #[test]
+    fn decisions_are_bound_to_one_request_and_cannot_be_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("connectors")).unwrap();
+        let lease = store.session(&[], "project", "test-chat", "chat").unwrap();
+        atomic_json(
+            &lease.path().join("request.json"),
+            &json!({
+                "nonce":"current", "tool":"mcp__test__send", "input":{"message":"hello"}
+            }),
+        )
+        .unwrap();
+        let approval = store.approvals().unwrap().pop().unwrap();
+        assert_eq!(approval.owner, "test-chat");
+        assert!(!store.decide("../operations", "current", true).unwrap());
+        assert!(!store.decide(&approval.id, "stale", true).unwrap());
+        assert!(store.decide(&approval.id, "current", false).unwrap());
+        assert!(!store.decide(&approval.id, "current", true).unwrap());
+        assert!(store.approvals().unwrap().is_empty());
+        drop(lease);
+        assert!(!store.decide(&approval.id, "current", true).unwrap());
+    }
+}
