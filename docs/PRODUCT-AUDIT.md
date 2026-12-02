@@ -23,7 +23,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 13 | Context selection | Partial | The picker attaches text excerpts from up to five project files. Add line ranges, selected text, supported images and documents, and a preview of what will be sent. |
 | 14 | Context and usage visibility | Partial | Chats and runs show measured context, model windows, input/output/cache usage, and session and compaction indicators. Add a full preview of what goes to each model and manual trimming. |
 | 15 | Project tree and previews | Implemented | Expand folders, filter paths, and read source, rendered Markdown, and repo images. Separate pane scrolling and default line wrapping keep text readable. |
-| 16 | Code editor | Missing | Add an embedded editor with syntax highlighting, line numbers, editor tabs, selection, and explicit save. The file viewer is read-only today. |
+| 16 | Code editor | Implemented | Open working-project text files in CodeMirror tabs. Syntax highlighting, line numbers, selection, undo, and search are available. Save explicitly or press Ctrl+S. A stale save preserves both disk contents and the editor draft. |
 | 17 | Search inside project files | Implemented | Search browsable text files with a path filter and line previews. Open a result at its highlighted line. |
 | 18 | Git context and base selection | Implemented | The project run dialog shows the current branch and commit plus changed files. A run can target any local branch, tag, or commit, and retains its resolved base commit. |
 | 19 | Isolated work and recovery | Partial | Runs use isolated Git copies and keep changes. Add checkout size and location, explicit cleanup, recovery, and a way to preserve a finished checkout. |

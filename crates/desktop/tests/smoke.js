@@ -89,6 +89,51 @@ window.addEventListener('DOMContentLoaded', async () => {
     button('Preview').click();
     (await waitFor(() => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Next document'), 'Relative link missing')).click();
     await waitFor(() => heading('Second Document'), 'Relative Markdown link did not open');
+    const openEditor = async (file) => {
+      (await waitFor(()=>button(file),'Could not open '+file)).click();
+      (await waitFor(()=>button('Edit file'),'File preview did not offer editing')).click();
+      return waitFor(()=>document.querySelector('.cm-content[aria-label="Edit '+file+'"]'),'CodeMirror did not open '+file);
+    };
+    const typeCode = async (editor,text) => {
+      editor.focus();
+      const selection=window.getSelection();
+      const range=document.createRange();
+      range.selectNodeContents(editor.querySelector('.cm-line:last-child'));
+      range.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if(!document.execCommand('insertText',false,text))throw Error('WebKit could not type into CodeMirror.');
+      await waitFor(()=>editor.textContent.includes(text),'Editor did not accept typed text');
+    };
+    const readEditor = async path=>await (await fetch('/api/projects/sample-project/editor?path='+encodeURIComponent(path))).json();
+    const firstEditor=await openEditor('next.md');
+    await waitFor(()=>firstEditor.closest('.cm-editor').querySelector('.cm-lineNumbers'),'Editor did not show line numbers');
+    await waitFor(()=>firstEditor.querySelector('.cm-line span'),'Markdown syntax highlighting did not load inside the binary');
+    await typeCode(firstEditor,' local editor draft');
+    const secondEditor=await openEditor('README.md');
+    if(firstEditor.getBoundingClientRect().height||!secondEditor.getBoundingClientRect().height)throw Error('Selecting an editor tab did not switch the visible file.');
+    const fileTab=path=>Array.from(document.querySelectorAll('[aria-label="Open files"] [role="tab"]')).find(node=>node.title===path);
+    fileTab('next.md').click();
+    await waitFor(()=>firstEditor.getBoundingClientRect().height&&fileTab('next.md').getAttribute('aria-label').includes('unsaved'),'Tab switch lost the unsaved draft');
+    const saveEditor=()=>Array.from(document.querySelectorAll('section[aria-label="Editor for next.md"] button')).find(node=>node.textContent.trim()==='Save');
+    firstEditor.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
+    await waitFor(()=>!fileTab('next.md').getAttribute('aria-label').includes('unsaved'),'Ctrl+S did not save the file');
+    if(!(await readEditor('next.md')).text.includes('local editor draft'))throw Error('Saved editor changes were missing on disk.');
+    await typeCode(firstEditor,' keep this unsaved');
+    const disk=await readEditor('next.md');
+    const independentWrite=await fetch('/api/projects/sample-project/editor',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:'next.md',version:disk.version,text:'External update on disk'}),
+    });
+    if(!independentWrite.ok)throw Error('Could not create the editor conflict fixture.');
+    saveEditor().click();
+    await waitFor(()=>document.querySelector('section[aria-label="Editor for next.md"] [role="alert"]')?.textContent.includes('changed on disk'),'Editor silently accepted a stale save');
+    if(!(await readEditor('next.md')).text.includes('External update on disk')||!firstEditor.textContent.includes('keep this unsaved'))throw Error('A conflict lost the disk change or the draft.');
+    document.querySelector('button[aria-label="Close editor next.md"]').click();
+    (await waitFor(()=>button('Keep editing'),'Closing a dirty editor must ask before discarding')).click();
+    if(!fileTab('next.md')||!firstEditor.textContent.includes('keep this unsaved'))throw Error('Cancelling editor close lost the draft.');
+    document.querySelector('button[aria-label="Close editor next.md"]').click();
+    (await waitFor(()=>button('Discard changes'),'Discard edits was unavailable')).click();
+    document.querySelector('button[aria-label="Close editor README.md"]').click();
     document.querySelector('button[aria-label="Integrations"]').click();
     const tab = name => document.querySelector(`[role="tab"][aria-label="${name}"]`);
     const github = await waitFor(() => button('Sign in with GitHub'), 'GitHub pane did not load');

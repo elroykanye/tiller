@@ -50,6 +50,8 @@ Open **Manage projects** next to the project picker to rename, reorder, or archi
 
 The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file.
 
+Choose **Edit file** on a UTF-8 file in the working project to open a CodeMirror tab with syntax highlighting, line numbers, and text selection. Use **Save** or **Ctrl+S** to write the file. You can switch to another file or chat while keeping the draft in the open tab. If the file changes on disk, Tiller keeps your draft and asks before reloading it.
+
 Tiller gives Pi scoped file tools for the run's checkout. Plan and Review modes use read-only tools. Verification and terminal commands run in a read-only Bubblewrap sandbox with a temporary home and no network. The sandbox exposes the system runtime and a Node executable when available. Commands needing network access, dependencies outside the sandbox, or writes to the checkout require a different verification environment. The terminal dock executes individual commands and retains output in the current UI session.
 
 Chat and task models are separate. A confirmed task can auto-start a linked run. Send an instruction from the run inspector to steer the next model turn. Pause the run to resume with another model. A build can hand off to a read-only review model when tests pass or when the project has no test command. Tiller reports the review verdict and the automated test result separately. Switch back to the chat with **Parent chat**. **Ctrl+K** opens commands and **Ctrl+P** opens files. Appearance settings include density, font size, color, panel placement, and layouts.
@@ -110,6 +112,8 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |
 | `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |
 | `GET /api/projects/{id}/files` | Lists paths. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
+| `GET /api/projects/{id}/editor` | Opens a UTF-8 project file by `path` and returns its version for saving. |
+| `POST /api/projects/{id}/editor` | Saves `path`, `version`, and `text` to the working project when the file version matches. |
 | `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |
 | `GET /api/integrations` | Connection status for supported services |
 | `POST /api/integrations/{tool}` | `start` browser authorization, `list` read-only items, or `disconnect` a service |

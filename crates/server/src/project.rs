@@ -144,6 +144,7 @@ fn safe_name(path: &Path) -> bool {
                 !matches!(
                     name.as_str(),
                     ".git"
+                        | ".pi"
                         | ".secrets"
                         | ".ssh"
                         | ".aws"
@@ -192,6 +193,197 @@ pub async fn files(dir: &Path) -> Result<Vec<String>, String> {
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
     let bytes = read_file(dir, requested, 128_000, "Select a text file under 128 KB.")?;
     String::from_utf8(bytes).map_err(|_| "This file could not be opened as text.".into())
+}
+
+const EDITOR_LIMIT: u64 = 128_000;
+const EDITOR_LIMIT_NOTICE: &str = "Choose a UTF-8 text file under 128 KB.";
+
+#[derive(Debug)]
+pub enum EditorError {
+    Conflict,
+    Unavailable(&'static str),
+}
+
+#[derive(serde::Serialize)]
+pub struct EditorFile {
+    pub text: String,
+    pub version: String,
+    pub line_ending: &'static str,
+}
+
+fn editor_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), EditorError> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    let path = Path::new(requested);
+    let outside = EditorError::Unavailable("Choose a file inside the working project.");
+    if !safe_name(path) || image_mime(requested).is_some() {
+        return Err(outside);
+    }
+    let root = openat2(
+        CWD,
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| EditorError::Unavailable("The working project could not be opened."))?;
+    let folder = path
+        .parent()
+        .filter(|part| !part.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = openat2(
+        root,
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| EditorError::Unavailable("The file folder could not be opened."))?;
+    Ok((parent, path.file_name().ok_or(outside)?))
+}
+
+fn editor_contents(
+    parent: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    writable: bool,
+) -> Result<(EditorFile, fs::Metadata), EditorError> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    use sha2::{Digest, Sha256};
+    let unavailable = || EditorError::Unavailable(EDITOR_LIMIT_NOTICE);
+    let file = openat2(
+        parent,
+        name,
+        (if writable {
+            OFlags::RDWR
+        } else {
+            OFlags::RDONLY
+        }) | OFlags::NONBLOCK
+            | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )
+    .map(fs::File::from)
+    .map_err(|_| EditorError::Unavailable("The file no longer exists or is linked."))?;
+    let metadata = file.metadata().map_err(|_| unavailable())?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > EDITOR_LIMIT {
+        return Err(unavailable());
+    }
+    if writable && metadata.mode() & 0o222 == 0 {
+        return Err(EditorError::Unavailable("This file is read-only."));
+    }
+    let mut text = String::new();
+    file.take(EDITOR_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| unavailable())?;
+    if text.len() as u64 > EDITOR_LIMIT || text.contains('\0') {
+        return Err(unavailable());
+    }
+    let line_ending = editor_line_ending(&text)?;
+    let version = format!("{:x}", Sha256::digest(text.as_bytes()));
+    Ok((
+        EditorFile {
+            text,
+            version,
+            line_ending,
+        },
+        metadata,
+    ))
+}
+
+fn editor_line_ending(text: &str) -> Result<&'static str, EditorError> {
+    if !text.contains('\r') {
+        return Ok("\n");
+    }
+    if text.replace("\r\n", "").contains(['\r', '\n']) {
+        return Err(EditorError::Unavailable(
+            "This file uses mixed or unsupported line endings.",
+        ));
+    }
+    Ok("\r\n")
+}
+
+pub fn editor_file(dir: &Path, requested: &str) -> Result<EditorFile, EditorError> {
+    let (parent, name) = editor_parent(dir, requested)?;
+    editor_contents(&parent, name, false).map(|(file, _)| file)
+}
+
+pub fn save_editor_file(
+    dir: &Path,
+    requested: &str,
+    version: &str,
+    text: &str,
+) -> Result<EditorFile, EditorError> {
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, renameat, statat, unlinkat};
+    use sha2::{Digest, Sha256};
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let failed = || {
+        EditorError::Unavailable("Could not save this file. The editor still holds your changes.")
+    };
+    if text.len() as u64 > EDITOR_LIMIT || text.contains('\0') {
+        return Err(EditorError::Unavailable(EDITOR_LIMIT_NOTICE));
+    }
+    let (parent, name) = editor_parent(dir, requested)?;
+    let (current, metadata) = editor_contents(&parent, name, true)?;
+    if current.version != version {
+        return Err(EditorError::Conflict);
+    }
+    let detected = editor_line_ending(text)?;
+    let line_ending = if text.contains('\n') {
+        detected
+    } else {
+        current.line_ending
+    };
+    if text.contains('\n') && current.text.contains('\n') && line_ending != current.line_ending {
+        return Err(EditorError::Unavailable(
+            "Save with the file’s original line endings.",
+        ));
+    }
+    if text == current.text {
+        return Ok(current);
+    }
+    let temporary = format!(".tiller-edit-{}", uuid::Uuid::new_v4());
+    let fd = openat(
+        &parent,
+        temporary.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|_| failed())?;
+    let result = (|| {
+        let mut staged = fs::File::from(fd);
+        staged.write_all(text.as_bytes()).map_err(|_| failed())?;
+        staged
+            .set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o777))
+            .map_err(|_| failed())?;
+        staged.sync_all().map_err(|_| failed())?;
+        let (reopened, _) = editor_parent(dir, requested).map_err(|_| EditorError::Conflict)?;
+        let old_parent = fstat(&parent).map_err(|_| failed())?;
+        let new_parent = fstat(&reopened).map_err(|_| EditorError::Conflict)?;
+        let actual =
+            statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| EditorError::Conflict)?;
+        if (old_parent.st_dev, old_parent.st_ino) != (new_parent.st_dev, new_parent.st_ino)
+            || actual.st_dev != metadata.dev()
+            || actual.st_ino != metadata.ino()
+            || actual.st_nlink != 1
+            || actual.st_ctime != metadata.ctime()
+            || i128::from(actual.st_ctime_nsec) != i128::from(metadata.ctime_nsec())
+        {
+            return Err(EditorError::Conflict);
+        }
+        renameat(&parent, temporary.as_str(), &parent, name).map_err(|_| failed())?;
+        let _ = rustix::fs::fsync(&parent);
+        Ok(EditorFile {
+            text: text.to_owned(),
+            version: format!("{:x}", Sha256::digest(text.as_bytes())),
+            line_ending,
+        })
+    })();
+    if result.is_err() {
+        let _ = unlinkat(&parent, temporary.as_str(), AtFlags::empty());
+    }
+    result
 }
 
 pub async fn search(
@@ -580,6 +772,59 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn editor_preserves_file_mode_and_rejects_stale_or_linked_saves() {
+        use super::{EditorError, editor_file, save_editor_file};
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("script.txt");
+        fs::write(&file, "first\r\nsecond\r\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).unwrap();
+        let opened = editor_file(project.path(), "script.txt").unwrap();
+        assert_eq!(opened.line_ending, "\r\n");
+        fs::write(&file, "external edit\r\n").unwrap();
+        assert!(matches!(
+            save_editor_file(
+                project.path(),
+                "script.txt",
+                &opened.version,
+                "overwritten\r\n"
+            ),
+            Err(EditorError::Conflict)
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "external edit\r\n");
+
+        let newer = editor_file(project.path(), "script.txt").unwrap();
+        let newer =
+            save_editor_file(project.path(), "script.txt", &newer.version, "saved\r\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "saved\r\n");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+        let no_newline =
+            save_editor_file(project.path(), "script.txt", &newer.version, "single").unwrap();
+        assert_eq!(no_newline.line_ending, "\r\n");
+        save_editor_file(
+            project.path(),
+            "script.txt",
+            &no_newline.version,
+            "single\r\nmore",
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "single\r\nmore");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        let protected = editor_file(project.path(), "script.txt").unwrap();
+        assert!(
+            save_editor_file(project.path(), "script.txt", &protected.version, "changed").is_err()
+        );
+        symlink(&file, project.path().join("linked.txt")).unwrap();
+        assert!(editor_file(project.path(), "linked.txt").is_err());
+        assert!(
+            save_editor_file(project.path(), "linked.txt", &newer.version, "injected").is_err()
+        );
+    }
 
     #[test]
     fn file_browser_requires_relative_non_secret_paths() {

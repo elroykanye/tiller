@@ -8,6 +8,7 @@ import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals } from './connectors';
 import { FileTree } from './file-tree';
+import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
 import { ProjectRunDialog, type ProjectRunInput } from './project-run';
@@ -18,7 +19,7 @@ import { RunHandoff } from './run-handoff';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
-  Appearance, Choice, Connections, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
+  Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
   defaults, deliveryChoices, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
   type PaletteEntry, type Preferences, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
@@ -75,6 +76,10 @@ export default function Tiller() {
   const [files,setFiles]=useState<string[]>([]);
   const [expandedFolders,setExpandedFolders]=useState<Record<string,ReadonlySet<string>>>({});
   const [preview,setPreview]=useState<{path:string;text:string;runId?:string;line?:number}>();
+  const [editorTabs,setEditorTabs]=useState<EditorTab[]>([]);
+  const [editorId,setEditorId]=useState<string>();
+  const [discardEditor,setDiscardEditor]=useState<EditorTab>();
+  const [openingEditor,setOpeningEditor]=useState(false);
   const [viewSource,setViewSource]=useState(false);
   const [previewWrap,setPreviewWrap]=useState(true);
   const [cmd,setCmd]=useState('');
@@ -93,6 +98,8 @@ export default function Tiller() {
   const submittingQueued=useRef(new Set<string>());
 
   const project=state.projects.find((entry)=>entry.id===projectId);
+  const projectEditors=editorTabs.filter(tab=>tab.projectId===projectId);
+  const activeEditor=projectEditors.find(tab=>tab.id===editorId);
   const scopedChats=state.chats.filter((entry)=>(entry.project_id||'')===projectId);
   const chat=scopedChats.find((entry)=>entry.id===selected);
   const renameTarget=state.chats.find((entry)=>entry.id===renameId);
@@ -260,6 +267,7 @@ export default function Tiller() {
   },[]);
 
   function openChat(entry:Chat){
+    setEditorId(undefined);
     setToolPanel(false);
     if((entry.project_id||'')!==projectId){setProjectId(entry.project_id||'');setRunId(undefined);setFiles([]);}
     if(!entry.archived)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
@@ -267,12 +275,14 @@ export default function Tiller() {
   }
 
   function chooseProject(id:string){
+    setEditorId(undefined);
     setToolPanel(false);setShowArchived(false);
     setProjectId(id);setSelected(undefined);setRunId(undefined);setPreview(undefined);setFilter('');setFiles([]);
     setSidebar('Chats');
   }
 
   async function newChat(){
+    setEditorId(undefined);
     setToolPanel(false);
     setProblem('');
     try {
@@ -389,7 +399,7 @@ export default function Tiller() {
   async function startProjectRun(input:ProjectRunInput){
     const {runId:newRun,chatId}=await request<{runId:string;chatId:string}>(`projects/${projectId}/runs`,input);
     await refresh();
-    setToolPanel(false);setPreview(undefined);
+    setEditorId(undefined);setToolPanel(false);setPreview(undefined);
     setTabs(old=>old.includes(chatId)?old:[...old,chatId]);
     setSelected(chatId);setRunId(newRun);setResumeModel(input.model);setInspector('Run');setSidebar('Runs');
     updatePrefs({sidebar:true,inspector:true});
@@ -454,9 +464,46 @@ export default function Tiller() {
       const q=new URLSearchParams({path});
       if(runId)q.set('run_id',runId);
       const text=imageFile.test(path)?'':(await request<{text:string}>(`projects/${projectId}/files?${q}`)).text;
+      setEditorId(undefined);
       setPreview({path,text,runId,line});
       setViewSource(line!==undefined);
     } catch(error){showProblem(error);}
+  }
+
+  function activateEditor(id:string){
+    setToolPanel(false);setPreview(undefined);setEditorId(id);
+  }
+
+  async function openEditor(){
+    if(openingEditor||!project||project.archived||!preview||preview.runId)return;
+    const {path,line}=preview;
+    const id=JSON.stringify([project.id,path]);
+    if(editorTabs.some(tab=>tab.id===id)){activateEditor(id);return;}
+    if(editorTabs.length>=12){setProblem('Close an editor tab before opening another file.');return;}
+    setOpeningEditor(true);
+    try {
+      const file=await request<EditorFile>('projects/'+project.id+'/editor?'+new URLSearchParams({path}));
+      setEditorTabs(previous=>[...previous,{id,projectId:project.id,path,session:{file,draft:file.text},line,dirty:false,saving:false}]);
+      activateEditor(id);
+    } catch(error){showProblem(error);}
+    finally{setOpeningEditor(false);}
+  }
+
+  function updateEditor(id:string,change:{dirty?:boolean;saving?:boolean}){
+    setEditorTabs(previous=>{
+      const tab=previous.find(entry=>entry.id===id);
+      if(!tab||(change.dirty===undefined||change.dirty===tab.dirty)&&(change.saving===undefined||change.saving===tab.saving))return previous;
+      return previous.map(entry=>entry.id===id?{...entry,...change}:entry);
+    });
+  }
+
+  function closeEditor(tab:EditorTab,confirmed=false){
+    const current=editorTabs.find(entry=>entry.id===tab.id);
+    if(!current||current.saving)return;
+    if(current.dirty&&!confirmed){setDiscardEditor(current);return;}
+    setEditorTabs(previous=>previous.filter(entry=>entry.id!==current.id));
+    if(editorId===current.id)setEditorId(projectEditors.find(entry=>entry.id!==current.id)?.id);
+    setDiscardEditor(undefined);
   }
 
   function followFileLink(link:string){
@@ -528,7 +575,7 @@ export default function Tiller() {
 
   const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
     if(event.defaultPrevented||modal||renameTarget||approval)return;
-    if(event.key==='F2'&&chat&&!preview&&!toolPanel){event.preventDefault();setRenameId(chat.id);}
+    if(event.key==='F2'&&chat&&!preview&&!toolPanel&&!activeEditor){event.preventDefault();setRenameId(chat.id);}
     else if(event.shiftKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='t'&&lastClosed){
       event.preventDefault();reopenChat();
     }
@@ -609,7 +656,7 @@ export default function Tiller() {
           </>}
           {sidebar==='Runs'&&scopedRuns.toReversed().filter(entry=>matches(entry.goal)&&
             (runFilter==='All runs'||(runFilter==='In progress'?running(entry)||entry.status==='Delivering':entry.status==='Ready to apply'))).map(entry=>runRow(entry))}
-          {sidebar==='Files'&&(projectId?<FileTree paths={files} filter={filter} selected={preview?.path}
+          {sidebar==='Files'&&(projectId?<FileTree paths={files} filter={filter} selected={preview?.path||activeEditor?.path}
             expanded={expandedFolders[projectId]} open={(path)=>void readFile(path)} toggle={(path)=>{
               setExpandedFolders((previous)=>{
                 const folders=new Set(previous[projectId]);
@@ -750,7 +797,7 @@ export default function Tiller() {
                   <Flex align="center" justify="between" height="44px" px="2" style={top}>
                     <Flex ref={chatTabs} gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" style={{flex:1,minWidth:0}} role="tablist" aria-label="Open chats">{openTabs.map((entry)=>
                       <Flex key={entry.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
-                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!toolPanel?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!toolPanel} variant={entry.id===selected&&!preview&&!toolPanel?'soft':'ghost'} color={entry.id===selected&&!preview&&!toolPanel?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
+                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!toolPanel&&!activeEditor} variant={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?'soft':'ghost'} color={entry.id===selected&&!preview&&!toolPanel&&!activeEditor?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
                         <Glyph size="2" label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
                       </Flex>)}</Flex>
                     <Flex gap="1" align="center">
@@ -762,9 +809,20 @@ export default function Tiller() {
                     </Flex>
                   </Flex>
                   {problem&&<Callout.Root size="1" color="red" m="2" role="alert"><Callout.Icon><AlertCircle size={15}/></Callout.Icon><Callout.Text>{problem}</Callout.Text><Glyph label="Dismiss error" onClick={()=>setProblem('')}><X size={13}/></Glyph></Callout.Root>}
-                  {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:preview?<Flex direction="column" flexGrow="1" minHeight="0">
+                  {projectEditors.length>0&&<Flex px="2" py="1" gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" role="tablist" aria-label="Open files" style={top}>
+                    {projectEditors.map(tab=><Flex key={tab.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
+                      <Button size="1" role="tab" title={tab.path} aria-label={tab.path+(tab.dirty?' (unsaved)':'')} aria-selected={!toolPanel&&activeEditor?.id===tab.id}
+                        variant={!toolPanel&&activeEditor?.id===tab.id?'soft':'ghost'} color="gray" onClick={()=>activateEditor(tab.id)} style={{minWidth:0}}>
+                        {tab.dirty?<Circle size={8} fill="currentColor"/>:<Files size={12}/>}<Text truncate>{tab.path.split('/').at(-1)}</Text>
+                      </Button>
+                      <Glyph label={'Close editor '+tab.path} disabled={tab.saving} onClick={()=>closeEditor(tab)}><X size={12}/></Glyph>
+                    </Flex>)}
+                  </Flex>}
+                  {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor}/>)}
+                  {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
+                    {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
                     {chat&&!chat.archived&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>{attachFile(preview.path);setPreview(undefined);}}>Add reference</Button>}
                     <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
@@ -885,6 +943,9 @@ export default function Tiller() {
         updatePrefs(next);
         if(next.inspectWidth!==undefined)setLayoutRevision((revision)=>revision+1);
       }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
+      {discardEditor&&<Dialog title="Discard edits" subtitle={'Close '+discardEditor.path+' and discard its unsaved changes?'} onClose={()=>setDiscardEditor(undefined)}>
+        <Flex justify="end" gap="2"><Button color="gray" variant="soft" onClick={()=>setDiscardEditor(undefined)}>Keep editing</Button><Button color="red" onClick={()=>closeEditor(discardEditor,true)}>Discard changes</Button></Flex>
+      </Dialog>}
       {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
       {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
       {modal==='project-manager'&&<ProjectManager projects={state.projects} active={projectId} onClose={()=>setModal(undefined)} onUpdate={projects=>{

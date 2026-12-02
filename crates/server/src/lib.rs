@@ -2353,6 +2353,106 @@ async fn browse(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditorInput {
+    path: String,
+    version: String,
+    text: String,
+}
+
+async fn working_editor_folder(
+    app: &App,
+    id: &str,
+    path: &str,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    let data = app.data.lock().await;
+    let project = data
+        .projects
+        .iter()
+        .find(|project| project.id == id && !project.archived)
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "Open an active project to edit its files.",
+            )
+        })?;
+    let root = PathBuf::from(&project.root);
+    if root.starts_with(&app.runtime) || root.join(path).starts_with(&app.runtime) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Tiller’s private data cannot be edited here.",
+        ));
+    }
+    Ok(root)
+}
+
+fn editor_error(problem: project::EditorError) -> (StatusCode, Json<Value>) {
+    match problem {
+        project::EditorError::Conflict => error(
+            StatusCode::CONFLICT,
+            "The file changed on disk. Your editor draft is still open.",
+        ),
+        project::EditorError::Unavailable(message) => error(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+async fn edit_read(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<Browse>,
+) -> ResultJson {
+    let path = query
+        .path
+        .filter(|_| query.run_id.is_none())
+        .ok_or_else(|| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Choose a file in the working project.",
+            )
+        })?;
+    let root = working_editor_folder(&app, &id, &path).await?;
+    edit_result(tokio::task::spawn_blocking(move || project::editor_file(&root, &path)).await)
+}
+
+async fn edit_save(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<Browse>,
+    Json(input): Json<EditorInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if query.path.is_some() || query.run_id.is_some() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Save a file in the working project.",
+        ));
+    }
+    let _apply = app.applying.lock().await;
+    let root = working_editor_folder(&app, &id, &input.path).await?;
+    edit_result(
+        tokio::task::spawn_blocking(move || {
+            project::save_editor_file(&root, &input.path, &input.version, &input.text)
+        })
+        .await,
+    )
+}
+
+fn edit_result(
+    result: Result<Result<project::EditorFile, project::EditorError>, tokio::task::JoinError>,
+) -> ResultJson {
+    let file = result
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not access the project editor.",
+            )
+        })?
+        .map_err(editor_error)?;
+    Ok(Json(json!(file)))
+}
+
 async fn project_folder(
     app: &App,
     id: &str,
@@ -2941,6 +3041,12 @@ impl Runner {
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/files", get(browse))
+            .route(
+                "/api/projects/{id}/editor",
+                get(edit_read)
+                    .post(edit_save)
+                    .layer(DefaultBodyLimit::max(1024 * 1024)),
+            )
             .route("/api/projects/{id}/search", get(search_files))
             .route("/api/projects/{id}/git", get(git_context))
             .route("/api/projects/{id}/image", get(image))
