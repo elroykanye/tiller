@@ -13,6 +13,7 @@ import { ProjectRunDialog, type ProjectRunInput } from './project-run';
 import { ProjectManager } from './project-manager';
 import { RunActivity } from './run-activity';
 import { RunChanges } from './run-changes';
+import { RunHandoff } from './run-handoff';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
@@ -79,6 +80,7 @@ export default function Tiller() {
   const [terminal,setTerminal]=useState<Record<string,string>>({});
   const [dockTab,setDockTab]=useState<'Terminal'|'Output'>('Terminal');
   const [layoutRevision,setLayoutRevision]=useState(0);
+  const [handoffRevision,setHandoffRevision]=useState(0);
   const bottom=useRef<HTMLDivElement>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
   const chatTabs=useRef<HTMLDivElement>(null);
@@ -478,6 +480,7 @@ export default function Tiller() {
   }
 
   const chatRuns=chat?scopedRuns.filter((entry)=>entry.chat_id===chat.id).toReversed():[];
+  const lastRunMessage=new Map(chat?.messages.flatMap((message,index)=>message.run_id?[[message.run_id,index] as const]:[])||[]);
   const matches=(value:string)=>value.toLowerCase().includes(filter.toLowerCase());
   const openTabs=tabs.map((id)=>activeChats.find((entry)=>entry.id===id)).filter((entry)=>entry!==undefined);
   useEffect(()=>{
@@ -489,7 +492,7 @@ export default function Tiller() {
       .sort((left,right)=>Number(Boolean(right.pinned))-Number(Boolean(left.pinned)))
       .filter((entry)=>matches(entry.title)||entry.messages.some((message)=>matches(message.text)))
       .map((entry)=><Flex key={entry.id} align="center" minWidth="0" gap="1">
-        <Button variant={entry.id===selected?'soft':'ghost'} color="gray" size="1"
+        <Button variant={entry.id===selected?'soft':'ghost'} color="gray" size="2"
           style={{justifyContent:'start',minWidth:0,flex:1,margin:0}} title={entry.title} onClick={()=>openChat(entry)}>
           {entry.pinned?<Pin size={13}/>:<MessageSquare size={13}/>}<Text truncate>{entry.title}</Text>
         </Button>
@@ -537,7 +540,7 @@ export default function Tiller() {
 
   function runRow(entry:Run,inline=false){
     return <Flex key={entry.id} align="center" gap="2" px="2" py="1" style={{borderBottom:'1px solid var(--gray-a4)'}}>
-      <Button size="1" variant={entry.id===runId?'soft':'ghost'} color={entry.id===runId?undefined:'gray'} onClick={()=>openRun(entry)}
+      <Button size="2" variant={entry.id===runId?'soft':'ghost'} color={entry.id===runId?undefined:'gray'} onClick={()=>openRun(entry)}
         style={{justifyContent:'start',flex:1,minWidth:0}}><Text truncate>{entry.goal}</Text></Button>
       {inline&&<Text size="1" color="gray">{entry.model}</Text>}<RunStatus run={entry}/>
       {proposalFor(entry)&&!linkedBuilds.has(entry.id)&&<Button size="1" variant="soft" onClick={()=>openRun(entry,'Plan')}>Review plan</Button>}
@@ -548,23 +551,23 @@ export default function Tiller() {
 
   const sidebarPanel=prefs.sidebar&&<Panel id="projects" defaultSize={prefs.navWidth+'px'} minSize="140px" maxSize="380px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({navWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel}>
-      <Flex align="center" justify="between" px="3" height="36px" style={top}><Text size="2" weight="bold">{sidebar}</Text>
+      <Flex align="center" justify="between" px="3" height="42px" style={top}><Text size="3" weight="bold">{sidebar}</Text>
         {sidebar==='Chats'&&<Flex gap="1">
-          <Glyph label="Saved replies" onClick={()=>setModal('saved')}><Bookmark size={14}/></Glyph>
-          <Glyph label="New chat" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
+          <Glyph size="2" label="Saved replies" onClick={()=>setModal('saved')}><Bookmark size={14}/></Glyph>
+          <Glyph size="2" label="New chat" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
         </Flex>}
-        {sidebar==='Runs'&&project&&<Glyph label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
-        {sidebar==='Chats'&&<Glyph label="Search chats across projects" onClick={()=>setModal('chat-search')}><Search size={14}/></Glyph>}
-        {sidebar==='Files'&&project&&<Glyph label="Search in files" onClick={()=>setModal('file-search')}><Search size={14}/></Glyph>}
+        {sidebar==='Runs'&&project&&<Glyph size="2" label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
+        {sidebar==='Chats'&&<Glyph size="2" label="Search chats across projects" onClick={()=>setModal('chat-search')}><Search size={14}/></Glyph>}
+        {sidebar==='Files'&&project&&<Glyph size="2" label="Search in files" onClick={()=>setModal('file-search')}><Search size={14}/></Glyph>}
       </Flex>
-      <Box p="2"><TextField.Root size="1" variant="soft" aria-label={'Filter '+sidebar.toLowerCase()} placeholder={'Filter '+sidebar.toLowerCase()} value={filter} onChange={(e)=>setFilter(e.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root></Box>
+      <Box p="2"><TextField.Root size="2" variant="soft" aria-label={'Filter '+sidebar.toLowerCase()} placeholder={'Filter '+sidebar.toLowerCase()} value={filter} onChange={(e)=>setFilter(e.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root></Box>
       <Box overflowY="auto" overflowX="hidden" role={sidebar==='Files'?'region':undefined} aria-label={sidebar==='Files'?'Scrollable project files':undefined}
         tabIndex={sidebar==='Files'?0:undefined} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}>
         <Flex direction="column" gap="1" p="2" minWidth="0">
           {sidebar==='Chats'&&<>
             {chatRows(activeChats)}
             <Separator size="4" mt="2"/>
-            <Button size="1" variant="ghost" color="gray" type="button" aria-expanded={showArchived}
+            <Button size="2" variant="ghost" color="gray" type="button" aria-expanded={showArchived}
               aria-label={showArchived?'Hide archived chats':'Show archived chats'} aria-controls="archived-chats"
               style={{justifyContent:'start',margin:0}} onClick={()=>setShowArchived(!showArchived)}>
               {showArchived?<ChevronDown size={13}/>:<ChevronRight size={13}/>}
@@ -587,15 +590,15 @@ export default function Tiller() {
         </Flex>
       </Box>
       <Separator size="4"/>
-      <Flex p="2" align="center" justify="between"><Text size="1" color="gray" truncate>{project?.name||'Calendar fixture'}</Text><Glyph label={project?'Project settings':'Add a Git project'} onClick={()=>setModal(project?'project-edit':'project-new')}><Settings2 size={14}/></Glyph></Flex>
+      <Flex p="2" align="center" justify="between"><Text size="1" color="gray" truncate>{project?.name||'Calendar fixture'}</Text><Glyph size="2" label={project?'Project settings':'Add a Git project'} onClick={()=>setModal(project?'project-edit':'project-new')}><Settings2 size={14}/></Glyph></Flex>
     </Flex>
   </Panel>;
 
   const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({inspectWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Run details" role="complementary">
-      <Flex align="center" justify="between" px="2" height="36px" style={top}>
+      <Flex align="center" justify="between" px="2" height="42px" style={top}>
         <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
-          <Tabs.List size="1" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
+          <Tabs.List size="2" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
             {(['Run','Plan','Changes','Checks','Context'] as const).map((view)=><Tabs.Trigger key={view} value={view} aria-label={view} data-tiller-tab="">{view}</Tabs.Trigger>)}
           </Tabs.List>
         </Tabs.Root>
@@ -607,6 +610,7 @@ export default function Tiller() {
         {inspector==='Run'&&<RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
           onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>}
         {inspector==='Changes'&&<RunChanges key={run.id} run={run} wrap={prefs.wrap} onApplied={()=>{
+          setHandoffRevision(previous=>previous+1);
           if(preview&&!preview.runId)void readFile(preview.path,undefined,preview.line);
         }}/>}
         {inspector==='Checks'&&<Box p="2">
@@ -621,6 +625,7 @@ export default function Tiller() {
           {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
+          <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')}/>
           {run.base_revision&&<Box><Text as="div" size="1" color="gray">Base commit</Text><Code size="1" style={{overflowWrap:'anywhere'}}>{run.base_revision}</Code></Box>}
           <Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
       </ScrollArea>
@@ -661,35 +666,35 @@ export default function Tiller() {
   return <Theme appearance={prefs.theme==='light'?'light':'dark'} grayColor="gray" accentColor="gray" data-tiller-tone={prefs.theme} data-tiller-accent={prefs.accent}
     scaling={prefs.density==='dense'?'90%':prefs.density==='compact'?'95%':'100%'} radius="medium" style={{height:'100dvh'}}>
     <Flex direction="column" height="100%" style={{background:'var(--color-background)',overflow:'hidden'}}>
-      <Flex px="3" height="42px" gap="2" justify="between" align="center" style={top}>
+      <Flex px="3" height="50px" gap="2" justify="between" align="center" style={top}>
         <Flex align="center" gap="2" style={{minWidth:0}}>
           <Flex width="22px" height="22px" align="center" justify="center" aria-hidden="true" data-tiller-accent-fill="brand" style={{borderRadius:'var(--radius-2)',flexShrink:0}}><GitBranch size={14}/></Flex>
           <Heading size="3" weight="bold">Tiller</Heading>
           <Separator orientation="vertical" mx="1"/>
-          <Choice label="Active project" value={projectId||'fixture'} onChange={(id)=>chooseProject(id==='fixture'?'':id)}
+          <Choice size="2" label="Active project" value={projectId||'fixture'} onChange={(id)=>chooseProject(id==='fixture'?'':id)}
             items={[[ 'fixture','Calendar fixture' ],...state.projects.filter(entry=>!entry.archived||entry.id===projectId)
               .map((entry)=>[entry.id,entry.archived?entry.name+' · Archived':entry.name] as const)]}/>
-          <Glyph label="Add project" onClick={()=>setModal('project-new')}><Plus size={15}/></Glyph>
-          <Glyph label="Manage projects" onClick={()=>setModal('project-manager')}><Settings2 size={15}/></Glyph>
-          {project&&<Button size="1" variant="soft" onClick={()=>setModal('project-run')}><Play size={13}/> New run</Button>}
+          <Glyph size="2" label="Add project" onClick={()=>setModal('project-new')}><Plus size={15}/></Glyph>
+          <Glyph size="2" label="Manage projects" onClick={()=>setModal('project-manager')}><Settings2 size={15}/></Glyph>
+          {project&&<Button size="2" variant="soft" onClick={()=>setModal('project-run')}><Play size={13}/> New run</Button>}
         </Flex>
-        <Button variant="soft" color="gray" size="1" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
+        <Button variant="soft" color="gray" size="2" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
         <Flex align="center" gap="1">
-          <Glyph label="Toggle sidebar" pressed={prefs.sidebar} onClick={()=>updatePrefs({sidebar:!prefs.sidebar})}><PanelLeft size={15}/></Glyph>
-          <Glyph label="Toggle terminal dock" pressed={prefs.console} onClick={()=>updatePrefs({console:!prefs.console})}><PanelBottom size={15}/></Glyph>
-          <Glyph label="Toggle inspector" pressed={prefs.inspector} onClick={()=>updatePrefs({inspector:!prefs.inspector})}><PanelRight size={15}/></Glyph>
+          <Glyph size="2" label="Toggle sidebar" pressed={prefs.sidebar} onClick={()=>updatePrefs({sidebar:!prefs.sidebar})}><PanelLeft size={15}/></Glyph>
+          <Glyph size="2" label="Toggle terminal dock" pressed={prefs.console} onClick={()=>updatePrefs({console:!prefs.console})}><PanelBottom size={15}/></Glyph>
+          <Glyph size="2" label="Toggle inspector" pressed={prefs.inspector} onClick={()=>updatePrefs({inspector:!prefs.inspector})}><PanelRight size={15}/></Glyph>
           <Separator orientation="vertical" mx="1"/>
-          <Button color="gray" variant="ghost" size="1" onClick={()=>{setModal('connections');void refreshConnections();}}><Plug size={13}/> Connections</Button>
-          <Glyph label="Appearance" onClick={()=>setModal('appearance')}><Settings2 size={15}/></Glyph>
+          <Button color="gray" variant="ghost" size="2" onClick={()=>{setModal('connections');void refreshConnections();}}><Plug size={13}/> Connections</Button>
+          <Glyph size="2" label="Appearance" onClick={()=>setModal('appearance')}><Settings2 size={15}/></Glyph>
         </Flex>
       </Flex>
 
       <Flex flexGrow="1" minHeight="0">
-        <Flex direction="column" width="40px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views">
-          {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph key={view} label={view} pressed={!showIntegrations&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setShowIntegrations(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={17}/></Glyph>)}
+        <Flex direction="column" width="54px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views">
+          {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph size="3" key={view} label={view} pressed={!showIntegrations&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setShowIntegrations(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={22}/></Glyph>)}
           <Separator size="2" my="1"/>
-          <Glyph label="Integrations" pressed={showIntegrations} indicator onClick={()=>setShowIntegrations(!showIntegrations)}><Plug size={17}/></Glyph>
-          <Flex flexGrow="1"/><Glyph label="Open command palette" onClick={()=>setModal('commands')}><CommandIcon size={16}/></Glyph>
+          <Glyph size="3" label="Integrations" pressed={showIntegrations} indicator onClick={()=>setShowIntegrations(!showIntegrations)}><Plug size={22}/></Glyph>
+          <Flex flexGrow="1"/><Glyph size="3" label="Open command palette" onClick={()=>setModal('commands')}><CommandIcon size={21}/></Glyph>
         </Flex>
         <Group key={`${remembered}-${prefs.dock}-${layoutRevision}`} orientation="horizontal" style={{flex:1,minWidth:0}}>
           {sidebarPanel}{sidebarPanel&&<PanelSeparator aria-label="Resize sidebar" style={divider}/>}
@@ -698,18 +703,18 @@ export default function Tiller() {
             <Group orientation="vertical">
               <Panel id="chat" minSize="230px">
                 <Flex direction="column" height="100%" minHeight="0" role="main">
-                  <Flex align="center" justify="between" height="36px" px="2" style={top}>
+                  <Flex align="center" justify="between" height="44px" px="2" style={top}>
                     <Flex ref={chatTabs} gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" style={{flex:1,minWidth:0}} role="tablist" aria-label="Open chats">{openTabs.map((entry)=>
                       <Flex key={entry.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
-                        <Button size="1" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!showIntegrations?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!showIntegrations} variant={entry.id===selected&&!preview&&!showIntegrations?'soft':'ghost'} color={entry.id===selected&&!preview&&!showIntegrations?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
-                        <Glyph label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
+                        <Button size="2" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!showIntegrations?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!showIntegrations} variant={entry.id===selected&&!preview&&!showIntegrations?'soft':'ghost'} color={entry.id===selected&&!preview&&!showIntegrations?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
+                        <Glyph size="2" label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
                       </Flex>)}</Flex>
                     <Flex gap="1" align="center">
                       {openTabs.length>1&&<DropdownMenu.Root>
                         <DropdownMenu.Trigger><IconButton size="1" variant="ghost" color="gray" aria-label="Show open chat tabs"><ChevronDown size={15}/></IconButton></DropdownMenu.Trigger>
                         <DropdownMenu.Content align="end" size="1">{openTabs.map(entry=><DropdownMenu.Item key={entry.id} onSelect={()=>openChat(entry)}>{entry.title}</DropdownMenu.Item>)}</DropdownMenu.Content>
                       </DropdownMenu.Root>}
-                      <Glyph label="Open new chat tab" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
+                      <Glyph size="2" label="Open new chat tab" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
                     </Flex>
                   </Flex>
                   {problem&&<Callout.Root size="1" color="red" m="2" role="alert"><Callout.Icon><AlertCircle size={15}/></Callout.Icon><Callout.Text>{problem}</Callout.Text><Glyph label="Dismiss error" onClick={()=>setProblem('')}><X size={13}/></Glyph></Callout.Root>}
@@ -736,7 +741,8 @@ export default function Tiller() {
                       stickToLatest.current=viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<48;
                     }}><Flex direction="column" gap="3" px="3" py="3" role="log" aria-label="Messages">
                       {chat.messages.map((message,index)=>{
-                        const runLink=message.run_id&&<Button size="1" color="gray" variant="outline" onClick={()=>{const entry=state.runs.find((item)=>item.id===message.run_id);if(entry)openRun(entry);}}><Activity size={13}/> Open run</Button>;
+                        const entry=message.run_id?scopedRuns.find(item=>item.id===message.run_id):undefined;
+                        const runLink=entry&&<Button size="2" color="gray" variant="outline" onClick={()=>openRun(entry)}><Activity size={15}/> Open run</Button>;
                         if(message.speaker==='You')return <Flex key={index} id={'reply-'+chat.id+'-'+index} justify="end">
                           <Flex direction="column" gap="1" align="end" maxWidth="min(82%, 44rem)" minWidth="0">
                             <Text size="1" color="gray" weight="medium">You</Text>
@@ -758,6 +764,8 @@ export default function Tiller() {
                                 <Glyph label="Branch from reply" disabled={replyAction} onClick={()=>void handleReply(chat,index,'branch')}><GitFork size={13}/></Glyph>
                               </Flex>}
                             </Flex>
+                            {entry?.mode==='Build'&&['Completed','Blocked'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&
+                              <RunHandoff run={entry} compact revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:entry.id):undefined} onChanges={()=>openRun(entry,'Changes')}/>}
                             <FormattedMarkdown text={message.text} size={prefs.font} resolveImage={(link)=>localImage('',link,message.run_id)}/>
                             {runLink}
                           </Flex>
@@ -796,16 +804,16 @@ export default function Tiller() {
                         }
                         if(projectId&&e.key==='@'&&(attachments[chat.id]?.length||0)<5&&(!e.currentTarget.selectionStart||/\s/.test(e.currentTarget.value[e.currentTarget.selectionStart-1]))){e.preventDefault();setModal('reference');}}}/>
                       <Flex mt="2" align="center" wrap="wrap" gap="2">
-                        <Glyph label="Attach project file" disabled={!projectId||(attachments[chat.id]?.length||0)>=5} onClick={()=>setModal('reference')}><Paperclip size={14}/></Glyph>
-                        <Flex align="center" gap="1"><Text size="1" color="gray">Chat</Text><ProviderPicker label="Chat model" value={model} onChange={(value)=>setChatModels((old)=>({...old,[chat.id]:value}))}/></Flex>
-                        <Flex align="center" gap="1"><Text size="1" color="gray">Run</Text><ProviderPicker label="Run model" value={runModels[chat.id]||model} onChange={(value)=>setRunModels((old)=>({...old,[chat.id]:value}))}/></Flex>
-                        <Choice label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
+                        <Glyph size="2" label="Attach project file" disabled={!projectId||(attachments[chat.id]?.length||0)>=5} onClick={()=>setModal('reference')}><Paperclip size={14}/></Glyph>
+                        <Flex align="center" gap="1"><Text size="1" color="gray">Chat</Text><ProviderPicker size="2" label="Chat model" value={model} onChange={(value)=>setChatModels((old)=>({...old,[chat.id]:value}))}/></Flex>
+                        <Flex align="center" gap="1"><Text size="1" color="gray">Run</Text><ProviderPicker size="2" label="Run model" value={runModels[chat.id]||model} onChange={(value)=>setRunModels((old)=>({...old,[chat.id]:value}))}/></Flex>
+                        <Choice size="2" label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
                         <Flex gap="1" align="center"><Switch size="1" checked={auto[chat.id]!==false} aria-label="Auto-start" onCheckedChange={(value)=>setAuto((old)=>({...old,[chat.id]:value}))}/><Text size="1" color="gray">Auto</Text></Flex>
                         <Flex flexGrow="1"/>
-                        {chat.busy&&<Button type="button" size="1" variant="soft" color="red" disabled={submitting} onClick={()=>void chatReply('stop')}>Stop reply</Button>}
-                        {!chat.busy&&chat.retry_message!==undefined&&<Button type="button" size="1" variant="soft" disabled={submitting||releasedQueue[chat.id]} onClick={()=>void chatReply('retry')}>Retry reply</Button>}
-                        <Button type="button" size="1" variant="soft" disabled={submitting||chat.busy} onClick={()=>void send(true)}><Play size={12}/> Start run</Button>
-                        <Button size="1" title={chat.busy?'Queue (Enter)':'Send (Enter)'} data-tiller-accent-fill="send" disabled={submitting||!!queued[chat.id]}>{chat.busy?'Queue':'Send'} <ArrowUp size={13}/></Button>
+                        {chat.busy&&<Button type="button" size="2" variant="soft" color="red" disabled={submitting} onClick={()=>void chatReply('stop')}>Stop reply</Button>}
+                        {!chat.busy&&chat.retry_message!==undefined&&<Button type="button" size="2" variant="soft" disabled={submitting||releasedQueue[chat.id]} onClick={()=>void chatReply('retry')}>Retry reply</Button>}
+                        <Button type="button" size="2" variant="soft" disabled={submitting||chat.busy} onClick={()=>void send(true)}><Play size={12}/> Start run</Button>
+                        <Button size="2" title={chat.busy?'Queue (Enter)':'Send (Enter)'} data-tiller-accent-fill="send" disabled={submitting||!!queued[chat.id]}>{chat.busy?'Queue':'Send'} <ArrowUp size={13}/></Button>
                       </Flex>
                     </form></Box>}
                   </>:<Flex flexGrow="1" direction="column" align="center" justify="center" gap="2" p="3">

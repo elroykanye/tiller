@@ -42,7 +42,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
 | 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
-| 35 | Completed-run handoff and follow-up | Partial | Completion identifies the exact output file, where it lives, and whether it has been applied to the working project. Follow-up chat can inspect the linked run with read-only access and explain what was verified. |
+| 35 | Completed-run handoff and follow-up | Partial | Completion shows the exact checkout and working project, links changed files, compares file contents, and links to reviewed apply. Linked chat can inspect finished runs with read-only access. Add output-specific verification such as a browser render check for generated pages. |
 
 ## Reported problem with a completed Hello World run
 

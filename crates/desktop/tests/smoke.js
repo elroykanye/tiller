@@ -21,6 +21,8 @@ const inputValue = (element, value) => {
 window.addEventListener('DOMContentLoaded', async () => {
   try {
     await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
+    const rail=document.querySelector('[aria-label="Workspace views"]');
+    if(rail.getBoundingClientRect().width<50||rail.querySelector('button').getBoundingClientRect().height<32)throw Error('The navigation targets were too small');
     (await waitFor(() => document.querySelector('button[aria-label="Add project"]'), 'Add project button')).click();
     (await waitFor(() => button('Browse'), 'Native Browse button')).click();
     await waitFor(() => {
@@ -271,6 +273,29 @@ window.addEventListener('DOMContentLoaded', async () => {
       const endpoint='/api/projects/sample-project/files?path=math.mjs';
       const before=await (await fetch(endpoint)).json();
       if(!before.text.includes('=> value;'))throw Error('The run changed the working project before confirmation');
+      const handoff=await waitFor(()=>Array.from(document.querySelectorAll('[aria-label="Run handoff"]')).find(node=>node.textContent.includes('math.mjs')),'The finished chat did not show its generated file');
+      if(!handoff.textContent.includes('Agent working folder')||!handoff.textContent.includes('In run checkout')||!handoff.textContent.includes('Working project'))throw Error('The output card omitted the two working locations');
+      const info=await (await fetch(`/api/runs/${run.id}/handoff`)).json();
+      if(!info.cwd.endsWith('/runs/'+run.id)||info.project!==window.testProject||info.outputs[0]?.matches_project!==false)throw Error('Reported output location did not match the real checkout');
+      (await waitFor(()=>Array.from(handoff.querySelectorAll('button')).find(node=>node.textContent.trim()==='math.mjs'),'The output was not openable')).click();
+      await waitFor(()=>document.querySelector('[aria-label="File preview"]')?.textContent.includes('double'),'The result file did not open in the native viewer');
+      document.querySelector('[aria-label="Close file preview"]').click();
+      const output=await (await fetch(endpoint+'&run_id='+run.id)).json();
+      const expectedExpression=output.text.match(/value\s*\*\s*2|2\s*\*\s*value|value\s*\+\s*value/)?.[0].replace(/\s+/g,'');
+      const follow=await fetch(`/api/chats/${run.chat_id}/messages`,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'Where is it? Use the read tool to open the file, then tell me its filename, directory, and the exact expression returned by the function.',chat_model:'Claude',run_model:'Claude',auto:false,manual:false})});
+      if(!follow.ok)throw Error('The linked chat did not accept a follow-up');
+      let found=false;
+      for(let attempt=0;attempt<120&&!found;attempt++){
+        const current=await (await fetch('/api/state')).json();
+        const chat=current.chats.find(entry=>entry.id===run.chat_id);
+        const reply=chat.messages.at(-1);
+        found=!chat.busy&&reply.speaker==='Claude'&&reply.text.includes('math.mjs')&&reply.text.toLowerCase().includes('checkout')&&
+          (!expectedExpression||reply.text.replace(/\s+/g,'').includes(expectedExpression));
+        if(!found)await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!found)throw Error('The linked Claude turn did not locate the run output');
+      if((await (await fetch(endpoint)).json()).text!==before.text)throw Error('A read-only follow-up changed the working project');
       const stale=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':'stale version'}})});
       if(stale.status!==409||(await (await fetch(endpoint)).json()).text!==before.text)throw Error('The project accepted an unreviewed patch');
       selectRunTab('Changes');
@@ -281,6 +306,8 @@ window.addEventListener('DOMContentLoaded', async () => {
       (await waitFor(()=>button('Apply to project'),'Applying the selection did not require confirmation')).click();
       await waitFor(()=>Array.from(document.querySelectorAll('[role="status"]')).some(node=>node.textContent.includes('Applied 1 file')),'The selected patch did not apply');
       if((await (await fetch(endpoint)).json()).text===before.text)throw Error('Applying the run did not update the working project');
+      const appliedInfo=await (await fetch(`/api/runs/${run.id}/handoff`)).json();
+      if(appliedInfo.outputs[0]?.matches_project!==true)throw Error('The handoff did not identify the applied output');
       const diff=await (await fetch(`/api/runs/${run.id}/changes?path=math.mjs`)).json();
       const again=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':diff.version}})});
       if(again.status!==409)throw Error('Reapplying a patch should report a conflict');

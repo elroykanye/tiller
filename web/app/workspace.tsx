@@ -44,23 +44,23 @@ export const running = (run: Run) => ['Queued','Running','Checking'].includes(ru
 export const resumable = (run: Run) => ['Paused','Blocked'].includes(run.status);
 
 
-export function Choice<T extends string>({ label, value, items, onChange }: {
-  label: string; value: T; items: readonly (readonly [T, string])[]; onChange: (value: T)=>void;
+export function Choice<T extends string>({ label, value, items, onChange, size='1' }: {
+  label: string; value: T; items: readonly (readonly [T, string])[]; onChange: (value: T)=>void;size?:'1'|'2';
 }) {
-  return <Select.Root size="1" value={value} onValueChange={(value)=>onChange(value as T)}>
+  return <Select.Root size={size} value={value} onValueChange={(value)=>onChange(value as T)}>
     <Select.Trigger aria-label={label}/>
     <Select.Content>{items.map(([key,text])=><Select.Item key={key} value={key}>{text}</Select.Item>)}</Select.Content>
   </Select.Root>;
 }
 
-export function ProviderPicker({label,value,onChange}:{label:string;value:Provider;onChange:(provider:Provider)=>void}) {
-  return <Choice label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
+export function ProviderPicker({label,value,onChange,size}:{label:string;value:Provider;onChange:(provider:Provider)=>void;size?:'1'|'2'}) {
+  return <Choice size={size} label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
 }
 
-export function Glyph({label,children,onClick,pressed,disabled,indicator}:{
-  label:string;children:ReactNode;onClick:()=>void;pressed?:boolean;disabled?:boolean;indicator?:boolean;
+export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1'}:{
+  label:string;children:ReactNode;onClick:()=>void;pressed?:boolean;disabled?:boolean;indicator?:boolean;size?:'1'|'2'|'3';
 }) {
-  return <Tooltip content={label}><IconButton type="button" size="1" variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
+  return <Tooltip content={label}><IconButton type="button" size={size} variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
 }
 
 export function RunStatus({run}:{run:Run}) {

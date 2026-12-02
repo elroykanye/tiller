@@ -59,7 +59,7 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
         const isOpen = folder && (query ? !collapsed.has(entry.path) : expanded.has(entry.path));
         const isSelected = !folder && selected===entry.path;
         return <li key={entry.path}>
-          <Button size="1" type="button" variant={isSelected?'soft':'ghost'} color="gray"
+          <Button size="2" type="button" variant={isSelected?'soft':'ghost'} color="gray"
             aria-expanded={folder?isOpen:undefined} aria-current={isSelected?'true':undefined}
             data-tiller-indicator={isSelected?'rail':undefined} title={entry.path}
             style={{display:'flex',width:'100%',margin:0,justifyContent:'start',paddingInlineStart:Math.min(depth,12)*10+5}}

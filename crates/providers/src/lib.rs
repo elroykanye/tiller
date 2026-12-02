@@ -382,18 +382,11 @@ impl Engine {
         dir: &Path,
         session: &str,
         prompt: &str,
+        access: ToolAccess,
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, String> {
-        self.call_reporting(
-            provider,
-            dir,
-            session,
-            prompt,
-            ToolAccess::None,
-            |_, _| {},
-            delta,
-        )
-        .await
+        self.call_reporting(provider, dir, session, prompt, access, |_, _| {}, delta)
+            .await
     }
 
     async fn call_reporting(

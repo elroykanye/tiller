@@ -42,6 +42,8 @@ Choose **Add project** and select a Git folder with **Browse**. You can also add
 
 **New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, tool timing, and requested read range when Pi reports them. Tiller recovers paths in older runs when the saved Pi transcript matches their activity. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
 
+The linked chat shows a run's exact agent working folder, working project, and changed files. Open files from that card or use **Review and apply** to select changes. For files up to 128 KB, the card offers **Open in working project** when the file contents match. After the run settles, the linked chat can read from its checkout to answer questions about the result.
+
 Open **Manage projects** next to the project picker to rename, reorder, or archive projects. If a folder moves, use **Locate project** to keep its chats and runs linked to the new location.
 
 The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file.
@@ -118,6 +120,7 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `POST /api/runs/{id}/instructions` | Queue `text` for the next model turn in an active or paused run |
 | `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
 | `GET /api/runs/{id}/changes` | Files changed in a completed build or the Git patch for a selected `path` |
+| `GET /api/runs/{id}/handoff` | Exact checkout and project paths, changed files, file matches, and recorded verification evidence |
 | `POST /api/runs/{id}/changes` | Apply chosen patches to the working folder. Pass a `reviewed` object mapping each path to the version returned by its diff preview. |
 | `GET /api/connections` | Subscription readiness |
 | `POST /api/connect/{provider}` | Starts provider sign-in |

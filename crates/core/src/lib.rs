@@ -66,6 +66,8 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_activity: BTreeMap<usize, RunToolActivity>,
     pub checks: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_command: Option<String>,
     pub before: String,
     pub after: String,
     #[serde(default)]

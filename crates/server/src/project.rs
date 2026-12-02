@@ -239,22 +239,7 @@ pub async fn search(
 }
 
 pub fn image(dir: &Path, requested: &str) -> Result<(&'static str, Vec<u8>), String> {
-    let extension = Path::new(requested)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mime = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        _ => return Err("This image format is not supported.".into()),
-    };
+    let mime = image_mime(requested).ok_or("This image format is not supported.")?;
     let bytes = read_file(
         dir,
         requested,
@@ -264,12 +249,48 @@ pub fn image(dir: &Path, requested: &str) -> Result<(&'static str, Vec<u8>), Str
     Ok((mime, bytes))
 }
 
+fn image_mime(requested: &str) -> Option<&'static str> {
+    let extension = Path::new(requested)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
 fn read_file(
     dir: &Path,
     requested: &str,
     limit: u64,
     description: &str,
 ) -> Result<Vec<u8>, String> {
+    let file = open_readable_file(dir, requested, limit, description)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The file could not be read.")?;
+    if bytes.len() as u64 > limit {
+        return Err(description.into());
+    }
+    Ok(bytes)
+}
+
+fn open_readable_file(
+    dir: &Path,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<fs::File, String> {
     use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
     let relative = Path::new(requested);
     if !safe_name(relative) {
@@ -294,14 +315,7 @@ fn read_file(
     if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
         return Err(description.into());
     }
-    let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "The file could not be read.")?;
-    if bytes.len() as u64 > limit {
-        return Err(description.into());
-    }
-    Ok(bytes)
+    Ok(file)
 }
 
 pub async fn diff(dir: &Path) -> Result<String, String> {
@@ -348,6 +362,28 @@ pub async fn change_paths(dir: &Path) -> Result<Vec<String>, String> {
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+pub fn output_state(checkout: &Path, working: Option<&Path>, path: &str) -> (bool, bool) {
+    let read = |dir: &Path| read_file(dir, path, 128_000, "Output exceeds the inspection limit.");
+    let bytes = read(checkout).ok();
+    let readable = if image_mime(path).is_some() {
+        open_readable_file(
+            checkout,
+            path,
+            12 * 1024 * 1024,
+            "Image preview unavailable.",
+        )
+        .is_ok()
+    } else {
+        bytes
+            .as_ref()
+            .is_some_and(|bytes| std::str::from_utf8(bytes).is_ok() && !bytes.contains(&0))
+    };
+    let same = bytes
+        .zip(working.and_then(|dir| read(dir).ok()))
+        .is_some_and(|(run, project)| run == project);
+    (readable, same)
 }
 
 pub async fn file_patch(dir: &Path, path: &str) -> Result<String, String> {
@@ -526,7 +562,9 @@ pub async fn command(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_patch, change_paths, file_patch, git, prepare, revision, safe_name};
+    use super::{
+        apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
+    };
     use std::{fs, path::Path};
 
     #[test]
@@ -542,6 +580,34 @@ mod tests {
         ] {
             assert!(!safe_name(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn output_metadata_distinguishes_preview_support_from_content_match() {
+        let checkout = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let source = checkout.path();
+        let target = Some(project.path());
+        fs::write(source.join("index.html"), "<h1>Hello</h1>").unwrap();
+        assert_eq!(output_state(source, target, "index.html"), (true, false));
+        fs::copy(source.join("index.html"), project.path().join("index.html")).unwrap();
+        assert_eq!(output_state(source, target, "index.html"), (true, true));
+        fs::write(source.join("archive.zip"), [0, 255]).unwrap();
+        fs::copy(
+            source.join("archive.zip"),
+            project.path().join("archive.zip"),
+        )
+        .unwrap();
+        assert_eq!(output_state(source, target, "archive.zip"), (false, true));
+        fs::write(
+            source.join("large.svg"),
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>",
+                " ".repeat(129_000)
+            ),
+        )
+        .unwrap();
+        assert_eq!(output_state(source, target, "large.svg"), (true, false));
     }
 
     #[tokio::test]
