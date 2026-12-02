@@ -42,6 +42,32 @@ const inputValue = (element, value) => {
   element.dispatchEvent(new Event('input',{bubbles:true}));
 };
 
+const paneSize = (pane, dimension) => Math.round(document.querySelector(`[data-tiller-pane="${pane}"]`)?.getBoundingClientRect()[dimension]??0);
+const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
+  const divider=await waitFor(()=>document.querySelector(`[role="separator"][aria-label="${label}"]`),`Missing ${label} divider`);
+  const bounds=divider.getBoundingClientRect();
+  const before=paneSize(pane,dimension);
+  const pointer=(type,offset,buttons)=>divider.dispatchEvent(new PointerEvent(type,{
+    bubbles:true,cancelable:true,pointerId:13,pointerType:'mouse',button:0,buttons,
+    clientX:bounds.x+bounds.width/2+(dimension==='width'?offset:0),
+    clientY:bounds.y+bounds.height/2+(dimension==='height'?offset:0),
+  }));
+  // A synthetic pointer has no browser capture target. The native X11 probe also exercises a real drag.
+  const capture=divider.setPointerCapture;
+  divider.setPointerCapture=()=>{};
+  try{
+    pointer('pointerdown',0,1);
+    for(let step=1;step<=8;step++){
+      pointer('pointermove',distance*step/8,1);
+      await new Promise(resolve=>setTimeout(resolve,40));
+    }
+    pointer('pointerup',distance,0);
+  }finally{divider.setPointerCapture=capture;}
+  if(paneSize(pane,dimension)-before<Math.abs(distance)-7)throw Error(`${label} drag stopped after an intermediate pointer move`);
+  await waitFor(()=>Math.abs(JSON.parse(localStorage.getItem('tiller.layout'))[preference]-paneSize(pane,dimension))<=1,
+    `The completed ${pane} size was not saved`);
+};
+
 window.addEventListener('DOMContentLoaded', async () => {
   try {
     await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
@@ -64,6 +90,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if(!paneFocused('terminal'))throw Error('F6 skipped the open terminal');
     focusPane(true);
     if(!paneFocused('workspace'))throw Error('Shift+F6 did not move back from the terminal');
+    await verifyPaneDrag('Resize terminal dock','terminal','height',-48,'consoleHeight');
     terminalToggle.click();
     await waitFor(()=>!document.querySelector('[data-tiller-pane="terminal"]'),'The terminal stayed open when hidden');
     document.querySelector('[data-tiller-pane="workspace"]').focus();
@@ -71,6 +98,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     if(!paneFocused('status'))throw Error('F6 did not skip the hidden terminal');
     focusPane();
     if(!paneFocused('toolbar'))throw Error('F6 did not wrap to the toolbar');
+    await verifyPaneDrag('Resize sidebar','sidebar','width',72,'navWidth');
+    const sidebarWidth=()=>paneSize('sidebar','width');
+    const toggleSidebar=document.querySelector('button[aria-label="Toggle sidebar"]');
+    const resizedSidebar=sidebarWidth();
+    toggleSidebar.click();
+    await waitFor(()=>!document.querySelector('[data-tiller-pane="sidebar"]'),'The sidebar did not hide');
+    toggleSidebar.click();
+    await waitFor(()=>Math.abs(sidebarWidth()-resizedSidebar)<=1,'The reopened sidebar lost its resized width');
+    window.ipc.postMessage('TRACE divider drag and saved pane width verified');
     (await waitFor(() => document.querySelector('button[aria-label="Add project"]'), 'Add project button')).click();
     const projectFolder=await waitFor(()=>document.querySelector('[role="dialog"] input#project-folder'),'Project dialog did not open');
     projectFolder.focus();
@@ -421,6 +457,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Close file preview"]').click();
     (await waitFor(()=>button('Review plan'),'The chat did not return after closing the file')).click();
     await waitFor(()=>runTab('Run'),'The run inspector did not open');
+    await verifyPaneDrag('Resize inspector','inspector','width',-42,'inspectWidth');
+    window.ipc.postMessage('TRACE inspector drag and saved width verified');
     selectRunTab('Run');
     await waitFor(()=>document.querySelector('[aria-label="Run activity"]')?.textContent.includes('math.mjs'),'Compact activity did not show the file Pi read');
     const evidencePanel=document.querySelector('[aria-label="Run evidence"]');

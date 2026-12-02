@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
 import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
-import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels';
+import { Group, Panel, Separator as PanelSeparator, usePanelRef } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
@@ -132,6 +132,9 @@ export default function Tiller() {
   const stickToLatest=useRef(true);
   const submittingQueued=useRef(new Set<string>());
   const connectorAnnouncementNonces=useRef(new Set<string>());
+  const sidebarRef=usePanelRef();
+  const inspectorRef=usePanelRef();
+  const terminalRef=usePanelRef();
 
   const nativeApp=remembered&&window.location.protocol==='tiller:';
   const project=state.projects.find((entry)=>entry.id===projectId);
@@ -746,7 +749,7 @@ export default function Tiller() {
     </Flex>;
   }
 
-  const sidebarPanel=prefs.sidebar&&<Panel id="projects" defaultSize={prefs.navWidth+'px'} minSize="140px" maxSize="380px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({navWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+  const sidebarPanel=prefs.sidebar&&<Panel id="projects" panelRef={sidebarRef} defaultSize={prefs.navWidth+'px'} minSize="140px" maxSize="380px" groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} role="complementary" aria-label={sidebar + ' sidebar'} data-tiller-pane="sidebar" tabIndex={-1}>
       <Flex align="center" justify="between" px="3" height="42px" style={top}><Text size="3" weight="bold">{sidebar}</Text>
         {sidebar==='Chats'&&<Flex gap="1">
@@ -797,7 +800,7 @@ export default function Tiller() {
     </Flex>
   </Panel>;
 
-  const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({inspectWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+  const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" panelRef={inspectorRef} defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Run details" role="complementary" data-tiller-pane="inspector" tabIndex={-1}>
       <Flex align="center" justify="between" px="2" height="42px" style={top}>
         <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
@@ -870,7 +873,7 @@ export default function Tiller() {
     </Flex>
   </Panel>;
 
-  const consolePanel=prefs.console&&<Panel id="terminal" defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({consoleHeight:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+  const consolePanel=prefs.console&&<Panel id="terminal" panelRef={terminalRef} defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Terminal dock" role="region" data-tiller-pane="terminal" tabIndex={-1}>
       <Flex align="center" justify="between" px="2" height="38px" style={top}>
         <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')}><Tabs.List size="1">
@@ -934,11 +937,28 @@ export default function Tiller() {
           <Glyph size="3" label="Integrations" pressed={toolPanel==='integrations'} indicator onClick={()=>setToolPanel(toolPanel==='integrations'?false:'integrations')}><Plug size={22}/></Glyph>
           <Flex flexGrow="1"/><Glyph size="3" label="Open command palette" onClick={()=>setModal('commands')}><CommandIcon size={21}/></Glyph>
         </Flex>
-        <Group key={`${remembered}-${prefs.dock}-${layoutRevision}`} orientation="horizontal" style={{flex:1,minWidth:0}}>
+        <Group key={`${remembered}-${prefs.dock}-${layoutRevision}`} orientation="horizontal" style={{flex:1,minWidth:0}}
+          onLayoutChanged={(_,meta)=>{
+            if(!meta.isUserInteraction)return;
+            requestAnimationFrame(()=>{
+              const navWidth=sidebarRef.current?.getSize().inPixels;
+              const inspectWidth=inspectorRef.current?.getSize().inPixels;
+              const sizes:Partial<Preferences>={};
+              if(navWidth) sizes.navWidth=Math.round(navWidth);
+              if(inspectWidth) sizes.inspectWidth=Math.round(inspectWidth);
+              updatePrefs(sizes);
+            });
+          }}>
           {sidebarPanel}{sidebarPanel&&<PanelSeparator aria-label="Resize sidebar" style={divider}/>}
           {prefs.dock==='left'&&inspectPanel}{prefs.dock==='left'&&inspectPanel&&<PanelSeparator aria-label="Resize inspector" style={divider}/>}
           <Panel id="conversation" minSize="230px">
-            <Group orientation="vertical">
+            <Group orientation="vertical" onLayoutChanged={(_,meta)=>{
+              if(!meta.isUserInteraction)return;
+              requestAnimationFrame(()=>{
+                const consoleHeight=terminalRef.current?.getSize().inPixels;
+                if(consoleHeight)updatePrefs({consoleHeight:Math.round(consoleHeight)});
+              });
+            }}>
               <Panel id="chat" minSize="230px">
                 <Flex direction="column" height="100%" minHeight="0" role="main" data-tiller-pane="workspace"
                   tabIndex={-1} aria-keyshortcuts="F6 Shift+F6"
