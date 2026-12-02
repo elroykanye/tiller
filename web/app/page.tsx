@@ -1058,7 +1058,7 @@ export default function Tiller() {
                       <div ref={bottom}/>
                     </Flex></Box>
                     {project&&<ConnectorApprovals key={chat.id} chat={chat.id} busy={chat.busy}
-                      runs={chatRuns.filter(running).map(entry=>entry.id)} nativeApp={nativeApp} announcementNonces={connectorAnnouncementNonces}/>}
+                      runs={chatRuns.filter(running).map(entry=>entry.id)} nativeApp={nativeApp} announcementNonces={connectorAnnouncementNonces} composer={composer}/>}
                     {chat.archived?<Flex px="3" py="2" align="center" justify="between" gap="2">
                       <Text size="2" color="gray">Archived chat</Text>
                       <Button size="1" variant="soft" onClick={()=>void updateChat(chat,{action:'archive',archived:false}).catch(showProblem)}>Restore chat</Button>

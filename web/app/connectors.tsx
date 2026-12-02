@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
-import { ArrowLeft, Cable, ChevronRight, Globe, History, LogIn, Plus, RefreshCw, Search, Terminal } from 'lucide-react';
+import { ArrowLeft, Cable, ChevronRight, Globe, History, LogIn, Plus, RefreshCw, Search, Shield, Terminal } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
 type Transport = {type:'http';url:string;oauth?:{clientId?:string;callbackUrl?:string;scope?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
@@ -350,17 +350,32 @@ export function ConnectorHistory({project,chat,onClose}:{project:Project;chat?:s
   </Dialog>;
 }
 
-type Approval = {id:string; owner:string; kind:'chat'|'run'; request:{nonce:string;tool:string;input:unknown}};
+type Approval = {
+  id:string; owner:string; kind:'chat'|'run';
+  request:{nonce:string;tool:string;input:unknown;connector?:{server:string;action:string}};
+};
 
-export function ConnectorApprovals({chat,busy,runs,nativeApp,announcementNonces}:{
+// Display direction controls explicitly while keeping the JSON equivalent to the submitted input.
+function visibleDirectionControls(value:string):string {
+  return value.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, character=>
+    '\\u'+character.charCodeAt(0).toString(16).padStart(4,'0'));
+}
+
+export function ConnectorApprovals({chat,busy,runs,nativeApp,announcementNonces,composer}:{
   chat:string;busy:boolean;runs:string[];nativeApp:boolean;announcementNonces:RefObject<Set<string>>;
+  composer:RefObject<HTMLTextAreaElement|null>;
 }) {
   const [approvals,setApprovals]=useState<Approval[]>([]);
   const [working,setWorking]=useState('');
   const [error,setError]=useState('');
   const [nativeSpeech,setNativeSpeech]=useState(true);
   const decisionRevision=useRef(0);
+  const mounted=useRef(false);
   const scope=runs.join(',');
+  useEffect(()=>{
+    mounted.current=true;
+    return ()=>{mounted.current=false;};
+  },[]);
   useEffect(()=>{
     if(!busy&&!scope)return;
     let active=true;
@@ -381,12 +396,19 @@ export function ConnectorApprovals({chat,busy,runs,nativeApp,announcementNonces}
     return ()=>{active=false;clearInterval(timer);};
   },[chat,busy,scope]);
 
-  async function decide(entry:Approval,allow:boolean){
-    setWorking(entry.id);setError('');
+  async function decide(entry:Approval,allow:boolean,button:HTMLElement){
+    const card=button.closest('article');
+    const hadCardFocus=card?.contains(document.activeElement);
+    const focusTarget=composer.current;
+    setWorking(entry.request.nonce);setError('');
     try {
       await request('connectors/approvals/'+encodeURIComponent(entry.id),{nonce:entry.request.nonce,allow});
       decisionRevision.current++;
       setApprovals(previous=>previous.filter(item=>item.request.nonce!==entry.request.nonce));
+      if(hadCardFocus&&mounted.current&&focusTarget?.isConnected&&composer.current===focusTarget&&document.hasFocus()
+        &&(card?.contains(document.activeElement)||document.activeElement===document.body)){
+        focusTarget.focus({preventScroll:true});
+      }
     } catch(failure){setError((failure as Error).message);}
     finally {setWorking('');}
   }
@@ -419,14 +441,36 @@ export function ConnectorApprovals({chat,busy,runs,nativeApp,announcementNonces}
     <VisuallyHidden role="status" aria-live={announceNatively?'off':'polite'} aria-atomic="false" aria-relevant="additions" data-connector-approval-status>
       {visible.map(entry=><span key={entry.request.nonce}>A connector action is waiting for approval. </span>)}
     </VisuallyHidden>
-    {(visible.length>0||error)&&<Box px="3" py="2" style={{maxHeight:'33%',overflow:'auto'}} aria-label="Connector approvals">
-      {visible.map(entry=><Card key={entry.request.nonce} mb="2"><Flex direction="column" gap="2">
-        <Heading size="2">Approve connector action</Heading>
-        <Text size="1" style={{overflowWrap:'anywhere'}}>{entry.request.tool}</Text>
-        <pre role="region" aria-label="Connector action inputs" tabIndex={0} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:110,overflow:'auto',margin:0}}>{JSON.stringify(entry.request.input,null,2)}</pre>
-        <Flex gap="2"><Button size="1" disabled={!!working} onClick={()=>void decide(entry,true)}>Allow once</Button><Button size="1" disabled={!!working} color="gray" variant="soft" onClick={()=>void decide(entry,false)}>Deny</Button></Flex>
-      </Flex></Card>)}
-      {error&&<Text size="1" color="red" role="alert">{error}</Text>}
-    </Box>}
+    {(visible.length>0||error)&&<Flex asChild direction="column" gap="2" px="3" py="2" className="tiller-mcp-approvals">
+      <section aria-label="Connector approvals">
+        {error&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{error}</Callout.Text></Callout.Root>}
+        {visible.map(entry=>{
+          const {connector,tool,input,nonce}=entry.request;
+          const title=connector?`${connector.server} / ${connector.action}`:tool;
+          const titleId=`mcp-approval-${nonce}`;
+          return <Card asChild key={nonce} size="2" className="tiller-mcp-approval">
+            <article aria-labelledby={titleId} aria-busy={working===nonce}>
+              <Flex direction="column" gap="2">
+                <Flex align="center" gap="2" className="tiller-mcp-approval-context">
+                  <Shield size={15} aria-hidden="true"/>
+                  <Text size="1" weight="medium">{entry.kind==='run'?'Build run':'Chat'} · Connector approval</Text>
+                </Flex>
+                <Heading as="h3" size="3" id={titleId}>{visibleDirectionControls(title)}</Heading>
+                <Box>
+                  <Text as="div" size="1" color="gray" mb="1">Exact inputs</Text>
+                  <pre role="region" aria-label="Connector action inputs" tabIndex={0} className="tiller-mcp-approval-inputs">
+                    {visibleDirectionControls(JSON.stringify(input,null,2)??'null')}
+                  </pre>
+                </Box>
+                <Flex gap="2" wrap="wrap" justify="end">
+                  <Button size="2" disabled={!!working} variant="outline" color="gray" onClick={event=>void decide(entry,false,event.currentTarget)}>Deny</Button>
+                  <Button size="2" disabled={!!working} onClick={event=>void decide(entry,true,event.currentTarget)}>Allow once</Button>
+                </Flex>
+              </Flex>
+            </article>
+          </Card>;
+        })}
+      </section>
+    </Flex>}
   </>;
 }

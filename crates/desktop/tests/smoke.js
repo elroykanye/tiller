@@ -1021,9 +1021,20 @@ window.addEventListener('DOMContentLoaded', async () => {
         const inputs=document.querySelector('[aria-label="Connector approvals"] pre[aria-label="Connector action inputs"]');
         inputs?.focus();
         if(!inputs||document.activeElement!==inputs||inputs.tabIndex!==0)throw Error('The connector inputs have no keyboard scroll target');
+        const requestCard=inputs.closest('article');
+        if(!requestCard||!requestCard.textContent.includes('Chat · Connector approval')
+          ||!requestCard.textContent.includes('fixture / send_message'))
+          throw Error('The chat approval did not identify the actual connector and tool');
+        const approvalSnapshot=await (await originalFetch('/api/connectors/approvals')).json();
+        const requestInput=approvalSnapshot.approvals.find(entry=>entry.request.input.message===message)?.request.input;
+        if(inputs.textContent!==JSON.stringify(requestInput,null,2))
+          throw Error('The approval card did not display the complete request inputs');
         if(allow){
-          button('Allow once').click();
+          const allowOnce=button('Allow once');
+          allowOnce.focus();
+          allowOnce.click();
           await waitFor(()=>!status.textContent,'The announcement did not clear after approval');
+          if(document.activeElement!==composer)throw Error('The approval did not return keyboard focus to the composer');
         }else{
           const snapshot=await (await originalFetch('/api/connectors/approvals')).json();
           const pending=snapshot.approvals.find(entry=>entry.request.input.message===message);
@@ -1092,6 +1103,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         await choose('Run model','GPT');
         button('Start project run').click();
         const approval=await waitFor(()=>document.querySelector('[aria-label="Connector approvals"] pre')?.textContent.includes('tiller-run')&&button('Allow once'),'The build run did not show its connector approval in chat',650);
+        if(!approval.closest('article')?.textContent.includes('Build run · Connector approval'))
+          throw Error('The run approval did not identify its origin');
         const queued = await runRequest('projects/sample-project/runs',{
           task:'Review how to improve the example double function. Write a short read-only plan.',model:'GPT',mode:'Plan',
         });

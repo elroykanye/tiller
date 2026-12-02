@@ -8,6 +8,7 @@ const directory = process.env.TILLER_MCP_OPERATION;
 const { sdk, credentials, root } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
 const { servers, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
+const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
 for (const server of servers) {
   server.config = sandboxStdio(server.name, server.config, root, server.config.mounts);
 }
@@ -16,12 +17,12 @@ delete process.env.TILLER_MCP_OPERATION;
 const request = join(directory, "request.json");
 const decision = join(directory, "decision.json");
 
-async function approve(tool, input) {
+async function approve(tool, input, connector) {
   const nonce = randomUUID();
   try {
     const payload = JSON.stringify({ nonce, tool, input });
     if (Buffer.byteLength(payload) > 16384) return false;
-    await writeFile(request + ".tmp", payload, { mode: 0o600 });
+    await writeFile(request + ".tmp", connector ? JSON.stringify({ nonce, tool, input, connector }) : payload, { mode: 0o600 });
     await rename(request + ".tmp", request);
     const deadline = Date.now() + 75000;
     while (Date.now() < deadline) {
@@ -43,12 +44,22 @@ async function approve(tool, input) {
 }
 
 export default function configure(pi) {
+  const identities = new Map();
   createMcpExtension({
     credentials,
     loadConfig: () => ({ servers, autoEnableCodemode: false, errors: [] }),
     logPath: join(root, "mcp.log"),
     updateConfig: () => { throw new Error("Manage connectors in Tiller."); },
-  })(pi);
+  })({ ...pi, registerTool(definition) {
+    pi.registerTool(definition);
+    // Pi supplies the exact server alias and server/action label on the registered definition.
+    // The model-facing name alone can be shortened or ambiguous after normalization.
+    const server = definition.namespace?.aliases?.find(alias => grants.has(alias));
+    const prefix = `${server}/`;
+    const action = definition.label?.startsWith(prefix) ? definition.label.slice(prefix.length) : undefined;
+    if (server && grants.get(server).has(action)) identities.set(definition.name, { server, action });
+    else identities.delete(definition.name);
+  } });
   let previous = Promise.resolve();
   const approved = new Map();
   pi.on("tool_result", async ({ toolCallId, isError }) => {
@@ -78,7 +89,8 @@ export default function configure(pi) {
     if (!pi.getActiveTools().includes(toolName)) {
       return { block: true, reason: "This connector tool is disabled for this project." };
     }
-    const pending = previous.then(() => approve(toolName, input));
+    const connector = identities.get(toolName);
+    const pending = previous.then(() => approve(toolName, input, connector));
     previous = pending.catch(() => false);
     const nonce = await pending;
     if (!nonce) return { block: true, reason: "Tiller did not receive approval for this connector action." };

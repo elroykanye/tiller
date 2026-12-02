@@ -103,6 +103,22 @@ body { margin: 0; }
 }
 .tiller-mcp-tools > label + label { border-top: 1px solid var(--gray-a5); }
 .tiller-mcp-tools > label:hover { background: var(--gray-a3); }
+.tiller-mcp-approvals { max-height: min(40%, 19rem); overflow-y: auto; }
+.tiller-mcp-approval { flex-shrink: 0; overflow-wrap: anywhere; }
+.tiller-mcp-approval-context { color: var(--amber-11); }
+.tiller-mcp-approval-inputs {
+  max-height: 6.5rem;
+  margin: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  border: 1px solid var(--gray-a5);
+  border-radius: var(--radius-2);
+  background: var(--gray-a3);
+  font-family: var(--code-font-family);
+  font-size: var(--font-size-2);
+}
+.tiller-mcp-approval-inputs:focus-visible { outline: 2px solid var(--focus-8); outline-offset: -2px; }
 @container (max-width: 34rem) {
   .tiller-mcp-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .tiller-mcp-directory {
