@@ -445,12 +445,26 @@ pub async fn file_patch(dir: &Path, path: &str) -> Result<String, String> {
 }
 
 pub async fn apply_patch(root: &Path, patch: String) -> Result<(), String> {
+    run_apply(root, &patch, false).await
+}
+
+pub async fn verify_applied(root: &Path, patch: &str) -> bool {
+    run_apply(root, patch, true).await.is_ok()
+}
+
+async fn run_apply(root: &Path, patch: &str, verify: bool) -> Result<(), String> {
     if patch.is_empty() || patch.len() > 2_000_000 {
         return Err("Select changes totaling at most 2 MB.".into());
     }
-    let mut child = git_command()
+    let mut command = git_command();
+    command
         .current_dir(root)
-        .args(["apply", "--binary", "--whitespace=nowarn", "-"])
+        .args(["apply", "--binary", "--whitespace=nowarn"]);
+    if verify {
+        command.args(["--reverse", "--check"]);
+    }
+    let mut child = command
+        .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

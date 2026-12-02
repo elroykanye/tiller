@@ -18,13 +18,13 @@ import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
-  defaults, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
-  type PaletteEntry, type Preferences, type Provider, type Run, type View, type Workspace,
+  defaults, deliveryChoices, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
+  type PaletteEntry, type Preferences, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
 type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'chat-search' | 'file-search';
-type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:string[];mode:Mode;review_model?:Provider;request_id?:string};
+type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:string[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 function projectReference(document:string, link:string) {
@@ -52,6 +52,7 @@ export default function Tiller() {
   const [runId,setRunId]=useState<string>();
   const [sidebar,setSidebar]=useState<Sidebar>('Chats');
   const [filter,setFilter]=useState('');
+  const [runFilter,setRunFilter]=useState<'All runs'|'In progress'|'Ready to apply'>('All runs');
   const [modal,setModal]=useState<Modal>();
   const [showIntegrations,setShowIntegrations]=useState(false);
   const [inspector,setInspector]=useState<View>('Run');
@@ -79,6 +80,7 @@ export default function Tiller() {
   const [runDraft,setRunDraft]=useState<Record<string,string>>({});
   const [commandBusy,setCommandBusy]=useState(false);
   const [terminal,setTerminal]=useState<Record<string,string>>({});
+  const [terminalScope,setTerminalScope]=useState<'Project'|'Run checkout'>('Project');
   const [dockTab,setDockTab]=useState<'Terminal'|'Output'>('Terminal');
   const [layoutRevision,setLayoutRevision]=useState(0);
   const [handoffRevision,setHandoffRevision]=useState(0);
@@ -341,6 +343,11 @@ export default function Tiller() {
     setModal(undefined);
   }
 
+  function refreshHandoff(){
+    setHandoffRevision(previous=>previous+1);
+    void refresh();
+  }
+
   function openRun(entry:Run,tab:View=proposalFor(entry)?'Plan':'Run'){
     setRunId(entry.id);setResumeModel(entry.model);setInspector(tab);updatePrefs({inspector:true});
   }
@@ -372,7 +379,7 @@ export default function Tiller() {
 
   async function approvePlan(entry:Run,plan:string,provider:Provider){
     const {runId:newRun}=await request<{runId:string}>(`runs/${entry.id}/approve`,{
-      plan,model:provider,review_model:prefs.review==='Off'?undefined:prefs.review,
+      plan,model:provider,review_model:prefs.review==='Off'?undefined:prefs.review,delivery:prefs.delivery,
     });
     setRunId(newRun);setResumeModel(provider);setInspector('Run');updatePrefs({inspector:true});
     await refresh();
@@ -393,7 +400,7 @@ export default function Tiller() {
     if(!text)return;
     const input:ChatInput={
       text,chat_model:model,run_model:runModels[chat.id]||model,auto:auto[chat.id]!==false,manual,
-      references:attachments[chat.id]||[],mode:modes[chat.id]||'Build',review_model:prefs.review==='Off'?undefined:prefs.review,
+      references:attachments[chat.id]||[],mode:modes[chat.id]||'Build',review_model:prefs.review==='Off'?undefined:prefs.review,delivery:prefs.delivery,
     };
     if(chat.busy){
       const request_id=Array.from(crypto.getRandomValues(new Uint32Array(4)),word=>word.toString(16).padStart(8,'0')).join('');
@@ -466,17 +473,34 @@ export default function Tiller() {
     return `/api/projects/${projectId}/image?${query}${target.hash}`;
   }
 
-  async function command(value:string){
-    if(!run||!value.trim()||commandBusy)return;
+  const terminalTarget=terminalScope==='Run checkout'||!project?run:undefined;
+  const commandKey=terminalTarget?.id||(projectId?'project:'+projectId:'');
+  const commandDisabled=commandBusy||!!terminalTarget&&(running(terminalTarget)||terminalTarget.status==='Delivering');
+
+  async function openTerminal(target:Run|null|undefined=terminalTarget){
+    if(location.protocol!=='tiller:'){
+      setProblem('Open Tiller Desktop to launch a system terminal.');
+      return;
+    }
+    setProblem('');
+    try {
+      await request('desktop/open-terminal',{project_id:projectId||undefined,run_id:target?.id},
+        {'x-tiller-desktop':'open-terminal'});
+    } catch(error){showProblem(error);}
+  }
+
+  async function command(value:string,target=terminalTarget){
+    const key=target?.id||(projectId?'project:'+projectId:'');
+    if(!key||!value.trim()||commandBusy)return;
     updatePrefs({console:true});setCommandBusy(true);
-    const id=run.id;
-    setTerminal((old)=>({...old,[id]:((old[id]||'')+'$ '+value+'\n').slice(-20000)}));
+    setTerminal(old=>({...old,[key]:((old[key]||'')+'$ '+value+'\n').slice(-20000)}));
     setCmd('');
     try {
-      const result=await request<{success:boolean;output:string}>(`runs/${id}/terminal`,{command:value});
-      setTerminal((old)=>({...old,[id]:(old[id]+result.output+'\n'+(result.success?'':'Command failed.\n')).slice(-20000)}));
+      const path=target?'runs/'+target.id+'/terminal':'projects/'+projectId+'/terminal';
+      const result=await request<{success:boolean;output:string}>(path,{command:value});
+      setTerminal(old=>({...old,[key]:(old[key]+result.output+'\n'+(result.success?'':'Command failed.\n')).slice(-20000)}));
     } catch(error){
-      setTerminal((old)=>({...old,[id]:(old[id]+(error as Error).message+'\n').slice(-20000)}));
+      setTerminal(old=>({...old,[key]:(old[key]+(error as Error).message+'\n').slice(-20000)}));
     } finally{setCommandBusy(false);}
   }
 
@@ -530,6 +554,7 @@ export default function Tiller() {
     {label:'Toggle sidebar',hint:'Layout',action:()=>updatePrefs({sidebar:!prefs.sidebar})},
     {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
     {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
+    ...(project?[{label:'Open project terminal',hint:project.name,action:()=>void openTerminal(null)}]:[]),
     {label:'Show runs',hint:'Workspace',action:()=>{setSidebar('Runs');updatePrefs({sidebar:true});}},
     {label:'Show project files',hint:'Workspace',action:()=>{setSidebar('Files');updatePrefs({sidebar:true});}},
     ...activeChats.toReversed().map((entry)=>({label:entry.title,hint:'Chat · '+entry.model,action:()=>openChat(entry)})),
@@ -562,6 +587,8 @@ export default function Tiller() {
         {sidebar==='Files'&&project&&<Glyph size="2" label="Search in files" onClick={()=>setModal('file-search')}><Search size={14}/></Glyph>}
       </Flex>
       <Box p="2"><TextField.Root size="2" variant="soft" aria-label={'Filter '+sidebar.toLowerCase()} placeholder={'Filter '+sidebar.toLowerCase()} value={filter} onChange={(e)=>setFilter(e.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root></Box>
+      {sidebar==='Runs'&&<Box px="2" pb="1"><Choice label="Run status filter" value={runFilter} onChange={setRunFilter}
+        items={[['All runs','All runs'],['In progress','In progress'],['Ready to apply','Ready to apply']]}/></Box>}
       <Box overflowY="auto" overflowX="hidden" role={sidebar==='Files'?'region':undefined} aria-label={sidebar==='Files'?'Scrollable project files':undefined}
         tabIndex={sidebar==='Files'?0:undefined} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}>
         <Flex direction="column" gap="1" p="2" minWidth="0">
@@ -578,7 +605,8 @@ export default function Tiller() {
               {archivedChats.length>0?chatRows(archivedChats):<Empty>No archived chats.</Empty>}
             </Flex>
           </>}
-          {sidebar==='Runs'&&scopedRuns.toReversed().filter((entry)=>matches(entry.goal)).map((entry)=>runRow(entry))}
+          {sidebar==='Runs'&&scopedRuns.toReversed().filter(entry=>matches(entry.goal)&&
+            (runFilter==='All runs'||(runFilter==='In progress'?running(entry)||entry.status==='Delivering':entry.status==='Ready to apply'))).map(entry=>runRow(entry))}
           {sidebar==='Files'&&(projectId?<FileTree paths={files} filter={filter} selected={preview?.path}
             expanded={expandedFolders[projectId]} open={(path)=>void readFile(path)} toggle={(path)=>{
               setExpandedFolders((previous)=>{
@@ -611,12 +639,12 @@ export default function Tiller() {
         {inspector==='Run'&&<RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
           onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>}
         {inspector==='Changes'&&<RunChanges key={run.id} run={run} wrap={prefs.wrap} onApplied={()=>{
-          setHandoffRevision(previous=>previous+1);
+          refreshHandoff();
           if(preview&&!preview.runId)void readFile(preview.path,undefined,preview.line);
         }}/>}
         {inspector==='Checks'&&<Box p="2">
           {run.model_review&&<Text as="div" size="2" color={run.model_review==='Passed'?'green':'amber'} mb="2">Model review · {run.model_review}</Text>}
-          <pre style={code}>{run.checks||(check?'No test output yet.':'No test command configured.')}</pre>{check&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');void command(check);}}><Play size={12}/> Re-run checks</Button>}</Box>}
+          <pre style={code}>{run.checks||(check?'No test output yet.':'No test command configured.')}</pre>{check&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');setTerminalScope('Run checkout');void command(check,run);}}><Play size={12}/> Re-run checks</Button>}</Box>}
         {inspector==='Plan'&&<Flex p="3" direction="column" gap="3">
           {(proposalFor(run)||run.source_plan&&run.plan)&&<Box>
             <Text as="div" size="1" color="gray">{run.source_plan?'Approved plan':'Proposed plan'}</Text>
@@ -627,7 +655,7 @@ export default function Tiller() {
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
           <RunContextMeter samples={run.context_usage||[]}/>
-          <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')}/>
+          <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')} onApplied={refreshHandoff}/>
           {run.base_revision&&<Box><Text as="div" size="1" color="gray">Base commit</Text><Code size="1" style={{overflowWrap:'anywhere'}}>{run.base_revision}</Code></Box>}
           <Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
       </ScrollArea>
@@ -652,16 +680,27 @@ export default function Tiller() {
 
   const consolePanel=prefs.console&&<Panel id="terminal" defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({consoleHeight:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Terminal dock" role="region">
-      <Flex align="center" justify="between" px="2" height="34px" style={top}>
+      <Flex align="center" justify="between" px="2" height="38px" style={top}>
         <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Output')}><Tabs.List size="1">
-          <Tabs.Trigger value="Terminal"><Terminal size={13}/> Terminal</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
-        </Tabs.List></Tabs.Root><Flex gap="1"><Glyph label="Clear command output" onClick={()=>{if(run)setTerminal((old)=>({...old,[run.id]:''}));}}><Trash2 size={13}/></Glyph><Glyph label="Close terminal" onClick={()=>updatePrefs({console:false})}><X size={14}/></Glyph></Flex>
+          <Tabs.Trigger value="Terminal" aria-label="Terminal"><Terminal size={14}/> Terminal</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+        </Tabs.List></Tabs.Root>
+        <Flex gap="2" align="center">
+          {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}
+          {!!commandKey&&<Button size="1" variant="soft" disabled={commandDisabled} onClick={()=>void openTerminal()}><Terminal size={13}/> Open terminal</Button>}
+          <Glyph label="Clear command output" onClick={()=>{if(commandKey)setTerminal(old=>({...old,[commandKey]:''}));}}><Trash2 size={13}/></Glyph>
+          <Glyph label="Close terminal" onClick={()=>updatePrefs({console:false})}><X size={14}/></Glyph>
+        </Flex>
       </Flex>
-      {run?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2"><pre style={code}>{dockTab==='Output'?run.checks||'No check output yet.':terminal[run.id]||'Read-only checkout. Network disabled.'}</pre></Box></ScrollArea>
-        {dockTab==='Terminal'&&<Box p="2"><form onSubmit={(e)=>{e.preventDefault();void command(cmd);}}><Flex gap="2">
-          <TextField.Root style={{flex:1}} size="1" variant="soft" aria-label="Shell command" autoComplete="off" placeholder={running(run)?'Pause this run to use its shell':'Run a command in this checkout'} value={cmd} disabled={running(run)||commandBusy} onChange={(e)=>setCmd(e.target.value)}><TextField.Slot><Terminal size={13}/></TextField.Slot></TextField.Root>
-          <Button size="1" disabled={running(run)||commandBusy}>Run</Button></Flex></form></Box>}
-      </>:<Empty>Select a run to open its shell.</Empty>}
+      {commandKey?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
+        <Text as="div" size="1" color="gray">{terminalTarget?'Run checkout':project?.root} · Read-only commands</Text>
+        <pre style={code}>{dockTab==='Output'?run?.checks||'No check output yet.':terminal[commandKey]||'Run a command here or open an interactive terminal.'}</pre>
+      </Box></ScrollArea>
+      {dockTab==='Terminal'&&<Box p="2"><form onSubmit={event=>{event.preventDefault();void command(cmd);}}><Flex gap="2">
+        <TextField.Root style={{flex:1}} size="1" variant="soft" aria-label="Shell command" autoComplete="off"
+          placeholder={terminalTarget&&running(terminalTarget)?'Pause this run to use its checkout':'Run a command'} value={cmd} disabled={commandDisabled}
+          onChange={event=>setCmd(event.target.value)}><TextField.Slot><Terminal size={13}/></TextField.Slot></TextField.Root>
+        <Button size="1" disabled={commandDisabled}>Run</Button>
+      </Flex></form></Box>}</>:<Empty>Select a project or run to open its terminal.</Empty>}
     </Flex>
   </Panel>;
 
@@ -766,8 +805,8 @@ export default function Tiller() {
                                 <Glyph label="Branch from reply" disabled={replyAction} onClick={()=>void handleReply(chat,index,'branch')}><GitFork size={13}/></Glyph>
                               </Flex>}
                             </Flex>
-                            {entry?.mode==='Build'&&['Completed','Blocked'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&
-                              <RunHandoff run={entry} compact revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:entry.id):undefined} onChanges={()=>openRun(entry,'Changes')}/>}
+                            {entry?.mode==='Build'&&['Completed','Ready to apply','Blocked'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&
+                              <RunHandoff run={entry} compact revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:entry.id):undefined} onChanges={()=>openRun(entry,'Changes')} onApplied={refreshHandoff}/>}
                             <FormattedMarkdown text={message.text} size={prefs.font} resolveImage={(link)=>localImage('',link,message.run_id)}/>
                             {runLink}
                           </Flex>
@@ -810,7 +849,8 @@ export default function Tiller() {
                         <Flex align="center" gap="1"><Text size="1" color="gray">Chat</Text><ProviderPicker size="2" label="Chat model" value={model} onChange={(value)=>setChatModels((old)=>({...old,[chat.id]:value}))}/></Flex>
                         <Flex align="center" gap="1"><Text size="1" color="gray">Run</Text><ProviderPicker size="2" label="Run model" value={runModels[chat.id]||model} onChange={(value)=>setRunModels((old)=>({...old,[chat.id]:value}))}/></Flex>
                         <Choice size="2" label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
-                        <Flex gap="1" align="center"><Switch size="1" checked={auto[chat.id]!==false} aria-label="Auto-start" onCheckedChange={(value)=>setAuto((old)=>({...old,[chat.id]:value}))}/><Text size="1" color="gray">Auto</Text></Flex>
+                        {project&&(modes[chat.id]||'Build')==='Build'&&<Choice size="2" label="Chat edit delivery" value={prefs.delivery} items={deliveryChoices} onChange={delivery=>updatePrefs({delivery})}/>}
+                        <Flex gap="1" align="center"><Switch size="1" checked={auto[chat.id]!==false} aria-label="Auto-start" onCheckedChange={(value)=>setAuto((old)=>({...old,[chat.id]:value}))}/><Text size="1" color="gray">Auto-run</Text></Flex>
                         <Flex flexGrow="1"/>
                         {chat.busy&&<Button type="button" size="2" variant="soft" color="red" disabled={submitting} onClick={()=>void chatReply('stop')}>Stop reply</Button>}
                         {!chat.busy&&chat.retry_message!==undefined&&<Button type="button" size="2" variant="soft" disabled={submitting||releasedQueue[chat.id]} onClick={()=>void chatReply('retry')}>Retry reply</Button>}
@@ -848,7 +888,7 @@ export default function Tiller() {
         if(projects.some(entry=>entry.id===projectId&&entry.archived))chooseProject('');
       }}/>}
       {modal==='project-run'&&project&&<ProjectRunDialog project={project} model={prefs.model}
-        review={prefs.review}
+        review={prefs.review} delivery={prefs.delivery}
         onStart={startProjectRun} onClose={()=>setModal(undefined)}/>}
       {modal==='saved'&&<SavedReplies chats={scopedChats} onOpen={openReply} onClose={()=>setModal(undefined)}/>}
       {modal==='chat-search'&&<ChatSearch chats={state.chats} projects={state.projects} onClose={()=>setModal(undefined)}

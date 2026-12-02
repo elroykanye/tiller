@@ -109,8 +109,10 @@ fn main() {
     let verify_plan_build = std::env::var_os("TILLER_VERIFY_PLAN_BUILD").is_some();
     let verify_skip_checks = std::env::var_os("TILLER_VERIFY_SKIP_CHECKS").is_some();
     let verify_stream = std::env::var_os("TILLER_VERIFY_STREAM").is_some();
+    let verify_delivery = std::env::var_os("TILLER_VERIFY_DELIVERY").is_some();
+    let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream};",
+        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyTerminal = {verify_terminal};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -148,7 +150,9 @@ fn main() {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_plan_build || verify_stream {
+        Duration::from_secs(if verify_delivery {
+            240
+        } else if verify_plan_build || verify_stream {
             180
         } else {
             65

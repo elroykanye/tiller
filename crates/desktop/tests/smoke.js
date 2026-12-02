@@ -225,11 +225,11 @@ window.addEventListener('DOMContentLoaded', async () => {
       for(let attempt=0;attempt<90;attempt++){
         const workspace=await (await fetch('/api/state')).json();
         build=workspace.runs.find(run=>run.source_plan==='sample-plan');
-        if(build?.status==='Completed'||build?.status==='Blocked')break;
+        if(build?.status==='Ready to apply'||build?.status==='Blocked')break;
         await new Promise(resolve=>setTimeout(resolve,1000));
       }
       const expectedVerification=window.verifySkipChecks?'Verification skipped.':'Checks passed.';
-      if(build?.status!=='Completed'||build.plan!==editedPlan||!build.checks.includes(expectedVerification))throw Error('Linked GPT build did not record the expected verification result');
+      if(build?.status!=='Ready to apply'||build.plan!==editedPlan||!build.checks.includes(expectedVerification))throw Error('Linked GPT build did not record the expected verification result');
       const again=await fetch('/api/runs/sample-plan/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:editedPlan,model:'GPT'})});
       if((await again.json()).runId!==build.id)throw Error('Retrying approval started a second build');
     } else {
@@ -263,10 +263,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       for(let attempt=0;attempt<125;attempt++){
         const workspace=await (await fetch('/api/state')).json();
         run=workspace.runs.find(entry=>entry.events.includes('Task started directly from the project.'));
-        if(run?.status==='Completed'||run?.status==='Blocked')break;
+        if(run?.status==='Ready to apply'||run?.status==='Blocked')break;
         await new Promise(resolve=>setTimeout(resolve,1000));
       }
-      if(run?.status!=='Completed'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
+      if(run?.status!=='Ready to apply'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
         !run.events.some(event=>event.includes('Switched from GPT to Claude for review')))throw Error('Direct GPT build did not complete with Claude model review and skipped tests. '+(run?.events.at(-1)||''));
       if(!Object.values(run.tool_activity||{}).some(entry=>entry.model==='GPT'&&entry.tool==='read'&&entry.path==='math.mjs'&&entry.failed===false))throw Error('Live Pi run did not record the file it read');
       const buildContext=run.context_usage?.find(entry=>entry.provider==='openai-codex');
@@ -326,7 +326,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(appliedInfo.outputs[0]?.matches_project!==true)throw Error('The handoff did not identify the applied output');
       const diff=await (await fetch(`/api/runs/${run.id}/changes?path=math.mjs`)).json();
       const again=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':diff.version}})});
-      if(again.status!==409)throw Error('Reapplying a patch should report a conflict');
+      if(!again.ok||(await again.json()).status!=='Completed')throw Error('Reapplying a verified patch should be idempotent');
       console.log('Direct project run completed: GPT build, Claude review passed, automated tests skipped.');
       document.querySelector('button[aria-label="Chats"]').click();
       (await waitFor(()=>button('Workspace review'),'Could not return to the original chat')).click();
@@ -405,6 +405,69 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>!document.querySelector('button[aria-label="Remove queued message"]'),'The sent follow-up remained queued');
       const replay=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(queuedInfo)});
       if(!queuedInfo.request_id||!replay.ok||(await sample()).messages.filter(message=>message.text===queuedPrompt).length!==1)throw Error('A queued submission was duplicated after a retry');
+    }
+    if(window.verifyDelivery){
+      const projectFile=async name=>fetch('/api/projects/sample-project/files?path='+encodeURIComponent(name));
+      const waitRun=async (task,expected)=>{
+        for(let attempt=0;attempt<135;attempt++){
+          const state=await (await fetch('/api/state')).json();
+          const found=state.runs.find(entry=>entry.goal===task);
+          if(found?.status===expected)return found;
+          if(found?.status==='Blocked')throw Error('Delivery blocked: '+found.events.at(-1));
+          await new Promise(resolve=>setTimeout(resolve,750));
+        }
+        throw Error('The run did not reach '+expected);
+      };
+      const create=async (name,automatic=false)=>{
+        const task='Create '+name+' at this repository root as an HTML page with <h1>Hello, World!</h1>. Only create this file.';
+        button('New run').click();
+        inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'Project run dialog did not open'),task);
+        if(automatic)await choose('Edit delivery','Apply edits automatically');
+        button('Start project run').click();
+        await waitFor(()=>!document.querySelector('[role="dialog"]'),'The Hello World run did not start');
+        return task;
+      };
+      const manualTask=await create('hello-world.html');
+      const pending=await waitRun(manualTask,'Ready to apply');
+      if((await projectFile('hello-world.html')).ok||pending.verified_files?.length)throw Error('Review edits wrote the working project before approval');
+      const findCard=()=>Array.from(document.querySelectorAll('[aria-label="Run handoff"]')).find(node=>node.textContent.includes('hello-world.html')&&node.textContent.includes(window.testProject));
+      const firstCard=await waitFor(findCard,'The chat did not show the file and the working destination');
+      Array.from(firstCard.querySelectorAll('button')).find(node=>node.textContent.trim()==='Request revision').click();
+      inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Review feedback"]'),'Review feedback did not open'),
+        'Keep the existing Hello World heading and set the HTML title to Tiller Verified.');
+      button('Send revision').click();
+      await waitFor(()=>!document.querySelector('[role="dialog"]'),'The revision request was not accepted');
+      const revised=await waitRun(manualTask,'Ready to apply');
+      if(revised.id!==pending.id)throw Error('Review feedback left the original run checkout');
+      const revisedFile=await (await fetch('/api/projects/sample-project/files?path=hello-world.html&run_id='+revised.id)).json();
+      if(!revisedFile.text?.includes('<title>Tiller Verified</title>')||(await projectFile('hello-world.html')).ok)throw Error('The requested revision did not stay in the checkout');
+      const card=await waitFor(findCard,'The revised delivery card did not return');
+      Array.from(card.querySelectorAll('button')).find(node=>node.textContent.trim()==='Apply to project').click();
+      await waitFor(()=>document.querySelector('[role="dialog"]')?.textContent.includes(window.testProject),'Apply dialog did not confirm the target');
+      button('Apply and verify').click();
+      const manualDone=await waitRun(manualTask,'Completed');
+      const verifyPage=async (run,name)=>{
+        const page=await (await projectFile(name)).json();
+        if(!run.verified_files?.includes(name)||!page.text?.includes('<h1>Hello, World!</h1>'))throw Error('Completed without verifying '+name+' in the project');
+      };
+      await verifyPage(manualDone,'hello-world.html');
+      const automaticTask=await create('automatic-hello-world.html',true);
+      await verifyPage(await waitRun(automaticTask,'Completed'),'automatic-hello-world.html');
+      const command=await fetch('/api/projects/sample-project/terminal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:'cat hello-world.html'})});
+      const output=await command.json();
+      if(!output.success||!output.output.includes('<h1>Hello, World!</h1>'))throw Error('Project terminal did not start in the working project');
+      if(window.verifyTerminal){
+        const desktopTerminal=async run_id=>fetch('/api/desktop/open-terminal',{
+          method:'POST',headers:{'Content-Type':'application/json','x-tiller-desktop':'open-terminal'},
+          body:JSON.stringify({project_id:'sample-project',run_id}),
+        });
+        const projectShell=await desktopTerminal(undefined);
+        if(!projectShell.ok||(await projectShell.json()).cwd!==window.testProject)throw Error('Native terminal selected the wrong project folder');
+        const checkoutShell=await desktopTerminal(manualDone.id);
+        if(!checkoutShell.ok||!(await checkoutShell.json()).cwd.endsWith('/runs/'+manualDone.id))throw Error('Native terminal selected the wrong run checkout');
+      }
+      document.querySelector('button[aria-label="Chats"]').click();
+      (await waitFor(()=>button('Workspace review'),'Could not return to the original chat after delivery')).click();
     }
     document.querySelector('button[aria-label="Manage projects"]').click();
     const projectName=await waitFor(()=>document.querySelector('input[aria-label="Project name"]'),'Project management did not open');

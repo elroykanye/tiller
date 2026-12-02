@@ -6,21 +6,22 @@ import { Dialog, Patch, request, type Run } from './workspace';
 
 export function RunChanges({run,wrap,onApplied}:{run:Run;wrap:boolean;onApplied:()=>void}) {
   const [paths,setPaths]=useState<string[]>();
+  const [destination,setDestination]=useState('');
   const [selected,setSelected]=useState<string[]>([]);
   const [file,setFile]=useState<string>();
   const [fileDiff,setFileDiff]=useState<{patch:string;truncated:boolean;version?:string|null}>();
   const [versions,setVersions]=useState<Record<string,string>>({});
   const [fileProblem,setFileProblem]=useState('');
   const [problem,setProblem]=useState('');
-  const [applied,setApplied]=useState<string[]>([]);
+  const [applied,setApplied]=useState<string[]>(run.verified_files||[]);
   const [confirm,setConfirm]=useState(false);
   const [busy,setBusy]=useState(false);
-  const ready=run.status==='Completed'&&run.mode==='Build'&&!!run.project_id;
+  const ready=['Ready to apply','Completed'].includes(run.status)&&run.mode==='Build'&&!!run.project_id;
   const endpoint=`runs/${run.id}/changes`;
   useEffect(()=>{
     if(!ready)return;
     let current=true;
-    void request<{paths:string[]}>(endpoint).then(result=>{if(current)setPaths(result.paths);})
+    void request<{paths:string[];destination:string}>(endpoint).then(result=>{if(current){setPaths(result.paths);setDestination(result.destination);}})
       .catch(error=>{if(current)setProblem((error as Error).message);});
     return ()=>{current=false;};
   },[endpoint,ready]);
@@ -42,8 +43,8 @@ export function RunChanges({run,wrap,onApplied}:{run:Run;wrap:boolean;onApplied:
     setBusy(true);setProblem('');
     try {
       const reviewed=Object.fromEntries(selected.map(path=>[path,versions[path]]));
-      const result=await request<{applied:string[]}>(endpoint,{reviewed});
-      setApplied(previous=>[...previous,...result.applied]);
+      const result=await request<{applied:string[]}>(endpoint,{reviewed,destination});
+      setApplied(previous=>Array.from(new Set([...previous,...result.applied])));
       setSelected([]);setConfirm(false);onApplied();
     } catch(error){setConfirm(false);setFile(undefined);setVersions({});setSelected([]);setProblem((error as Error).message);}
     finally{setBusy(false);}
@@ -70,7 +71,8 @@ export function RunChanges({run,wrap,onApplied}:{run:Run;wrap:boolean;onApplied:
     {file?fileDiff?<Patch run={{...run,patch:fileDiff.patch}} wrap={wrap}/>:!fileProblem&&<Text size="1" color="gray">Loading change…</Text>:<Patch run={run} wrap={wrap}/>}
     {confirm&&<Dialog title="Apply changes to project" onClose={()=>{if(!busy)setConfirm(false);}}>
       <Flex direction="column" gap="2">
-        <Text size="2">Apply these changes to the working folder. Git will keep the changes unstaged and reject overlapping edits.</Text>
+        <Text size="2">Apply these changes to the working project. Git keeps the changes unstaged and rejects overlaps.</Text>
+        <Code size="1" style={{whiteSpace:'normal',overflowWrap:'anywhere'}}>{destination}</Code>
         {selected.map(path=><Code key={path} size="1" style={{overflowWrap:'anywhere'}}>{path}</Code>)}
         <Flex gap="2" justify="end">
           <Button variant="soft" color="gray" size="1" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</Button>

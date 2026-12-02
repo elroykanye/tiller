@@ -3,19 +3,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Callout, Code, Flex, Text, TextArea, TextField } from '@radix-ui/themes';
 import { Play } from 'lucide-react';
-import { Choice, Dialog, ProviderPicker, request, type Mode, type Project, type Provider } from './workspace';
+import { Choice, Dialog, ProviderPicker, deliveryChoices, request, type DeliveryMode, type Mode, type Project, type Provider } from './workspace';
 
-export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string};
+export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode};
 type GitContext={revision:string;branch:string;dirty_count:number;dirty:string[];branches:string[]};
 
-export function ProjectRunDialog({project,model:initial,review,onClose,onStart}:{
-  project:Project; model:Provider; review:Provider|'Off';
+export function ProjectRunDialog({project,model:initial,review,delivery:initialDelivery,onClose,onStart}:{
+  project:Project; model:Provider; review:Provider|'Off'; delivery:DeliveryMode;
   onClose:()=>void; onStart:(input:ProjectRunInput)=>Promise<void>;
 }) {
   const [task,setTask]=useState('');
   const [model,setModel]=useState(initial);
   const [mode,setMode]=useState<Mode>('Build');
   const [reviewer,setReviewer]=useState(review);
+  const [delivery,setDelivery]=useState(initialDelivery);
   const [revision,setRevision]=useState('');
   const [git,setGit]=useState<GitContext>();
   const [gitError,setGitError]=useState('');
@@ -33,7 +34,7 @@ export function ProjectRunDialog({project,model:initial,review,onClose,onStart}:
     setBusy(true);setError('');
     try {
       await onStart({task:task.trim(),model,mode,review_model:mode==='Build'&&reviewer!=='Off'?reviewer:undefined,
-        base_revision:revision.trim()||git?.revision});
+        base_revision:revision.trim()||git?.revision,delivery:mode==='Build'?delivery:undefined});
       onClose();
     } catch (failure) {setError((failure as Error).message);setBusy(false);}
   }
@@ -61,6 +62,10 @@ export function ProjectRunDialog({project,model:initial,review,onClose,onStart}:
           </details>}
         </Flex>
         {mode==='Build'&&<>
+          <Flex align="center" gap="2" wrap="wrap"><Text size="2">Edit delivery</Text>
+            <Choice label="Edit delivery" value={delivery} items={deliveryChoices} onChange={setDelivery}/>
+          </Flex>
+          <Text size="1" color="gray">Destination <Code size="1" style={{overflowWrap:'anywhere'}}>{project.root}</Code></Text>
           <Flex align="center" gap="2" wrap="wrap"><Text size="2">Model review</Text>
             <Choice label="Model reviewer" value={reviewer} items={[[ 'Off','Off' ],[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={setReviewer}/>
           </Flex>

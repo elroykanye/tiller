@@ -98,6 +98,20 @@ pub struct Run {
     pub model_review: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_usage: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<DeliveryMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delivery_files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_files: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    #[default]
+    Review,
+    Automatic,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

@@ -7,6 +7,11 @@ use axum::{
 pub use bundle::install as install_pi;
 use gtk::{gio, prelude::*};
 use include_dir::{Dir, include_dir};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
 use wry::{NewWindowResponse, RequestAsyncResponder, WebContext, WebViewBuilder};
@@ -15,6 +20,7 @@ pub const ORIGIN: &str = "tiller://app";
 const HOME_URL: &str = "tiller://app/";
 const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
+const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
 fn is_app_url(uri: &Uri) -> bool {
@@ -87,6 +93,53 @@ fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
             .headers()
             .get("x-tiller-desktop")
             .is_some_and(|value| value == action)
+}
+
+fn terminal_command(program: &str, argument: Option<&str>, cwd: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(argument) = argument {
+        command.arg(argument).arg(cwd);
+    }
+    command
+}
+
+fn launch_terminal(reply: Response<Vec<u8>>) -> Response<Vec<u8>> {
+    if !reply.status().is_success() {
+        return reply;
+    }
+    let cwd = serde_json::from_slice::<serde_json::Value>(reply.body())
+        .ok()
+        .and_then(|data| data["cwd"].as_str().map(std::path::PathBuf::from));
+    if let Some(cwd) = cwd {
+        for (program, argument) in [
+            ("gnome-terminal", Some("--working-directory")),
+            ("konsole", Some("--workdir")),
+            ("xfce4-terminal", Some("--working-directory")),
+            ("x-terminal-emulator", None),
+            ("xterm", None),
+        ] {
+            let Ok(mut child) = terminal_command(program, argument, &cwd).spawn() else {
+                continue;
+            };
+            std::thread::sleep(Duration::from_millis(180));
+            match child.try_wait() {
+                Ok(Some(status)) if !status.success() => continue,
+                Ok(None) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                _ => {}
+            }
+            return reply;
+        }
+    }
+    response(StatusCode::SERVICE_UNAVAILABLE,"application/json",br#"{"error":"Tiller could not launch a desktop terminal. Check that a terminal emulator is installed."}"#.to_vec())
 }
 
 fn open_sign_in(body: &[u8]) -> Response<Vec<u8>> {
@@ -187,7 +240,24 @@ pub fn webview<'a>(
                 responder.respond(reply);
                 return;
             }
-            let reply = handle.spawn(dispatch(request, routes.clone()));
+            let terminal = is_app_url(request.uri()) && request.uri().path() == OPEN_TERMINAL;
+            if terminal && !trusted_desktop_request(&request, "open-terminal") {
+                responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                return;
+            }
+            let router = routes.clone();
+            let reply = handle.spawn(async move {
+                let reply = dispatch(request, router).await;
+                if terminal {
+                    tokio::task::spawn_blocking(move || launch_terminal(reply))
+                        .await
+                        .unwrap_or_else(|_| {
+                            response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
+                        })
+                } else {
+                    reply
+                }
+            });
             // WebKit must release its request objects on the GTK thread, including at shutdown.
             gtk::glib::MainContext::default().spawn_local(async move {
                 let reply = reply.await.unwrap_or_else(|_| {
@@ -214,6 +284,23 @@ pub fn webview<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_launch_passes_the_working_directory_as_one_argument() {
+        let directory = Path::new("/tmp/project with spaces");
+        let command = terminal_command("gnome-terminal", Some("--working-directory"), directory);
+        assert_eq!(command.get_current_dir(), Some(directory));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--working-directory", "/tmp/project with spaces"]
+        );
+        let blocked = Request::builder()
+            .uri("tiller://app/api/desktop/open-terminal")
+            .method("POST")
+            .body(vec![])
+            .unwrap();
+        assert!(!trusted_desktop_request(&blocked, "open-terminal"));
+    }
 
     #[test]
     fn integration_sign_in_opens_only_known_provider_pages() {

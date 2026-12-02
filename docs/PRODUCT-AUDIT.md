@@ -27,22 +27,22 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 17 | Search inside project files | Implemented | Search browsable text files with a path filter and line previews. Open a result at its highlighted line. |
 | 18 | Git context and base selection | Implemented | The project run dialog shows the current branch and commit plus changed files. A run can target any local branch, tag, or commit, and retains its resolved base commit. |
 | 19 | Isolated work and recovery | Partial | Runs use isolated Git copies and keep changes. Add checkout size and location, explicit cleanup, recovery, and a way to preserve a finished checkout. |
-| 20 | Review and apply changes | Implemented | Review each changed file and select which patches from a completed build to apply. Git rejects conflicts and applies the selection as unstaged changes. |
+| 20 | Review and apply changes | Implemented | Review and apply individual files or apply the saved run output from chat. Request a revision in the same checkout. Automatic delivery is opt-in. Git rejects conflicts and verifies applied changes. |
 | 21 | Plan approval | Implemented | Read-only planning, editable approval, model choice, and one linked isolated build. The user can inspect the source plan from the build. |
-| 22 | Explicit tool permissions | Partial | Scoped file tools and sandboxed commands exist. Add visible approval policies and confirmation for specific elevated actions, with an audit record. |
+| 22 | Explicit tool permissions | Partial | Runs distinguish plan, review, reviewed delivery, and automatic file delivery. Add approvals and an audit record for individual external tool actions. |
 | 23 | Run lifecycle control | Implemented | Start, pause, resume, cancel, and steer at model boundaries. A restart preserves interrupted runs as paused. |
 | 24 | Concurrency controls | Partial | Isolated runs can operate independently. Add a queue, resource limits, per-project concurrency settings, and an overview of all work in progress. |
 | 25 | Verification and environments | Partial | Projects can set a sandboxed test command. Tiller reports test outcomes, including skipped tests, separately from model review. Add presets, execution preflight, dependency setup, and repeatable environments. |
 | 26 | Model routing and fallback | Partial | Users can choose a model, switch on resume, and route to a reviewer when tests pass or are skipped. Add configurable triggers, budget limits, and clear fallback behavior. |
 | 27 | Run evidence and reproducibility | Partial | Run activity shows project-relative paths, model, timing, and read ranges, with a persisted Verbose switch. The inspector keeps the base commit, diff, and check output. Add run-level timing, artifact export, and failure categories. |
-| 28 | Terminal workflow | Partial | The terminal dock runs isolated commands individually. Add shell sessions, history, keyboard shortcuts, and a clear distinction between checkout and working project. |
+| 28 | Terminal workflow | Partial | Run isolated commands in the working project or run checkout. Launch an interactive system terminal in the selected folder. Add embedded shell sessions and shell history. |
 | 29 | Project data durability | Partial | A private local JSON store holds chat and run state. Add backups, import/export, migration tests, and recovery after interrupted writes. Replace full-state polling as histories grow. |
 | 30 | Integration activation | Partial | GitHub works through the existing CLI session. Other provider screens and OAuth routes exist. Ship registered clients, verify live read-only data for each, and retain credentials in the OS keyring. |
-| 31 | Integration context and write approvals | Missing | Let a user attach a GitHub issue, Slack thread, Jira ticket, or email excerpt to a chat after reviewing it. Sending, posting, and updating should require explicit approval. |
+| 31 | Portable connectors and write approvals | Missing | Expose explicitly enabled MCP servers as Pi tools in Tiller. Support per-project tool scopes and confirmation for sending, posting, and updating. Keep connector definitions independent of built-in integration views. |
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
 | 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
-| 35 | Completed-run handoff and follow-up | Partial | Completion shows the exact checkout and working project, links changed files, compares file contents, and links to reviewed apply. Linked chat can inspect finished runs with read-only access. Add output-specific verification such as a browser render check for generated pages. |
+| 35 | Completed-run handoff and follow-up | Partial | Project builds wait for verified delivery before completing. The chat shows the destination, file links, Apply, and revision controls. Linked chat can inspect finished runs. Add output-specific checks such as browser rendering. |
 
 ## Reported problem with a completed Hello World run
 
@@ -60,5 +60,7 @@ Reproduce with a direct project run that creates `hello-world.html`. Open the li
 2. **Make project context practical** — editor, line-level references, and context usage.
 3. **Make the product installable and diagnosable** — signed releases, backups, and migration tests.
 4. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
+
+Pi already implements MCP clients for local and remote tool servers. Tiller currently starts Pi with MCP disabled. The connector work is to expose explicitly approved servers to Pi and give users control over where each tool can act. [Pi MCP servers](https://docs.pi.dev/latest/mcp)
 
 Native smoke tests cover key UI paths and live probes have exercised subscription runs and GitHub. The missing and partial items are requirements for a complete workspace, with build status tracked independently of the test coverage.

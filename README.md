@@ -42,7 +42,9 @@ Choose **Add project** and select a Git folder with **Browse**. You can also add
 
 **New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, tool timing, and requested read range when Pi reports them. Tiller recovers paths in older runs when the saved Pi transcript matches their activity. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
 
-The linked chat shows a run's exact agent working folder, working project, and changed files. Open files from that card or use **Review and apply** to select changes. For files up to 128 KB, the card offers **Open in working project** when the file contents match. After the run settles, the linked chat can read from its checkout to answer questions about the result.
+The linked chat shows the agent checkout, the working project, and the output files. **Review edits** waits at **Ready to apply**, where you can review individual files, request a revision in the same checkout, or use **Apply to project** from the chat. **Apply edits automatically** applies changes after configured checks and model review succeed. Conflicts and deletion or symbolic-link changes return to review. Builds reach **Completed** after Tiller verifies the changed files in the working project. The linked chat can read from a settled checkout.
+
+The terminal dock can run read-only commands against the working project or a paused or settled run checkout. **Open terminal** launches an interactive system terminal in the selected folder. **Open project terminal** in the command palette always targets the selected project.
 
 Open **Manage projects** next to the project picker to rename, reorder, or archive projects. If a folder moves, use **Locate project** to keep its chats and runs linked to the new location.
 
@@ -123,7 +125,9 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
 | `GET /api/runs/{id}/changes` | Files changed in a completed build or the Git patch for a selected `path` |
 | `GET /api/runs/{id}/handoff` | Exact checkout and project paths, changed files, file matches, and recorded verification evidence |
-| `POST /api/runs/{id}/changes` | Apply chosen patches to the working folder. Pass a `reviewed` object mapping each path to the version returned by its diff preview. |
+| `POST /api/runs/{id}/changes` | Apply and verify the saved output with `all: true`, `destination`, and the handoff’s `manifest_version`. For selected files, pass a `reviewed` object mapping paths to diff versions. |
+| `POST /api/runs/{id}/revise` | Send `feedback` and a `model` to a run that is ready and still awaiting application. |
+| `POST /api/projects/{id}/terminal` | Run a read-only `command` in the working project |
 | `GET /api/connections` | Subscription readiness |
 | `POST /api/connect/{provider}` | Starts provider sign-in |
 | `GET /api/connect/{provider}` | Polls sign-in, including the provider authorization URL when available |

@@ -6,6 +6,7 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
+export type DeliveryMode = 'review' | 'automatic';
 export type Project = { id: string; name: string; root: string; check: string; archived?: boolean };
 export type TokenContext = {
   model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
@@ -18,7 +19,7 @@ export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
 };
-export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[] };
+export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[];delivery?:DeliveryMode;delivery_files?:Record<string,string>;verified_files?:string[] };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
 export type ConnectionStatus = { gpt: boolean; claude: boolean };
 export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };
@@ -27,12 +28,12 @@ export type Preferences = {
   theme: 'graphite' | 'midnight' | 'light'; density: 'dense' | 'compact' | 'relaxed';
   accent: 'grass' | 'bronze' | 'brown'; font: number; navWidth: number; inspectWidth: number;
   consoleHeight: number; sidebar: boolean; inspector: boolean; console: boolean;
-  dock: 'left' | 'right'; wrap: boolean; verboseRun: boolean; review: Provider | 'Off'; model: Provider;
+  dock: 'left' | 'right'; wrap: boolean; verboseRun: boolean; review: Provider | 'Off'; model: Provider; delivery:DeliveryMode;
 };
 
 export const defaults: Preferences = {
   theme:'graphite', density:'compact', accent:'grass', font:14, navWidth:218, inspectWidth:395, consoleHeight:180,
-  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',
+  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',delivery:'review',
 };
 
 export async function request<T>(path: string, data?: object, headers?: Record<string,string>): Promise<T> {
@@ -47,6 +48,7 @@ export async function request<T>(path: string, data?: object, headers?: Record<s
 
 export const running = (run: Run) => ['Queued','Running','Checking'].includes(run.status);
 export const resumable = (run: Run) => ['Paused','Blocked'].includes(run.status);
+export const deliveryChoices = [['review','Review edits'],['automatic','Apply edits automatically']] as const;
 
 
 export function Choice<T extends string>({ label, value, items, onChange, size='1' }: {
@@ -69,9 +71,11 @@ export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1
 }
 
 export function RunStatus({run}:{run:Run}) {
+  if(run.status==='Completed'&&run.mode==='Build'&&run.project_id&&!run.delivery&&!run.verified_files?.length)
+    return <Badge color="gray" variant="soft">Build saved</Badge>;
   if(run.status==='Completed'&&run.checks.startsWith('Verification skipped.'))return run.model_review==='Passed'
     ? <Badge color="green" variant="soft">Model reviewed</Badge> : <Badge color="gray" variant="soft">Completed · unverified</Badge>;
-  const color=run.status==='Completed'?'green':run.status==='Blocked'?'red':running(run)?'amber':'gray';
+  const color=run.status==='Completed'?'green':run.status==='Blocked'?'red':running(run)||['Ready to apply','Delivering'].includes(run.status)?'amber':'gray';
   return <Badge color={color} variant="soft">{run.status==='Completed'&&<Check size={12}/>} {run.status}</Badge>;
 }
 
@@ -103,6 +107,7 @@ export function Appearance({prefs,update,reset,onClose}:{prefs:Preferences;updat
     <Separator size="4" my="2"/>
     <Setting label="Default model"><ProviderPicker label="Default model" value={prefs.model} onChange={(model)=>update({model})}/></Setting>
     <Setting label="Build reviewer"><Choice label="Build reviewer" value={prefs.review} items={[[ 'Off','Finish run' ],[ 'Claude','Review with Claude' ],[ 'GPT','Review with GPT' ]]} onChange={(review)=>update({review})}/></Setting>
+    <Setting label="Default edit delivery"><Choice label="Default edit delivery" value={prefs.delivery} items={deliveryChoices} onChange={delivery=>update({delivery})}/></Setting>
     <Flex justify="between" mt="3"><Button size="1" color="gray" variant="soft" onClick={reset}>Reset</Button><Button size="1" onClick={onClose}>Done</Button></Flex>
   </Dialog>;
 }
