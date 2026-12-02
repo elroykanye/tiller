@@ -10,6 +10,73 @@ use std::{
 };
 use tokio::{process::Command, sync::Mutex, task::AbortHandle, time::timeout};
 
+pub struct Repository {
+    owner: String,
+    name: String,
+}
+
+impl Repository {
+    pub fn from_origin(remote: &str) -> Option<Self> {
+        let path = [
+            "https://github.com/",
+            "ssh://git@github.com/",
+            "git@github.com:",
+        ]
+        .into_iter()
+        .find_map(|prefix| remote.strip_prefix(prefix))?;
+        let (owner, name) = path.strip_suffix('/').unwrap_or(path).split_once('/')?;
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        if owner.is_empty()
+            || owner.len() > 39
+            || owner.starts_with('-')
+            || owner.ends_with('-')
+            || !owner
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || name.is_empty()
+            || name.len() > 100
+            || matches!(name, "." | "..")
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        {
+            return None;
+        }
+        Some(Self {
+            owner: owner.into(),
+            name: name.into(),
+        })
+    }
+
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+
+    fn issues_path(&self) -> String {
+        format!(
+            "repos/{}/issues?state=open&sort=updated&direction=desc&per_page=30",
+            self.slug()
+        )
+    }
+
+    fn contains(&self, url: &Url, number: u64, pull: bool) -> bool {
+        let Some(mut parts) = url.path_segments() else {
+            return false;
+        };
+        parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(&self.owner))
+            && parts
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case(&self.name))
+            && parts.next() == Some(if pull { "pull" } else { "issues" })
+            && parts.next().is_some_and(|part| part.parse() == Ok(number))
+            && parts.next().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }
+}
+
 #[derive(Default)]
 struct Session {
     status: Status,
@@ -159,16 +226,25 @@ impl GitHub {
         *session = Session::default();
     }
 
-    pub async fn list(&self) -> Result<Vec<Entry>, String> {
+    async fn connected_config(&self) -> Result<bool, String> {
         let session = self.session.lock().await;
         if !session.status.connected {
             return Err("Sign in to GitHub first.".into());
         }
-        let managed = session.managed;
-        drop(session);
+        Ok(session.managed)
+    }
+
+    pub async fn list(&self) -> Result<Vec<Entry>, String> {
+        let managed = self.connected_config().await?;
         let profile = self.api(managed, "user").await?;
         let data = self.api(managed, &search_path(&profile, "")?).await?;
-        Ok(entries(rows(&data, "items").iter()))
+        Ok(entries(rows(&data, "items").iter(), None))
+    }
+
+    pub async fn list_repository(&self, repository: &Repository) -> Result<Vec<Entry>, String> {
+        let managed = self.connected_config().await?;
+        let data = self.api(managed, &repository.issues_path()).await?;
+        repository_entries(&data, repository)
     }
 
     async fn api(&self, managed: bool, path: &str) -> Result<Value, String> {
@@ -211,7 +287,31 @@ pub async fn list_oauth(client: &reqwest::Client, token: &str) -> Result<Vec<Ent
             .as_str()
             .cmp(&left["updated_at"].as_str())
     });
-    Ok(entries(items.into_iter().take(30)))
+    Ok(entries(items.into_iter().take(30), None))
+}
+
+pub async fn list_oauth_repository(
+    client: &reqwest::Client,
+    token: &str,
+    repository: &Repository,
+) -> Result<Vec<Entry>, String> {
+    let data = super::json(
+        client
+            .get(format!(
+                "https://api.github.com/{}",
+                repository.issues_path()
+            ))
+            .bearer_auth(token),
+    )
+    .await?;
+    repository_entries(&data, repository)
+}
+
+fn repository_entries(data: &Value, repository: &Repository) -> Result<Vec<Entry>, String> {
+    let issues = data
+        .as_array()
+        .ok_or("GitHub returned an unreadable repository view.")?;
+    Ok(entries(issues.iter(), Some(repository)))
 }
 
 fn search_path(profile: &Value, kind: &str) -> Result<String, String> {
@@ -228,20 +328,25 @@ fn search_path(profile: &Value, kind: &str) -> Result<String, String> {
     Ok(format!("search/issues?{}", url.query().unwrap_or_default()))
 }
 
-fn entries<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<Entry> {
+fn entries<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    repository: Option<&Repository>,
+) -> Vec<Entry> {
     items
         .filter_map(|item| {
             let url = item["html_url"]
                 .as_str()
                 .and_then(|url| super::external(url, &["github.com"]))?;
             let number = item["number"].as_u64()?;
+            let pull = item["pull_request"].is_object();
+            if repository
+                .is_some_and(|repo| item["state"] != "open" || !repo.contains(&url, number, pull))
+            {
+                return None;
+            }
             let segments: Vec<_> = url.path_segments()?.take(2).collect();
             let repo = segments.join("/");
-            let kind = if item["pull_request"].is_object() {
-                "Pull request"
-            } else {
-                "Issue"
-            };
+            let kind = if pull { "Pull request" } else { "Issue" };
             Some(Entry {
                 id: format!("{repo}#{number}"),
                 title: text(&item["title"], kind),
@@ -255,6 +360,57 @@ fn entries<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_origin_matches_only_literal_github_remotes() {
+        for remote in [
+            "https://github.com/Acme/project.name.git",
+            "git@github.com:Acme/project.name.git",
+            "ssh://git@github.com/Acme/project.name",
+        ] {
+            let repo = Repository::from_origin(remote).unwrap();
+            assert_eq!(repo.slug(), "Acme/project.name");
+            assert_eq!(
+                repo.issues_path(),
+                "repos/Acme/project.name/issues?state=open&sort=updated&direction=desc&per_page=30"
+            );
+        }
+        for remote in [
+            "https://github.com.example/Acme/project",
+            "https://github.com@evil.test/Acme/project",
+            "https://embedded-token@github.com/Acme/project",
+            "https://github.com/Acme/../project",
+            "https://github.com/Acme/%2e%2e",
+            "https://github.com/Acme/repo?state=all",
+            "ssh://root@github.com/Acme/project",
+            "git@github.com:Acme/project/extra",
+            "/home/test/project",
+        ] {
+            assert!(
+                Repository::from_origin(remote).is_none(),
+                "accepted {remote}"
+            );
+        }
+    }
+
+    #[test]
+    fn repository_feed_only_exposes_open_items_from_the_selected_repository() {
+        let repo = Repository::from_origin("https://github.com/Acme/project.git").unwrap();
+        let data = serde_json::json!([
+            {"html_url":"https://github.com/Acme/project/issues/1","number":1,"state":"open","title":"Open issue"},
+            {"html_url":"https://github.com/acme/PROJECT/pull/2","number":2,"state":"open","pull_request":{},"title":"Open pull request"},
+            {"html_url":"https://github.com/acme/other/issues/3","number":3,"state":"open"},
+            {"html_url":"https://github.com/acme/project/issues/4","number":4,"state":"closed"},
+            {"html_url":"https://github.com/acme/project/issues/5","number":6,"state":"open"},
+            {"html_url":"https://github.com/acme/project/pull/7","number":7,"state":"open"},
+            {"html_url":"https://github.com/acme/project/issues/8?query=1","number":8,"state":"open"}
+        ]);
+        let entries = repository_entries(&data, &repo).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "Acme/project#1");
+        assert_eq!(entries[1].detail, "Pull request · acme/PROJECT");
+        assert!(repository_entries(&serde_json::json!({}), &repo).is_err());
+    }
 
     #[test]
     fn github_app_search_qualifies_issues_and_pull_requests_separately() {

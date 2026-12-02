@@ -114,6 +114,22 @@ fn main() {
             .unwrap()
             .success()
     );
+    let verify_github = std::env::var_os("TILLER_VERIFY_GITHUB").is_some();
+    if verify_github {
+        assert!(
+            Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/octocat/Hello-World.git"
+                ])
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let verify_routing = std::env::var_os("TILLER_VERIFY_ROUTING").is_some();
     let routing_node = folder.path().join("routing-provider");
     if verify_routing {
@@ -238,10 +254,9 @@ fn main() {
         1.0
     };
     let setup = format!(
-        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
+        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {verify_github}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
         project.to_str().unwrap(),
         terminal_project.to_str().unwrap(),
-        std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     let preview_resource_requested = Arc::new(AtomicBool::new(false));

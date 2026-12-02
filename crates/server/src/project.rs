@@ -65,6 +65,33 @@ pub async fn revision(dir: &Path, reference: &str) -> Result<String, String> {
     .map_err(|_| "Enter a branch, tag, or commit from this repository.".into())
 }
 
+pub async fn github_origin(root: &Path) -> Result<tiller_integrations::GitHubRepository, String> {
+    const MISSING: &str = "Set this project's origin to a GitHub.com repository to view its issues and pull requests.";
+    if !root.canonicalize().is_ok_and(|path| path == root) {
+        return Err("The project folder is unavailable.".into());
+    }
+    let top = git(root, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| MISSING)?;
+    if Path::new(top.strip_suffix('\n').unwrap_or(&top)) != root {
+        return Err("The project folder is no longer the Git root.".into());
+    }
+    let remote = git(
+        root,
+        &[
+            "config",
+            "--local",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ],
+    )
+    .await
+    .map_err(|_| MISSING)?;
+    let origin = remote.split('\0').next().unwrap_or_default();
+    tiller_integrations::GitHubRepository::from_origin(origin).ok_or_else(|| MISSING.into())
+}
+
 pub async fn context(root: &Path) -> Result<serde_json::Value, String> {
     let (revision, branch, status, branches) = tokio::try_join!(
         revision(root, "HEAD"),
@@ -1002,6 +1029,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output_state(source, target, "large.svg"), (true, false));
+    }
+
+    #[tokio::test]
+    async fn github_origin_uses_the_registered_root_and_local_fetch_url() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        git(root, &["init", "-q"]).await.unwrap();
+        let subfolder = root.join("previous-project");
+        fs::create_dir(&subfolder).unwrap();
+        git(
+            root,
+            &[
+                "config",
+                "--local",
+                "--add",
+                "remote.origin.url",
+                "git@github.com:Acme/source.git",
+            ],
+        )
+        .await
+        .unwrap();
+        git(
+            root,
+            &[
+                "config",
+                "--local",
+                "--add",
+                "remote.origin.url",
+                "https://github.com/Acme/push-mirror.git",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            super::github_origin(root).await.unwrap().slug(),
+            "Acme/source"
+        );
+        assert_eq!(
+            super::github_origin(&subfolder).await.err().as_deref(),
+            Some("The project folder is no longer the Git root.")
+        );
     }
 
     #[tokio::test]

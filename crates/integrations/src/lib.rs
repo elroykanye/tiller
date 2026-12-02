@@ -3,6 +3,7 @@ mod keyring;
 mod oauth;
 
 use futures_util::future::try_join_all;
+pub use github::Repository as GitHubRepository;
 pub use oauth::Status;
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -227,6 +228,17 @@ impl Integrations {
             }
             Tool::GitHub => github::list_oauth(&self.client, token).await,
         }
+    }
+
+    pub async fn github_repository(
+        &self,
+        repository: &GitHubRepository,
+    ) -> Result<Vec<Entry>, String> {
+        if !oauth::OAuth::available(Tool::GitHub) {
+            return self.github.list_repository(repository).await;
+        }
+        let token = self.oauth.access(Tool::GitHub).await?;
+        github::list_oauth_repository(&self.client, token.as_str(), repository).await
     }
 }
 

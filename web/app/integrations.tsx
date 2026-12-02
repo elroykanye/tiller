@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Box, Button, Callout, Card, Flex, Heading, Link, ScrollArea, Tabs, Text, TextField } from '@radix-ui/themes';
 import { ArrowLeft, ExternalLink, LogIn, RefreshCw, Search } from 'lucide-react';
-import { request } from './workspace';
+import { Choice, request, type Project } from './workspace';
 
 type Tool = 'github' | 'slack' | 'jira' | 'gmail' | 'calendar' | 'linear';
 type Entry = { id:string; title:string; detail:string; url?:string };
@@ -19,15 +19,21 @@ const tools = {
   linear: { name:'Linear', view:'Open issues assigned to you' },
 } as const;
 
-function ToolPanel({tool}:{tool:Tool}) {
+function ToolPanel({tool,project}:{tool:Tool;project?:Project}) {
   const service=tools[tool];
   const [status,setStatus]=useState<Status>();
   const [entries,setEntries]=useState<Entry[]>([]);
+  const [repository,setRepository]=useState<string>();
+  const [githubView,setGitHubView]=useState<'project'|'account'>('project');
   const [channel,setChannel]=useState<Entry>();
+  const [revision,setRevision]=useState(0);
   const [filter,setFilter]=useState('');
   const [busy,setBusy]=useState(false);
+  const [loading,setLoading]=useState(false);
+  const [listError,setListError]=useState('');
   const [error,setError]=useState('');
   const authChange=useRef({pending:false});
+  const inFlightList=useRef<AbortController>(null);
 
   const statusRequest=useCallback(async()=>{
     const data=await request<AccountStatus>('integrations');
@@ -55,16 +61,24 @@ function ToolPanel({tool}:{tool:Tool}) {
   },[statusRequest]);
 
   const connected=status?.connected===true;
+  const githubProjectView=tool==='github'&&githubView==='project';
+  const projectId=githubProjectView?project?.id:undefined;
+  const needsProject=githubProjectView&&!projectId;
+  useEffect(()=>()=>inFlightList.current?.abort(),[]);
   useEffect(()=>{
-    if(!connected||status?.pending)return;
-    let active=true;
-    setBusy(true);
-    request<{entries:Entry[]}>('integrations/'+tool,{action:'list'})
-      .then(data=>{if(active)setEntries(data.entries);})
-      .catch(failure=>{if(active)setError((failure as Error).message);})
-      .finally(()=>{if(active)setBusy(false);});
-    return ()=>{active=false;};
-  },[connected,status?.pending,tool]);
+    if(!connected||status?.pending||needsProject)return;
+    const controller=new AbortController();
+    inFlightList.current=controller;
+    setLoading(true);setListError('');
+    request<{entries:Entry[];repository?:string}>('integrations/'+tool,{action:'list',project_id:projectId},undefined,controller.signal)
+      .then(data=>{
+        if(controller.signal.aborted)return;
+        setRepository(data.repository);setEntries(data.entries);
+      })
+      .catch(failure=>{if(!controller.signal.aborted)setListError((failure as Error).message);})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>controller.abort();
+  },[connected,status?.pending,tool,projectId,needsProject,revision]);
 
   async function signIn(){
     authChange.current={pending:true};
@@ -82,35 +96,54 @@ function ToolPanel({tool}:{tool:Tool}) {
   }
 
   async function endSignIn(action:'disconnect'|'cancel'){
+    if(action==='disconnect'){inFlightList.current?.abort();setLoading(false);}
     authChange.current={pending:true};
     setBusy(true);setError('');
     try {
       const {status:next}=await request<{status:Status}>('integrations/'+tool,{action});
       setStatus(next);
-      if(action==='disconnect'){setEntries([]);setChannel(undefined);setFilter('');}
+      if(action==='disconnect'){setEntries([]);setRepository(undefined);setChannel(undefined);setFilter('');setListError('');setLoading(false);}
     } catch(failure){setError((failure as Error).message);}
     finally{authChange.current={pending:false};setBusy(false);}
   }
 
   async function load(nextChannel?:Entry){
-    setBusy(true);setError('');
+    inFlightList.current?.abort();
+    if(tool==='github'){
+      if(projectId){setEntries([]);setRepository(undefined);}
+      setFilter('');setRevision(previous=>previous+1);
+      return;
+    }
+    const controller=new AbortController();
+    inFlightList.current=controller;
+    setLoading(true);setListError('');
     try {
-      const result=await request<{entries:Entry[]}>('integrations/'+tool,{action:'list',channel:nextChannel?.id});
-      setEntries(result.entries);setChannel(nextChannel);setFilter('');
-    } catch(failure){setError((failure as Error).message);}
-    finally{setBusy(false);}
+      const result=await request<{entries:Entry[]}>('integrations/'+tool,{action:'list',channel:nextChannel?.id},undefined,controller.signal);
+      if(!controller.signal.aborted){setEntries(result.entries);setChannel(nextChannel);setFilter('');}
+    } catch(failure){if(!controller.signal.aborted)setListError((failure as Error).message);}
+    finally{if(!controller.signal.aborted)setLoading(false);}
   }
 
   const visible=entries.filter((entry)=>`${entry.title} ${entry.detail} ${entry.id}`.toLowerCase().includes(filter.toLowerCase()));
-  const problem=error||status?.error;
+  const problem=error||status?.error||listError;
+  const occupied=busy||loading;
   return <Flex direction="column" gap="3" p="3">
     <Flex align="center" wrap="wrap" justify="between" gap="2">
-      <Box><Heading size="3">{channel?.title||service.name}</Heading><Text color="gray" size="2">{channel?'Recent messages':service.view}</Text></Box>
+      <Box minWidth="0"><Heading size="3">{channel?.title||service.name}</Heading><Text color="gray" size="2">{githubProjectView?'Open issues and pull requests in the project’s GitHub repository':channel?'Recent messages':service.view}</Text></Box>
       <Flex align="center" gap="2">
         {status&&<Badge color={connected?'green':'gray'}>{connected?'Connected':status.pending?'Signing in…':status.available?'Disconnected':'Unavailable'}</Badge>}
         {connected&&<Button variant="ghost" color="gray" size="1" disabled={busy} onClick={()=>void endSignIn('disconnect')}>{tool==='github'?'Disconnect from Tiller':'Disconnect'}</Button>}
       </Flex>
     </Flex>
+    {tool==='github'&&<Flex align="center" gap="2" wrap="wrap">
+      <Choice size="2" label="GitHub view" value={githubView} items={[[ 'project','Project repository' ],['account','My work']]}
+        onChange={view=>{
+          inFlightList.current?.abort();
+          setGitHubView(view);setRepository(undefined);setEntries([]);setFilter('');setListError('');setLoading(false);
+        }}/>
+      {projectId&&<Text size="2" color="gray" aria-label="GitHub project repository" style={{overflowWrap:'anywhere'}}>{repository||project?.name}</Text>}
+    </Flex>}
+    {needsProject&&<Text size="2" color="gray">Open a project to see its GitHub repository.</Text>}
     {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
     {status?.storage_warning&&<Callout.Root color="amber" size="1" role="status">
       <Callout.Text>{status.storage_warning}</Callout.Text>
@@ -118,25 +151,25 @@ function ToolPanel({tool}:{tool:Tool}) {
     {status?.pending&&<Button size="1" variant="ghost" color="gray" style={{alignSelf:'start'}} disabled={busy} onClick={()=>void endSignIn('cancel')}>Cancel sign-in</Button>}
     {status?.forget_pending&&<Button size="1" variant="soft" color="gray" style={{alignSelf:'start'}} disabled={busy}
       onClick={()=>void endSignIn('disconnect')}>Forget saved sign-in</Button>}
-    {connected?<Flex direction="column" gap="2">
+    {connected&&!needsProject?<Flex direction="column" gap="2">
       <Flex gap="2" align="center" wrap="wrap">
-        {channel&&<Button size="1" variant="soft" disabled={busy} onClick={()=>void load()}><ArrowLeft size={13}/> Channels</Button>}
+        {channel&&<Button size="1" variant="soft" disabled={occupied} onClick={()=>void load()}><ArrowLeft size={13}/> Channels</Button>}
         <TextField.Root size="1" style={{flex:1}} aria-label="Filter integration items" placeholder="Filter items…" value={filter} onChange={(event)=>setFilter(event.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root>
-        <Button size="1" variant="soft" disabled={busy} onClick={()=>void load(channel)}><RefreshCw size={13}/> Refresh</Button>
-        {(problem||status?.storage_warning)&&!status?.pending&&<Button size="1" variant="ghost" disabled={busy} onClick={()=>void signIn()}>Sign in again</Button>}
+        <Button size="1" variant="soft" disabled={occupied} onClick={()=>void load(channel)}><RefreshCw size={13}/> Refresh</Button>
+        {(error||status?.error||status?.storage_warning||(listError&&!projectId))&&!status?.pending&&<Button size="1" variant="ghost" disabled={occupied} onClick={()=>void signIn()}>Sign in again</Button>}
       </Flex>
-      {!busy&&visible.length===0&&<Text color="gray" size="2">{filter?'No matching items.':'No items to show.'}</Text>}
+      {!occupied&&!problem&&visible.length===0&&<Text color="gray" size="2">{filter?'No matching items.':projectId?'No open issues or pull requests.':'No items to show.'}</Text>}
       {visible.map(entry=><Card key={entry.id} size="1">
         <Flex direction="column" gap="1">
           <Flex align="center" justify="between" gap="2">
-            {tool==='slack'&&!channel?<Button size="1" variant="ghost" disabled={busy} onClick={()=>void load(entry)}>{entry.title}</Button>:<Text weight="bold" size="2">{entry.title}</Text>}
+            {tool==='slack'&&!channel?<Button size="1" variant="ghost" disabled={occupied} onClick={()=>void load(entry)}>{entry.title}</Button>:<Text weight="bold" size="2" style={{overflowWrap:'anywhere'}}>{entry.title}</Text>}
             {entry.url&&<Link href={entry.url} target="_blank" rel="noreferrer" size="1" aria-label={'Open in '+service.name}><ExternalLink size={14}/></Link>}
           </Flex>
           {(tool==='jira'||tool==='linear'||tool==='github')&&<Text size="1" color="gray">{entry.id}</Text>}
           {entry.detail&&<Text size="2" color="gray" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.detail}</Text>}
         </Flex>
       </Card>)}
-    </Flex>:status&&<Flex direction="column" align="start" gap="2" maxWidth="440px">
+    </Flex>:status&&!connected&&<Flex direction="column" align="start" gap="2" maxWidth="440px">
       {status.available?<Text size="2" color="gray">
         {tool==='github'?'Use your existing GitHub sign-in or authorize in your browser.':'Sign in on the provider’s website and approve read-only access.'}
       </Text>:<Text size="2" color="gray">Browser sign-in for {service.name} hasn’t been set up in this build.</Text>}
@@ -145,12 +178,13 @@ function ToolPanel({tool}:{tool:Tool}) {
         <Button size="1" disabled={!status.available||busy||(tool==='github'&&status.pending)} onClick={()=>void signIn()}><LogIn size={13}/>{status.pending&&tool!=='github'?'Reopen sign-in':`Sign in with ${service.name}`}</Button>
       </Flex>
     </Flex>}
-    {busy&&<Text size="2" color="gray" role="status">Loading {service.name}…</Text>}
+    {occupied&&<Text size="2" color="gray" role="status">Loading {service.name}…</Text>}
   </Flex>;
 }
 
-export function IntegrationsHub({onClose}:{onClose:()=>void}) {
+export function IntegrationsHub({onClose,project}:{onClose:()=>void;project?:Project}) {
   const [tool,setTool]=useState<Tool>('github');
+  const githubProject=tool==='github'&&!project?.archived?project:undefined;
   return <Flex direction="column" flexGrow="1" minHeight="0" aria-label="Integrations">
     <Flex align="center" justify="between" gap="2" px="3" py="2" style={{borderBottom:'1px solid var(--gray-a5)'}}>
       <Heading size="3">Integrations</Heading>
@@ -161,7 +195,9 @@ export function IntegrationsHub({onClose}:{onClose:()=>void}) {
         {(Object.keys(tools) as Tool[]).map(key=><Tabs.Trigger key={key} value={key} aria-label={tools[key].name} data-tiller-tab="">{tools[key].name}</Tabs.Trigger>)}
       </Tabs.List>
       <Tabs.Content value={tool} key={tool} style={{flex:1,minHeight:0}}>
-        <ScrollArea scrollbars="vertical" style={{height:'100%'}}><ToolPanel tool={tool}/></ScrollArea>
+        <ScrollArea scrollbars="vertical" style={{height:'100%'}}>
+          <ToolPanel key={githubProject?JSON.stringify([githubProject.id,githubProject.root]):tool} tool={tool} project={githubProject}/>
+        </ScrollArea>
       </Tabs.Content>
     </Tabs.Root>
   </Flex>;

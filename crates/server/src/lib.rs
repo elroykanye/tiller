@@ -3637,7 +3637,10 @@ enum IntegrationAction {
     Start,
     Cancel,
     Disconnect,
-    List { channel: Option<String> },
+    List {
+        channel: Option<String>,
+        project_id: Option<String>,
+    },
 }
 
 async fn integration_action(
@@ -3666,9 +3669,52 @@ async fn integration_action(
             let status = app.integrations.status(tool).await;
             return Ok(Json(json!({"entries":[],"status":status})));
         }
-        IntegrationAction::List { channel } => {
-            app.integrations.list(tool, channel.as_deref()).await
+        IntegrationAction::List {
+            project_id: Some(id),
+            channel,
+        } => {
+            if tool != Tool::GitHub || channel.is_some() {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose a GitHub project repository.",
+                ));
+            }
+            let root = {
+                let data = app.data.lock().await;
+                let project = data
+                    .projects
+                    .iter()
+                    .find(|project| project.id == id && !project.archived)
+                    .ok_or_else(|| {
+                        error(
+                            StatusCode::NOT_FOUND,
+                            "Open a project to view its GitHub repository.",
+                        )
+                    })?;
+                if project.backup_folder.is_some() {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "Locate the project folder to view its GitHub repository.",
+                    ));
+                }
+                PathBuf::from(&project.root)
+            };
+            let repository = project::github_origin(&root)
+                .await
+                .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            let entries = app
+                .integrations
+                .github_repository(&repository)
+                .await
+                .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            return Ok(Json(
+                json!({"repository":repository.slug(),"entries":entries}),
+            ));
         }
+        IntegrationAction::List {
+            project_id: None,
+            channel,
+        } => app.integrations.list(tool, channel.as_deref()).await,
     }
     .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     Ok(Json(json!({"entries":entries})))

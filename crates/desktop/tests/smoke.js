@@ -295,11 +295,86 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Integrations"]').click();
     const tab = name => document.querySelector(`[role="tab"][aria-label="${name}"]`);
     const github = await waitFor(() => button('Sign in with GitHub'), 'GitHub pane did not load');
+    const githubView=()=>document.querySelector('button[aria-label="GitHub view"]');
+    if(githubView()?.textContent.trim()!=='Project repository')throw Error('GitHub did not default to the open project');
+    const repoItems=()=>Array.from(document.querySelectorAll('a[aria-label="Open in GitHub"]'));
+    const listProjectGitHub=project_id=>fetch('/api/integrations/github',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'list',project_id})});
+    if((await listProjectGitHub('missing-project')).status!==404)throw Error('GitHub accepted a missing project scope');
     if (window.verifyGitHub) {
-      github.click();
-      await waitFor(() => document.querySelector('input[aria-label="Filter integration items"]'), 'GitHub did not connect through the installed browser session');
-      await waitFor(() => document.querySelector('a[aria-label="Open in GitHub"]') || document.body.textContent.includes('No items to show.'), 'GitHub did not return live items');
+      const fetchBeforeGitHub=window.fetch;
+      let accountChoice=false;
+      let scopedRequests=0;
+      window.fetch=(input,init)=>{
+        if(input==='/api/integrations/github'){
+          const body=JSON.parse(init?.body||'{}');
+          if(body.action==='list'){
+            if(body.project_id==='sample-project')scopedRequests++;
+            else if(accountChoice)return Promise.resolve(Response.json({entries:[{id:'demo/work#1',title:'My work fixture',detail:'Issue'}]}));
+            else throw Error('GitHub made an unrequested account-wide read');
+          }
+        }
+        return fetchBeforeGitHub(input,init);
+      };
+      try{
+        github.click();
+        await waitFor(()=>{
+          const alert=document.querySelector('[aria-label="Integrations"] [role="alert"]');
+          if(alert)throw Error('GitHub live read failed: '+alert.textContent);
+          return repoItems().length;
+        },'GitHub did not return live project items',300);
+        const assertScope=()=>{
+          if(document.querySelector('[aria-label="GitHub project repository"]')?.textContent!=='octocat/Hello-World'
+            ||repoItems().some(link=>!/^https:\/\/github\.com\/octocat\/Hello-World\/(issues|pull)\/\d+$/i.test(link.href)))
+            throw Error('The live GitHub view returned an item outside the project origin');
+        };
+        assertScope();
+        const chooseView=async name=>{
+          const trigger=githubView();
+          trigger.focus();pressKey(trigger,'ArrowDown');
+          const option=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(item=>item.textContent.trim()===name),'Missing GitHub view '+name);
+          option.focus();pressKey(option,'Enter');
+          await waitFor(()=>trigger.textContent.trim()===name,'GitHub view did not switch');
+        };
+        accountChoice=true;
+        await chooseView('My work');
+        await waitFor(()=>document.body.textContent.includes('My work fixture'),'The account view did not load separately');
+        if(repoItems().length)throw Error('The account view kept the previous project records');
+        accountChoice=false;
+        await chooseView('Project repository');
+        await waitFor(()=>repoItems().length,'The live project view could not be reloaded');
+        assertScope();
+        if(scopedRequests!==2||document.body.textContent.includes('My work fixture'))throw Error('GitHub mixed project and account results');
+
+        const picker=document.querySelector('button[aria-label="Active project"]');
+        const activeProject=picker.textContent.trim();
+        const switchProject=async name=>{
+          picker.focus();pressKey(picker,'ArrowDown');
+          const option=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(item=>item.textContent.trim()===name),'Missing project '+name);
+          option.focus();pressKey(option,'Enter');
+          await waitFor(()=>picker.textContent.trim()===name,'Project did not switch to '+name);
+          document.querySelector('button[aria-label="Integrations"]').click();
+        };
+        await switchProject('Calendar fixture');
+        const integrations=await waitFor(()=>document.querySelector('div[aria-label="Integrations"]'),'Integrations did not reopen without a project');
+        await waitFor(()=>integrations.textContent.includes('Connected')&&integrations.textContent.includes('Open a project to see its GitHub repository.'),
+          'GitHub did not offer an empty project view to the signed-in account');
+        if(repoItems().length||document.querySelector('input[aria-label="Filter integration items"]'))
+          throw Error('GitHub loaded account results without a project or an explicit choice');
+        accountChoice=true;
+        await chooseView('My work');
+        await waitFor(()=>integrations.textContent.includes('My work fixture'),'My work was unavailable without an open project');
+        accountChoice=false;
+        await switchProject(activeProject);
+        await waitFor(()=>repoItems().length,'Returning to the open project did not restore its GitHub view');
+        assertScope();
+      }finally{window.fetch=fetchBeforeGitHub;}
+    } else {
+      const response=await listProjectGitHub('sample-project');
+      if(response.status!==400||!(await response.json()).error.includes('origin to a GitHub.com repository'))
+        throw Error('A missing GitHub origin did not produce a targeted error');
     }
+    window.ipc.postMessage('TRACE GitHub repository scope verified');
     for (const provider of ['Slack','Jira','Gmail','Calendar','Linear']) {
       tab(provider).dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}));
       await waitFor(() => button('Sign in with '+provider), provider+' pane did not load');
