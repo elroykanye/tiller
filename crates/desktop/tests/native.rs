@@ -31,6 +31,25 @@ fn main() {
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
     fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n\n| Name | Result |\n|---|---|\n| Tiller | Ready |\n\n- [x] Verified\n\n![Local diagram](images/examples/diagram%20test.svg)\n\n[Next document](next.md)\n").unwrap();
     fs::write(project.join("next.md"), "# Second Document\n").unwrap();
+    let stream = "BT /F1 12 Tf 48 720 Td (Reviewed PDF fixture) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut xref = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (index, object) in objects.iter().enumerate() {
+        xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let offset = pdf.len();
+    pdf.push_str(&format!(
+        "{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    fs::write(project.join("review.pdf"), pdf).unwrap();
     fs::create_dir(project.join("vendor")).unwrap();
     fs::write(
         project.join("vendor/tiller_fixture_dependency.py"),

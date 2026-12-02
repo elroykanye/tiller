@@ -158,7 +158,7 @@ pub(super) async fn preview(
         ));
     }
     context.check_sources(&data, &id)?;
-    let references = read_chat_references(&data, index, &input.references, &app.runtime)?;
+    let references = read_chat_references(&app, &data, index, &input.references)?;
     let inherited = inherited(chat);
     let prompt = format!("{text}{references}{inherited}");
     let fresh = chat.context_seed

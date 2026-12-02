@@ -489,7 +489,7 @@ fn image_mime(requested: &str) -> Option<&'static str> {
     })
 }
 
-fn read_file(
+pub(super) fn read_file(
     dir: &Path,
     requested: &str,
     limit: u64,

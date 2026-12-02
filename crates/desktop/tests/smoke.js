@@ -957,6 +957,53 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>document.querySelector('[aria-label="Pi assembled request"]')?.textContent.includes('System and tools'),
         'System context was not inspectable');
     }
+    const pdfPreview=await fetch('/api/projects/sample-project/reference?path=review.pdf');
+    const pdfExcerpt=await pdfPreview.json();
+    if(!pdfPreview.ok||pdfExcerpt.source!=='pdf'||pdfExcerpt.text.trim()!=='Reviewed PDF fixture')
+      throw Error('The committed PDF did not produce a reviewed excerpt: '+(pdfExcerpt.error||'incorrect text'));
+    const pdfReference={path:'review.pdf',start_line:null,end_line:null,version:pdfExcerpt.version};
+    const pdfPrompt={text:'Summarize the document.',model:'GPT',references:[pdfReference]};
+    const beforeAttach=await post('/api/chats/sample-chat/context/preview',pdfPrompt);
+    if(beforeAttach.status!==400)throw Error('Viewing PDF text was enough to send it without attaching');
+    const confirmedPdf=await post('/api/projects/sample-project/reference',pdfReference);
+    if(!confirmedPdf.ok)throw Error('The reviewed PDF excerpt could not be confirmed');
+    const outgoingPdf=await post('/api/chats/sample-chat/context/preview',pdfPrompt);
+    if(!outgoingPdf.ok||!(await outgoingPdf.json()).text.includes('Reviewed PDF fixture'))
+      throw Error('The reviewed PDF text was missing from the outgoing prompt');
+    const stalePdf=await post('/api/chats/sample-chat/context/preview',{text:'Summarize the document.',model:'GPT',
+      references:[{...pdfReference,version:'unreviewed-by-user'}]});
+    if(stalePdf.status!==400)throw Error('An unreviewed PDF attachment was accepted');
+    if(window.verifyRouting){
+      const sent=await post('/api/chats/sample-chat/messages',{text:'PDF-REFERENCE. Summarize this document.',
+        chat_model:'Claude',run_model:'Claude',auto:false,manual:false,references:[pdfReference]});
+      if(!sent.ok)throw Error('The reviewed PDF could not be sent');
+      for(let attempt=0;attempt<100;attempt++){
+        const source=(await (await fetch('/api/state')).json()).chats.find(chat=>chat.id==='sample-chat');
+        if(source.messages.some(message=>message.speaker==='Claude'&&message.text==='The reviewed PDF excerpt reached Pi.')&&
+          source.messages.some(message=>message.text.startsWith('PDF-REFERENCE')&&message.reference_context?.includes('Reviewed PDF fixture')))break;
+        if(attempt===99)throw Error('The reviewed PDF was not retained or sent through Pi');
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+    }
+    document.querySelector('button[aria-label="Close new project run"]')?.click();
+    document.querySelector('button[aria-label="Close pi request context"]')?.click();
+    document.querySelector('button[aria-label="Chats"]').click();
+    const pdfChat=(await (await fetch('/api/state')).json()).chats.find(chat=>chat.id==='sample-chat');
+    (await waitFor(()=>button(pdfChat.title),'The PDF had no active parent chat')).click();
+    document.querySelector('button[aria-label="Files"]').click();
+    (await waitFor(()=>button('review.pdf'),'The PDF was missing from the project file tree')).click();
+    await waitFor(()=>document.querySelector('[aria-label="File preview"]')?.textContent.includes('Reviewed PDF fixture'),
+      'Opening the project PDF did not show extracted text');
+    const addPdf = await waitFor(()=>button('Add reference'),'The PDF could not be selected as a reference');
+    addPdf.click();
+    await waitFor(()=>document.querySelector('[role=dialog]')?.textContent.includes('Extracted PDF text from the first 50 pages'),
+      'The PDF reference did not explain its excerpt');
+    (await waitFor(()=>{const attach=button('Attach excerpt');return attach&&!attach.disabled&&attach;},'PDF excerpt could not attach')).click();
+    await waitFor(()=>!document.querySelector('[role=dialog]'),'PDF attachment did not close the review');
+    document.querySelector('button[aria-label="Close file preview"]')?.click();
+    await waitFor(()=>document.querySelector('button[aria-label="Remove attachment review.pdf"]'),
+      'The confirmed PDF did not appear beside the composer');
+    window.ipc.postMessage('TRACE PDF preview, confirmation and context verified');
     const initialFeed = await post('/api/workspace/changes', {});
     if (!initialFeed.ok) throw Error('The desktop has no workspace change feed');
     const initialSync = await initialFeed.json();

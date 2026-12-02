@@ -2,6 +2,7 @@ mod chat_context;
 mod checkouts;
 mod connectors;
 mod fixture;
+mod pdf_reference;
 mod pi_context;
 mod project;
 mod routing;
@@ -64,6 +65,7 @@ struct App {
     connectors: tiller_connectors::Store,
     private_connector_host: bool,
     context_storage: SyncMutex<()>,
+    pdf_references: pdf_reference::Cache,
     connector_update: Mutex<()>,
     connector_sign_in: Mutex<HashMap<String, Value>>,
     auth: Mutex<HashMap<String, Value>>,
@@ -670,7 +672,7 @@ async fn send(
         ));
     }
     let references = input.references;
-    let reference_context = read_chat_references(&data, chat, &references, &app.runtime)?;
+    let reference_context = read_chat_references(&app, &data, chat, &references)?;
     let saved_reference_context = (!references.is_empty()).then(|| reference_context.clone());
     let previous = data.chats[chat].clone();
     let inherited = chat_context::inherited(&previous);
@@ -982,7 +984,7 @@ async fn reply_action(
             let references = if let Some(context) = &original.reference_context {
                 context.clone()
             } else {
-                read_chat_references(&data, index, &original.references, &app.runtime)?
+                read_chat_references(&app, &data, index, &original.references)?
             };
             let context = transcript_context(
                 chat_context::retained(chat, message_index),
@@ -1005,10 +1007,10 @@ async fn reply_action(
 }
 
 fn read_chat_references(
+    app: &App,
     data: &Workbench,
     chat: usize,
     references: &[ProjectReference],
-    private: &FsPath,
 ) -> Result<String, (StatusCode, Json<Value>)> {
     if references.len() > 5
         || references
@@ -1041,22 +1043,25 @@ fn read_chat_references(
     let root = FsPath::new(root);
     if references
         .iter()
-        .any(|reference| root.join(reference.path()).starts_with(private))
+        .any(|reference| root.join(reference.path()).starts_with(&app.runtime))
     {
         return Err(error(
             StatusCode::FORBIDDEN,
             "Tiller’s private data cannot be attached.",
         ));
     }
-    read_references(root, references).map_err(|message| error(StatusCode::BAD_REQUEST, message))
+    read_references(root, references, Some(&app.pdf_references))
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ReferenceExcerpt {
     text: String,
     version: String,
     line_count: usize,
     truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 fn reference_excerpt(
@@ -1065,7 +1070,14 @@ fn reference_excerpt(
     start: Option<usize>,
     end: Option<usize>,
 ) -> Result<ReferenceExcerpt, String> {
-    let text = project::preview(root, path)?;
+    excerpt_from_text(project::preview(root, path)?, start, end)
+}
+
+fn excerpt_from_text(
+    text: String,
+    start: Option<usize>,
+    end: Option<usize>,
+) -> Result<ReferenceExcerpt, String> {
     if text.contains('\0') {
         return Err("Choose a UTF-8 text document.".into());
     }
@@ -1089,10 +1101,15 @@ fn reference_excerpt(
         version,
         line_count,
         truncated,
+        source: None,
     })
 }
 
-fn read_references(root: &FsPath, references: &[ProjectReference]) -> Result<String, String> {
+fn read_references(
+    root: &FsPath,
+    references: &[ProjectReference],
+    pdf: Option<&pdf_reference::Cache>,
+) -> Result<String, String> {
     if references.is_empty() {
         return Ok(String::new());
     }
@@ -1109,8 +1126,13 @@ fn read_references(root: &FsPath, references: &[ProjectReference]) -> Result<Str
                 Some(reviewed.version.as_str()),
             ),
         };
-        let excerpt = reference_excerpt(root, path, start, end)
-            .map_err(|problem| format!("Could not attach {path}. {problem}"))?;
+        let excerpt = if pdf_reference::is_pdf(path) {
+            pdf.ok_or_else(|| "Confirm the PDF excerpt in the project chat first.".to_owned())
+                .and_then(|cache| cache.reviewed(root, path, (start, end), expected))
+        } else {
+            reference_excerpt(root, path, start, end)
+        }
+        .map_err(|problem| format!("Could not attach {path}. {problem}"))?;
         if expected.is_some_and(|version| version != excerpt.version) {
             return Err(format!(
                 "The excerpt from {path} changed. Reopen its preview and attach it again."
@@ -1142,6 +1164,14 @@ async fn preview_reference(
     Query(query): Query<ReferenceQuery>,
 ) -> ResultJson {
     let root = active_working_folder(&app, &id, &query.path).await?;
+    if pdf_reference::is_pdf(&query.path) {
+        let excerpt = app
+            .pdf_references
+            .preview(&root, &query.path, (query.start_line, query.end_line))
+            .await
+            .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))?;
+        return Ok(Json(json!(excerpt)));
+    }
     let excerpt = tokio::task::spawn_blocking(move || {
         reference_excerpt(&root, &query.path, query.start_line, query.end_line)
     })
@@ -1156,6 +1186,39 @@ async fn preview_reference(
     Ok(Json(json!(excerpt)))
 }
 
+async fn confirm_pdf_reference(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(reference): Json<tiller_core::ReviewedReference>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if !pdf_reference::is_pdf(&reference.path) || reference.version.len() != 64 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Choose a reviewed project PDF.",
+        ));
+    }
+    let root = active_working_folder(&app, &id, &reference.path).await?;
+    tokio::task::spawn_blocking(move || {
+        app.pdf_references.confirm(
+            &root,
+            &reference.path,
+            (reference.start_line, reference.end_line),
+            &reference.version,
+        )
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not confirm the PDF excerpt.",
+        )
+    })?
+    .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))?;
+    Ok(Json(json!({"confirmed":true})))
+}
+
 #[cfg(test)]
 mod chat_reference_tests {
     use super::*;
@@ -1163,10 +1226,10 @@ mod chat_reference_tests {
     #[test]
     fn project_references_include_a_named_excerpt_and_stay_inside_the_project() {
         let fixture = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../fixture");
-        let context = read_references(&fixture, &["calendar.mjs".into()]).unwrap();
+        let context = read_references(&fixture, &["calendar.mjs".into()], None).unwrap();
         assert!(context.contains("File \"calendar.mjs\""));
         assert!(context.contains("export"));
-        assert!(read_references(&fixture, &["../README.md".into()]).is_err());
+        assert!(read_references(&fixture, &["../README.md".into()], None).is_err());
     }
 
     #[test]
@@ -1182,11 +1245,11 @@ mod chat_reference_tests {
             end_line: Some(2),
             version: excerpt.version,
         });
-        let prompt = read_references(folder.path(), &[reference.clone()]).unwrap();
+        let prompt = read_references(folder.path(), &[reference.clone()], None).unwrap();
         assert!(prompt.contains("lines 2–2") && prompt.contains("selected"));
         assert!(!prompt.contains("first") && !prompt.contains("last"));
         fs::write(&file, "first\nchanged\nlast\n").unwrap();
-        assert!(read_references(folder.path(), &[reference]).is_err());
+        assert!(read_references(folder.path(), &[reference], None).is_err());
     }
 
     #[tokio::test]
@@ -1612,7 +1675,7 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     if let Some(context) = &run.reference_context {
         prompt.push_str(context);
     } else if !run.references.is_empty() {
-        let context = read_references(&dir, &run.references).map_err(|message| {
+        let context = read_references(&dir, &run.references, None).map_err(|message| {
             format!("{message} Runs use files committed in the isolated checkout.")
         })?;
         prompt.push_str(&context);
@@ -4014,6 +4077,7 @@ impl Runner {
         let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
         let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
         let workspace_sync = workspace_sync::WorkspaceSync::new(serde_json::to_value(&data)?);
+        let pdf_references = pdf_reference::Cache::open(&runtime);
         let app = Arc::new(App {
             _lock: lock,
             runtime,
@@ -4027,6 +4091,7 @@ impl Runner {
             connectors,
             private_connector_host,
             context_storage: SyncMutex::new(()),
+            pdf_references,
             connector_update: Mutex::new(()),
             connector_sign_in: Mutex::new(HashMap::new()),
             auth: Mutex::new(HashMap::new()),
@@ -4105,7 +4170,10 @@ impl Runner {
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/runs/preview", post(preview_project_run))
             .route("/api/projects/{id}/files", get(browse))
-            .route("/api/projects/{id}/reference", get(preview_reference))
+            .route(
+                "/api/projects/{id}/reference",
+                get(preview_reference).post(confirm_pdf_reference),
+            )
             .route(
                 "/api/projects/{id}/editor",
                 get(edit_read)

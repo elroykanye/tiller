@@ -53,6 +53,13 @@ case "$provider:$prompt" in
     printf '%s\n' '<h1>Fallback built this page</h1>' > routing-fallback.html
     printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai-codex","stopReason":"stop","content":[{"text":"Created routing-fallback.html."}],"usage":{"input":30,"output":5,"cacheRead":0,"cacheWrite":0}}]}'
     ;;
+  claude-code-cli:*PDF-REFERENCE*)
+    case "$prompt" in
+      *'File "review.pdf":'*'Reviewed PDF fixture'*) ;;
+      *) exit 5 ;;
+    esac
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"The reviewed PDF excerpt reached Pi."}]}]}'
+    ;;
   claude-code-cli:*ENV-SETUP-FAIL*)
     printf '%s\n' '<h1>Failed setup fixture</h1>' > environment-failed.html
     printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"Created environment-failed.html."}]}]}'

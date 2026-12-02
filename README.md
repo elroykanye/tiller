@@ -54,6 +54,8 @@ Open **Manage projects** next to the project picker to rename, reorder, or archi
 
 The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file. Use **Add reference** to preview the text a model will receive. Choose a line range or select saved lines in the editor and use **Attach selected lines**. Reviewed excerpts are preserved with the chat or run.
 
+For a working-project PDF, open the file or choose it from the paperclip menu. **Attach excerpt** sends the reviewed selectable text, with an optional line range. Tiller uses Poppler's `pdftotext` in an offline sandbox and limits extraction to PDFs under 8 MiB, the first 50 pages, and 2,400 characters per attachment. The latest 64 attached excerpts stay in private workspace storage across reopening. Accepted text is retained with the chat or run. A changed file or an expired preview needs review again.
+
 Choose **Edit file** on a UTF-8 file in the working project to open a CodeMirror tab with syntax highlighting, line numbers, and text selection. Use **Save** or **Ctrl+S** to write the file. You can switch to another file or chat while keeping the draft in the open tab. If the file changes on disk, Tiller keeps your draft and asks before reloading it.
 
 Use **Suggest test commands** in project settings to find presets from committed Node, npm, Python, or Cargo files. You can still leave the command blank. In **New run**, **Check test setup** shows the selected commit and tool versions available in the test sandbox. The preflight inspects committed files and runs only fixed tool-version probes. Project scripts execute during verification. [Node test discovery](https://nodejs.org/docs/latest-v24.x/api/test.html#running-tests-from-the-command-line)
@@ -151,6 +153,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/projects/{id}/files` | Lists paths. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
 | `GET /api/runs/{id}/evidence` | Exports the run record as versioned JSON, including its measured phases, failures, checks, and patch. |
 | `GET /api/projects/{id}/reference` | Previews a working-project text excerpt by `path` and optional `start_line` and `end_line`. Returns an excerpt version for submission. |
+| `POST /api/projects/{id}/reference` | Confirm a previewed PDF excerpt with its `path`, `start_line`, `end_line`, and `version`. |
 | `GET /api/projects/{id}/editor` | Opens a UTF-8 project file by `path` and returns its version for saving. |
 | `POST /api/projects/{id}/editor` | Saves `path`, `version`, and `text` to the working project when the file version matches. |
 | `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |

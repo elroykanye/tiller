@@ -38,6 +38,7 @@ type Sidebar = 'Chats' | 'Runs' | 'Files';
 type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'workspace-backup' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'run-queue' | 'chat-search' | 'file-search';
 type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
+const pdfFile=/\.pdf$/i;
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 const emptyReferences:ProjectReference[]=[];
 function projectReference(document:string, link:string) {
@@ -534,7 +535,8 @@ export default function Tiller() {
     try {
       const q=new URLSearchParams({path});
       if(runId)q.set('run_id',runId);
-      const text=imageFile.test(path)?'':(await request<{text:string}>(`projects/${projectId}/files?${q}`)).text;
+      const endpoint=!runId&&pdfFile.test(path)?'reference':'files';
+      const text=imageFile.test(path)?'':(await request<{text:string}>(`projects/${projectId}/${endpoint}?${q}`)).text;
       setEditorId(undefined);
       setPreview({path,text,runId,line});
       setViewSource(line!==undefined);
@@ -919,11 +921,12 @@ export default function Tiller() {
                   {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
-                    {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
+                    {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&!pdfFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
                     {chat&&!chat.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
                     <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
                     <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
+                      {pdfFile.test(preview.path)&&<Text as="div" size="1" color="gray" mb="2">Extracted PDF text · Choose Add reference to review a line range.</Text>}
                       {imageFile.test(preview.path)
                         ? <PreviewImage key={preview.path} src={localImage('',preview.path.split('/').map(encodeURIComponent).join('/'),preview.runId)} alt={preview.path}/>
                         : markdownFile&&!viewSource
