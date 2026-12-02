@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env, fs, io,
@@ -17,13 +18,15 @@ use std::{
     path::{Path as FsPath, PathBuf},
     process::Stdio,
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tiller_core::{
-    Chat, ChatBranch, Project, Run, Workbench, active, add_message, confirmed_goal, store,
+    Chat, ChatBranch, Project, Run, RunToolActivity, Workbench, active, add_message,
+    confirmed_goal, store,
 };
 use tiller_integrations::{Integrations, Tool};
 pub use tiller_providers::PiRuntime;
-use tiller_providers::{Engine, ToolAccess};
+use tiller_providers::{Engine, ToolAccess, ToolEvent};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::{Mutex, mpsc},
@@ -42,6 +45,7 @@ struct App {
     integrations: Integrations,
     auth: Mutex<HashMap<String, Value>>,
     jobs: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    applying: Mutex<()>,
 }
 
 fn error(code: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -117,6 +121,7 @@ struct ProjectRunInput {
     model: String,
     mode: Option<String>,
     review_model: Option<String>,
+    base_revision: Option<String>,
 }
 
 async fn create_project_run(
@@ -142,9 +147,32 @@ async fn create_project_run(
             "Enter a task and choose a valid model and run mode.",
         ));
     }
+    let root = project_folder(&app, &id, None).await?;
+    let reference = input
+        .base_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("HEAD");
+    if reference.len() > 256 || reference.chars().any(char::is_control) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Choose a valid Git revision.",
+        ));
+    }
+    let base_revision = project::revision(&root, reference)
+        .await
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let mut data = app.data.lock().await;
-    if !data.projects.iter().any(|project| project.id == id) {
-        return Err(error(StatusCode::NOT_FOUND, "Project not found."));
+    if !data
+        .projects
+        .iter()
+        .any(|project| project.id == id && FsPath::new(&project.root) == root)
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The project folder changed. Reopen the run dialog.",
+        ));
     }
     let chat_id = Uuid::new_v4().to_string();
     let run_id = Uuid::new_v4().to_string();
@@ -171,6 +199,7 @@ async fn create_project_run(
         project_id: Some(id),
         goal: task.into(),
         mode: mode.into(),
+        base_revision: Some(base_revision),
         model: input.model,
         status: "Queued".into(),
         review_model: input.review_model.filter(|_| mode == "Build"),
@@ -672,6 +701,7 @@ async fn approve_plan(
         chat_id: source.chat_id.clone(),
         project_id: source.project_id.clone(),
         goal: source.goal.clone(),
+        base_revision: source.base_revision.clone(),
         model: input.model,
         mode: "Build".into(),
         status: "Queued".into(),
@@ -738,7 +768,15 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     let fresh = !dir.exists();
     let mut baseline = String::new();
     if let Some(project) = &selected {
-        project::prepare(FsPath::new(&project.root), &dir).await?;
+        let base = project::prepare(
+            FsPath::new(&project.root),
+            &dir,
+            run.base_revision.as_deref(),
+        )
+        .await?;
+        if run.base_revision.as_deref() != Some(&base) {
+            update_run(app, id, |run| run.base_revision = Some(base)).await?;
+        }
     } else {
         fs::create_dir_all(&dir).map_err(|_| "Cannot create the run checkout.")?;
         let fixture = app.runtime.join("fixture");
@@ -964,19 +1002,97 @@ async fn observed_turn(
     let (send, mut events) = mpsc::unbounded_channel();
     let call = app
         .engine
-        .call_observed(model, dir, id, prompt, access, |event| {
-            let _ = send.send(event.to_string());
+        .call_with_activity(model, dir, id, prompt, access, |summary, tool| {
+            let _ = send.send((summary.map(str::to_owned), tool));
         });
     tokio::pin!(call);
+    let mut pending_tools = HashMap::new();
     loop {
-        tokio::select! {
+        let event = tokio::select! {
             biased;
-            Some(event)=events.recv()=>{ update_run(app,id,|r|r.events.push(event)).await?; }
-            outcome=&mut call=>{
-                while let Ok(event)=events.try_recv(){update_run(app,id,|r|r.events.push(event)).await?;}
+            Some(event) = events.recv() => Ok(event),
+            outcome = &mut call => Err(outcome),
+        };
+        match event {
+            Ok((summary, tool)) => {
+                update_run(app, id, |run| {
+                    record_tool_activity(run, model, &mut pending_tools, summary, tool)
+                })
+                .await?;
+            }
+            Err(outcome) => {
+                while let Ok((summary, tool)) = events.try_recv() {
+                    update_run(app, id, |run| {
+                        record_tool_activity(run, model, &mut pending_tools, summary, tool)
+                    })
+                    .await?;
+                }
                 return outcome;
             }
         }
+    }
+}
+
+fn record_tool_activity(
+    run: &mut Run,
+    model: &str,
+    pending: &mut HashMap<String, usize>,
+    summary: Option<String>,
+    tool: Option<ToolEvent>,
+) {
+    match tool {
+        Some(ToolEvent::Started {
+            id,
+            tool,
+            path,
+            offset,
+            limit,
+        }) => {
+            let index = run.events.len();
+            run.events.push(format!("Pi tool: {tool}"));
+            pending.insert(id, index);
+            run.tool_activity.insert(
+                index,
+                RunToolActivity {
+                    tool: tool.into(),
+                    model: model.into(),
+                    path,
+                    offset,
+                    limit,
+                    started_at_ms: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .and_then(|duration| duration.as_millis().try_into().ok()),
+                    ..RunToolActivity::default()
+                },
+            );
+        }
+        Some(ToolEvent::Finished {
+            id,
+            tool,
+            failed,
+            duration_ms,
+        }) => {
+            let index = pending.remove(&id).unwrap_or_else(|| {
+                let index = run.events.len();
+                run.events.push(format!("Pi tool: {tool}"));
+                index
+            });
+            if let Some(summary) = summary {
+                run.events[index] = summary;
+            }
+            let entry = run
+                .tool_activity
+                .entry(index)
+                .or_insert_with(|| RunToolActivity {
+                    tool: tool.into(),
+                    model: model.into(),
+                    ..RunToolActivity::default()
+                });
+            entry.failed = Some(failed);
+            entry.duration_ms = duration_ms;
+        }
+        None => run.events.extend(summary),
     }
 }
 
@@ -1066,6 +1182,7 @@ async fn register_project(
         .iter_mut()
         .find(|project| project.root == root)
     {
+        existing.archived = false;
         if let Some(command) = check {
             existing.check = command.into();
         }
@@ -1082,6 +1199,7 @@ async fn register_project(
             name,
             root: root.into(),
             check: check.unwrap_or_default().into(),
+            archived: false,
         });
         id
     };
@@ -1090,9 +1208,275 @@ async fn register_project(
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum ProjectAction {
+    Rename { name: String },
+    Relocate { path: String },
+    Archive { archived: bool },
+    Move { direction: ProjectDirection },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ProjectDirection {
+    Up,
+    Down,
+}
+
+async fn manage_project(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<ProjectAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let relocation = match &action {
+        ProjectAction::Relocate { path } => {
+            let root = project::register(path.trim())
+                .await
+                .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            Some(
+                root.to_str()
+                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?
+                    .to_owned(),
+            )
+        }
+        _ => None,
+    };
+    let _apply = app.applying.lock().await;
+    let mut data = app.data.lock().await;
+    let index = data
+        .projects
+        .iter()
+        .position(|project| project.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project not found."))?;
+    let before = data.projects.clone();
+    match action {
+        ProjectAction::Rename { name } => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Enter a project name of up to 80 characters.",
+                ));
+            }
+            data.projects[index].name = name.into();
+        }
+        ProjectAction::Relocate { .. } => {
+            let root = relocation.expect("the relocation path was checked");
+            if data
+                .projects
+                .iter()
+                .any(|project| project.id != id && project.root == root)
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This folder already belongs to another Tiller project.",
+                ));
+            }
+            if data
+                .runs
+                .iter()
+                .any(|run| run.project_id.as_deref() == Some(&id) && active(&run.status))
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Pause or finish active runs before moving the project folder.",
+                ));
+            }
+            data.projects[index].root = root;
+        }
+        ProjectAction::Archive { archived } => data.projects[index].archived = archived,
+        ProjectAction::Move { direction } => {
+            let neighbor = match direction {
+                ProjectDirection::Up => (0..index)
+                    .rev()
+                    .find(|&other| !data.projects[other].archived),
+                ProjectDirection::Down => {
+                    (index + 1..data.projects.len()).find(|&other| !data.projects[other].archived)
+                }
+            };
+            if let Some(neighbor) = neighbor {
+                data.projects.swap(index, neighbor);
+            }
+        }
+    }
+    if let Err(problem) = save(&app, &data) {
+        data.projects = before;
+        return Err(problem);
+    }
+    Ok(Json(json!({"projects":data.projects})))
+}
+
+#[derive(Deserialize)]
 struct Browse {
     path: Option<String>,
     run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FileSearch {
+    query: String,
+    path: Option<String>,
+}
+
+async fn git_context(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
+    let root = project_folder(&app, &id, None).await?;
+    project::context(&root)
+        .await
+        .map(Json)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
+async fn completed_checkout(
+    app: &App,
+    id: &str,
+) -> Result<(PathBuf, PathBuf), (StatusCode, Json<Value>)> {
+    let data = app.data.lock().await;
+    let run = data
+        .runs
+        .iter()
+        .find(|run| run.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
+    if run.mode != "Build" || run.status != "Completed" {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Changes become available to apply when the build completes.",
+        ));
+    }
+    let project = data
+        .projects
+        .iter()
+        .find(|project| Some(&project.id) == run.project_id.as_ref())
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project checkout not found."))?;
+    Ok((
+        app.runtime.join("runs").join(&run.id),
+        PathBuf::from(&project.root),
+    ))
+}
+
+async fn run_changes(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(input): Query<Browse>,
+) -> ResultJson {
+    let (checkout, _) = completed_checkout(&app, &id).await?;
+    let paths = project::change_paths(&checkout)
+        .await
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    if let Some(path) = input.path {
+        if !paths.contains(&path) {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "This run did not change that file.",
+            ));
+        }
+        let patch = project::file_patch(&checkout, &path)
+            .await
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+        let preview: String = patch.chars().take(175_000).collect();
+        let truncated = preview.len() < patch.len();
+        let version = (!truncated).then(|| format!("{:x}", Sha256::digest(patch.as_bytes())));
+        return Ok(Json(
+            json!({"patch":preview,"truncated":truncated,"version":version}),
+        ));
+    }
+    Ok(Json(json!({"paths":paths})))
+}
+
+#[derive(Deserialize)]
+struct ApplyChanges {
+    reviewed: HashMap<String, String>,
+}
+
+async fn apply_run_changes(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ApplyChanges>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let mut requested: Vec<String> = input.reviewed.keys().cloned().collect();
+    requested.sort();
+    if requested.is_empty() || requested.len() > 200 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Select between 1 and 200 files.",
+        ));
+    }
+    let _apply = app.applying.lock().await;
+    let (checkout, root) = completed_checkout(&app, &id).await?;
+    let root_path = root
+        .to_str()
+        .ok_or_else(|| error(StatusCode::CONFLICT, "The project folder is unavailable."))?;
+    let current_root = project::register(root_path).await.map_err(|_| {
+        error(
+            StatusCode::CONFLICT,
+            "Locate the project folder before applying changes.",
+        )
+    })?;
+    let base = project::revision(&checkout, "HEAD")
+        .await
+        .map_err(|_| error(StatusCode::CONFLICT, "The run checkout is unavailable."))?;
+    if current_root != root || project::revision(&root, &base).await.is_err() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The working folder is not the Git repository used by the run.",
+        ));
+    }
+    let paths = project::change_paths(&checkout)
+        .await
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let mut patch = String::new();
+    for path in &requested {
+        if !paths.contains(path) {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Every selected file must belong to the run.",
+            ));
+        }
+        let diff = project::file_patch(&checkout, path)
+            .await
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+        let version = format!("{:x}", Sha256::digest(diff.as_bytes()));
+        if input.reviewed.get(path) != Some(&version) || diff.chars().count() > 175_000 {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The patch changed or exceeds the preview limit. Review the file again before applying it.",
+            ));
+        }
+        if diff.is_empty() || patch.len() + diff.len() > 2_000_000 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Select existing changes totaling at most 2 MB.",
+            ));
+        }
+        patch.push_str(&diff);
+    }
+    project::apply_patch(&root, patch)
+        .await
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok(Json(json!({"applied":requested})))
+}
+
+async fn search_files(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(input): Query<FileSearch>,
+) -> ResultJson {
+    let query = input.query.trim();
+    let filter = input.path.unwrap_or_default();
+    if query.is_empty() || query.len() > 256 || filter.len() > 256 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a search term and optional path filter up to 256 bytes.",
+        ));
+    }
+    let root = project_folder(&app, &id, None).await?;
+    project::search(&root, query.to_lowercase(), filter.trim().to_lowercase())
+        .await
+        .map(Json)
+        .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))
 }
 
 async fn browse(
@@ -1386,6 +1770,30 @@ async fn connections(State(app): State<Arc<App>>, headers: HeaderMap) -> ResultJ
     Ok(Json(json!({"gpt":gpt,"claude":claude})))
 }
 
+async fn readiness(State(app): State<Arc<App>>) -> Json<Value> {
+    let root = app.runtime.join("fixture");
+    let git = async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            app.engine.command("git").arg("--version").output(),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok_and(|output| output.status.success()))
+    };
+    let bubblewrap = async {
+        project::command(
+            &root,
+            "true",
+            std::time::Duration::from_secs(5),
+            app.engine.bundled_node(),
+        )
+        .await
+        .is_ok_and(|(passed, _)| passed)
+    };
+    let (pi, git, bubblewrap) = tokio::join!(app.engine.supports_pi(), git, bubblewrap);
+    Json(json!({"pi":pi,"git":git,"bubblewrap":bubblewrap}))
+}
+
 async fn connect_get(State(app): State<Arc<App>>, Path(provider): Path<String>) -> Json<Value> {
     Json(
         app.auth
@@ -1556,6 +1964,7 @@ impl Runner {
             integrations,
             auth: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
+            applying: Mutex::new(()),
         });
         let routes = Router::new()
             .route("/api/state", get(state))
@@ -1570,13 +1979,21 @@ impl Runner {
             )
             .route("/api/runs/{id}/terminal", post(terminal))
             .route("/api/runs/{id}/instructions", post(instruction))
+            .route(
+                "/api/runs/{id}/changes",
+                get(run_changes).post(apply_run_changes),
+            )
             .route("/api/projects", post(register_project))
+            .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/files", get(browse))
+            .route("/api/projects/{id}/search", get(search_files))
+            .route("/api/projects/{id}/git", get(git_context))
             .route("/api/projects/{id}/image", get(image))
             .route("/api/integrations", get(integration_status))
             .route("/api/integrations/{tool}", post(integration_action))
             .route("/api/connections", get(connections))
+            .route("/api/readiness", get(readiness))
             .route("/api/connect/{provider}", get(connect_get).post(connect))
             .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(app);

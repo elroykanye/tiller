@@ -9,6 +9,8 @@ const waitFor = async (read, description) => {
 };
 
 const button = text => Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === text);
+const runTab = name => document.querySelector(`[role="complementary"] [role="tab"][aria-label="${name}"]`);
+const selectRunTab = name => runTab(name)?.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
 const heading = text => Array.from(document.querySelectorAll('h1')).find(h => h.textContent === text);
 const inputValue = (element, value) => {
   const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -165,6 +167,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(()=>document.querySelector('button[aria-label="Remove attachment README.md"]'),'The picked file did not attach to the chat');
     const composer = document.querySelector('textarea[aria-label="Chat message"]');
     await waitFor(()=>document.activeElement===composer,'Focus did not return to the composer');
+    inputValue(composer,'An unsent draft');
+    await waitFor(()=>{
+      const drafts=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
+      return drafts.text?.['sample-chat']==='An unsent draft'&&drafts.files?.['sample-chat']?.includes('README.md');
+    },'The draft text and file reference were not saved together');
     let submissions = 0;
     composer.form.addEventListener('submit',(event)=>{event.preventDefault();event.stopImmediatePropagation();submissions++;},true);
     const shiftEnter = new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',shiftKey:true});
@@ -176,7 +183,34 @@ window.addEventListener('DOMContentLoaded', async () => {
     const enter = new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'});
     composer.dispatchEvent(enter);
     if(!enter.defaultPrevented || submissions!==1)throw Error('Enter did not submit the composer exactly once');
-    button('Review plan').click();
+    const original=document.querySelector('#reply-sample-chat-2');
+    let userSearchJumped=false;
+    const originalScroll=original.scrollIntoView.bind(original);
+    original.scrollIntoView=options=>{userSearchJumped=true;originalScroll(options);};
+    document.querySelector('button[aria-label="Search chats across projects"]').click();
+    const chatSearch=await waitFor(()=>document.querySelector('input[aria-label="Search all chats"]'),'Workspace search did not open');
+    inputValue(chatSearch,'Original-only follow-up');
+    (await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"] button')).find(element=>element.textContent.includes('Original-only follow-up.')),'Workspace search did not index message text')).click();
+    await waitFor(()=>userSearchJumped&&!document.querySelector('[role="dialog"]'),'Workspace search did not jump to the matching user message');
+    document.querySelector('button[aria-label="Files"]').click();
+    (await waitFor(()=>document.querySelector('button[aria-label="Search in files"]'),'The Files sidebar did not expose content search')).click();
+    const fileSearch=await waitFor(()=>document.querySelector('input[aria-label="Search file contents"]'),'File content search did not open');
+    inputValue(fileSearch,'assert.equal');
+    button('Search').click();
+    (await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"] button')).find(element=>element.textContent.includes('math.test.mjs:4')),'File search did not return the correct line')).click();
+    await waitFor(()=>document.querySelector('mark[aria-label="Matched line 4"]')?.textContent.includes('assert.equal'),'The file search result did not select the matching line');
+    document.querySelector('button[aria-label="Close file preview"]').click();
+    (await waitFor(()=>button('Review plan'),'The chat did not return after closing the file')).click();
+    await waitFor(()=>runTab('Run'),'The run inspector did not open');
+    selectRunTab('Run');
+    await waitFor(()=>document.querySelector('[aria-label="Run activity"]')?.textContent.includes('math.mjs'),'Compact activity did not show the file Pi read');
+    const activity=document.querySelector('[aria-label="Run activity"]');
+    if(activity.textContent.includes('19 ms'))throw Error('Verbose details appeared with the switch off');
+    activity.querySelector('[role="switch"]').click();
+    await waitFor(()=>activity.textContent.includes('19 ms')&&activity.textContent.includes('From line 1')&&activity.textContent.includes('Pi · GPT'),'Verbose activity did not show outcome, model, timing and file range');
+    await waitFor(()=>JSON.parse(localStorage.getItem('tiller.layout')||'{}').verboseRun===true,'Verbose preference did not persist');
+    activity.querySelector('[role="switch"]').click();
+    selectRunTab('Plan');
     (await waitFor(()=>button('Review and approve'),'The Plan did not open for review')).click();
     const approved = await waitFor(()=>document.querySelector('textarea[aria-label="Approved plan"]'),'The approval editor did not open');
     if(!approved.value.includes('Update only math.mjs'))throw Error('The proposed plan was not preserved');
@@ -204,7 +238,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(()=>!document.querySelector('[role="dialog"]'),'Plan dialog did not close');
     button('New run').click();
     const directTask=await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'The project did not expose a direct run dialog');
-    inputValue(directTask,'Fix double(value) in math.mjs so it returns twice the input. Leave the tests unchanged.');
+    const revision=await waitFor(()=>{
+      const revision=document.querySelector('#run-base')?.placeholder?.split(' · ')[1];
+      return revision?.length===8&&revision;
+    },'The project run dialog did not show its Git revision');
+    inputValue(directTask,'Read math.mjs, then fix double(value) so it returns twice the input. Leave the tests unchanged.');
     const choose=async (label,value)=>{
       const trigger=document.querySelector(`[role="dialog"] [aria-label="${label}"]`);
       trigger.focus();
@@ -228,6 +266,24 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
       if(run?.status!=='Completed'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
         !run.events.some(event=>event.includes('Switched from GPT to Claude for review')))throw Error('Direct GPT build did not complete with Claude model review and skipped tests. '+(run?.events.at(-1)||''));
+      if(!Object.values(run.tool_activity||{}).some(entry=>entry.model==='GPT'&&entry.tool==='read'&&entry.path==='math.mjs'&&entry.failed===false))throw Error('Live Pi run did not record the file it read');
+      if(!run.base_revision?.startsWith(revision))throw Error('The run did not retain the Git revision shown in its setup');
+      const endpoint='/api/projects/sample-project/files?path=math.mjs';
+      const before=await (await fetch(endpoint)).json();
+      if(!before.text.includes('=> value;'))throw Error('The run changed the working project before confirmation');
+      const stale=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':'stale version'}})});
+      if(stale.status!==409||(await (await fetch(endpoint)).json()).text!==before.text)throw Error('The project accepted an unreviewed patch');
+      selectRunTab('Changes');
+      const changes=await waitFor(()=>document.querySelector('[aria-label="Run changes"]'),'The finished run did not expose its changes');
+      (await waitFor(()=>Array.from(changes.querySelectorAll('button')).find(node=>node.textContent.trim()==='math.mjs'),'The changed file was not available for review')).click();
+      (await waitFor(()=>changes.querySelector('[role="checkbox"][aria-label="Select math.mjs"]:not([disabled])'),'The diff could not be reviewed and selected')).click();
+      (await waitFor(()=>button('Apply selected files (1)'),'The file was not selected')).click();
+      (await waitFor(()=>button('Apply to project'),'Applying the selection did not require confirmation')).click();
+      await waitFor(()=>Array.from(document.querySelectorAll('[role="status"]')).some(node=>node.textContent.includes('Applied 1 file')),'The selected patch did not apply');
+      if((await (await fetch(endpoint)).json()).text===before.text)throw Error('Applying the run did not update the working project');
+      const diff=await (await fetch(`/api/runs/${run.id}/changes?path=math.mjs`)).json();
+      const again=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':diff.version}})});
+      if(again.status!==409)throw Error('Reapplying a patch should report a conflict');
       console.log('Direct project run completed: GPT build, Claude review passed, automated tests skipped.');
       document.querySelector('button[aria-label="Chats"]').click();
       (await waitFor(()=>button('Workspace review'),'Could not return to the original chat')).click();
@@ -246,6 +302,23 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.ipc.postMessage('SNAPSHOT');
     document.querySelector('button[aria-label="Open source reply"]').click();
     await waitFor(()=>openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]')&&document.querySelector('[role="log"]').textContent.includes('Original-only follow-up.'),'The branch could not jump back to its source conversation');
+    document.querySelector('button[aria-label="Manage projects"]').click();
+    const projectName=await waitFor(()=>document.querySelector('input[aria-label="Project name"]'),'Project management did not open');
+    inputValue(projectName,'Fixture renamed');
+    (await waitFor(()=>button('Rename project')&&!button('Rename project').disabled&&button('Rename project'),'The project name could not be edited')).click();
+    await waitFor(()=>document.querySelector('input[aria-label="Project name"]')?.value==='Fixture renamed'&&button('Fixture renamed'),'The project rename did not persist');
+    button('Archive project').click();
+    (await waitFor(()=>button('Confirm archive'),'An archive confirmation was missing')).click();
+    const restoreProject=await waitFor(()=>button('Restore Fixture renamed'),'The archived project was not restorable');
+    const archivedProject=await (await fetch('/api/state')).json();
+    if(archivedProject.chats.find(chat=>chat.id==='sample-chat')?.project_id!=='sample-project')throw Error('Project archiving detached the chat history');
+    restoreProject.click();
+    await waitFor(()=>!button('Restore Fixture renamed')&&button('Fixture renamed'),'Restoring did not return the project to the picker');
+    document.querySelector('[aria-label="Close manage projects"]').click();
+    await waitFor(()=>!document.querySelector('[role="dialog"]'),'Project manager did not close');
+    button('Connections').click();
+    (await waitFor(()=>button('Check setup'),'Workspace checks were missing from Connections')).click();
+    await waitFor(()=>document.querySelector('[aria-label="Workspace readiness"]')?.textContent.includes('PiReady'),'Workspace readiness did not detect bundled Pi');
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

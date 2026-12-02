@@ -6,10 +6,14 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
-export type Project = { id: string; name: string; root: string; check: string };
+export type Project = { id: string; name: string; root: string; check: string; archived?: boolean };
 export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean };
 export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; branch?: {chat_id:string;message_count:number} };
-export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; status: string; events: string[]; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string };
+export type RunToolActivity = {
+  tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
+  started_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
+};
+export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
 export type ConnectionStatus = { gpt: boolean; claude: boolean };
 export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };
@@ -18,12 +22,12 @@ export type Preferences = {
   theme: 'graphite' | 'midnight' | 'light'; density: 'dense' | 'compact' | 'relaxed';
   accent: 'grass' | 'bronze' | 'brown'; font: number; navWidth: number; inspectWidth: number;
   consoleHeight: number; sidebar: boolean; inspector: boolean; console: boolean;
-  dock: 'left' | 'right'; wrap: boolean; review: Provider | 'Off'; model: Provider;
+  dock: 'left' | 'right'; wrap: boolean; verboseRun: boolean; review: Provider | 'Off'; model: Provider;
 };
 
 export const defaults: Preferences = {
   theme:'graphite', density:'compact', accent:'grass', font:14, navWidth:218, inspectWidth:395, consoleHeight:180,
-  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, review:'Off', model:'Claude',
+  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',
 };
 
 export async function request<T>(path: string, data?: object, headers?: Record<string,string>): Promise<T> {
@@ -99,6 +103,15 @@ export function Appearance({prefs,update,reset,onClose}:{prefs:Preferences;updat
 }
 
 export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:ConnectionStatus;login?:{provider:Provider;progress:Login};onConnect:(provider:Provider)=>void;onRefresh:()=>void;onClose:()=>void}) {
+  const [readiness,setReadiness]=useState<{pi:boolean;git:boolean;bubblewrap:boolean}>();
+  const [checking,setChecking]=useState(false);
+  const [readinessError,setReadinessError]=useState(false);
+  async function checkWorkspace(){
+    setChecking(true);setReadinessError(false);
+    try{setReadiness(await request<NonNullable<typeof readiness>>('readiness'));}
+    catch{setReadiness(undefined);setReadinessError(true);}
+    finally{setChecking(false);}
+  }
   return <Dialog title="Subscription connections" subtitle="Sign in with your existing subscriptions" onClose={onClose}>
     <Flex direction="column" gap="3">
       {([['GPT','ChatGPT','Pi · OpenAI Codex',status?.gpt],['Claude','Claude','Pi · Claude Code bridge',status?.claude]] as const).map(([provider,name,engine,connected])=>
@@ -107,6 +120,22 @@ export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:
         </Flex>)}
       {login?.progress.pending&&(login.progress.url?<Button asChild size="1" variant="soft"><a href={login.progress.url} target="_blank" rel="noreferrer">Continue with ChatGPT <ArrowRight size={13}/></a></Button>:<Text size="2" color="gray">{login.provider==='Claude'?'Finish in the browser Claude Code opened.':'Preparing browser sign-in…'}</Text>)}
       {login?.progress.error&&<Callout.Root color="red" size="1"><Callout.Icon><AlertCircle size={14}/></Callout.Icon><Callout.Text>{login.progress.error}</Callout.Text></Callout.Root>}
+      <Separator size="4"/>
+      <Flex justify="between" align="center" gap="2">
+        <Text as="div" size="2" weight="medium">Workspace checks</Text>
+        <Button size="1" variant="soft" color="gray" disabled={checking} onClick={()=>void checkWorkspace()}>{checking?'Checking…':readiness?'Run again':'Check setup'}</Button>
+      </Flex>
+      {readinessError&&<Text size="1" color="red" role="alert">The local runner could not check this workspace.</Text>}
+      {readiness&&<Flex direction="column" gap="2" aria-label="Workspace readiness">
+        {([
+          ['Pi',readiness.pi,'Reinstall Tiller to restore bundled Pi. The standalone runner uses Pi on its PATH.'],
+          ['Git',readiness.git,'Install Git using your system package manager and reopen Tiller.'],
+          ['Bubblewrap',readiness.bubblewrap,'Install Bubblewrap and check that your Linux system allows its sandbox to start.'],
+        ] as const).map(([name,ready,repair])=><Flex key={name} justify="between" gap="2">
+          <Box><Text size="1" weight="medium">{name}</Text>{!ready&&<Text as="div" size="1" color="gray">{repair}</Text>}</Box>
+          <Badge size="1" color={ready?'green':'amber'}>{ready?'Ready':'Needs attention'}</Badge>
+        </Flex>)}
+      </Flex>}
     </Flex>
     <Flex justify="between" mt="4"><Button size="1" color="gray" variant="soft" onClick={onRefresh}>Refresh status</Button><Button size="1" onClick={onClose}>Done</Button></Flex>
   </Dialog>;

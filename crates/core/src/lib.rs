@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path as FsPath};
+use std::{collections::BTreeMap, fs, io, path::Path as FsPath};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -19,6 +19,8 @@ pub struct Project {
     pub name: String,
     pub root: String,
     pub check: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +57,8 @@ pub struct Run {
     pub model: String,
     pub status: String,
     pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_activity: BTreeMap<usize, RunToolActivity>,
     pub checks: String,
     pub before: String,
     pub after: String,
@@ -62,6 +66,8 @@ pub struct Run {
     pub project_id: Option<String>,
     #[serde(default = "build_mode")]
     pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<String>,
     #[serde(default)]
     pub review_model: Option<String>,
     #[serde(default)]
@@ -80,6 +86,18 @@ pub struct Run {
     pub source_plan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_review: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct RunToolActivity {
+    pub tool: String,
+    pub model: String,
+    pub path: Option<String>,
+    pub offset: Option<u64>,
+    pub limit: Option<u64>,
+    pub started_at_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub failed: Option<bool>,
 }
 
 fn build_mode() -> String {

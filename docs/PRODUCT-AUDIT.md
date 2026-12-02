@@ -9,14 +9,14 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | # | Requirement | Status | What Tiller needs to deliver |
 | --- | --- | --- | --- |
 | 1 | Folder-first project setup | Implemented | Select a Git folder in the native picker and start a chat. Test commands are optional. |
-| 2 | Project management | Partial | Rename, reorder, remove, and relocate registered projects without losing their chats. Identify an unavailable folder and offer to locate it. |
-| 3 | First-run readiness | Partial | Show working status for Pi, Git, Bubblewrap, GPT and Claude, with a repair path for each dependency or sign-in. |
+| 2 | Project management | Implemented | Rename, reorder, archive, and restore projects. Locate a moved Git folder in the native picker. Project IDs retain their chats and runs. |
+| 3 | First-run readiness | Implemented | Connections checks Pi, Git, and Bubblewrap in the desktop app and explains how to resolve failures. GPT and Claude use their subscription status and sign-in flows. |
 | 4 | Desktop installation and updates | Partial | Provide signed Linux downloads, an installed launcher, an upgrade path, and rollback instructions. The current installation builds from source. |
 | 5 | Clear chat roles and composer | Implemented | User messages sit in tinted right-aligned bubbles. Enter sends, Shift+Enter adds a line, and composition input is respected. |
 | 6 | Chat tabs and recovery | Implemented | Open multiple chats and reopen the last closed tab. Project and tab selection persist. |
 | 7 | Chat organization | Implemented | Rename, pin, archive, and restore. Archived chats have a labeled, counted section and remain readable. |
-| 8 | Search across the workspace | Partial | Search currently matches message text and titles within one project. Add workspace-wide results, filters, and a jump to the matched message. |
-| 9 | Persistent drafts | Missing | Restore unsent text and attachments per chat across restarts, crashes, and tab switches. |
+| 8 | Search across the workspace | Implemented | Search chat titles and messages across projects, filter by project and archive status, and jump to the matching message. |
+| 9 | Persistent drafts | Implemented | The desktop profile stores unsent text and file references by chat, including across tab switches and restarts. |
 | 10 | Branches and saved replies | Implemented | Branch up to a specific model reply or save it to a project library. The source is reachable. A branch seeds its first turn with bounded transcript text. |
 | 11 | Reply and run controls | Partial | Runs can pause, resume, or cancel. Ordinary chat needs Stop and Retry, and the composer needs a queue for a follow-up while the current turn is working. |
 | 12 | Live responses | Missing | Stream Markdown as a reply arrives and expose the current tool step without forcing the transcript to scroll when the reader has moved away. |
@@ -24,30 +24,30 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 14 | Context and usage visibility | Missing | Explain which files and messages go to each model, show available usage information, and support manual trimming. |
 | 15 | Project tree and previews | Implemented | Expand folders, filter paths, and read source, rendered Markdown, and repo images. Separate pane scrolling and default line wrapping keep text readable. |
 | 16 | Code editor | Missing | Add an embedded editor with syntax highlighting, line numbers, editor tabs, selection, and explicit save. The file viewer is read-only today. |
-| 17 | Search inside project files | Missing | Search file contents with path filters, line previews, and click-to-open results. File search currently matches paths. |
-| 18 | Git context and base selection | Partial | Runs start from committed HEAD. Show branch, base commit, dirty files, and let the user choose what branch or commit a run targets. |
+| 17 | Search inside project files | Implemented | Search browsable text files with a path filter and line previews. Open a result at its highlighted line. |
+| 18 | Git context and base selection | Implemented | The project run dialog shows the current branch and commit plus changed files. A run can target any local branch, tag, or commit, and retains its resolved base commit. |
 | 19 | Isolated work and recovery | Partial | Runs use isolated Git copies and keep changes. Add checkout size and location, explicit cleanup, recovery, and a way to preserve a finished checkout. |
-| 20 | Review and apply changes | Partial | The inspector shows a diff. Add per-file review, selective apply, conflicts, and a way to apply an approved patch back to the working project. |
+| 20 | Review and apply changes | Implemented | Review each changed file and select which patches from a completed build to apply. Git rejects conflicts and applies the selection as unstaged changes. |
 | 21 | Plan approval | Implemented | Read-only planning, editable approval, model choice, and one linked isolated build. The user can inspect the source plan from the build. |
 | 22 | Explicit tool permissions | Partial | Scoped file tools and sandboxed commands exist. Add visible approval policies and confirmation for specific elevated actions, with an audit record. |
 | 23 | Run lifecycle control | Implemented | Start, pause, resume, cancel, and steer at model boundaries. A restart preserves interrupted runs as paused. |
 | 24 | Concurrency controls | Partial | Isolated runs can operate independently. Add a queue, resource limits, per-project concurrency settings, and an overview of all work in progress. |
 | 25 | Verification and environments | Partial | Projects can set a sandboxed test command. Tiller reports test outcomes, including skipped tests, separately from model review. Add presets, execution preflight, dependency setup, and repeatable environments. |
 | 26 | Model routing and fallback | Partial | Users can choose a model, switch on resume, and route to a reviewer when tests pass or are skipped. Add configurable triggers, budget limits, and clear fallback behavior. |
-| 27 | Run evidence and reproducibility | Partial | Activity, patches, model handoffs, and check output are visible. Add timestamps, duration, immutable base revision, artifact export, and a clear failure category. |
+| 27 | Run evidence and reproducibility | Partial | Run activity shows project-relative paths, model, timing, and read ranges, with a persisted Verbose switch. The inspector keeps the base commit, diff, and check output. Add run-level timing, artifact export, and failure categories. |
 | 28 | Terminal workflow | Partial | The terminal dock runs isolated commands individually. Add shell sessions, history, keyboard shortcuts, and a clear distinction between checkout and working project. |
 | 29 | Project data durability | Partial | A private local JSON store holds chat and run state. Add backups, import/export, migration tests, and recovery after interrupted writes. Replace full-state polling as histories grow. |
 | 30 | Integration activation | Partial | GitHub works through the existing CLI session. Other provider screens and OAuth routes exist. Ship registered clients, verify live read-only data for each, and retain credentials in the OS keyring. |
 | 31 | Integration context and write approvals | Missing | Let a user attach a GitHub issue, Slack thread, Jira ticket, or email excerpt to a chat after reviewing it. Sending, posting, and updating should require explicit approval. |
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
-| 33 | Project release hygiene | Missing | Add CI for Rust, TypeScript, and native workflows, reproducible artifacts, dependency notices and license selection, and contributor and security policies. |
+| 33 | Project release hygiene | Partial | A GitHub Actions workflow covers Rust, TypeScript, the file guard, and the native app. Confirm the hosted run and add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
 
 ## Build order
 
-1. **Make runs finishable by their owners** — Git context, selective patch apply, verification evidence, and clear recovery.
-2. **Make daily chat responsive** — streaming, Stop and Retry, persistent drafts, and jump-to-result search.
-3. **Make project context practical** — editor, search inside files, line-level references, and context usage.
+1. **Make runs recoverable** — checkout management, verification evidence and export, queue limits, and model routing rules.
+2. **Make daily chat responsive** — streaming, Stop and Retry, and queued follow-ups.
+3. **Make project context practical** — editor, line-level references, and context usage.
 4. **Make the product installable and diagnosable** — readiness checks, signed releases, backups, CI, and migration tests.
 5. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
 

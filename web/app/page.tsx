@@ -10,14 +10,18 @@ import { FileTree } from './file-tree';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
 import { ProjectRunDialog, type ProjectRunInput } from './project-run';
+import { ProjectManager } from './project-manager';
+import { RunActivity } from './run-activity';
+import { RunChanges } from './run-changes';
+import { ChatSearch, FileSearch } from './workspace-search';
 import {
-  Appearance, Choice, Connections, Empty, Glyph, Palette, Patch, ProjectSettings, ProviderPicker, RunStatus,
+  Appearance, Choice, Connections, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
   defaults, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
   type PaletteEntry, type Preferences, type Provider, type Run, type View, type Workspace,
 } from './workspace';
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
-type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run';
+type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'chat-search' | 'file-search';
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 function projectReference(document:string, link:string) {
@@ -61,7 +65,7 @@ export default function Tiller() {
   const [submitting,setSubmitting]=useState(false);
   const [files,setFiles]=useState<string[]>([]);
   const [expandedFolders,setExpandedFolders]=useState<Record<string,ReadonlySet<string>>>({});
-  const [preview,setPreview]=useState<{path:string;text:string;runId?:string}>();
+  const [preview,setPreview]=useState<{path:string;text:string;runId?:string;line?:number}>();
   const [viewSource,setViewSource]=useState(false);
   const [previewWrap,setPreviewWrap]=useState(true);
   const [cmd,setCmd]=useState('');
@@ -73,6 +77,7 @@ export default function Tiller() {
   const bottom=useRef<HTMLDivElement>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
   const chatTabs=useRef<HTMLDivElement>(null);
+  const previewMatch=useRef<HTMLElement>(null);
 
   const project=state.projects.find((entry)=>entry.id===projectId);
   const scopedChats=state.chats.filter((entry)=>(entry.project_id||'')===projectId);
@@ -114,6 +119,11 @@ export default function Tiller() {
         setModes(selection.modes||{});setAuto(selection.auto||{});
       }
     } catch { /* Default layout remains usable when browser storage is unavailable. */ }
+    try {
+      const saved=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
+      setDrafts(Object.fromEntries(Object.entries(saved.text||{}).filter((entry):entry is [string,string]=>typeof entry[1]==='string')));
+      setAttachments(Object.fromEntries(Object.entries(saved.files||{}).filter((entry):entry is [string,string[]]=>Array.isArray(entry[1])&&entry[1].every(path=>typeof path==='string'))));
+    } catch { /* Invalid stored drafts are ignored. */ }
     setRemembered(true);
     void refresh();void refreshConnections();
     const interval=setInterval(()=>void refresh(),900);
@@ -127,6 +137,16 @@ export default function Tiller() {
       localStorage.setItem('tiller.selection',JSON.stringify({project:projectId,chat:selected,tabs,closedTabs,run:runId,chatModels,runModels,modes,auto}));
     } catch { /* Storage is optional for the interface. */ }
   },[prefs,projectId,selected,tabs,closedTabs,runId,chatModels,runModels,modes,auto,remembered]);
+
+  useEffect(()=>{
+    if(!remembered)return;
+    try {
+      localStorage.setItem('tiller.drafts',JSON.stringify({
+        text:Object.fromEntries(Object.entries(drafts).filter(([,text])=>text)),
+        files:Object.fromEntries(Object.entries(attachments).filter(([,paths])=>paths.length)),
+      }));
+    } catch { /* Keep the current drafts usable when browser storage is full. */ }
+  },[drafts,attachments,remembered]);
 
   useEffect(()=>{
     if(!login?.progress.pending)return;
@@ -147,6 +167,9 @@ export default function Tiller() {
     document.getElementById('reply-'+messageTarget.id+'-'+messageTarget.index)?.scrollIntoView({block:'center'});
     setMessageTarget(undefined);
   },[chat?.id,messageTarget]);
+  useEffect(()=>{
+    if(preview?.line)previewMatch.current?.scrollIntoView({block:'center'});
+  },[preview,viewSource]);
 
 
   useEffect(()=>{
@@ -334,15 +357,15 @@ export default function Tiller() {
     } catch(error){showProblem(error);}
   }
 
-  async function readFile(path:string,runId?:string){
+  async function readFile(path:string,runId?:string,line?:number){
     if(!projectId)return;
     setShowIntegrations(false);
     try {
       const q=new URLSearchParams({path});
       if(runId)q.set('run_id',runId);
       const text=imageFile.test(path)?'':(await request<{text:string}>(`projects/${projectId}/files?${q}`)).text;
-      setPreview({path,text,runId});
-      setViewSource(false);
+      setPreview({path,text,runId,line});
+      setViewSource(line!==undefined);
     } catch(error){showProblem(error);}
   }
 
@@ -412,9 +435,12 @@ export default function Tiller() {
     {label:'New chat',hint:'Chat',action:()=>void newChat()},
     ...(project?[{label:'New project run',hint:'Project',action:()=>setModal('project-run')}]:[]),
     {label:'Saved replies',hint:'Chat',action:()=>setModal('saved')},
+    {label:'Search chats',hint:'Workspace',action:()=>setModal('chat-search')},
+    ...(project?[{label:'Search in files',hint:'Project',action:()=>setModal('file-search')}]:[]),
     ...(chat?[{label:'Rename chat',hint:'F2',action:()=>setRenameId(chat.id)}]:[]),
     ...(lastClosed?[{label:'Reopen closed chat',hint:'Ctrl+Shift+T',action:reopenChat}]:[]),
     {label:'Add project',hint:'Workspace',action:()=>setModal('project-new')},
+    {label:'Manage projects',hint:'Workspace',action:()=>setModal('project-manager')},
     {label:'Appearance',hint:'Settings',action:()=>setModal('appearance')},
     {label:'Subscription connections',hint:'Settings',action:()=>{setModal('connections');void refreshConnections();}},
     {label:'Open integrations',hint:'GitHub, Slack, Jira and more',action:()=>setShowIntegrations(true)},
@@ -449,7 +475,8 @@ export default function Tiller() {
           <Glyph label="New chat" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
         </Flex>}
         {sidebar==='Runs'&&project&&<Glyph label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
-        {sidebar==='Files'&&<Glyph label="Find files" onClick={()=>setModal('find')}><Search size={14}/></Glyph>}
+        {sidebar==='Chats'&&<Glyph label="Search chats across projects" onClick={()=>setModal('chat-search')}><Search size={14}/></Glyph>}
+        {sidebar==='Files'&&project&&<Glyph label="Search in files" onClick={()=>setModal('file-search')}><Search size={14}/></Glyph>}
       </Flex>
       <Box p="2"><TextField.Root size="1" variant="soft" aria-label={'Filter '+sidebar.toLowerCase()} placeholder={'Filter '+sidebar.toLowerCase()} value={filter} onChange={(e)=>setFilter(e.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root></Box>
       <Box overflowY="auto" overflowX="hidden" role={sidebar==='Files'?'region':undefined} aria-label={sidebar==='Files'?'Scrollable project files':undefined}
@@ -490,7 +517,7 @@ export default function Tiller() {
       <Flex align="center" justify="between" px="2" height="36px" style={top}>
         <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
           <Tabs.List size="1" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
-            {(['Run','Plan','Changes','Checks','Context'] as const).map((view)=><Tabs.Trigger key={view} value={view} data-tiller-tab="">{view}</Tabs.Trigger>)}
+            {(['Run','Plan','Changes','Checks','Context'] as const).map((view)=><Tabs.Trigger key={view} value={view} aria-label={view} data-tiller-tab="">{view}</Tabs.Trigger>)}
           </Tabs.List>
         </Tabs.Root>
         <Glyph label="Close run details" onClick={()=>updatePrefs({inspector:false})}><X size={14}/></Glyph>
@@ -498,9 +525,11 @@ export default function Tiller() {
       <Box p="3"><Flex align="center" gap="2" mb="1"><RunStatus run={run}/><Text size="1" color="gray">{run.model} · {run.mode||'Build'}</Text></Flex><Heading size="2">{run.goal}</Heading></Box>
       <Separator size="4"/>
       <ScrollArea scrollbars="vertical" style={{flex:1,minHeight:0,minWidth:0}}>
-        {inspector==='Run'&&<Flex direction="column" p="2" gap="2">{run.events.map((event,index)=>
-          <Flex key={index} gap="2" align="start"><Activity size={13} style={{flexShrink:0,marginTop:3,color:'var(--accent-10)'}}/><FormattedMarkdown text={event} size={prefs.font}/></Flex>)}</Flex>}
-        {inspector==='Changes'&&<Patch run={run} wrap={prefs.wrap}/>}
+        {inspector==='Run'&&<RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
+          onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>}
+        {inspector==='Changes'&&<RunChanges key={run.id} run={run} wrap={prefs.wrap} onApplied={()=>{
+          if(preview&&!preview.runId)void readFile(preview.path,undefined,preview.line);
+        }}/>}
         {inspector==='Checks'&&<Box p="2">
           {run.model_review&&<Text as="div" size="2" color={run.model_review==='Passed'?'green':'amber'} mb="2">Model review · {run.model_review}</Text>}
           <pre style={code}>{run.checks||(check?'No test output yet.':'No test command configured.')}</pre>{check&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');void command(check);}}><Play size={12}/> Re-run checks</Button>}</Box>}
@@ -512,7 +541,9 @@ export default function Tiller() {
           <Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{check||'No test command configured.'}</Code></Box>
           {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
         </Flex>}
-        {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box><Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
+        {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
+          {run.base_revision&&<Box><Text as="div" size="1" color="gray">Base commit</Text><Code size="1" style={{overflowWrap:'anywhere'}}>{run.base_revision}</Code></Box>}
+          <Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
       </ScrollArea>
       <Separator size="4"/>
       {!run.review_pending&&(run.status==='Paused'||(running(run)&&run.accepting_input))&&<Box px="2" pt="2">
@@ -557,8 +588,10 @@ export default function Tiller() {
           <Heading size="3" weight="bold">Tiller</Heading>
           <Separator orientation="vertical" mx="1"/>
           <Choice label="Active project" value={projectId||'fixture'} onChange={(id)=>chooseProject(id==='fixture'?'':id)}
-            items={[[ 'fixture','Calendar fixture' ],...state.projects.map((entry)=>[entry.id,entry.name] as const)]}/>
+            items={[[ 'fixture','Calendar fixture' ],...state.projects.filter(entry=>!entry.archived||entry.id===projectId)
+              .map((entry)=>[entry.id,entry.archived?entry.name+' · Archived':entry.name] as const)]}/>
           <Glyph label="Add project" onClick={()=>setModal('project-new')}><Plus size={15}/></Glyph>
+          <Glyph label="Manage projects" onClick={()=>setModal('project-manager')}><Settings2 size={15}/></Glyph>
           {project&&<Button size="1" variant="soft" onClick={()=>setModal('project-run')}><Play size={13}/> New run</Button>}
         </Flex>
         <Button variant="soft" color="gray" size="1" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
@@ -612,7 +645,9 @@ export default function Tiller() {
                         ? <PreviewImage key={preview.path} src={localImage('',preview.path.split('/').map(encodeURIComponent).join('/'),preview.runId)} alt={preview.path}/>
                         : markdownFile&&!viewSource
                         ? <FormattedMarkdown text={preview.text} size={prefs.font} onFileLink={followFileLink} resolveImage={(link)=>localImage(preview.path,link,preview.runId)}/>
-                        : <pre style={{...code,whiteSpace:previewWrap?'pre-wrap':'pre'}}>{preview.text}</pre>}
+                        : <pre style={{...code,whiteSpace:previewWrap?'pre-wrap':'pre'}}>{preview.line
+                          ? <HighlightedLine text={preview.text} line={preview.line} mark={previewMatch}/>
+                          : preview.text}</pre>}
                     </Box></Box>
                   </Flex>:chat?<>
                     <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2">{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{showChatActions(chat)}</Flex></Flex>
@@ -620,7 +655,7 @@ export default function Tiller() {
                     <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Flex direction="column" gap="3" px="3" py="3" role="log" aria-label="Messages">
                       {chat.messages.map((message,index)=>{
                         const runLink=message.run_id&&<Button size="1" color="gray" variant="outline" onClick={()=>{const entry=state.runs.find((item)=>item.id===message.run_id);if(entry)openRun(entry);}}><Activity size={13}/> Open run</Button>;
-                        if(message.speaker==='You')return <Flex key={index} justify="end">
+                        if(message.speaker==='You')return <Flex key={index} id={'reply-'+chat.id+'-'+index} justify="end">
                           <Flex direction="column" gap="1" align="end" maxWidth="min(82%, 44rem)" minWidth="0">
                             <Text size="1" color="gray" weight="medium">You</Text>
                             <Box data-user-message="" px="3" py="2" maxWidth="100%">
@@ -699,10 +734,18 @@ export default function Tiller() {
       }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
       {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
       {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
-      {modal==='project-run'&&project&&<ProjectRunDialog project={project.name} model={prefs.model} check={project.check}
+      {modal==='project-manager'&&<ProjectManager projects={state.projects} active={projectId} onClose={()=>setModal(undefined)} onUpdate={projects=>{
+        setState(previous=>({...previous,projects}));
+        if(projects.some(entry=>entry.id===projectId&&entry.archived))chooseProject('');
+      }}/>}
+      {modal==='project-run'&&project&&<ProjectRunDialog project={project} model={prefs.model}
         review={prefs.review}
         onStart={startProjectRun} onClose={()=>setModal(undefined)}/>}
       {modal==='saved'&&<SavedReplies chats={scopedChats} onOpen={openReply} onClose={()=>setModal(undefined)}/>}
+      {modal==='chat-search'&&<ChatSearch chats={state.chats} projects={state.projects} onClose={()=>setModal(undefined)}
+        onOpen={(entry,index)=>{openChat(entry);if(index!==undefined)setMessageTarget({id:entry.id,index});}}/>}
+      {modal==='file-search'&&project&&<FileSearch project={project} onClose={()=>setModal(undefined)}
+        onOpen={(path,line)=>void readFile(path,undefined,line)}/>}
       {approval&&<PlanApproval key={approval.id} plan={proposalFor(approval)} model={runModels[approval.chat_id]||approval.model}
         onApprove={(plan,provider)=>approvePlan(approval,plan,provider)} onClose={()=>setApprovalId(undefined)}/>}
       {renameTarget&&<RenameChat key={renameTarget.id} chat={renameTarget} onClose={()=>setRenameId(undefined)} onSave={(title)=>updateChat(renameTarget,{action:'rename',title})}/>}
@@ -714,4 +757,12 @@ export default function Tiller() {
         }}/>}
     </Flex>
   </Theme>;
+}
+
+function HighlightedLine({text,line,mark}:{text:string;line:number;mark:React.RefObject<HTMLElement|null>}) {
+  const lines=text.split('\n');
+  if(line>lines.length)return text;
+  return <>{line>1&&lines.slice(0,line-1).join('\n')+'\n'}
+    <mark ref={mark} aria-label={`Matched line ${line}`} style={{background:'var(--accent-a5)',color:'var(--accent-12)'}}>{lines[line-1]}</mark>
+    {line<lines.length&&'\n'+lines.slice(line).join('\n')}</>;
 }

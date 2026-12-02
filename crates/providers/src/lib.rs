@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::{
     env,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -37,6 +37,108 @@ pub enum ToolAccess {
 pub struct Response {
     pub text: String,
     pub events: Vec<String>,
+}
+
+pub enum ToolEvent {
+    Started {
+        id: String,
+        tool: &'static str,
+        path: Option<String>,
+        offset: Option<u64>,
+        limit: Option<u64>,
+    },
+    Finished {
+        id: String,
+        tool: &'static str,
+        failed: bool,
+        duration_ms: Option<u64>,
+    },
+}
+
+impl ToolEvent {
+    fn parse(value: &Value, root: &Path) -> Option<Self> {
+        let event = value["type"].as_str()?;
+        if !matches!(event, "tool_execution_start" | "tool_execution_end") {
+            return None;
+        }
+        let id = value["toolCallId"].as_str()?.to_owned();
+        let tool = match value["toolName"].as_str()? {
+            "read" => "read",
+            "edit" => "edit",
+            "write" => "write",
+            _ => return None,
+        };
+        if event == "tool_execution_end" {
+            return Some(Self::Finished {
+                id,
+                tool,
+                failed: value["isError"] == true,
+                duration_ms: value["durationMs"]
+                    .as_f64()
+                    .filter(|duration| (0.0..=1_000_000.0).contains(duration))
+                    .map(|duration| duration.round() as u64),
+            });
+        }
+        let args = &value["args"];
+        Some(Self::Started {
+            id,
+            tool,
+            path: args["path"]
+                .as_str()
+                .and_then(|path| display_path(root, path)),
+            offset: args["offset"].as_u64().filter(|offset| *offset > 0),
+            limit: args["limit"].as_u64().filter(|limit| *limit > 0),
+        })
+    }
+}
+
+fn display_path(root: &Path, raw: &str) -> Option<String> {
+    if raw.len() > 4096
+        || raw.chars().any(char::is_control)
+        || raw.starts_with(['~', '@'])
+        || raw.contains("://")
+    {
+        return None;
+    }
+    let path = Path::new(raw);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    let mut normalized = PathBuf::new();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => {
+                let lower = name.to_str()?.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    ".git"
+                        | ".secrets"
+                        | ".ssh"
+                        | ".aws"
+                        | ".gnupg"
+                        | ".npmrc"
+                        | ".netrc"
+                        | "node_modules"
+                        | ".env"
+                ) || lower.starts_with(".env.")
+                    || [".key", ".pem", ".pfx", ".p12"]
+                        .iter()
+                        .any(|suffix| lower.ends_with(suffix))
+                {
+                    return None;
+                }
+                normalized.push(name);
+            }
+            _ => return None,
+        }
+    }
+    normalized
+        .to_str()
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
 }
 
 impl Engine {
@@ -82,6 +184,25 @@ impl Engine {
 
     pub fn bundled_node(&self) -> Option<&Path> {
         self.pi.as_ref().map(|pi| pi.node.as_path())
+    }
+
+    fn pi_command(&self) -> Command {
+        if let Some(pi) = &self.pi {
+            let mut command = self.command(&pi.node);
+            command.arg(&pi.cli);
+            command
+        } else {
+            self.command("pi")
+        }
+    }
+
+    pub async fn supports_pi(&self) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            self.pi_command().arg("--version").output(),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok_and(|output| output.status.success()))
     }
 
     pub fn command(&self, executable: impl AsRef<Path>) -> Command {
@@ -193,16 +314,27 @@ impl Engine {
         access: ToolAccess,
         mut observe: impl FnMut(&str),
     ) -> Result<Response, String> {
+        self.call_with_activity(provider, dir, session, prompt, access, |summary, _| {
+            if let Some(summary) = summary {
+                observe(summary);
+            }
+        })
+        .await
+    }
+
+    pub async fn call_with_activity(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+    ) -> Result<Response, String> {
         if !self.ready(provider).await {
             return Err(format!("{provider} needs a subscription sign-in."));
         }
-        let mut command = if let Some(pi) = &self.pi {
-            let mut command = self.command(&pi.node);
-            command.arg(&pi.cli);
-            command
-        } else {
-            self.command("pi")
-        };
+        let mut command = self.pi_command();
         let (namespace, selected_model) = if provider == "Claude" {
             command.arg("--extension").arg(&self.claude_bridge);
             command
@@ -273,8 +405,12 @@ impl Engine {
                 .await
                 .map_err(|_| "Could not read Pi output.")?
             {
-                if let Some(event) = result.record(&line) {
-                    observe(event);
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    let summary = result.record(&value);
+                    let tool = ToolEvent::parse(&value, dir);
+                    if summary.is_some() || tool.is_some() {
+                        observe(summary, tool);
+                    }
                 }
             }
             let success = child
@@ -298,8 +434,7 @@ struct PiEvents {
 }
 
 impl PiEvents {
-    fn record(&mut self, line: &str) -> Option<&str> {
-        let value = serde_json::from_str::<Value>(line).ok()?;
+    fn record(&mut self, value: &Value) -> Option<&str> {
         match value["type"].as_str() {
             Some("tool_execution_end") => {
                 let name = value["toolName"].as_str()?;
@@ -353,14 +488,49 @@ impl PiEvents {
 fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
     let mut result = PiEvents::default();
     for line in String::from_utf8_lossy(output).lines() {
-        result.record(line);
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            result.record(&value);
+        }
     }
     result.finish(success)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_pi_response;
+    use super::{ToolEvent, parse_pi_response};
+    use std::path::Path;
+
+    #[test]
+    fn tool_activity_reports_safe_paths() {
+        let root = Path::new("/tmp/tiller-checkout");
+        let started = serde_json::json!({"type":"tool_execution_start","toolCallId":"one","toolName":"read","args":{"path":"/tmp/tiller-checkout/src/lib.rs","offset":15,"limit":8,"content":"private"}});
+        let finished = serde_json::json!({"type":"tool_execution_end","toolCallId":"one","toolName":"read","isError":false,"durationMs":19,"result":{"content":"secret"}});
+        assert!(
+            matches!(ToolEvent::parse(&started, root), Some(ToolEvent::Started { path: Some(path), offset: Some(15), limit: Some(8), .. }) if path == "src/lib.rs")
+        );
+        assert!(matches!(
+            ToolEvent::parse(&finished, root),
+            Some(ToolEvent::Finished {
+                failed: false,
+                duration_ms: Some(19),
+                ..
+            })
+        ));
+        for path in [
+            "/home/user/private",
+            "../escape",
+            "src/.env",
+            "src/.git/config",
+            "creds/key.pem",
+        ] {
+            let mut event = started.clone();
+            event["args"]["path"] = path.into();
+            assert!(matches!(
+                ToolEvent::parse(&event, root),
+                Some(ToolEvent::Started { path: None, .. })
+            ));
+        }
+    }
 
     #[test]
     fn cli_exit_zero_does_not_hide_provider_errors() {

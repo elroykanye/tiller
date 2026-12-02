@@ -75,7 +75,8 @@ fn main() {
             "id":"sample-plan","chat_id":"sample-chat","project_id":"sample-project","mode":"Plan","model":"GPT","status":"Completed",
             "goal":"Fix double(value) in math.mjs so it returns twice the input. Leave the tests unchanged.",
             "plan":"Update only math.mjs so double(value) correctly returns twice the input. Keep the named export and leave tests unchanged.",
-            "events":[],"checks":"","before":"","after":""
+            "events":["Pi tool: read"],"checks":"","before":"","after":"",
+            "tool_activity":{"0":{"tool":"read","model":"GPT","path":"math.mjs","offset":1,"limit":8,"started_at_ms":1796212800000u64,"duration_ms":19,"failed":false}}
         }]
     });
     fs::write(
@@ -146,7 +147,7 @@ fn main() {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_plan_build { 160 } else { 45 }),
+        Duration::from_secs(if verify_plan_build { 180 } else { 65 }),
         gtk::main_quit,
     );
     gtk::main();

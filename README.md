@@ -40,6 +40,10 @@ Pi and Claude Code own their credentials. Subscription authorization can open th
 
 Choose **Add project** and select a Git folder with **Browse**. You can also add a test command such as `node --test`. To assign work directly, click **New run** in the project, describe the task, and choose a model and mode. Tiller creates a linked chat and copies committed HEAD into an independent checkout under `runtime/runs/`. Open the run to see progress, the patch, test output, and any model verdict. To try the bundled example, use **Calendar fixture** and ask Tiller to fix adjacent bookings overlapping.
 
+**New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, start time, elapsed tool time, and requested read range when Pi reports them. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
+
+Open **Manage projects** next to the project picker to rename, reorder, or archive projects. If a folder moves, use **Locate project** to keep its chats and runs linked to the new location.
+
 The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file.
 
 Tiller gives Pi scoped file tools for the run's checkout. Plan and Review modes use read-only tools. Verification and terminal commands run in a read-only Bubblewrap sandbox with a temporary home and no network. The sandbox exposes the system runtime and a Node executable when available. Commands needing network access, dependencies outside the sandbox, or writes to the checkout require a different verification environment. The terminal dock executes individual commands and retains output in the current UI session.
@@ -47,6 +51,8 @@ Tiller gives Pi scoped file tools for the run's checkout. Plan and Review modes 
 Chat and task models are separate. A confirmed task can auto-start a linked run. Send an instruction from the run inspector to steer the next model turn. Pause the run to resume with another model. A build can hand off to a read-only review model when tests pass or when the project has no test command. Tiller reports the review verdict and the automated test result separately. Switch back to the chat with **Parent chat**. **Ctrl+K** opens commands and **Ctrl+P** opens files. Appearance settings include density, font size, color, panel placement, and layouts.
 
 Each chat’s **…** menu lets you rename it, pin it in history, or archive it. Expand **Archived** in the Chats sidebar to read or restore archived chats. **F2** renames the active chat. **Ctrl+Shift+T** reopens a closed tab. The sidebar search matches titles and message text within the selected project.
+
+The Chats sidebar’s search button can search across projects and open a matching message. The Files sidebar’s search button searches file contents and opens matching lines in source view. Unsent drafts and attached file references are stored by chat in the desktop profile.
 
 Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.
 
@@ -89,7 +95,10 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | --- | --- |
 | `GET /api/state` | Projects, chats, runs, and retained evidence |
 | `POST /api/projects` | Local Git `path` and optional isolated `check` command |
-| `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode` and `review_model`. Creates a linked chat. |
+| `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, or `move` with `direction` |
+| `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode`, `review_model`, and `base_revision`. Creates a linked chat. |
+| `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |
+| `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |
 | `GET /api/projects/{id}/files` | Lists paths. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
 | `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |
 | `GET /api/integrations` | Connection status for supported services |
@@ -102,6 +111,8 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `POST /api/runs/{id}/approve` | Approve a completed Plan with `plan`, a build `model`, and an optional `review_model` |
 | `POST /api/runs/{id}/instructions` | Queue `text` for the next model turn in an active or paused run |
 | `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
+| `GET /api/runs/{id}/changes` | Files changed in a completed build or the Git patch for a selected `path` |
+| `POST /api/runs/{id}/changes` | Apply chosen patches to the working folder. Pass a `reviewed` object mapping each path to the version returned by its diff preview. |
 | `GET /api/connections` | Subscription readiness |
 | `POST /api/connect/{provider}` | Starts provider sign-in |
 | `GET /api/connect/{provider}` | Polls sign-in, including the provider authorization URL when available |
