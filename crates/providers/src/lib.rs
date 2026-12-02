@@ -370,7 +370,41 @@ impl Engine {
         session: &str,
         prompt: &str,
         access: ToolAccess,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+    ) -> Result<Response, String> {
+        self.call_reporting(provider, dir, session, prompt, access, observe, |_| {})
+            .await
+    }
+
+    pub async fn call_streaming(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, String> {
+        self.call_reporting(
+            provider,
+            dir,
+            session,
+            prompt,
+            ToolAccess::None,
+            |_, _| {},
+            delta,
+        )
+        .await
+    }
+
+    async fn call_reporting(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, String> {
         if !self.ready(provider).await {
             return Err(format!("{provider} needs a subscription sign-in."));
@@ -447,6 +481,11 @@ impl Engine {
                 .map_err(|_| "Could not read Pi output.")?
             {
                 if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    if let Some(text) = assistant_delta(&value) {
+                        delta(Some(text));
+                    } else if value["type"] == "agent_end" && value["willRetry"] == true {
+                        delta(None);
+                    }
                     let summary = result.record(&value);
                     let tool = ToolEvent::parse(&value, dir);
                     if summary.is_some() || tool.is_some() {
@@ -540,6 +579,16 @@ fn saved_tool_activity(
     Some(activity)
 }
 
+fn assistant_delta(value: &Value) -> Option<&str> {
+    let event = &value["assistantMessageEvent"];
+    // Pi's JSON mode validates the assistant role and omits the full message.
+    if value["type"] == "message_update" && event["type"] == "text_delta" {
+        event["delta"].as_str()
+    } else {
+        None
+    }
+}
+
 #[derive(Default)]
 struct PiEvents {
     events: Vec<String>,
@@ -612,7 +661,7 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolEvent, parse_pi_response, saved_tool_activity};
+    use super::{ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity};
     use std::path::Path;
 
     #[test]
@@ -663,6 +712,17 @@ mod tests {
         assert!(!tools[0].failed);
         assert!(saved_tool_activity(&lines[..], root, "another").is_none());
         assert!(saved_tool_activity(&lines[..], Path::new("/tmp/other"), "one").is_none());
+    }
+
+    #[test]
+    fn live_reply_selects_assistant_text_deltas_only() {
+        let mut event = serde_json::json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"part"}});
+        assert_eq!(assistant_delta(&event), Some("part"));
+        event["assistantMessageEvent"]["type"] = "thinking_delta".into();
+        assert_eq!(assistant_delta(&event), None);
+        event["assistantMessageEvent"]["type"] = "text_delta".into();
+        event["type"] = "tool_execution_end".into();
+        assert_eq!(assistant_delta(&event), None);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex as SyncMutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tiller_core::{
@@ -46,6 +46,7 @@ struct App {
     auth: Mutex<HashMap<String, Value>>,
     jobs: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     applying: Mutex<()>,
+    live_replies: SyncMutex<HashMap<String, String>>,
 }
 
 fn error(code: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -73,6 +74,14 @@ fn model(value: &str) -> bool {
 }
 async fn state(State(app): State<Arc<App>>) -> Json<Workbench> {
     Json(app.data.lock().await.clone())
+}
+
+async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
+    let live = app
+        .live_replies
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    Json(json!({"text":live.get(&id)}))
 }
 
 #[derive(Default, Deserialize)]
@@ -543,7 +552,23 @@ async fn send(
         let folder = app.runtime.join("fixture");
         let response = app
             .engine
-            .call(&input.chat_model, &folder, &id, &prompt, false)
+            .call_streaming(&input.chat_model, &folder, &id, &prompt, |delta| {
+                let mut live = app
+                    .live_replies
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let text = live.entry(id.clone()).or_default();
+                let Some(delta) = delta else {
+                    text.clear();
+                    return;
+                };
+                let remaining = 32_000usize.saturating_sub(text.len());
+                let mut length = remaining.min(delta.len());
+                while !delta.is_char_boundary(length) {
+                    length -= 1;
+                }
+                text.push_str(&delta[..length]);
+            })
             .await;
         let mut data = app.data.lock().await;
         if let Some(chat) = data.chats.iter_mut().find(|c| c.id == id) {
@@ -561,6 +586,10 @@ async fn send(
         if let Err(e) = store(&app.file, &data) {
             eprintln!("Could not save chat result: {}", e.kind());
         }
+        app.live_replies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
     });
     Ok(Json(json!({"accepted":true})))
 }
@@ -2016,12 +2045,14 @@ impl Runner {
             auth: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
             applying: Mutex::new(()),
+            live_replies: SyncMutex::new(HashMap::new()),
         });
         let routes = Router::new()
             .route("/api/state", get(state))
             .route("/api/chats", post(create_chat))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/messages", post(send))
+            .route("/api/chats/{id}/live", get(live_reply))
             .route("/api/chats/{id}/messages/{index}", post(message_action))
             .route("/api/runs/{id}", post(control))
             .route(

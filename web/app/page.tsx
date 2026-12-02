@@ -55,6 +55,7 @@ export default function Tiller() {
   const [status,setStatus]=useState<ConnectionStatus>();
   const [login,setLogin]=useState<{provider:Provider;progress:Login}>();
   const [problem,setProblem]=useState('');
+  const [liveReply,setLiveReply]=useState<{chatId:string;text:string}>();
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const [attachments,setAttachments]=useState<Record<string,string[]>>({});
   const [chatModels,setChatModels]=useState<Record<string,Provider>>({});
@@ -78,6 +79,7 @@ export default function Tiller() {
   const composer=useRef<HTMLTextAreaElement>(null);
   const chatTabs=useRef<HTMLDivElement>(null);
   const previewMatch=useRef<HTMLElement>(null);
+  const stickToLatest=useRef(true);
 
   const project=state.projects.find((entry)=>entry.id===projectId);
   const scopedChats=state.chats.filter((entry)=>(entry.project_id||'')===projectId);
@@ -161,7 +163,30 @@ export default function Tiller() {
     return ()=>clearInterval(interval);
   },[login?.provider,login?.progress.pending,refreshConnections]);
 
-  useEffect(()=>{bottom.current?.scrollIntoView({block:'end'});},[chat?.id,chat?.messages.length]);
+  useEffect(()=>{
+    if(!chat?.id||!chat.busy){setLiveReply(undefined);return;}
+    const chatId=chat.id;
+    let timer:number;
+    let current=true;
+    async function poll(){
+      try {
+        const reply=await request<{text:string|null}>(`chats/${chatId}/live`);
+        const text=reply.text;
+        if(current&&text!==null)setLiveReply(previous=>previous?.chatId===chatId&&previous.text===text?previous:{chatId,text});
+      } catch { /* The ordinary workspace poll still delivers the final reply. */ }
+      if(current)timer=window.setTimeout(poll,200);
+    }
+    void poll();
+    return ()=>{current=false;window.clearTimeout(timer);};
+  },[chat?.id,chat?.busy]);
+
+  useEffect(()=>{
+    stickToLatest.current=true;
+    bottom.current?.scrollIntoView({block:'end'});
+  },[chat?.id]);
+  useEffect(()=>{
+    if(stickToLatest.current)bottom.current?.scrollIntoView({block:'end'});
+  },[chat?.messages.length,chat?.busy,liveReply]);
   useEffect(()=>{
     if(messageTarget?.id!==chat?.id||!messageTarget)return;
     document.getElementById('reply-'+messageTarget.id+'-'+messageTarget.index)?.scrollIntoView({block:'center'});
@@ -652,7 +677,10 @@ export default function Tiller() {
                   </Flex>:chat?<>
                     <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2">{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{showChatActions(chat)}</Flex></Flex>
                     {chatRuns.length>0&&<Box role="region" aria-label="Runs in this chat" style={{maxHeight:'27%',overflow:'auto',borderBottom:'1px solid var(--gray-a5)'}}><Box px="3" pt="2"><Text size="1" weight="medium" color="gray">Runs in this chat</Text></Box>{chatRuns.map((entry)=>runRow(entry,true))}</Box>}
-                    <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Flex direction="column" gap="3" px="3" py="3" role="log" aria-label="Messages">
+                    <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}} onScroll={event=>{
+                      const viewport=event.currentTarget;
+                      stickToLatest.current=viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<48;
+                    }}><Flex direction="column" gap="3" px="3" py="3" role="log" aria-label="Messages">
                       {chat.messages.map((message,index)=>{
                         const runLink=message.run_id&&<Button size="1" color="gray" variant="outline" onClick={()=>{const entry=state.runs.find((item)=>item.id===message.run_id);if(entry)openRun(entry);}}><Activity size={13}/> Open run</Button>;
                         if(message.speaker==='You')return <Flex key={index} id={'reply-'+chat.id+'-'+index} justify="end">
@@ -681,7 +709,12 @@ export default function Tiller() {
                           </Flex>
                         </Flex>;
                       })}
-                      {chat.busy&&<Text role="status" size="2" color="gray">Waiting for {model}…</Text>}
+                      {chat.busy&&(liveReply?.chatId===chat.id&&liveReply.text
+                        ?<Flex direction="column" gap="1" aria-label="Reply in progress" aria-live="off">
+                          <Text size="2" weight="bold">{chat.model}</Text>
+                          <FormattedMarkdown text={liveReply.text} size={prefs.font}/>
+                        </Flex>
+                        :<Text role="status" size="2" color="gray">Waiting for {chat.model}…</Text>)}
                       <div ref={bottom}/>
                     </Flex></Box>
                     {chat.archived?<Flex px="3" py="2" align="center" justify="between" gap="2">

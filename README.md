@@ -54,6 +54,8 @@ Each chat’s **…** menu lets you rename it, pin it in history, or archive it.
 
 The Chats sidebar’s search button can search across projects and open a matching message. The Files sidebar’s search button searches file contents and opens matching lines in source view. Unsent drafts and attached file references are stored by chat in the desktop profile.
 
+Chat replies render as Markdown while Pi sends text. Tiller follows new output while you’re at the bottom and preserves your position when you scroll up.
+
 Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.
 
 Choose **Plan only** to get a read-only proposal. Open **Review plan**, edit the proposal, and select a build model. **Approve and build** starts one isolated build linked to the source plan. The inspector lets you jump between the two runs.
@@ -106,6 +108,7 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `POST /api/chats` | Optional `project_id`. Omitting it selects the fixture. |
 | `POST /api/chats/{id}` | `rename` with `title`, `pin` with `pinned`, or `archive` with `archived` |
 | `POST /api/chats/{id}/messages` | `text`, `chat_model`, `run_model`, `auto`, `manual`, optional `mode`, `review_model`, and project file `references` |
+| `GET /api/chats/{id}/live` | In-progress reply text when Pi has emitted visible text |
 | `POST /api/chats/{id}/messages/{index}` | `save` with `saved` or `branch` from a zero-based model reply index |
 | `POST /api/runs/{id}` | `action` of pause, resume, or cancel. Resume accepts a `model`. |
 | `POST /api/runs/{id}/approve` | Approve a completed Plan with `plan`, a build `model`, and an optional `review_model` |

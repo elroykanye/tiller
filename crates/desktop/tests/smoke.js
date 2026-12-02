@@ -302,6 +302,37 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.ipc.postMessage('SNAPSHOT');
     document.querySelector('button[aria-label="Open source reply"]').click();
     await waitFor(()=>openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]')&&document.querySelector('[role="log"]').textContent.includes('Original-only follow-up.'),'The branch could not jump back to its source conversation');
+    if(window.verifyStream){
+      const response=await fetch('/api/chats/sample-chat/messages',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:'Write a Markdown numbered list of 100 different foods, one full sentence per item. Begin immediately with the list.',chat_model:'GPT',run_model:'GPT',auto:false,manual:false}),
+      });
+      if(!response.ok)throw Error('The ordinary chat turn did not start');
+      const progress=()=>document.querySelector('[aria-label="Reply in progress"]');
+      let partial;
+      for(let attempt=0;attempt<90&&!partial;attempt++){
+        partial=progress();
+        if(!partial)await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!partial)throw Error('The native chat never displayed an in-progress Markdown reply');
+      await waitFor(()=>progress()?.querySelector('ol'),'The partial reply did not render a Markdown list');
+      const viewport=document.querySelector('[role="log"]').parentElement;
+      await waitFor(()=>progress()&&viewport.scrollHeight>viewport.clientHeight+100,'The partial reply did not grow enough to test scrolling');
+      viewport.scrollTop=0;
+      viewport.dispatchEvent(new Event('scroll'));
+      const size=progress().textContent.length;
+      await waitFor(()=>progress()?.textContent.length>size,'The partial reply did not keep streaming');
+      if(viewport.scrollTop>10)throw Error('The chat moved away from the reader’s scroll position');
+      let finished=false;
+      for(let attempt=0;attempt<90&&!finished;attempt++){
+        const chat=await sample();
+        finished=!chat.busy&&chat.messages.at(-1)?.speaker==='GPT';
+        if(!finished)await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!finished)throw Error('The Pi partial reply did not become a saved final message');
+      await waitFor(()=>!progress()&&document.querySelector('[role="log"] ol'),'The saved Markdown did not replace its partial reply');
+      console.log('A live GPT reply streamed in Markdown and preserved the reader’s scroll position.');
+    }
     document.querySelector('button[aria-label="Manage projects"]').click();
     const projectName=await waitFor(()=>document.querySelector('input[aria-label="Project name"]'),'Project management did not open');
     inputValue(projectName,'Fixture renamed');

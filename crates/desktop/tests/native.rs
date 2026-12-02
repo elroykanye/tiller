@@ -108,8 +108,9 @@ fn main() {
     let screenshot_window = window.clone();
     let verify_plan_build = std::env::var_os("TILLER_VERIFY_PLAN_BUILD").is_some();
     let verify_skip_checks = std::env::var_os("TILLER_VERIFY_SKIP_CHECKS").is_some();
+    let verify_stream = std::env::var_os("TILLER_VERIFY_STREAM").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks};",
+        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -147,7 +148,11 @@ fn main() {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_plan_build { 180 } else { 65 }),
+        Duration::from_secs(if verify_plan_build || verify_stream {
+            180
+        } else {
+            65
+        }),
         gtk::main_quit,
     );
     gtk::main();

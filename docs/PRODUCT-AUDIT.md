@@ -19,7 +19,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 9 | Persistent drafts | Implemented | The desktop profile stores unsent text and file references by chat, including across tab switches and restarts. |
 | 10 | Branches and saved replies | Implemented | Branch up to a specific model reply or save it to a project library. The source is reachable. A branch seeds its first turn with bounded transcript text. |
 | 11 | Reply and run controls | Partial | Runs can pause, resume, or cancel. Ordinary chat needs Stop and Retry, and the composer needs a queue for a follow-up while the current turn is working. |
-| 12 | Live responses | Missing | Stream Markdown as a reply arrives and expose the current tool step without forcing the transcript to scroll when the reader has moved away. |
+| 12 | Live responses | Implemented | Render Pi’s visible text updates as Markdown and show ongoing tool activity in a run. Chats follow new text while the reader is at the bottom. |
 | 13 | Context selection | Partial | The picker attaches text excerpts from up to five project files. Add line ranges, selected text, supported images and documents, and a preview of what will be sent. |
 | 14 | Context and usage visibility | Missing | Explain which files and messages go to each model, show available usage information, and support manual trimming. |
 | 15 | Project tree and previews | Implemented | Expand folders, filter paths, and read source, rendered Markdown, and repo images. Separate pane scrolling and default line wrapping keep text readable. |
@@ -40,13 +40,13 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 30 | Integration activation | Partial | GitHub works through the existing CLI session. Other provider screens and OAuth routes exist. Ship registered clients, verify live read-only data for each, and retain credentials in the OS keyring. |
 | 31 | Integration context and write approvals | Missing | Let a user attach a GitHub issue, Slack thread, Jira ticket, or email excerpt to a chat after reviewing it. Sending, posting, and updating should require explicit approval. |
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
-| 33 | Project release hygiene | Partial | A GitHub Actions workflow covers Rust, TypeScript, the file guard, and the native app. Confirm the hosted run and add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
+| 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
 
 ## Build order
 
 1. **Make runs recoverable** — checkout management, verification evidence and export, queue limits, and model routing rules.
-2. **Make daily chat responsive** — streaming, Stop and Retry, and queued follow-ups.
+2. **Give chats interruption controls** — Stop and Retry, and queued follow-ups.
 3. **Make project context practical** — editor, line-level references, and context usage.
 4. **Make the product installable and diagnosable** — readiness checks, signed releases, backups, CI, and migration tests.
 5. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
