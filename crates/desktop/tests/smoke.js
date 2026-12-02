@@ -516,13 +516,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(()=>!Array.from(document.querySelectorAll('button')).some(element=>element.textContent.trim()==='Workspace review'&&!element.closest('#archived-chats')),'The archived chat remained in the active list');
     const archive=await waitFor(()=>document.querySelector('button[aria-controls="archived-chats"]'),'The visible archive section was missing');
     if(!archive.textContent.includes('Archived')||!archive.textContent.includes('1'))throw Error('The archive section did not show its count');
+    await waitFor(()=>document.activeElement===archive,'Archiving did not focus the archive disclosure');
     archive.click();
     if(!button('New chat'))throw Error('Expanding Archived replaced the active history');
     (await waitFor(()=>button('Workspace review'),'The archived chat could not be reopened')).click();
     const restore = await waitFor(()=>button('Restore chat'),'The archived chat did not offer restoration');
     if(openChats.querySelector('[role="tab"][title="Workspace review"]'))throw Error('Reading archived history added an active tab');
+    restore.focus();
     restore.click();
     await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]')&&openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]'),'The restored chat could not be used');
+    await waitFor(()=>document.activeElement===openChats.querySelector('[role="tab"][title="Workspace review"]'),'Restoring did not focus the reopened chat tab');
     document.querySelector('button[aria-label="Close Workspace review"]').click();
     await waitFor(()=>!openChats.querySelector('[role="tab"][title="Workspace review"]'),'The chat tab did not close');
     window.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'T',ctrlKey:true,shiftKey:true}));

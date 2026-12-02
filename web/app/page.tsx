@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Grid, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
+import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Grid, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme, VisuallyHidden } from '@radix-ui/themes';
 import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator, usePanelRef } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
@@ -75,9 +75,13 @@ export default function Tiller() {
   const [remembered,setRemembered]=useState(false);
   const [projectId,setProjectId]=useState('');
   const [selected,setSelected]=useState<string>();
+  const currentSelection=useRef(selected);
+  useEffect(()=>{currentSelection.current=selected;},[selected]);
   const [tabs,setTabs]=useState<string[]>([]);
   const [closedTabs,setClosedTabs]=useState<string[]>([]);
   const [showArchived,setShowArchived]=useState(false);
+  const archiveDisclosure=useRef<HTMLButtonElement>(null);
+  const [archiveAnnouncement,setArchiveAnnouncement]=useState('');
   const [renameId,setRenameId]=useState<string>();
   const [approvalId,setApprovalId]=useState<string>();
   const [messageTarget,setMessageTarget]=useState<{id:string;index:number}>();
@@ -393,10 +397,8 @@ export default function Tiller() {
     if(tabs.includes(id)&&remember)setClosedTabs((old)=>[id,...old.filter((entry)=>entry!==id)].slice(0,20));
     const neighbour=adjacentTab(openTabs,id);
     setTabs(old=>old.filter(tab=>tab!==id));
-    if(selected===id){
-      setSelected(neighbour?.id);
-      setPreview(undefined);
-    }
+    setSelected(current=>current===id?neighbour?.id:current);
+    if(currentSelection.current===id)setPreview(undefined);
     if(remember)focusTab('chat',neighbour?.id);
   }
 
@@ -407,13 +409,26 @@ export default function Tiller() {
   }
 
   async function updateChat(entry:Chat,action:ChatAction){
+    const origin=document.activeElement;
     await request('chats/'+entry.id,action);
     await refresh();
     if(action.action==='archive'){
+      const selectedChat=currentSelection.current===entry.id;
       if(action.archived)closeTab(entry.id,false);
-      else {
-        if(selected===entry.id)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
-      }
+      else if(selectedChat)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
+      const announce=()=>setArchiveAnnouncement(`${action.archived?'Archived':'Restored'} ${entry.title}.`);
+      if(nativeApp)void fetch('/api/desktop/announce-chat-archive',{
+        method:'POST',headers:{'x-tiller-desktop':'announce-chat-archive'},body:action.archived?'archive':'restore',
+      }).then(response=>{if(!response.ok)announce();}).catch(announce);
+      else announce();
+      requestAnimationFrame(()=>{
+        const focus=document.activeElement;
+        if(focus&&focus!==document.body&&focus!==origin&&focus.getAttribute('data-chat-actions')!==entry.id)return;
+        const target=action.archived?archiveDisclosure.current:
+          document.getElementById(selectedChat?tabId('chat',entry.id):`tiller-chat-row-${encodeURIComponent(entry.id)}`);
+        if(target)target.focus();
+        else focusTab('chat');
+      });
     }
   }
 
@@ -708,7 +723,7 @@ export default function Tiller() {
       .sort((left,right)=>Number(Boolean(right.pinned))-Number(Boolean(left.pinned)))
       .filter((entry)=>matches(entry.title)||entry.messages.some((message)=>matches(message.text)))
       .map((entry)=><Flex key={entry.id} align="center" minWidth="0" gap="1">
-        <Button variant={entry.id===selected?'soft':'ghost'} color="gray" size="2"
+        <Button id={`tiller-chat-row-${encodeURIComponent(entry.id)}`} variant={entry.id===selected?'soft':'ghost'} color="gray" size="2"
           style={{justifyContent:'start',minWidth:0,flex:1,margin:0}} title={entry.title} onClick={()=>openChat(entry)}>
           {entry.pinned?<Pin size={13}/>:<MessageSquare size={13}/>}<Text truncate>{entry.title}</Text>
         </Button>
@@ -798,7 +813,7 @@ export default function Tiller() {
           {sidebar==='Chats'&&<>
             {chatRows(activeChats)}
             <Separator size="4" mt="2"/>
-            <Button size="2" variant="ghost" color="gray" type="button" aria-expanded={showArchived}
+            <Button ref={archiveDisclosure} size="2" variant="ghost" color="gray" type="button" aria-expanded={showArchived}
               aria-label={showArchived?'Hide archived chats':'Show archived chats'} aria-controls="archived-chats"
               style={{justifyContent:'start',margin:0}} onClick={()=>setShowArchived(!showArchived)}>
               {showArchived?<ChevronDown size={13}/>:<ChevronRight size={13}/>}
@@ -929,6 +944,7 @@ export default function Tiller() {
 
   return <Theme appearance={prefs.theme==='light'?'light':'dark'} grayColor="gray" accentColor="gray" data-tiller-tone={prefs.theme} data-tiller-accent={prefs.accent}
     scaling={prefs.density==='dense'?'90%':prefs.density==='compact'?'95%':'100%'} radius="medium" style={{height:'100dvh'}}>
+    <VisuallyHidden role="status" aria-live="polite">{archiveAnnouncement}</VisuallyHidden>
     <Flex direction="column" height="100%" style={{background:'var(--color-background)',overflow:'hidden'}}>
       <Flex px="3" height="50px" gap="2" justify="between" align="center" style={top}
         role="region" aria-label="Workspace controls" data-tiller-pane="toolbar" tabIndex={-1}>

@@ -14,7 +14,7 @@ export function ChatActions({chat,rename,change}:{
 }) {
   return <DropdownMenu.Root>
     <DropdownMenu.Trigger>
-      <IconButton type="button" size="1" variant="ghost" color="gray" aria-label={'Actions for '+chat.title}><Ellipsis size={15}/></IconButton>
+      <IconButton type="button" size="1" variant="ghost" color="gray" data-chat-actions={chat.id} aria-label={'Actions for '+chat.title}><Ellipsis size={15}/></IconButton>
     </DropdownMenu.Trigger>
     <DropdownMenu.Content size="1" align="end">
       <DropdownMenu.Item aria-label="Rename chat" onSelect={rename}><Pencil size={13}/> Rename chat</DropdownMenu.Item>

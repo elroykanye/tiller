@@ -23,6 +23,7 @@ const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
 const ANNOUNCE_CONNECTOR_APPROVAL: &str = "/api/desktop/announce-connector-approval";
+const ANNOUNCE_CHAT_ARCHIVE: &str = "/api/desktop/announce-chat-archive";
 const SHELL: &str = "/api/desktop/shell";
 const EXPORT_RUN: &str = "/api/desktop/export-run";
 const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
@@ -101,17 +102,9 @@ fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
             .is_some_and(|value| value == action)
 }
 
-fn announce_connector_approval(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+fn announce_to_active_window(message: &str) -> Response<Vec<u8>> {
     use gtk::glib::subclass::SignalId;
 
-    if !trusted_desktop_request(request, "announce-connector-approval") {
-        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
-    }
-    let message = match request.body().as_slice() {
-        b"{}" => "A connector action is waiting for approval.",
-        br#"{"multiple":true}"# => "Multiple connector actions are waiting for approval.",
-        _ => return response(StatusCode::BAD_REQUEST, "text/plain", Vec::new()),
-    };
     let Some(accessible) = gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
@@ -129,6 +122,30 @@ fn announce_connector_approval(request: &Request<Vec<u8>>) -> Response<Vec<u8>> 
         return response(StatusCode::NOT_IMPLEMENTED, "text/plain", Vec::new());
     }
     response(StatusCode::NO_CONTENT, "text/plain", Vec::new())
+}
+
+fn announce_connector_approval(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if !trusted_desktop_request(request, "announce-connector-approval") {
+        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+    }
+    match request.body().as_slice() {
+        b"{}" => announce_to_active_window("A connector action is waiting for approval."),
+        br#"{"multiple":true}"# => {
+            announce_to_active_window("Multiple connector actions are waiting for approval.")
+        }
+        _ => response(StatusCode::BAD_REQUEST, "text/plain", Vec::new()),
+    }
+}
+
+fn announce_chat_archive(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if !trusted_desktop_request(request, "announce-chat-archive") {
+        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+    }
+    match request.body().as_slice() {
+        b"archive" => announce_to_active_window("Chat archived."),
+        b"restore" => announce_to_active_window("Chat restored."),
+        _ => response(StatusCode::BAD_REQUEST, "text/plain", Vec::new()),
+    }
 }
 
 fn terminal_command(program: &str, argument: Option<&str>, cwd: &Path) -> Command {
@@ -434,6 +451,10 @@ pub fn webview<'a>(
         .with_asynchronous_custom_protocol("tiller".into(), move |_, request, responder| {
             if is_app_url(request.uri()) && request.uri().path() == ANNOUNCE_CONNECTOR_APPROVAL {
                 responder.respond(announce_connector_approval(&request));
+                return;
+            }
+            if is_app_url(request.uri()) && request.uri().path() == ANNOUNCE_CHAT_ARCHIVE {
+                responder.respond(announce_chat_archive(&request));
                 return;
             }
             if is_app_url(request.uri())
