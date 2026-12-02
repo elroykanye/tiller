@@ -56,6 +56,10 @@ The file browser renders Markdown, including tables, code fences, task lists, an
 
 For a working-project PDF, open the file or choose it from the paperclip menu. **Attach excerpt** sends the reviewed selectable text, with an optional line range. Tiller uses Poppler's `pdftotext` in an offline sandbox and limits extraction to PDFs under 8 MiB, the first 50 pages, and 2,400 characters per attachment. The latest 64 attached excerpts stay in private workspace storage across reopening. Accepted text is retained with the chat or run. A changed file or an expired preview needs review again.
 
+Attach PNG or JPEG images from the paperclip menu or the project file viewer. Preview the whole image and choose **Attach image**. Tiller checks the approved source again before sending. Chats and runs use the saved snapshot, including when retrying after the working file changes. **Approved image** opens that snapshot from the desktop chat. Pi may resize images for the selected model.
+
+Images can be up to 1 MiB and 4,096 pixels per side. The private workspace retains up to 128 MiB of approved images. Workspace backups keep the conversation and text excerpts. Approved image files stay in the original workspace’s private image library.
+
 Choose **Edit file** on a UTF-8 file in the working project to open a CodeMirror tab with syntax highlighting, line numbers, and text selection. Use **Save** or **Ctrl+S** to write the file. You can switch to another file or chat while keeping the draft in the open tab. If the file changes on disk, Tiller keeps your draft and asks before reloading it.
 
 Use **Suggest test commands** in project settings to find presets from committed Node, npm, Python, or Cargo files. You can still leave the command blank. In **New run**, **Check test setup** shows the selected commit and tool versions available in the test sandbox. The preflight inspects committed files and runs only fixed tool-version probes. Project scripts execute during verification. [Node test discovery](https://nodejs.org/docs/latest-v24.x/api/test.html#running-tests-from-the-command-line)

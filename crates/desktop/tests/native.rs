@@ -31,6 +31,16 @@ fn main() {
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
     fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n\n| Name | Result |\n|---|---|\n| Tiller | Ready |\n\n- [x] Verified\n\n![Local diagram](images/examples/diagram%20test.svg)\n\n[Next document](next.md)\n").unwrap();
     fs::write(project.join("next.md"), "# Second Document\n").unwrap();
+    fs::write(
+        project.join("reference.png"),
+        [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2,
+            8, 2, 0, 0, 0, 253, 212, 154, 115, 0, 0, 0, 16, 73, 68, 65, 84, 120, 156, 99, 56, 163,
+            228, 2, 68, 12, 16, 10, 0, 35, 166, 4, 201, 35, 209, 84, 154, 0, 0, 0, 0, 73, 69, 78,
+            68, 174, 66, 96, 130,
+        ],
+    )
+    .unwrap();
     let stream = "BT /F1 12 Tf 48 720 Td (Reviewed PDF fixture) Tj ET";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -228,9 +238,16 @@ fn main() {
             next.run(request)
         },
     ));
+    let image_fixture = project.join("reference.png");
     let view = webview(&mut context, &runtime, routes)
         .with_initialization_script(setup + include_str!("smoke.js"))
         .with_ipc_handler(move |request| {
+            if request.body() == "MUTATE_IMAGE_FIXTURE" {
+                let mut bytes = fs::read(&image_fixture).unwrap();
+                bytes.push(0);
+                fs::write(&image_fixture, bytes).unwrap();
+                return;
+            }
             if request.body().starts_with("TRACE ") {
                 eprintln!("{}", request.body());
                 return;

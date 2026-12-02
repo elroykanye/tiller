@@ -10,7 +10,7 @@ import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
 import { RunQueue } from './run-queue';
 import { RunEvidencePanel } from './run-evidence';
-import { ReferencePreview, type ReferenceTarget } from './reference-preview';
+import { ReferencePreview, attachableImage, type ReferenceTarget } from './reference-preview';
 import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
@@ -80,6 +80,7 @@ export default function Tiller() {
   const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
   const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
   const [sentExcerpt,setSentExcerpt]=useState<string>();
+  const [sentImage,setSentImage]=useState<{path:string;url:string}>();
   const [contextPreviewId,setContextPreviewId]=useState<string>();
   const [approvalHistoryChat,setApprovalHistoryChat]=useState<string>();
   const [queued,setQueued]=useState<Record<string,ChatInput>>({});
@@ -406,6 +407,13 @@ export default function Tiller() {
     setPreview(undefined);
     setEditorId(undefined);
     requestAnimationFrame(()=>composer.current?.focus());
+  }
+
+  async function openSentImage(chatId:string,reference:ReviewedReference){
+    try{
+      const asset=await request<{image_url:string}>('chats/'+encodeURIComponent(chatId)+'/image-reference?'+new URLSearchParams({version:reference.version}));
+      setSentImage({path:reference.path,url:asset.image_url});
+    }catch(error){showProblem(error);}
   }
 
   function detachFile(index:number){
@@ -923,7 +931,7 @@ export default function Tiller() {
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
                     {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&!pdfFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
-                    {chat&&!chat.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
+                    {chat&&!chat.archived&&!preview.runId&&(!imageFile.test(preview.path)||attachableImage.test(preview.path))&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
                     <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
                     <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
                       {pdfFile.test(preview.path)&&<Text as="div" size="1" color="gray" mb="2">Extracted PDF text · Choose Add reference to review a line range.</Text>}
@@ -951,7 +959,7 @@ export default function Tiller() {
                             <Box data-user-message="" px="3" py="2" maxWidth="100%">
                               <Text as="div" size="2" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:prefs.font}}>{message.text}</Text>
                             </Box>
-                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" onClick={()=>void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
+                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" onClick={()=>typeof reference!=='string'&&reference.image?void openSentImage(chat.id,reference):void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
                             {message.reference_context&&<Button size="1" variant="ghost" color="gray" onClick={()=>setSentExcerpt(message.reference_context)}>View sent text</Button>}
                             {runLink}
                           </Flex>
@@ -1054,6 +1062,9 @@ export default function Tiller() {
       {chat&&contextPreviewId===chat.id&&<ChatInputPreview key={chat.id} chatId={chat.id} draft={drafts[chat.id]||''} model={model}
         references={attachments[chat.id]||emptyReferences} onTrimmed={()=>void refresh()} onClose={()=>setContextPreviewId(undefined)}
         onSent={()=>{setDrafts(old=>({...old,[chat.id]:''}));setAttachments(old=>({...old,[chat.id]:[]}));setContextPreviewId(undefined);void refresh();}}/>}
+      {sentImage&&<Dialog title="Approved image" subtitle={sentImage.path} onClose={()=>setSentImage(undefined)} maxWidth="740px">
+        <img src={sentImage.url} alt={sentImage.path} style={{display:'block',maxWidth:'100%',maxHeight:'65vh',margin:'auto',objectFit:'contain'}}/>
+      </Dialog>}
       {sentExcerpt&&<Dialog title="Sent references" onClose={()=>setSentExcerpt(undefined)} maxWidth="620px">
         <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
       </Dialog>}
@@ -1086,7 +1097,7 @@ export default function Tiller() {
         onApprove={(plan,provider)=>approvePlan(approval,plan,provider)} onClose={()=>setApprovalId(undefined)}/>}
       {renameTarget&&<RenameChat key={renameTarget.id} chat={renameTarget} onClose={()=>setRenameId(undefined)} onSave={(title)=>updateChat(renameTarget,{action:'rename',title})}/>}
       {(modal==='commands'||modal==='find'||modal==='reference')&&<Palette key={modal} entries={modal==='commands'?commands:files
-        .filter((path)=>modal!=='reference'||!imageFile.test(path)).map((path)=>({label:path,hint:'File',action:()=>{if(modal==='reference')previewAttachment(path);else void readFile(path);}}))}
+        .filter((path)=>modal!=='reference'||!imageFile.test(path)||attachableImage.test(path)).map((path)=>({label:path,hint:'File',action:()=>{if(modal==='reference')previewAttachment(path);else void readFile(path);}}))}
         title={modal==='reference'?'Attach a project file':undefined} files={modal!=='commands'} onClose={()=>{
           setModal(undefined);
           if(modal==='reference')requestAnimationFrame(()=>composer.current?.focus());

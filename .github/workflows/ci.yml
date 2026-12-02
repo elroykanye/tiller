@@ -37,7 +37,7 @@ jobs:
       - name: Run Rust and tool guard tests
         run: |
           cargo test --locked --workspace
-          node --test tests/filesystem-guard.test.mjs tests/mcp-oauth.test.mjs tests/pi-context-assembly.test.mjs tests/workspace-sync.test.mjs
+          node --test tests/filesystem-guard.test.mjs tests/mcp-oauth.test.mjs tests/pi-context-assembly.test.mjs tests/pi-image-attachments.test.mjs tests/workspace-sync.test.mjs
       - name: Verify the connector sandbox on the hosted runner
         run: |
           probe() {

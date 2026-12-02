@@ -23,9 +23,18 @@ pub struct ReviewedReference {
     pub start_line: Option<usize>,
     pub end_line: Option<usize>,
     pub version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image: bool,
 }
 
 impl ProjectReference {
+    pub fn reviewed_image(&self) -> Option<&ReviewedReference> {
+        match self {
+            Self::Reviewed(reference) if reference.image => Some(reference),
+            _ => None,
+        }
+    }
+
     pub fn path(&self) -> &str {
         match self {
             Self::File(path) => path,

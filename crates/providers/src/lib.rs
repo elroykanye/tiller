@@ -93,6 +93,13 @@ impl TurnError {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachment {
+    pub path: PathBuf,
+    pub mime_type: String,
+}
+
 pub struct Response {
     pub text: String,
     pub events: Vec<String>,
@@ -299,6 +306,10 @@ impl Engine {
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
+            (
+                "image-attachments.mjs",
+                include_str!("../assets/image-attachments.mjs"),
+            ),
             ("assembly.mjs", include_str!("../assets/assembly.mjs")),
             ("claude-child.sh", include_str!("../assets/claude-child.sh")),
         ] {
@@ -585,6 +596,32 @@ impl Engine {
         prompt: &str,
         access: ToolAccess,
         mcp: Option<McpSession<'_>>,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        self.call_with_images(
+            provider,
+            dir,
+            session,
+            prompt,
+            access,
+            mcp,
+            &[],
+            observe,
+            delta,
+        )
+        .await
+    }
+
+    pub async fn call_with_images(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
@@ -673,10 +710,29 @@ impl Engine {
                     .arg(self.assets.join("guard.ts"));
             }
         }
+        let literal_at = prompt.starts_with('@');
+        if !images.is_empty() || literal_at {
+            let encoded =
+                serde_json::to_string(images).map_err(|_| "Could not stage image attachments.")?;
+            command
+                .env("TILLER_IMAGES", encoded)
+                .arg("--extension")
+                .arg(self.assets.join("image-attachments.mjs"));
+            if literal_at {
+                command.env("TILLER_LITERAL_AT", "1");
+            }
+        }
+        // Pi treats a positional argument starting with @ as a file. Restore the
+        // exact prompt in the input hook after Pi has parsed the arguments.
+        let prompt = if literal_at {
+            std::borrow::Cow::Owned(format!(" {prompt}"))
+        } else {
+            std::borrow::Cow::Borrowed(prompt)
+        };
         command
             .current_dir(dir)
             .arg("--")
-            .arg(prompt)
+            .arg(prompt.as_ref())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null());
@@ -721,8 +777,11 @@ impl Engine {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut context = None;
                 let mut assembly = Vec::new();
+                let mut attached = 0usize;
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(record) = line.strip_prefix("TILLER_CONTEXT ") {
+                    if let Some(count) = line.strip_prefix("TILLER_IMAGES_ATTACHED ") {
+                        attached = count.parse::<usize>().unwrap_or_default();
+                    } else if let Some(record) = line.strip_prefix("TILLER_CONTEXT ") {
                         if let Ok(report) = serde_json::from_str::<ContextUsage>(record) {
                             context = Some(report);
                         }
@@ -756,10 +815,13 @@ impl Engine {
                         assembly.push(request);
                     }
                 }
-                (context, assembly)
+                (context, assembly, attached)
             };
-            let (turn, (context, assembly)) = tokio::join!(read_turn, read_context);
+            let (turn, (context, assembly, attached)) = tokio::join!(read_turn, read_context);
             let (turn, success) = turn?;
+            if attached != images.len() {
+                return Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into());
+            }
             let mut response = turn.finish(success, context)?;
             response.assembly = assembly;
             Ok(response)

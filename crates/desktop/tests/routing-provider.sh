@@ -31,6 +31,18 @@ assert_continuation() {
   grep -Fqx "$1 $session $(pwd)" "${0%/*}/routing-audit" || exit 3
 }
 
+verify_image() {
+  "${0%/*}/routing-node" -e '
+    const fs = require("node:fs"), crypto = require("node:crypto");
+    const [image, ...other] = JSON.parse(process.env.TILLER_IMAGES || "[]");
+    if (!image || other.length || image.mimeType !== "image/png") process.exit(2);
+    const bytes = fs.readFileSync(image.path);
+    const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    if (!image.path.endsWith("/reviewed-images/"+digest+".png")) process.exit(3);
+  ' || exit 5
+  printf '%s\n' 'TILLER_IMAGES_ATTACHED 1' >&2
+}
+
 case "$provider:$prompt" in
   openai-codex:*ROUTING-LIMIT*|openai-codex:*ROUTING-DOUBLE-LIMIT*|openai-codex:*ROUTING-CONNECTOR*)
     case "$prompt" in
@@ -52,6 +64,18 @@ case "$provider:$prompt" in
     assert_continuation claude-code-cli
     printf '%s\n' '<h1>Fallback built this page</h1>' > routing-fallback.html
     printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai-codex","stopReason":"stop","content":[{"text":"Created routing-fallback.html."}],"usage":{"input":30,"output":5,"cacheRead":0,"cacheWrite":0}}]}'
+    ;;
+  openai-codex:*IMAGE-CHAT*)
+    verify_image
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai-codex","stopReason":"error","errorMessage":"Test reply failure"}]}'
+    ;;
+  claude-code-cli:*IMAGE-CHAT*)
+    verify_image
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"The retry received the approved image."}]}]}'
+    ;;
+  claude-code-cli:*IMAGE-PLAN*)
+    verify_image
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"Plan based on the approved image."}]}]}'
     ;;
   claude-code-cli:*PDF-REFERENCE*)
     case "$prompt" in

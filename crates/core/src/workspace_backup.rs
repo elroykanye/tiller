@@ -146,11 +146,16 @@ fn strip_runtime_links(data: &mut Workbench) {
         chat.retry_message = None;
         for message in &mut chat.messages {
             message.request_id = None;
+            message
+                .references
+                .retain(|reference| reference.reviewed_image().is_none());
             message.context_usage = message.context_usage.take().and_then(history_usage);
         }
     }
     for run in &mut data.runs {
         run.queue_order = None;
+        run.references
+            .retain(|reference| reference.reviewed_image().is_none());
         run.test_command = None;
         run.verification_plan = None;
         run.reviewed_input = None;
@@ -197,7 +202,7 @@ mod tests {
             "projects":[{"id":"p","name":"Project","root":"/old/repo","check":"old script","verification_setup":"old setup","verification_runtimes":{"node":"v24"}}],
             "chats":[{"id":"c","title":"Chat","project_id":"p","model":"GPT","busy":true,
                 "retry_message":0,"reply_session":"old reply session","messages":[{
-                    "speaker":"You","text":"Ship the patch","run_id":"r","request_id":"old request",
+                    "speaker":"You","text":"Ship the patch","run_id":"r","request_id":"old request","references":["notes.md",{"path":"old.png","image":true,"version":"image version"}],
                     "context_usage":{"capture_id":"old capture","context_tokens":23,"model":"fixture","provider":"example","resumed":false}
                 }]}],
             "runs":[{"id":"r","goal":"Ship the patch","chat_id":"c","project_id":"p","model":"GPT",
@@ -219,6 +224,8 @@ mod tests {
             let message = &chat.messages[0];
             assert_eq!(message.text, "Ship the patch");
             assert!(message.request_id.is_none());
+            assert_eq!(message.references.len(), 1);
+            assert_eq!(message.references[0].path(), "notes.md");
             let usage = message.context_usage.as_ref().unwrap();
             assert_eq!(usage["context_tokens"], 23);
             assert!(usage.get("capture_id").is_none());

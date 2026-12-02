@@ -957,6 +957,64 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>document.querySelector('[aria-label="Pi assembled request"]')?.textContent.includes('System and tools'),
         'System context was not inspectable');
     }
+    const stagedImage=await fetch('/api/projects/sample-project/reference?path=reference.png');
+    const imagePreview=await stagedImage.json();
+    if(!stagedImage.ok||imagePreview.source!=='image'||!imagePreview.image_url.startsWith('data:image/png;base64,'))
+      throw Error('Project images are unavailable for reviewed attachments');
+    const imageRef={path:'reference.png',start_line:null,end_line:null,version:imagePreview.version,image:true};
+    if(window.verifyRouting){
+      const state=async()=>(await (await fetch('/api/state')).json());
+      const waitImage=async(read,description)=>{
+        for(let attempt=0;attempt<100;attempt++){
+          const result=await read();
+          if(result)return result;
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        throw Error(description);
+      };
+      const imageChat=await post('/api/chats/sample-chat/messages',{text:'IMAGE-CHAT: review the screenshot.',
+        chat_model:'GPT',run_model:'GPT',auto:false,manual:false,references:[imageRef]});
+      if(!imageChat.ok)throw Error('Chat rejected its approved image');
+      await waitImage(async()=>{
+        const source=(await state()).chats.find(chat=>chat.id==='sample-chat');
+        return !source.busy&&source.messages.at(-1)?.text.includes('Pi did not complete the provider turn');
+      },'The fixture chat did not become retryable');
+      const imagePlan=await post('/api/chats/sample-html-chat/messages',{text:'IMAGE-PLAN: inspect the screenshot.',
+        chat_model:'Claude',run_model:'Claude',auto:false,manual:true,mode:'Plan',references:[imageRef]});
+      if(!imagePlan.ok)throw Error('A project image could not start a Plan run');
+      const {runId:imageRunId}=await imagePlan.json();
+      await waitImage(async()=>(await state()).runs.find(run=>run.id===imageRunId&&run.plan?.includes('Plan based on the approved image.')),
+        'The Plan run did not receive the approved image');
+      const savedImageRoute='/api/chats/sample-chat/image-reference?version='+imageRef.version;
+      if((await fetch('/api/chats/no-access/image-reference?version='+imageRef.version)).status!==404)
+        throw Error('An unrelated chat could open the saved image');
+      window.ipc.postMessage('MUTATE_IMAGE_FIXTURE');
+      await waitImage(async()=>{
+        const updated=await (await fetch('/api/projects/sample-project/reference?path=reference.png')).json();
+        return updated.version&&updated.version!==imageRef.version;
+      },'The image fixture did not change');
+      const savedImage=await (await fetch(savedImageRoute)).json();
+      if(savedImage.image_url!==imagePreview.image_url)
+        throw Error('Opening the sent image showed the new working-project bytes');
+      const staleImage=await post('/api/chats/sample-chat/context/preview',{text:'Describe.',model:'GPT',references:[imageRef]});
+      if(staleImage.status!==400)throw Error('Changed source image was accepted without re-review');
+      const retryImage=await post('/api/chats/sample-chat/reply',{action:'retry',model:'Claude'});
+      if(!retryImage.ok)throw Error('Retry could not load the saved image');
+      await waitImage(async()=>(await state()).chats.find(chat=>chat.id==='sample-chat')
+        .messages.some(message=>message.text==='The retry received the approved image.'),'Retry did not reuse the approved image');
+      document.querySelector('button[aria-label="Close new project run"]')?.click();
+      document.querySelector('button[aria-label="Close pi request context"]')?.click();
+      document.querySelector('button[aria-label="Chats"]').click();
+      const originalChat=(await state()).chats.find(chat=>chat.id==='sample-chat');
+      (await waitFor(()=>button(originalChat.title),'The image chat was unavailable')).click();
+      const approvedImageButton=await waitFor(()=>[...document.querySelectorAll('[role=log] button')]
+        .find(element=>element.textContent.trim()==='reference.png'),'The chat had no approved image control');
+      approvedImageButton.click();
+      await waitFor(()=>document.querySelector('[role=dialog] img[alt="reference.png"]')?.src===imagePreview.image_url,
+        'The approved image dialog did not display the sent snapshot');
+      document.querySelector('button[aria-label="Close approved image"]').click();
+      window.ipc.postMessage('TRACE image chat, Plan, and retry verified');
+    }
     const pdfPreview=await fetch('/api/projects/sample-project/reference?path=review.pdf');
     const pdfExcerpt=await pdfPreview.json();
     if(!pdfPreview.ok||pdfExcerpt.source!=='pdf'||pdfExcerpt.text.trim()!=='Reviewed PDF fixture')
@@ -1004,6 +1062,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(()=>document.querySelector('button[aria-label="Remove attachment review.pdf"]'),
       'The confirmed PDF did not appear beside the composer');
     window.ipc.postMessage('TRACE PDF preview, confirmation and context verified');
+    (await waitFor(()=>button('reference.png'),'Approved image was absent from the tree')).click();
+    (await waitFor(()=>button('Add reference'),'File viewer did not expose image attachment')).click();
+    const imageButton=await waitFor(()=>{
+      const buttonElement=button('Attach image');
+      return buttonElement&&!buttonElement.disabled&&buttonElement;
+    },'The reviewed image preview did not load');
+    imageButton.click();
+    await waitFor(()=>document.querySelector('button[aria-label="Remove attachment reference.png"]'),
+      'The composer did not show the reviewed image');
+
     const initialFeed = await post('/api/workspace/changes', {});
     if (!initialFeed.ok) throw Error('The desktop has no workspace change feed');
     const initialSync = await initialFeed.json();

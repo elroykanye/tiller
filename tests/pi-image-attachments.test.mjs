@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGM4o+QCRAwQCgAjpgTJI9FUmgAAAABJRU5ErkJggg==';
+const packages = new URL('../crates/desktop/pi/node_modules/@earendil-works/', import.meta.url);
+const cli = fileURLToPath(new URL('pi-coding-agent/dist/bundle/cli.js', packages));
+const extension = fileURLToPath(new URL('../crates/providers/assets/image-attachments.mjs', import.meta.url));
+
+test('bundled Pi delivers the approved image and literal leading @ to a test model', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'tiller-image-wire-'));
+  try {
+    const image = join(scratch, 'reference.png');
+    await writeFile(image, Buffer.from(png, 'base64'));
+    const provider = join(scratch, 'provider.mjs');
+    await writeFile(provider, `
+      import { createAssistantMessageEventStream } from ${JSON.stringify(new URL('pi-ai/dist/index.js', packages).href)};
+      export default pi => pi.registerProvider('tiller-fixture', {
+        baseUrl:'http://127.0.0.1', apiKey:'local-test-only', api:'tiller-fixture',
+        models:[{id:'pixels',name:'Pixels',reasoning:false,input:['text','image'],
+          cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:1000}],
+        streamSimple(model,context) {
+          const latest = context.messages.findLast(message=>message.role==='user');
+          const pixel = latest.content.find(part=>part.type==='image');
+          const text = latest.content.find(part=>part.type==='text')?.text;
+          const valid = pixel?.data === ${JSON.stringify(png)} && text==='@describe the image';
+          const event = {role:'assistant',content:[{type:'text',text:valid?'fixture confirmed approved pixels':'fixture did not receive approved input'}],
+            api:model.api,provider:model.provider,model:model.id,stopReason:'stop',timestamp:Date.now(),
+            usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
+          const stream=createAssistantMessageEventStream();
+          stream.push({type:'done',reason:'stop',message:event});
+          stream.end();
+          return stream;
+        },
+      });
+    `);
+    const invoke = () => spawnSync(process.execPath,[cli,'--no-extensions','--no-skills','--no-mcp','--no-context-files','--no-session',
+      '--extension',provider,'--extension',extension,'--provider','tiller-fixture','--model','pixels','--mode','json','--print','--',' @describe the image'],
+      {cwd:scratch,env:{PATH:process.env.PATH,HOME:scratch,PI_TELEMETRY:'0',PI_OFFLINE:'1',TILLER_LITERAL_AT:'1',
+        TILLER_IMAGES:JSON.stringify([{path:image,mimeType:'image/png'}])},encoding:'utf8',timeout:20000});
+    const run=invoke();
+    assert.equal(run.status,0,run.stderr);
+    assert.match(run.stderr,/TILLER_IMAGES_ATTACHED 1/,run.stdout.slice(-4500));
+    assert.match(run.stdout,/fixture confirmed approved pixels/);
+    await writeFile(image, 'invalid image fixture');
+    const rejected=invoke();
+    assert.doesNotMatch(rejected.stderr,/TILLER_IMAGES_ATTACHED/);
+    assert.doesNotMatch(rejected.stdout,/fixture (confirmed approved pixels|did not receive approved input)/);
+  } finally {
+    await rm(scratch,{recursive:true,force:true});
+  }
+});
