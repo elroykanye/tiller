@@ -107,7 +107,7 @@
       ]
     },
     "client-only@0.0.1": {
-      "note": "The npm release declares MIT and omits a separate notice. https://www.npmjs.com/package/client-only/v/0.0.1"
+      "note": "Build dependency for the audited Next.js 16.4.6 static export. The default entry point is empty and the server error entry point does not appear in the embedded browser output. The npm release declares MIT and omits a separate notice. https://www.npmjs.com/package/client-only/v/0.0.1"
     },
     "data-uri-to-buffer@4.0.1": {
       "packageFiles": [
