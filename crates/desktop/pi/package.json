@@ -1,0 +1,13 @@
+{
+  "name": "tiller-bundled-pi",
+  "private": true,
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-ai": "1.4.0",
+    "claude-code-pi": "1.2.1"
+  },
+  "optionalDependencies": {
+    "node-linux-arm64": "24.21.0",
+    "node-linux-x64": "24.21.0"
+  }
+}

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+umask 077
+export WORKBENCH_RUNTIME="${WORKBENCH_RUNTIME:-$root/runtime}"
+if [ -r runtime/local.env ]; then . ./runtime/local.env; fi
+exec ./target/debug/tiller

@@ -1,0 +1,162 @@
+use gtk::{gdk::prelude::WindowExtManual, prelude::*};
+use std::{cell::RefCell, fs, process::Command, rc::Rc, time::Duration};
+use tiller_desktop::{ORIGIN, install_pi, webview};
+use tiller_server::Runner;
+use tokio::runtime::Runtime;
+use wry::{WebContext, WebViewBuilderExtUnix};
+
+fn main() {
+    if std::env::var_os("TILLER_NATIVE_SMOKE").is_none() {
+        println!(
+            "Set TILLER_NATIVE_SMOKE=1 in a graphical Linux session to run the native smoke check."
+        );
+        return;
+    }
+    gtk::init().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("repo");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(project.join("images/examples")).unwrap();
+    fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
+    fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n\n| Name | Result |\n|---|---|\n| Tiller | Ready |\n\n- [x] Verified\n\n![Local diagram](images/examples/diagram%20test.svg)\n\n[Next document](next.md)\n").unwrap();
+    fs::write(project.join("next.md"), "# Second Document\n").unwrap();
+    fs::create_dir(project.join("more")).unwrap();
+    for index in 0..70 {
+        fs::write(project.join(format!("more/file-{index:02}.md")), "A file\n").unwrap();
+    }
+    fs::write(
+        project.join("long.md"),
+        format!("# Long document\n\n{}", "One paragraph.\n\n".repeat(100)),
+    )
+    .unwrap();
+    fs::write(project.join("wide.txt"), format!("{}\n", "a".repeat(1_000))).unwrap();
+    fs::write(
+        project.join("math.mjs"),
+        "export const double = value => value;\n",
+    )
+    .unwrap();
+    fs::write(project.join("math.test.mjs"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {double} from './math.mjs';\ntest('double', () => assert.equal(double(3), 6));\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Tiller test",
+            "-c",
+            "user.email=tiller@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let runtime = Runtime::new().unwrap();
+    let state_dir = folder.path().join("state");
+    let pi = install_pi(&state_dir).unwrap();
+    let state = serde_json::json!({
+        "projects": [{"id":"sample-project","name":"repo","root":project.canonicalize().unwrap(),"check":""}],
+        "chats": [{
+            "id":"sample-chat","project_id":"sample-project","title":"Message layout fixture","model":"Claude","busy":false,
+            "messages":[
+                {"speaker":"You","text":"Can you check the project layout?"},
+                {"speaker":"Claude","text":"The project has a **README** and two nested folders."},
+                {"speaker":"You","text":"Original-only follow-up."}
+            ]
+        }],
+        "runs": [{
+            "id":"sample-plan","chat_id":"sample-chat","project_id":"sample-project","mode":"Plan","model":"GPT","status":"Completed",
+            "goal":"Fix double(value) in math.mjs so it returns twice the input. Leave the tests unchanged.",
+            "plan":"Update only math.mjs so double(value) correctly returns twice the input. Keep the named export and leave tests unchanged.",
+            "events":[],"checks":"","before":"","after":""
+        }]
+    });
+    fs::write(
+        state_dir.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let version = Command::new(&pi.node)
+        .env_clear()
+        .arg(&pi.cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(
+        version.status.success(),
+        "{}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
+    let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
+    assert!(Runner::open(&state_dir, ORIGIN.into()).is_err());
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_default_size(1280, 800);
+    let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    window.add(&container);
+    let result = Rc::new(RefCell::new(None));
+    let response = Rc::clone(&result);
+    let screenshot_path = std::env::var_os("TILLER_NATIVE_SCREENSHOT");
+    let screenshot_window = window.clone();
+    let verify_plan_build = std::env::var_os("TILLER_VERIFY_PLAN_BUILD").is_some();
+    let verify_skip_checks = std::env::var_os("TILLER_VERIFY_SKIP_CHECKS").is_some();
+    let setup = format!(
+        "window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks};",
+        project.to_str().unwrap(),
+        std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
+    );
+    let mut context = WebContext::new(Some(state_dir.join("webview")));
+    let view = webview(&mut context, &runtime, runner.router())
+        .with_initialization_script(setup + include_str!("smoke.js"))
+        .with_ipc_handler(move |request| {
+            if request.body() == "SNAPSHOT" {
+                if let Some(path) = &screenshot_path
+                    && let Some(window) = screenshot_window.window()
+                    && let Some(pixels) = window.pixbuf(0, 0, window.width(), window.height())
+                {
+                    pixels
+                        .savev(path, "png", &[])
+                        .expect("save test window screenshot");
+                }
+                return;
+            }
+            response.replace(Some(request.into_body()));
+            gtk::main_quit();
+        })
+        .build_gtk(&container)
+        .unwrap();
+    window.show_all();
+    gtk::glib::timeout_add_local(Duration::from_millis(150), move || {
+        for window in gtk::Window::list_toplevels() {
+            if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>() {
+                if chooser.filename().as_deref() == Some(project.as_path()) {
+                    chooser.response(gtk::ResponseType::Accept);
+                    return gtk::glib::ControlFlow::Break;
+                }
+                chooser.set_filename(&project);
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+    gtk::glib::timeout_add_local_once(
+        Duration::from_secs(if verify_plan_build { 160 } else { 45 }),
+        gtk::main_quit,
+    );
+    gtk::main();
+    window.close();
+    drop(view);
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    assert_eq!(result.take().as_deref(), Some("PASS"));
+    println!(
+        "Native folder selection, bundled Pi without PATH, GFM image preview, Source toggle, and integrations navigation passed."
+    );
+}

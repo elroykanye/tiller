@@ -1,0 +1,179 @@
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::Path as FsPath};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub speaker: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    pub check: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub busy: bool,
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub custom_title: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<ChatBranch>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChatBranch {
+    pub chat_id: String,
+    pub message_count: usize,
+    pub needs_seed: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub chat_id: String,
+    pub goal: String,
+    pub model: String,
+    pub status: String,
+    pub events: Vec<String>,
+    pub checks: String,
+    pub before: String,
+    pub after: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default = "build_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub review_model: Option<String>,
+    #[serde(default)]
+    pub review_pending: bool,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub instructions: Vec<String>,
+    #[serde(default)]
+    pub accepting_input: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_review: Option<String>,
+}
+
+fn build_mode() -> String {
+    "Build".into()
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Workbench {
+    pub chats: Vec<Chat>,
+    pub runs: Vec<Run>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+}
+
+pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
+    let tmp = file.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_vec(data)?)?;
+    fs::rename(tmp, file)
+}
+
+pub fn add_message(
+    chat: &mut Chat,
+    speaker: &str,
+    text: impl Into<String>,
+    run_id: Option<String>,
+) {
+    chat.messages.push(Message {
+        speaker: speaker.into(),
+        text: text.into(),
+        run_id,
+        references: Vec::new(),
+        saved: false,
+    });
+}
+
+pub fn active(status: &str) -> bool {
+    matches!(status, "Queued" | "Running" | "Checking")
+}
+
+pub fn confirmed_goal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if let Some(goal) = text.strip_prefix("/task ") {
+        return (!goal.trim().is_empty()).then_some(goal.trim());
+    }
+    let lower = text.to_ascii_lowercase();
+    let verb = ["please ", "can you ", "could you ", "would you "]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    let starts_with_request = ["can you ", "could you ", "would you "]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix));
+    let mut parts = verb.split_whitespace();
+    let action = parts.next()?;
+    if !matches!(
+        action,
+        "fix" | "update" | "change" | "implement" | "add" | "refactor" | "remove"
+    ) || (text.ends_with('?') && !starts_with_request)
+    {
+        return None;
+    }
+    (parts.count() >= 3
+        && !lower.contains(" later")
+        && !lower.contains("without starting")
+        && !lower.contains("discuss first")
+        && !lower.contains("do not start")
+        && !lower.contains("don't start"))
+    .then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::confirmed_goal;
+    #[test]
+    fn only_direct_actions_are_automatically_queued() {
+        assert_eq!(
+            confirmed_goal("Fix the calendar overlap boundary"),
+            Some("Fix the calendar overlap boundary")
+        );
+        assert_eq!(
+            confirmed_goal("Fix the boundary so adjacent bookings do not overlap."),
+            Some("Fix the boundary so adjacent bookings do not overlap.")
+        );
+        assert_eq!(
+            confirmed_goal("/task Investigate why bookings overlap"),
+            Some("Investigate why bookings overlap")
+        );
+        for message in [
+            "Fix it",
+            "How should I fix the overlap?",
+            "Fix the calendar overlap later",
+            "Please do not fix the overlap",
+        ] {
+            assert!(confirmed_goal(message).is_none());
+        }
+    }
+}

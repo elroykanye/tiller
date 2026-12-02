@@ -1,0 +1,251 @@
+// Runs inside the same desktop WebKit view and uses its real in-process routes.
+const waitFor = async (read, description) => {
+  for (let i = 0; i < 100; i++) {
+    const result = read();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw Error(description);
+};
+
+const button = text => Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === text);
+const heading = text => Array.from(document.querySelectorAll('h1')).find(h => h.textContent === text);
+const inputValue = (element, value) => {
+  const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype,'value').set.call(element,value);
+  element.dispatchEvent(new Event('input',{bubbles:true}));
+};
+
+window.addEventListener('DOMContentLoaded', async () => {
+  try {
+    await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
+    (await waitFor(() => document.querySelector('button[aria-label="Add project"]'), 'Add project button')).click();
+    (await waitFor(() => button('Browse'), 'Native Browse button')).click();
+    await waitFor(() => {
+      const error=document.querySelector('.rt-CalloutRoot')?.textContent;
+      if(error)throw Error(error);
+      return document.querySelector('#project-folder')?.value === window.testProject;
+    }, 'Native folder did not populate the project path');
+    const check = document.querySelector('input[placeholder*="node --test"]');
+    if(!check||check.required)throw Error('Project setup still requires a verification command');
+    button('Add project').click();
+    const files = await waitFor(() => document.querySelector('button[aria-label="Files"]'), 'Files button');
+    await waitFor(() => heading('repo'), 'Project did not load');
+    const registered=await (await fetch('/api/state')).json();
+    if(registered.projects.find(project=>project.id==='sample-project')?.check!=='')throw Error('A project could not be added with no verification');
+    if(window.verifyPlanBuild&&!window.verifySkipChecks){
+      const configured=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:window.testProject,check:'node --test'})});
+      if(!configured.ok)throw Error('Could not configure verification for the live test build');
+    }
+    files.click();
+    const folder = await waitFor(() => button('images'), 'File tree did not show the images folder');
+    if (folder.getAttribute('aria-expanded') !== 'false' || button('diagram test.svg')) throw Error('A new folder should start collapsed');
+    folder.click();
+    (await waitFor(() => button('examples'), 'Expanding the folder did not reveal its subfolder')).click();
+    await waitFor(() => button('diagram test.svg'), 'Expanding the subfolder did not reveal its image');
+    folder.click();
+    await waitFor(() => !button('diagram test.svg'), 'Collapsing the folder did not hide its image');
+    const fileFilter = document.querySelector('input[aria-label="Filter files"]');
+    inputValue(fileFilter,'diagram');
+    await waitFor(() => button('images')?.getAttribute('aria-expanded') === 'true' && button('diagram test.svg'), 'Filtering did not reveal the matching file in its folder');
+    inputValue(fileFilter,'');
+    await waitFor(() => !button('diagram test.svg'), 'Clearing the filter changed the folder expansion');
+    folder.click();
+    (await waitFor(() => button('diagram test.svg'), 'The subfolder did not remember its expanded state')).click();
+    await waitFor(() => document.querySelector('img[alt="images/examples/diagram test.svg"]')?.naturalWidth === 16, 'Opening a file from the tree did not show its preview');
+    button('more').click();
+    const treeScroll = document.querySelector('[aria-label="Scrollable project files"]');
+    await waitFor(() => treeScroll.scrollHeight > treeScroll.clientHeight + 50, 'The tree did not have vertical overflow');
+    treeScroll.scrollTop = 100;
+    await waitFor(() => treeScroll.scrollTop > 0, 'The tree did not scroll vertically');
+    treeScroll.scrollTop = 0;
+    button('more').click();
+    button('long.md').click();
+    await waitFor(() => heading('Long document'), 'The long Markdown file did not open');
+    const previewScroll = document.querySelector('[aria-label="File preview"]');
+    if (previewScroll.scrollHeight <= previewScroll.clientHeight) throw Error('The long Markdown preview did not have vertical overflow');
+    previewScroll.scrollTop = 100;
+    await waitFor(() => previewScroll.scrollTop > 0, 'The Markdown preview did not scroll vertically');
+    button('wide.txt').click();
+    const wide=await waitFor(()=>document.querySelector('[aria-label="File preview"] pre')?.textContent.startsWith('aaaa')&&document.querySelector('[aria-label="File preview"]'),'The long-line source did not open');
+    if(wide.scrollWidth>wide.clientWidth+1)throw Error('A long source line forced horizontal scrolling with wrapping on');
+    button('Wrap lines').click();
+    await waitFor(()=>wide.scrollWidth>wide.clientWidth+1,'Turning off wrap did not preserve exact line layout');
+    button('Wrap lines').click();
+    (await waitFor(() => button('README.md'), 'File list did not load')).click();
+    await waitFor(() => heading('Desktop Markdown'), 'Markdown heading was not rendered');
+    await waitFor(() => document.querySelector('img[alt="Local diagram"]')?.naturalWidth === 16, 'Repo image did not render');
+    if (getComputedStyle(files).color !== 'rgb(140, 186, 154)') throw Error('The active view did not use the fern accent');
+    if (!document.querySelector('strong') || !document.querySelector('table') ||
+        !document.querySelector('input[type=checkbox]:checked')) throw Error('GFM elements were not rendered');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    window.ipc.postMessage('SNAPSHOT');
+    button('Source').click();
+    await waitFor(() => document.querySelector('pre')?.textContent.includes('# Desktop Markdown'), 'Source mode missing');
+    button('Preview').click();
+    (await waitFor(() => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Next document'), 'Relative link missing')).click();
+    await waitFor(() => heading('Second Document'), 'Relative Markdown link did not open');
+    document.querySelector('button[aria-label="Integrations"]').click();
+    const tab = name => document.querySelector(`[role="tab"][aria-label="${name}"]`);
+    const github = await waitFor(() => button('Sign in with GitHub'), 'GitHub pane did not load');
+    if (window.verifyGitHub) {
+      github.click();
+      await waitFor(() => document.querySelector('input[aria-label="Filter integration items"]'), 'GitHub did not connect through the installed browser session');
+      await waitFor(() => document.querySelector('a[aria-label="Open in GitHub"]') || document.body.textContent.includes('No items to show.'), 'GitHub did not return live items');
+    }
+    for (const provider of ['Slack','Jira','Gmail','Calendar','Linear']) {
+      tab(provider).dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}));
+      await waitFor(() => button('Sign in with '+provider), provider+' pane did not load');
+      if (document.querySelector('input[type=password]')) throw Error(provider+' still requests a local secret');
+    }
+    const theme = document.querySelector('.radix-themes');
+    const colors = getComputedStyle(theme);
+    if (theme.dataset.accentColor !== 'gray' || colors.getPropertyValue('--color-background').trim() !== '#161618' ||
+        colors.getPropertyValue('--tiller-selection').trim() !== '#8cba9a') throw Error('Neutral dark theme or visible fern accent was not applied');
+    const mark = document.querySelector('[data-tiller-accent-fill="brand"]');
+    if (!mark || getComputedStyle(mark).backgroundColor !== 'rgb(140, 186, 154)') throw Error('The Tiller mark did not use the fern accent');
+    button('Back to workspace').click();
+    document.querySelector('button[aria-label="Open new chat tab"]').click();
+    const send = await waitFor(() => document.querySelector('button[data-tiller-accent-fill="send"]:enabled'), 'The chat Send button was unavailable');
+    if (getComputedStyle(send).backgroundColor !== 'rgb(140, 186, 154)') throw Error('The Send button did not use the fern accent');
+    (await waitFor(() => button('Message layout fixture'), 'The sample chat was unavailable')).click();
+    const own = await waitFor(() => document.querySelector('[data-user-message]'), 'The user message did not have a separate bubble');
+    const reply = own.closest('[role="log"]').querySelector('strong');
+    if (!reply || reply.textContent !== 'README') throw Error('The assistant reply did not render Markdown');
+    if (own.getBoundingClientRect().left <= reply.getBoundingClientRect().left + 40) throw Error('The user bubble was not aligned right of the Claude reply');
+    if (getComputedStyle(own).backgroundColor === 'rgba(0, 0, 0, 0)') throw Error('The user bubble was not highlighted');
+    const saveReply=await waitFor(()=>document.querySelector('button[aria-label="Save reply"]'),'The reply did not have a save action');
+    saveReply.click();
+    await waitFor(()=>document.querySelector('button[aria-label="Remove saved reply"]'),'The reply did not save');
+    const savedRow=document.querySelector('#reply-sample-chat-1');
+    const normalScroll=savedRow.scrollIntoView.bind(savedRow);
+    let jumped=false;
+    savedRow.scrollIntoView=(options)=>{jumped=options?.block==='center';normalScroll(options);};
+    document.querySelector('button[aria-label="Saved replies"]').click();
+    (await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"] button')).find(item=>item.textContent.includes('two nested folders')),'The saved reply was missing from the library')).click();
+    await waitFor(()=>!document.querySelector('[role="dialog"]'),'Saved reply library did not close after opening a reply');
+    await waitFor(()=>jumped,'Saved reply did not jump to the original message');
+    const chatMenu = async (name, action) => {
+      await waitFor(() => !document.querySelector('[role="dialog"],[role="menu"]'), 'A previous chat control stayed open');
+      const actions = await waitFor(() => document.querySelector(`button[aria-label="Actions for ${name}"]`), 'The chat did not expose actions');
+      actions.focus();
+      actions.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowDown'}));
+      const entry = await waitFor(() => Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === action), action+' missing');
+      entry.click();
+    };
+    await chatMenu('Message layout fixture','Rename chat');
+    const title = await waitFor(() => document.querySelector('input[aria-label="Chat name"]'), 'Rename dialog missing');
+    inputValue(title,'Workspace review');
+    button('Save name').click();
+    const openChats = document.querySelector('[aria-label="Open chats"]');
+    if(getComputedStyle(openChats).scrollbarWidth!=='none')throw Error('The chat strip still shows a horizontal scrollbar');
+    await waitFor(() => openChats.querySelector('[role="tab"][title="Workspace review"]'), 'Rename did not update the chat tab');
+    await chatMenu('Workspace review','Pin chat');
+    const sample = async () => (await (await fetch('/api/state')).json()).chats.find(chat => chat.id==='sample-chat');
+    for(let i=0;i<25&&!(await sample()).pinned;i++)await new Promise(resolve=>setTimeout(resolve,80));
+    if(!(await sample()).pinned)throw Error('The pin was not saved');
+    await chatMenu('Workspace review','Archive chat');
+    await waitFor(()=>!Array.from(document.querySelectorAll('button')).some(element=>element.textContent.trim()==='Workspace review'&&!element.closest('#archived-chats')),'The archived chat remained in the active list');
+    const archive=await waitFor(()=>document.querySelector('button[aria-controls="archived-chats"]'),'The visible archive section was missing');
+    if(!archive.textContent.includes('Archived')||!archive.textContent.includes('1'))throw Error('The archive section did not show its count');
+    archive.click();
+    if(!button('New chat'))throw Error('Expanding Archived replaced the active history');
+    (await waitFor(()=>button('Workspace review'),'The archived chat could not be reopened')).click();
+    const restore = await waitFor(()=>button('Restore chat'),'The archived chat did not offer restoration');
+    if(openChats.querySelector('[role="tab"][title="Workspace review"]'))throw Error('Reading archived history added an active tab');
+    restore.click();
+    await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]')&&openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]'),'The restored chat could not be used');
+    document.querySelector('button[aria-label="Close Workspace review"]').click();
+    await waitFor(()=>!openChats.querySelector('[role="tab"][title="Workspace review"]'),'The chat tab did not close');
+    window.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'T',ctrlKey:true,shiftKey:true}));
+    await waitFor(()=>openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]'),'Reopen shortcut did not restore and select the tab');
+    document.querySelector('textarea[aria-label="Chat message"]').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'@'}));
+    await waitFor(()=>document.querySelector('[role="dialog"] input[aria-label="Search files"]'),'The @ file picker did not open');
+    (await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"] button')).find(element=>element.textContent.includes('README.md')),'The picker did not list README.md')).click();
+    await waitFor(()=>document.querySelector('button[aria-label="Remove attachment README.md"]'),'The picked file did not attach to the chat');
+    const composer = document.querySelector('textarea[aria-label="Chat message"]');
+    await waitFor(()=>document.activeElement===composer,'Focus did not return to the composer');
+    let submissions = 0;
+    composer.form.addEventListener('submit',(event)=>{event.preventDefault();event.stopImmediatePropagation();submissions++;},true);
+    const shiftEnter = new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',shiftKey:true});
+    composer.dispatchEvent(shiftEnter);
+    if(shiftEnter.defaultPrevented || submissions!==0)throw Error('Shift+Enter no longer inserts a standard newline');
+    const composing = new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',isComposing:true});
+    composer.dispatchEvent(composing);
+    if(composing.defaultPrevented || submissions!==0)throw Error('Enter interrupted IME composition');
+    const enter = new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'});
+    composer.dispatchEvent(enter);
+    if(!enter.defaultPrevented || submissions!==1)throw Error('Enter did not submit the composer exactly once');
+    button('Review plan').click();
+    (await waitFor(()=>button('Review and approve'),'The Plan did not open for review')).click();
+    const approved = await waitFor(()=>document.querySelector('textarea[aria-label="Approved plan"]'),'The approval editor did not open');
+    if(!approved.value.includes('Update only math.mjs'))throw Error('The proposed plan was not preserved');
+    const editedPlan=approved.value+' Keep this change small.';
+    inputValue(approved,editedPlan);
+    if(window.verifyPlanBuild&&!window.verifySkipChecks){
+      button('Approve and build').click();
+      await waitFor(()=>!document.querySelector('[role="dialog"]'),'The approved build did not start');
+      let build;
+      for(let attempt=0;attempt<90;attempt++){
+        const workspace=await (await fetch('/api/state')).json();
+        build=workspace.runs.find(run=>run.source_plan==='sample-plan');
+        if(build?.status==='Completed'||build?.status==='Blocked')break;
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }
+      const expectedVerification=window.verifySkipChecks?'Verification skipped.':'Checks passed.';
+      if(build?.status!=='Completed'||build.plan!==editedPlan||!build.checks.includes(expectedVerification))throw Error('Linked GPT build did not record the expected verification result');
+      const again=await fetch('/api/runs/sample-plan/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:editedPlan,model:'GPT'})});
+      if((await again.json()).runId!==build.id)throw Error('Retrying approval started a second build');
+    } else {
+      button('Cancel').click();
+      const workspace=await (await fetch('/api/state')).json();
+      if(workspace.runs.some(run=>run.source_plan==='sample-plan'))throw Error('Editing the plan started a build without approval');
+    }
+    await waitFor(()=>!document.querySelector('[role="dialog"]'),'Plan dialog did not close');
+    button('New run').click();
+    const directTask=await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'The project did not expose a direct run dialog');
+    inputValue(directTask,'Fix double(value) in math.mjs so it returns twice the input. Leave the tests unchanged.');
+    const choose=async (label,value)=>{
+      const trigger=document.querySelector(`[role="dialog"] [aria-label="${label}"]`);
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowDown'}));
+      const option=await waitFor(()=>Array.from(document.querySelectorAll('[role="option"]')).find(option=>option.textContent.trim()===value),`Missing ${label} option ${value}`);
+      option.focus();
+      option.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'}));
+      await waitFor(()=>trigger.textContent.includes(value),`Could not select ${value} for ${label}`);
+    };
+    if(window.verifyPlanBuild&&window.verifySkipChecks){
+      await choose('Run model','GPT');
+      await choose('Model reviewer','Claude');
+      button('Start project run').click();
+      await waitFor(()=>!document.querySelector('[role="dialog"]'),'The project run did not start');
+      let run;
+      for(let attempt=0;attempt<125;attempt++){
+        const workspace=await (await fetch('/api/state')).json();
+        run=workspace.runs.find(entry=>entry.events.includes('Task started directly from the project.'));
+        if(run?.status==='Completed'||run?.status==='Blocked')break;
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }
+      if(run?.status!=='Completed'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
+        !run.events.some(event=>event.includes('Switched from GPT to Claude for review')))throw Error('Direct GPT build did not complete with Claude model review and skipped tests. '+(run?.events.at(-1)||''));
+      console.log('Direct project run completed: GPT build, Claude review passed, automated tests skipped.');
+      document.querySelector('button[aria-label="Chats"]').click();
+      (await waitFor(()=>button('Workspace review'),'Could not return to the original chat')).click();
+    } else {
+      button('Cancel').click();
+    }
+    await waitFor(()=>!document.querySelector('[role="dialog"]'),'The project run dialog did not close');
+    (await waitFor(()=>document.querySelector('button[aria-label="Branch from reply"]'),'The reply did not have a branch action')).click();
+    await waitFor(()=>openChats.querySelector('[role="tab"][title="Branch · Workspace review"][aria-selected="true"]'),'The branch tab did not open');
+    const branchLog=document.querySelector('[role="log"]');
+    if(!branchLog.textContent.includes('two nested folders')||branchLog.textContent.includes('Original-only follow-up.'))throw Error('Branch carried the wrong transcript');
+    const snapshot=await (await fetch('/api/state')).json();
+    const branch=snapshot.chats.find(chat=>chat.branch?.chat_id==='sample-chat');
+    if(!branch?.branch.needs_seed||branch.messages.length!==2||!snapshot.chats.find(chat=>chat.id==='sample-chat').messages[1].saved)throw Error('Branch and saved reply were not independent');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    window.ipc.postMessage('SNAPSHOT');
+    document.querySelector('button[aria-label="Open source reply"]').click();
+    await waitFor(()=>openChats.querySelector('[role="tab"][title="Workspace review"][aria-selected="true"]')&&document.querySelector('[role="log"]').textContent.includes('Original-only follow-up.'),'The branch could not jump back to its source conversation');
+    window.ipc.postMessage('PASS');
+  } catch (error) { window.ipc.postMessage(String(error)); }
+});

@@ -1,0 +1,267 @@
+mod bundle;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Method, Request, Response, StatusCode, Uri, header},
+};
+pub use bundle::install as install_pi;
+use gtk::{gio, prelude::*};
+use include_dir::{Dir, include_dir};
+use tokio::runtime::Runtime;
+use tower::ServiceExt;
+use wry::{NewWindowResponse, RequestAsyncResponder, WebContext, WebViewBuilder};
+
+pub const ORIGIN: &str = "tiller://app";
+const HOME_URL: &str = "tiller://app/";
+const PICK_FOLDER: &str = "/api/desktop/pick-folder";
+const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
+static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
+
+fn is_app_url(uri: &Uri) -> bool {
+    uri.scheme_str() == Some("tiller") && uri.authority().map(|host| host.as_str()) == Some("app")
+}
+
+async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>> {
+    let (mut parts, body) = request.into_parts();
+    if !is_app_url(&parts.uri) {
+        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+    }
+    let path = parts.uri.path();
+    if path.starts_with("/api/") {
+        let source = parts
+            .headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok());
+        if source.is_some_and(|source| source != ORIGIN) {
+            return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+        }
+        parts
+            .headers
+            .insert(header::ORIGIN, header::HeaderValue::from_static(ORIGIN));
+        let reply = router
+            .oneshot(Request::from_parts(parts, Body::from(body)))
+            .await
+            .expect("the router has no outer error");
+        let (parts, body) = reply.into_parts();
+        return match to_bytes(body, 16 * 1024 * 1024).await {
+            Ok(body) => Response::from_parts(parts, body.to_vec()),
+            Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Vec::new()),
+        };
+    }
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        return response(StatusCode::METHOD_NOT_ALLOWED, "text/plain", Vec::new());
+    }
+
+    let asset = if path == "/" {
+        "index.html"
+    } else {
+        path.trim_start_matches('/')
+    };
+    if let Some(file) = UI.get_file(asset) {
+        let mime = mime_guess::from_path(file.path()).first_or_octet_stream();
+        let bytes = if parts.method == Method::HEAD {
+            Vec::new()
+        } else {
+            file.contents().to_vec()
+        };
+        return response(StatusCode::OK, mime.essence_str(), bytes);
+    }
+    response(StatusCode::NOT_FOUND, "text/plain", Vec::new())
+}
+
+fn response(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .body(body)
+        .expect("response headers are static MIME values")
+}
+
+fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
+    request.method() == Method::POST
+        && request
+            .headers()
+            .get(header::ORIGIN)
+            .is_none_or(|value| value.as_bytes() == ORIGIN.as_bytes())
+        && request
+            .headers()
+            .get("x-tiller-desktop")
+            .is_some_and(|value| value == action)
+}
+
+fn open_sign_in(body: &[u8]) -> Response<Vec<u8>> {
+    let data = if body.len() <= 8192 {
+        serde_json::from_slice::<serde_json::Value>(body).ok()
+    } else {
+        None
+    };
+    let link = data.as_ref().and_then(|data| data["url"].as_str());
+    if let Some(link) = link.filter(|url| is_sign_in_url(url))
+        && gio::AppInfo::launch_default_for_uri(link, gio::AppLaunchContext::NONE).is_ok()
+    {
+        return response(StatusCode::OK, "application/json", b"{}".to_vec());
+    }
+    response(
+        StatusCode::BAD_REQUEST,
+        "application/json",
+        br#"{"error":"Could not open the provider sign-in page."}"#.to_vec(),
+    )
+}
+
+fn is_sign_in_url(link: &str) -> bool {
+    link.parse::<Uri>().is_ok_and(|uri| {
+        uri.scheme_str() == Some("https")
+            && matches!(
+                (uri.authority().map(|part| part.as_str()), uri.path()),
+                (Some("slack.com"), "/oauth/v2/authorize")
+                    | (Some("auth.atlassian.com"), "/authorize")
+                    | (Some("accounts.google.com"), "/o/oauth2/v2/auth")
+                    | (Some("linear.app"), "/oauth/authorize")
+                    | (Some("github.com"), "/login/oauth/authorize")
+            )
+    })
+}
+
+fn pick_folder(responder: RequestAsyncResponder) {
+    let parent = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.is_active());
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Choose a project folder"),
+        parent.as_ref(),
+        gtk::FileChooserAction::SelectFolder,
+        &[
+            ("Cancel", gtk::ResponseType::Cancel),
+            ("Select folder", gtk::ResponseType::Accept),
+        ],
+    );
+    dialog.set_modal(true);
+    dialog.set_destroy_with_parent(true);
+    dialog.set_create_folders(false);
+    let responder = std::cell::RefCell::new(Some(responder));
+    dialog.connect_response(move |dialog, choice| {
+        let pending = responder.borrow_mut().take();
+        if let Some(responder) = pending {
+            let path = if choice == gtk::ResponseType::Accept {
+                dialog
+                    .filename()
+                    .and_then(|path| path.into_os_string().into_string().ok())
+            } else {
+                None
+            };
+            responder.respond(response(
+                StatusCode::OK,
+                "application/json",
+                serde_json::json!({"path":path}).to_string().into_bytes(),
+            ));
+            dialog.close();
+        }
+    });
+    dialog.show();
+}
+
+pub fn webview<'a>(
+    context: &'a mut WebContext,
+    runtime: &Runtime,
+    routes: Router,
+) -> WebViewBuilder<'a> {
+    let handle = runtime.handle().clone();
+    WebViewBuilder::new_with_web_context(context)
+        .with_url(HOME_URL)
+        .with_asynchronous_custom_protocol("tiller".into(), move |_, request, responder| {
+            if is_app_url(request.uri()) && request.uri().path() == PICK_FOLDER {
+                if trusted_desktop_request(&request, "pick-folder") {
+                    pick_folder(responder);
+                } else {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                }
+                return;
+            }
+            if is_app_url(request.uri()) && request.uri().path() == OPEN_SIGN_IN {
+                let reply = if trusted_desktop_request(&request, "open-sign-in") {
+                    open_sign_in(request.body())
+                } else {
+                    response(StatusCode::FORBIDDEN, "text/plain", Vec::new())
+                };
+                responder.respond(reply);
+                return;
+            }
+            let reply = handle.spawn(dispatch(request, routes.clone()));
+            // WebKit must release its request objects on the GTK thread, including at shutdown.
+            gtk::glib::MainContext::default().spawn_local(async move {
+                let reply = reply.await.unwrap_or_else(|_| {
+                    response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
+                });
+                responder.respond(reply);
+            });
+        })
+        .with_navigation_handler(|url| url.parse().is_ok_and(|uri| is_app_url(&uri)))
+        .with_new_window_req_handler(|url, _| {
+            if url.parse::<Uri>().is_ok_and(|uri| {
+                matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
+            }) {
+                if let Err(error) =
+                    gio::AppInfo::launch_default_for_uri(&url, gio::AppLaunchContext::NONE)
+                {
+                    eprintln!("Unable to open external link: {error}");
+                }
+            }
+            NewWindowResponse::Deny
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integration_sign_in_opens_only_known_provider_pages() {
+        assert!(is_sign_in_url(
+            "https://github.com/login/oauth/authorize?state=example"
+        ));
+        assert!(is_sign_in_url(
+            "https://accounts.google.com/o/oauth2/v2/auth"
+        ));
+        assert!(!is_sign_in_url(
+            "https://github.com.example.com/login/oauth/authorize"
+        ));
+        assert!(!is_sign_in_url(
+            "https://github.com@invalid.test/login/oauth/authorize"
+        ));
+        assert!(!is_sign_in_url("https://github.com/settings"));
+        assert!(!is_sign_in_url("http://slack.com/oauth/v2/authorize"));
+    }
+
+    #[tokio::test]
+    async fn embedded_assets_and_origin_are_checked() {
+        let routes = Router::new();
+        let get = |url: &str| Request::builder().uri(url).body(vec![]).unwrap();
+        let page = dispatch(get(HOME_URL), routes.clone()).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = String::from_utf8(page.into_body()).unwrap();
+        let script = html
+            .split('"')
+            .find(|part| part.starts_with("/_next/") && part.ends_with(".js"))
+            .unwrap();
+        let chunk = dispatch(get(&format!("{ORIGIN}{script}")), routes.clone()).await;
+        assert_eq!(chunk.status(), StatusCode::OK);
+        assert!(!chunk.body().is_empty());
+        assert_eq!(
+            dispatch(get("tiller://other/"), routes.clone())
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let foreign_origin = Request::builder()
+            .uri("tiller://app/api/chats")
+            .method("POST")
+            .header("origin", "https://example.com")
+            .body(vec![])
+            .unwrap();
+        assert_eq!(
+            dispatch(foreign_origin, routes).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+}

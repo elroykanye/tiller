@@ -1,0 +1,10 @@
+target/
+node_modules/
+.next/
+web/out/
+runtime/
+next-env.d.ts
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

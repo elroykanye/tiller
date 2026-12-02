@@ -1,0 +1,109 @@
+# Tiller
+
+A local Linux desktop workspace for Pi. Its compact Next.js and TypeScript interface is compiled into the `tiller` executable. It opens in a GTK window and talks to the Rust runtime in-process. ChatGPT and Claude connect using their subscription sign-ins.
+
+See the [product audit](docs/PRODUCT-AUDIT.md) for the current feature inventory and remaining work.
+
+## Repository layout
+
+| Component | Responsibility | Dependencies within this repo |
+| --- | --- | --- |
+| `tiller-core` | Chat, project, and run records, task intake, local JSON state | None |
+| `tiller-providers` | Pi processes, provider sign-in, scoped file tools, and response events | None |
+| `tiller-integrations` | Read-only Slack, Jira Cloud, and Gmail clients with session-scoped connections | None |
+| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, run lifecycle, and verification | Core, providers, and integrations |
+| `tiller-desktop` | Linux desktop executable with the compiled UI and local runner | Server |
+| `web/` | Next.js and TypeScript frontend source | Runner API |
+
+Use the libraries directly or build a UI against the Rust server. The server runs independently of the web UI.
+
+## Local setup
+
+For a source build, install GTK 3 and WebKitGTK 4.1 development libraries, Node.js 22.19 or later, Rust, tar, and gzip. Run `./scripts/setup` to build `target/debug/tiller`. Use the Tiller desktop menu entry or `./scripts/launch` to open it. Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
+
+The desktop window serves its embedded assets through a private WebKit scheme and dispatches API requests directly to Rust. The Next.js server and HTTP runner are optional tools for frontend development and third-party integrations. The desktop binary uses GTK 3 and WebKitGTK runtime libraries.
+
+For routine use, open **Connections**. ChatGPT uses Pi’s OAuth flow. Claude uses Claude Code’s subscription sign-in via the pinned `claude-code-pi` extension. The runner passes an environment allowlist to providers that excludes API keys and billing overrides.
+
+| Setting | Purpose |
+| --- | --- |
+| `WORKBENCH_CLAUDE` | Path to the official Claude Code binary |
+| `WORKBENCH_CLAUDE_BRIDGE` | Path to an independently installed extension entry for the standalone HTTP runner |
+| `WORKBENCH_GPT_MODEL` and `WORKBENCH_CLAUDE_MODEL` | Provider model IDs, defaulting to `gpt-6-sol` and `haiku` |
+| `WORKBENCH_PI_SDK` | Installed Pi SDK used by the standalone HTTP runner |
+| `WORKBENCH_RUNTIME` | Overrides the desktop data directory. A binary in the checkout uses the existing `runtime/`. An installed copy defaults to `$XDG_DATA_HOME/tiller` or `~/.local/share/tiller`. |
+| `WORKBENCH_UI_ORIGIN` | Accepted browser origin for writes to the optional HTTP server, defaulting to `http://127.0.0.1:8790` |
+
+Pi and Claude Code own their credentials. Subscription authorization can open the system browser when a provider needs it. For standalone HTTP use, install Pi and set a Claude bridge path separately.
+
+## Work on a project
+
+Choose **Add project** and select a Git folder with **Browse**. You can also add a test command such as `node --test`. To assign work directly, click **New run** in the project, describe the task, and choose a model and mode. Tiller creates a linked chat and copies committed HEAD into an independent checkout under `runtime/runs/`. Open the run to see progress, the patch, test output, and any model verdict. To try the bundled example, use **Calendar fixture** and ask Tiller to fix adjacent bookings overlapping.
+
+The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file.
+
+Tiller gives Pi scoped file tools for the run's checkout. Plan and Review modes use read-only tools. Verification and terminal commands run in a read-only Bubblewrap sandbox with a temporary home and no network. The sandbox exposes the system runtime and a Node executable when available. Commands needing network access, dependencies outside the sandbox, or writes to the checkout require a different verification environment. The terminal dock executes individual commands and retains output in the current UI session.
+
+Chat and task models are separate. A confirmed task can auto-start a linked run. Send an instruction from the run inspector to steer the next model turn. Pause the run to resume with another model. A build can hand off to a read-only review model when tests pass or when the project has no test command. Tiller reports the review verdict and the automated test result separately. Switch back to the chat with **Parent chat**. **Ctrl+K** opens commands and **Ctrl+P** opens files. Appearance settings include density, font size, color, panel placement, and layouts.
+
+Each chat’s **…** menu lets you rename it, pin it in history, or archive it. Expand **Archived** in the Chats sidebar to read or restore archived chats. **F2** renames the active chat. **Ctrl+Shift+T** reopens a closed tab. The sidebar search matches titles and message text within the selected project.
+
+Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.
+
+Choose **Plan only** to get a read-only proposal. Open **Review plan**, edit the proposal, and select a build model. **Approve and build** starts one isolated build linked to the source plan. The inspector lets you jump between the two runs.
+
+Press **Enter** to send or **Shift+Enter** to start a new line. Type **@** at the start of the composer or after a space to pick a project file. The paperclip opens the same picker. Tiller attaches up to five text excerpts and keeps their paths in the chat. Runs read attached files from the committed checkout.
+
+## Integrations
+
+Open **Integrations** in the left rail. Choose a service and click **Sign in**. The provider opens in your system browser. After you approve access, return to Tiller.
+
+| Tool | Read-only view |
+| --- | --- |
+| GitHub | Open pull requests and issues you’re involved in |
+| Slack | Visible public and private channels and recent messages |
+| Jira Cloud | Recent open issues assigned to you across sites you authorize |
+| Gmail | Inbox subjects, senders, and snippets |
+| Google Calendar | Upcoming events from your primary calendar |
+| Linear | Open issues assigned to you |
+
+GitHub uses the existing GitHub CLI session when available. For an unsigned-in installation with GitHub CLI, Tiller starts its official browser flow and copies the one-time browser code to the clipboard. **Disconnect from Tiller** detaches the integration and retains the CLI session for reuse. Tiller can also use a distributor-registered GitHub App for direct browser authorization.
+
+### OAuth setup for distributors
+
+Register these applications once for a Tiller distribution. The desktop app keeps provider credentials in memory and refreshes them during the current session. Keep confidential application secrets outside source control and the executable. For local development, the launcher reads environment variables from the private `runtime/local.env`.
+
+| Service | Configuration | Registered callback |
+| --- | --- | --- |
+| Slack | `TILLER_SLACK_CLIENT_ID`. Enable PKCE and Slack user scopes for channel reads and history. | `http://localhost:48171/oauth/callback` |
+| Jira Cloud | `TILLER_ATLASSIAN_CLIENT_ID` and `TILLER_ATLASSIAN_CLIENT_SECRET`. Enable the Jira classic read scopes and 3LO. | `http://localhost:48172/oauth/callback` |
+| Gmail and Calendar | `TILLER_GOOGLE_CLIENT_ID` and, if required, `TILLER_GOOGLE_CLIENT_SECRET` from a Google Desktop OAuth client. Enable each corresponding API and configure consent. | Loopback IPv4 on a dynamically selected port |
+| Linear | `TILLER_LINEAR_CLIENT_ID` with the authorization-code grant and read access. | `http://localhost:48173/oauth/callback` |
+| GitHub App | `TILLER_GITHUB_CLIENT_ID` and `TILLER_GITHUB_CLIENT_SECRET`. Install a GitHub App with read-only permissions for the relevant repositories. | `http://localhost:48174/oauth/callback` |
+
+## HTTP API
+
+The optional standalone server binds to `127.0.0.1:8791`. The Next.js development server proxies `/api/*` to it. Mutations accept the configured browser `Origin` and JSON.
+
+| Method and path | Request |
+| --- | --- |
+| `GET /api/state` | Projects, chats, runs, and retained evidence |
+| `POST /api/projects` | Local Git `path` and optional isolated `check` command |
+| `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode` and `review_model`. Creates a linked chat. |
+| `GET /api/projects/{id}/files` | Lists paths. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
+| `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |
+| `GET /api/integrations` | Connection status for supported services |
+| `POST /api/integrations/{tool}` | `start` browser authorization, `list` read-only items, or `disconnect` a service |
+| `POST /api/chats` | Optional `project_id`. Omitting it selects the fixture. |
+| `POST /api/chats/{id}` | `rename` with `title`, `pin` with `pinned`, or `archive` with `archived` |
+| `POST /api/chats/{id}/messages` | `text`, `chat_model`, `run_model`, `auto`, `manual`, optional `mode`, `review_model`, and project file `references` |
+| `POST /api/chats/{id}/messages/{index}` | `save` with `saved` or `branch` from a zero-based model reply index |
+| `POST /api/runs/{id}` | `action` of pause, resume, or cancel. Resume accepts a `model`. |
+| `POST /api/runs/{id}/approve` | Approve a completed Plan with `plan`, a build `model`, and an optional `review_model` |
+| `POST /api/runs/{id}/instructions` | Queue `text` for the next model turn in an active or paused run |
+| `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
+| `GET /api/connections` | Subscription readiness |
+| `POST /api/connect/{provider}` | Starts provider sign-in |
+| `GET /api/connect/{provider}` | Polls sign-in, including the provider authorization URL when available |
+
+Model selectors accept `GPT` or `Claude`. Run modes are `Build`, `Plan`, and `Review`. Use one runner per local state directory.

@@ -1,0 +1,717 @@
+'use client';
+
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
+import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
+import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels';
+import { FormattedMarkdown, PreviewImage } from './markdown';
+import { IntegrationsHub } from './integrations';
+import { FileTree } from './file-tree';
+import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
+import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
+import { ProjectRunDialog, type ProjectRunInput } from './project-run';
+import {
+  Appearance, Choice, Connections, Empty, Glyph, Palette, Patch, ProjectSettings, ProviderPicker, RunStatus,
+  defaults, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
+  type PaletteEntry, type Preferences, type Provider, type Run, type View, type Workspace,
+} from './workspace';
+
+type Sidebar = 'Chats' | 'Runs' | 'Files';
+type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run';
+
+const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
+function projectReference(document:string, link:string) {
+  try {
+    const origin='https://project.invalid';
+    const base=origin+'/'+document.split('/').map(encodeURIComponent).join('/');
+    const target=new URL(link,base);
+    if(target.origin===origin)return {path:decodeURIComponent(target.pathname.slice(1)),hash:target.hash};
+  } catch { /* An invalid reference is unavailable in the viewer. */ }
+}
+
+export default function Tiller() {
+  const [state,setState]=useState<Workspace>({chats:[],runs:[],projects:[]});
+  const [prefs,setPrefs]=useState(defaults);
+  const [remembered,setRemembered]=useState(false);
+  const [projectId,setProjectId]=useState('');
+  const [selected,setSelected]=useState<string>();
+  const [tabs,setTabs]=useState<string[]>([]);
+  const [closedTabs,setClosedTabs]=useState<string[]>([]);
+  const [showArchived,setShowArchived]=useState(false);
+  const [renameId,setRenameId]=useState<string>();
+  const [approvalId,setApprovalId]=useState<string>();
+  const [messageTarget,setMessageTarget]=useState<{id:string;index:number}>();
+  const [replyAction,setReplyAction]=useState(false);
+  const [runId,setRunId]=useState<string>();
+  const [sidebar,setSidebar]=useState<Sidebar>('Chats');
+  const [filter,setFilter]=useState('');
+  const [modal,setModal]=useState<Modal>();
+  const [showIntegrations,setShowIntegrations]=useState(false);
+  const [inspector,setInspector]=useState<View>('Run');
+  const [status,setStatus]=useState<ConnectionStatus>();
+  const [login,setLogin]=useState<{provider:Provider;progress:Login}>();
+  const [problem,setProblem]=useState('');
+  const [drafts,setDrafts]=useState<Record<string,string>>({});
+  const [attachments,setAttachments]=useState<Record<string,string[]>>({});
+  const [chatModels,setChatModels]=useState<Record<string,Provider>>({});
+  const [runModels,setRunModels]=useState<Record<string,Provider>>({});
+  const [modes,setModes]=useState<Record<string,Mode>>({});
+  const [auto,setAuto]=useState<Record<string,boolean>>({});
+  const [resumeModel,setResumeModel]=useState<Provider>('Claude');
+  const [submitting,setSubmitting]=useState(false);
+  const [files,setFiles]=useState<string[]>([]);
+  const [expandedFolders,setExpandedFolders]=useState<Record<string,ReadonlySet<string>>>({});
+  const [preview,setPreview]=useState<{path:string;text:string;runId?:string}>();
+  const [viewSource,setViewSource]=useState(false);
+  const [previewWrap,setPreviewWrap]=useState(true);
+  const [cmd,setCmd]=useState('');
+  const [runDraft,setRunDraft]=useState<Record<string,string>>({});
+  const [commandBusy,setCommandBusy]=useState(false);
+  const [terminal,setTerminal]=useState<Record<string,string>>({});
+  const [dockTab,setDockTab]=useState<'Terminal'|'Output'>('Terminal');
+  const [layoutRevision,setLayoutRevision]=useState(0);
+  const bottom=useRef<HTMLDivElement>(null);
+  const composer=useRef<HTMLTextAreaElement>(null);
+  const chatTabs=useRef<HTMLDivElement>(null);
+
+  const project=state.projects.find((entry)=>entry.id===projectId);
+  const scopedChats=state.chats.filter((entry)=>(entry.project_id||'')===projectId);
+  const chat=scopedChats.find((entry)=>entry.id===selected);
+  const renameTarget=state.chats.find((entry)=>entry.id===renameId);
+  const activeChats=scopedChats.filter((entry)=>!entry.archived);
+  const archivedChats=scopedChats.filter((entry)=>entry.archived);
+  const lastClosed=closedTabs.map((id)=>state.chats.find((entry)=>entry.id===id&&!entry.archived&&!tabs.includes(id))).find((entry)=>entry!==undefined);
+  const scopedRuns=state.runs.filter((entry)=>(entry.project_id||'')===projectId);
+  const run=scopedRuns.find((entry)=>entry.id===runId);
+  const approval=scopedRuns.find((entry)=>entry.id===approvalId);
+  const linkedBuilds=new Map(scopedRuns.filter((entry)=>entry.source_plan).map((entry)=>[entry.source_plan,entry]));
+  const model=chat?(chatModels[chat.id]||chat.model):prefs.model;
+  const check=project?project.check:'node --test calendar.test.mjs';
+  const markdownFile=preview && /\.(md|markdown|mdown|mkd)$/i.test(preview.path);
+
+  const updatePrefs=useCallback((next:Partial<Preferences>)=>setPrefs((old)=>({...old,...next})),[]);
+  const showProblem=(error:unknown)=>setProblem(error instanceof Error?error.message:String(error));
+  const refresh=useCallback(async()=>{
+    try {
+      const data=await request<Workspace>('state');
+      setState({...data,projects:data.projects||[]});
+      setProblem((old)=>old==='Local runner is unavailable.'?'':old);
+    } catch {setProblem('Local runner is unavailable.');}
+  },[]);
+  const refreshConnections=useCallback(async()=>{
+    try {setStatus(await request<ConnectionStatus>('connections'));}
+    catch {setProblem('Could not check subscription connections.');}
+  },[]);
+
+  useEffect(()=>{
+    try {
+      const saved=JSON.parse(localStorage.getItem('tiller.layout')||'null');
+      if(saved)setPrefs({...defaults,...saved,accent:['grass','bronze','brown'].includes(saved.accent)?saved.accent:defaults.accent});
+      const selection=JSON.parse(localStorage.getItem('tiller.selection')||'null');
+      if(selection){
+        setProjectId(selection.project||'');setSelected(selection.chat);setTabs(selection.tabs||[]);setClosedTabs(selection.closedTabs||[]);
+        setRunId(selection.run);setChatModels(selection.chatModels||{});setRunModels(selection.runModels||{});
+        setModes(selection.modes||{});setAuto(selection.auto||{});
+      }
+    } catch { /* Default layout remains usable when browser storage is unavailable. */ }
+    setRemembered(true);
+    void refresh();void refreshConnections();
+    const interval=setInterval(()=>void refresh(),900);
+    return ()=>clearInterval(interval);
+  },[refresh,refreshConnections]);
+
+  useEffect(()=>{
+    if(!remembered)return;
+    try {
+      localStorage.setItem('tiller.layout',JSON.stringify(prefs));
+      localStorage.setItem('tiller.selection',JSON.stringify({project:projectId,chat:selected,tabs,closedTabs,run:runId,chatModels,runModels,modes,auto}));
+    } catch { /* Storage is optional for the interface. */ }
+  },[prefs,projectId,selected,tabs,closedTabs,runId,chatModels,runModels,modes,auto,remembered]);
+
+  useEffect(()=>{
+    if(!login?.progress.pending)return;
+    const provider=login.provider;
+    const interval=setInterval(async()=>{
+      try {
+        const progress=await request<Login>('connect/'+provider);
+        setLogin({provider,progress});
+        if(progress.connected)void refreshConnections();
+      } catch {setProblem('Could not read sign-in status.');}
+    },700);
+    return ()=>clearInterval(interval);
+  },[login?.provider,login?.progress.pending,refreshConnections]);
+
+  useEffect(()=>{bottom.current?.scrollIntoView({block:'end'});},[chat?.id,chat?.messages.length]);
+  useEffect(()=>{
+    if(messageTarget?.id!==chat?.id||!messageTarget)return;
+    document.getElementById('reply-'+messageTarget.id+'-'+messageTarget.index)?.scrollIntoView({block:'center'});
+    setMessageTarget(undefined);
+  },[chat?.id,messageTarget]);
+
+
+  useEffect(()=>{
+    if(!projectId||(sidebar!=='Files'&&modal!=='find'&&modal!=='reference'))return;
+    let current=true;
+    void request<{paths:string[]}>(`projects/${projectId}/files`)
+      .then((result)=>{if(current)setFiles(result.paths);})
+      .catch((error)=>{if(current)setProblem((error as Error).message);});
+    return ()=>{current=false;};
+  },[sidebar,modal,projectId]);
+
+  useEffect(()=>{
+    function key(event:KeyboardEvent){
+      if((event.ctrlKey||event.metaKey)&&['k','p'].includes(event.key.toLowerCase())){
+        event.preventDefault();
+        setModal((old)=>old?undefined:event.key.toLowerCase()==='k'?'commands':'find');
+      }
+    }
+    window.addEventListener('keydown',key);
+    return ()=>window.removeEventListener('keydown',key);
+  },[]);
+
+  function openChat(entry:Chat){
+    setShowIntegrations(false);
+    if((entry.project_id||'')!==projectId){setProjectId(entry.project_id||'');setRunId(undefined);setFiles([]);}
+    if(!entry.archived)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
+    setSelected(entry.id);setSidebar('Chats');if(entry.archived)setShowArchived(true);setPreview(undefined);
+  }
+
+  function chooseProject(id:string){
+    setShowIntegrations(false);setShowArchived(false);
+    setProjectId(id);setSelected(undefined);setRunId(undefined);setPreview(undefined);setFilter('');setFiles([]);
+    setSidebar('Chats');
+  }
+
+  async function newChat(){
+    setShowIntegrations(false);
+    setProblem('');
+    try {
+      const {id}=await request<{id:string}>('chats',{project_id:projectId||undefined});
+      setChatModels((old)=>({...old,[id]:prefs.model}));
+      setTabs((old)=>[...old,id]);setSelected(id);setSidebar('Chats');setPreview(undefined);
+      await refresh();
+    } catch(error){showProblem(error);}
+  }
+
+  function closeTab(id:string,remember=true){
+    const index=tabs.indexOf(id);
+    if(index>=0&&remember)setClosedTabs((old)=>[id,...old.filter((entry)=>entry!==id)].slice(0,20));
+    const next=tabs.filter((tab)=>tab!==id);
+    setTabs(next);
+    if(selected===id){
+      const matching=next.filter((tab)=>scopedChats.some((entry)=>entry.id===tab&&!entry.archived));
+      setSelected(matching[Math.min(index,matching.length-1)]);
+      setPreview(undefined);
+    }
+  }
+
+  function reopenChat(){
+    if(!lastClosed)return;
+    setClosedTabs((old)=>old.filter((id)=>id!==lastClosed.id));
+    openChat(lastClosed);
+  }
+
+  async function updateChat(entry:Chat,action:ChatAction){
+    const response=await request<{chat:Pick<Chat,'title'|'pinned'|'archived'>}>('chats/'+entry.id,action);
+    setState((old)=>({...old,chats:old.chats.map(item=>item.id===entry.id?{...item,...response.chat}:item)}));
+    if(action.action==='archive'){
+      if(action.archived)closeTab(entry.id,false);
+      else {
+        if(selected===entry.id)setTabs((old)=>old.includes(entry.id)?old:[...old,entry.id]);
+      }
+    }
+  }
+
+  function showChatActions(entry:Chat){
+    return <ChatActions chat={entry} rename={()=>setRenameId(entry.id)} change={(action)=>{
+      setProblem('');
+      void updateChat(entry,action).catch(showProblem);
+    }}/>;
+  }
+
+  function attachFile(path:string){
+    if(!chat||chat.archived)return;
+    setAttachments((old)=>{
+      const current=old[chat.id]||[];
+      return current.length===5||current.includes(path)?old:{...old,[chat.id]:[...current,path]};
+    });
+  }
+
+  function detachFile(path:string){
+    if(chat)setAttachments((old)=>({...old,[chat.id]:(old[chat.id]||[]).filter((item)=>item!==path)}));
+  }
+
+  async function connect(provider:Provider){
+    setProblem('');
+    try {const progress=await request<Login>('connect/'+provider,{});setLogin({provider,progress});if(progress.connected)void refreshConnections();}
+    catch(error){showProblem(error);}
+  }
+
+  async function saveProject(path:string,check:string){
+    const {id}=await request<{id:string}>('projects',{path,check:modal==='project-edit'?check:check.trim()||undefined});
+    await refresh();
+    if(id!==projectId)chooseProject(id);
+    setModal(undefined);
+  }
+
+  function openRun(entry:Run,tab:View=proposalFor(entry)?'Plan':'Run'){
+    setRunId(entry.id);setResumeModel(entry.model);setInspector(tab);updatePrefs({inspector:true});
+  }
+
+  async function handleReply(entry:Chat,index:number,action:'save'|'branch'){
+    if(replyAction)return;
+    setReplyAction(true);setProblem('');
+    try {
+      const result=await request<{chat?:Chat;saved?:boolean}>(`chats/${entry.id}/messages/${index}`,
+        action==='branch'?{action}:{action,saved:!entry.messages[index].saved});
+      if(result.chat){
+        const branch=result.chat;
+        setState(old=>({...old,chats:[...old.chats.filter(item=>item.id!==branch.id),branch]}));
+        setRunId(undefined);
+        openChat(branch);
+      } else {
+        setState(old=>({...old,chats:old.chats.map(item=>item.id!==entry.id?item:{
+          ...item,messages:item.messages.map((message,position)=>position===index?{...message,saved:result.saved}:message),
+        })}));
+      }
+    } catch(error){showProblem(error);}
+    finally{setReplyAction(false);}
+  }
+
+  function openReply(id:string,index:number){
+    const entry=state.chats.find(chat=>chat.id===id);
+    if(entry){openChat(entry);setMessageTarget({id,index});}
+  }
+
+  async function approvePlan(entry:Run,plan:string,provider:Provider){
+    const {runId:newRun}=await request<{runId:string}>(`runs/${entry.id}/approve`,{
+      plan,model:provider,review_model:prefs.review==='Off'?undefined:prefs.review,
+    });
+    setRunId(newRun);setResumeModel(provider);setInspector('Run');updatePrefs({inspector:true});
+    await refresh();
+  }
+
+  async function startProjectRun(input:ProjectRunInput){
+    const {runId:newRun,chatId}=await request<{runId:string;chatId:string}>(`projects/${projectId}/runs`,input);
+    await refresh();
+    setShowIntegrations(false);setPreview(undefined);
+    setTabs(old=>old.includes(chatId)?old:[...old,chatId]);
+    setSelected(chatId);setRunId(newRun);setResumeModel(input.model);setInspector('Run');setSidebar('Runs');
+    updatePrefs({sidebar:true,inspector:true});
+  }
+
+  async function send(manual=false){
+    if(!chat||chat.archived||chat.busy||submitting)return;
+    const text=drafts[chat.id]?.trim();
+    if(!text)return;
+    setSubmitting(true);setProblem('');
+    try {
+      const reply=await request<{runId?:string}>(`chats/${chat.id}/messages`,{
+        text,chat_model:model,run_model:runModels[chat.id]||model,auto:auto[chat.id]!==false,manual,
+        references:attachments[chat.id]||[],mode:modes[chat.id]||'Build',review_model:prefs.review==='Off'?undefined:prefs.review,
+      });
+      setDrafts((old)=>({...old,[chat.id]:''}));
+      setAttachments((old)=>({...old,[chat.id]:[]}));
+      if(reply.runId){setRunId(reply.runId);setResumeModel(runModels[chat.id]||model);setInspector('Run');updatePrefs({inspector:true});}
+      await refresh();
+    } catch(error){showProblem(error);}
+    finally{setSubmitting(false);}
+  }
+
+  async function control(entry:Run,action:string,modelOverride?:Provider){
+    setProblem('');
+    try {await request('runs/'+entry.id,{action,model:action==='resume'?modelOverride||resumeModel:undefined});await refresh();}
+    catch(error){showProblem(error);}
+  }
+
+  async function steer(entry:Run) {
+    const text=runDraft[entry.id]?.trim();
+    if(!text)return;
+    try {
+      await request(`runs/${entry.id}/instructions`,{text});
+      setRunDraft((old)=>({...old,[entry.id]:''}));
+      await refresh();
+    } catch(error){showProblem(error);}
+  }
+
+  async function readFile(path:string,runId?:string){
+    if(!projectId)return;
+    setShowIntegrations(false);
+    try {
+      const q=new URLSearchParams({path});
+      if(runId)q.set('run_id',runId);
+      const text=imageFile.test(path)?'':(await request<{text:string}>(`projects/${projectId}/files?${q}`)).text;
+      setPreview({path,text,runId});
+      setViewSource(false);
+    } catch(error){showProblem(error);}
+  }
+
+  function followFileLink(link:string){
+    if(!preview)return;
+    const target=projectReference(preview.path,link);
+    if(target?.path)void readFile(target.path,preview.runId);
+  }
+
+  function localImage(document:string, link:string, runId?:string){
+    if(!projectId)return;
+    const target=projectReference(document,link);
+    if(!target?.path)return;
+    const query=new URLSearchParams({path:target.path});
+    if(runId)query.set('run_id',runId);
+    return `/api/projects/${projectId}/image?${query}${target.hash}`;
+  }
+
+  async function command(value:string){
+    if(!run||!value.trim()||commandBusy)return;
+    updatePrefs({console:true});setCommandBusy(true);
+    const id=run.id;
+    setTerminal((old)=>({...old,[id]:((old[id]||'')+'$ '+value+'\n').slice(-20000)}));
+    setCmd('');
+    try {
+      const result=await request<{success:boolean;output:string}>(`runs/${id}/terminal`,{command:value});
+      setTerminal((old)=>({...old,[id]:(old[id]+result.output+'\n'+(result.success?'':'Command failed.\n')).slice(-20000)}));
+    } catch(error){
+      setTerminal((old)=>({...old,[id]:(old[id]+(error as Error).message+'\n').slice(-20000)}));
+    } finally{setCommandBusy(false);}
+  }
+
+  const chatRuns=chat?scopedRuns.filter((entry)=>entry.chat_id===chat.id).toReversed():[];
+  const matches=(value:string)=>value.toLowerCase().includes(filter.toLowerCase());
+  const openTabs=tabs.map((id)=>activeChats.find((entry)=>entry.id===id)).filter((entry)=>entry!==undefined);
+  useEffect(()=>{
+    chatTabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({inline:'nearest',block:'nearest'});
+  },[selected,tabs,preview,showIntegrations]);
+
+  function chatRows(entries:Chat[]){
+    return entries.toReversed()
+      .sort((left,right)=>Number(Boolean(right.pinned))-Number(Boolean(left.pinned)))
+      .filter((entry)=>matches(entry.title)||entry.messages.some((message)=>matches(message.text)))
+      .map((entry)=><Flex key={entry.id} align="center" minWidth="0" gap="1">
+        <Button variant={entry.id===selected?'soft':'ghost'} color="gray" size="1"
+          style={{justifyContent:'start',minWidth:0,flex:1,margin:0}} title={entry.title} onClick={()=>openChat(entry)}>
+          {entry.pinned?<Pin size={13}/>:<MessageSquare size={13}/>}<Text truncate>{entry.title}</Text>
+        </Button>
+        {showChatActions(entry)}
+      </Flex>);
+  }
+
+  const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
+    if(event.defaultPrevented||modal||renameTarget||approval)return;
+    if(event.key==='F2'&&chat&&!preview&&!showIntegrations){event.preventDefault();setRenameId(chat.id);}
+    else if(event.shiftKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='t'&&lastClosed){
+      event.preventDefault();reopenChat();
+    }
+  });
+  useEffect(()=>{
+    function handle(event:KeyboardEvent){chatShortcut(event);}
+    window.addEventListener('keydown',handle);
+    return ()=>window.removeEventListener('keydown',handle);
+  },[]);
+
+  const commands:PaletteEntry[]=[
+    {label:'New chat',hint:'Chat',action:()=>void newChat()},
+    ...(project?[{label:'New project run',hint:'Project',action:()=>setModal('project-run')}]:[]),
+    {label:'Saved replies',hint:'Chat',action:()=>setModal('saved')},
+    ...(chat?[{label:'Rename chat',hint:'F2',action:()=>setRenameId(chat.id)}]:[]),
+    ...(lastClosed?[{label:'Reopen closed chat',hint:'Ctrl+Shift+T',action:reopenChat}]:[]),
+    {label:'Add project',hint:'Workspace',action:()=>setModal('project-new')},
+    {label:'Appearance',hint:'Settings',action:()=>setModal('appearance')},
+    {label:'Subscription connections',hint:'Settings',action:()=>{setModal('connections');void refreshConnections();}},
+    {label:'Open integrations',hint:'GitHub, Slack, Jira and more',action:()=>setShowIntegrations(true)},
+    {label:'Toggle sidebar',hint:'Layout',action:()=>updatePrefs({sidebar:!prefs.sidebar})},
+    {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
+    {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
+    {label:'Show runs',hint:'Workspace',action:()=>{setSidebar('Runs');updatePrefs({sidebar:true});}},
+    {label:'Show project files',hint:'Workspace',action:()=>{setSidebar('Files');updatePrefs({sidebar:true});}},
+    ...activeChats.toReversed().map((entry)=>({label:entry.title,hint:'Chat · '+entry.model,action:()=>openChat(entry)})),
+  ];
+  const top={background:'var(--color-panel-solid)',borderBottom:'1px solid var(--gray-a5)',flexShrink:0};
+  const panel={height:'100%',minHeight:0,background:'var(--color-panel-solid)'};
+  const divider={background:'var(--gray-a5)',width:1};
+  const code={margin:0,font:'12px/1.65 var(--code-font-family)',whiteSpace:'pre-wrap' as const,overflowWrap:'anywhere' as const};
+
+  function runRow(entry:Run,inline=false){
+    return <Flex key={entry.id} align="center" gap="2" px="2" py="1" style={{borderBottom:'1px solid var(--gray-a4)'}}>
+      <Button size="1" variant={entry.id===runId?'soft':'ghost'} color={entry.id===runId?undefined:'gray'} onClick={()=>openRun(entry)}
+        style={{justifyContent:'start',flex:1,minWidth:0}}><Text truncate>{entry.goal}</Text></Button>
+      {inline&&<Text size="1" color="gray">{entry.model}</Text>}<RunStatus run={entry}/>
+      {proposalFor(entry)&&!linkedBuilds.has(entry.id)&&<Button size="1" variant="soft" onClick={()=>openRun(entry,'Plan')}>Review plan</Button>}
+      {inline&&running(entry)&&<Glyph label="Pause run" onClick={()=>void control(entry,'pause')}><Pause size={13}/></Glyph>}
+      {inline&&resumable(entry)&&<Glyph label="Resume with model" onClick={()=>openRun(entry)}><Play size={13}/></Glyph>}
+    </Flex>;
+  }
+
+  const sidebarPanel=prefs.sidebar&&<Panel id="projects" defaultSize={prefs.navWidth+'px'} minSize="140px" maxSize="380px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({navWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+    <Flex direction="column" style={panel}>
+      <Flex align="center" justify="between" px="3" height="36px" style={top}><Text size="2" weight="bold">{sidebar}</Text>
+        {sidebar==='Chats'&&<Flex gap="1">
+          <Glyph label="Saved replies" onClick={()=>setModal('saved')}><Bookmark size={14}/></Glyph>
+          <Glyph label="New chat" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
+        </Flex>}
+        {sidebar==='Runs'&&project&&<Glyph label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
+        {sidebar==='Files'&&<Glyph label="Find files" onClick={()=>setModal('find')}><Search size={14}/></Glyph>}
+      </Flex>
+      <Box p="2"><TextField.Root size="1" variant="soft" aria-label={'Filter '+sidebar.toLowerCase()} placeholder={'Filter '+sidebar.toLowerCase()} value={filter} onChange={(e)=>setFilter(e.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root></Box>
+      <Box overflowY="auto" overflowX="hidden" role={sidebar==='Files'?'region':undefined} aria-label={sidebar==='Files'?'Scrollable project files':undefined}
+        tabIndex={sidebar==='Files'?0:undefined} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}>
+        <Flex direction="column" gap="1" p="2" minWidth="0">
+          {sidebar==='Chats'&&<>
+            {chatRows(activeChats)}
+            <Separator size="4" mt="2"/>
+            <Button size="1" variant="ghost" color="gray" type="button" aria-expanded={showArchived}
+              aria-label={showArchived?'Hide archived chats':'Show archived chats'} aria-controls="archived-chats"
+              style={{justifyContent:'start',margin:0}} onClick={()=>setShowArchived(!showArchived)}>
+              {showArchived?<ChevronDown size={13}/>:<ChevronRight size={13}/>}
+              <Archive size={13}/><Text>Archived</Text><Badge size="1" color="gray">{archivedChats.length}</Badge>
+            </Button>
+            <Flex id="archived-chats" direction="column" gap="1" pl="2" hidden={!showArchived} style={{display:showArchived?undefined:'none'}}>
+              {archivedChats.length>0?chatRows(archivedChats):<Empty>No archived chats.</Empty>}
+            </Flex>
+          </>}
+          {sidebar==='Runs'&&scopedRuns.toReversed().filter((entry)=>matches(entry.goal)).map((entry)=>runRow(entry))}
+          {sidebar==='Files'&&(projectId?<FileTree paths={files} filter={filter} selected={preview?.path}
+            expanded={expandedFolders[projectId]} open={(path)=>void readFile(path)} toggle={(path)=>{
+              setExpandedFolders((previous)=>{
+                const folders=new Set(previous[projectId]);
+                if(folders.has(path))folders.delete(path);
+                else folders.add(path);
+                return {...previous,[projectId]:folders};
+              });
+            }}/>:<Empty>Add a Git project to browse its files.</Empty>)}
+        </Flex>
+      </Box>
+      <Separator size="4"/>
+      <Flex p="2" align="center" justify="between"><Text size="1" color="gray" truncate>{project?.name||'Calendar fixture'}</Text><Glyph label={project?'Project settings':'Add a Git project'} onClick={()=>setModal(project?'project-edit':'project-new')}><Settings2 size={14}/></Glyph></Flex>
+    </Flex>
+  </Panel>;
+
+  const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({inspectWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+    <Flex direction="column" style={panel} aria-label="Run details" role="complementary">
+      <Flex align="center" justify="between" px="2" height="36px" style={top}>
+        <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
+          <Tabs.List size="1" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
+            {(['Run','Plan','Changes','Checks','Context'] as const).map((view)=><Tabs.Trigger key={view} value={view} data-tiller-tab="">{view}</Tabs.Trigger>)}
+          </Tabs.List>
+        </Tabs.Root>
+        <Glyph label="Close run details" onClick={()=>updatePrefs({inspector:false})}><X size={14}/></Glyph>
+      </Flex>
+      <Box p="3"><Flex align="center" gap="2" mb="1"><RunStatus run={run}/><Text size="1" color="gray">{run.model} · {run.mode||'Build'}</Text></Flex><Heading size="2">{run.goal}</Heading></Box>
+      <Separator size="4"/>
+      <ScrollArea scrollbars="vertical" style={{flex:1,minHeight:0,minWidth:0}}>
+        {inspector==='Run'&&<Flex direction="column" p="2" gap="2">{run.events.map((event,index)=>
+          <Flex key={index} gap="2" align="start"><Activity size={13} style={{flexShrink:0,marginTop:3,color:'var(--accent-10)'}}/><FormattedMarkdown text={event} size={prefs.font}/></Flex>)}</Flex>}
+        {inspector==='Changes'&&<Patch run={run} wrap={prefs.wrap}/>}
+        {inspector==='Checks'&&<Box p="2">
+          {run.model_review&&<Text as="div" size="2" color={run.model_review==='Passed'?'green':'amber'} mb="2">Model review · {run.model_review}</Text>}
+          <pre style={code}>{run.checks||(check?'No test output yet.':'No test command configured.')}</pre>{check&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');void command(check);}}><Play size={12}/> Re-run checks</Button>}</Box>}
+        {inspector==='Plan'&&<Flex p="3" direction="column" gap="3">
+          {(proposalFor(run)||run.source_plan&&run.plan)&&<Box>
+            <Text as="div" size="1" color="gray">{run.source_plan?'Approved plan':'Proposed plan'}</Text>
+            <FormattedMarkdown text={run.source_plan?run.plan||'':proposalFor(run)} size={prefs.font}/>
+          </Box>}
+          <Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{check||'No test command configured.'}</Code></Box>
+          {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
+        </Flex>}
+        {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box><Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
+      </ScrollArea>
+      <Separator size="4"/>
+      {!run.review_pending&&(run.status==='Paused'||(running(run)&&run.accepting_input))&&<Box px="2" pt="2">
+        <form onSubmit={(e)=>{e.preventDefault();void steer(run);}}><Flex gap="1" align="center">
+          <TextField.Root size="1" variant="soft" style={{flex:1}} aria-label="Instruction for this run" placeholder="Steer at the next turn…" value={runDraft[run.id]||''} onChange={(e)=>setRunDraft((old)=>({...old,[run.id]:e.target.value}))}/>
+          <Button size="1" variant="soft" disabled={!runDraft[run.id]?.trim()}>Queue</Button>
+        </Flex></form>
+      </Box>}
+      <Flex p="2" gap="2" wrap="wrap" align="center">
+        <Button size="1" variant="soft" color="gray" onClick={()=>{const parent=state.chats.find((entry)=>entry.id===run.chat_id);if(parent)openChat(parent);}}><ArrowLeft size={13}/> Parent chat</Button>
+        {!!proposalFor(run)&&(linkedBuilds.has(run.id)
+          ? <Button size="1" variant="soft" onClick={()=>openRun(linkedBuilds.get(run.id)!)}>Open linked build</Button>
+          : <Button size="1" onClick={()=>setApprovalId(run.id)}>Review and approve</Button>)}
+        {running(run)&&<Button size="1" variant="soft" color="gray" onClick={()=>void control(run,'pause')}><Pause size={13}/> Pause</Button>}
+        {resumable(run)&&<><ProviderPicker label="Resume with model" value={resumeModel} onChange={setResumeModel}/><Button size="1" onClick={()=>void control(run,'resume')}><Play size={13}/> Resume</Button></>}
+        {(running(run)||resumable(run))&&<Button size="1" variant="soft" color="red" onClick={()=>void control(run,'cancel')}>Cancel run</Button>}
+      </Flex>
+    </Flex>
+  </Panel>;
+
+  const consolePanel=prefs.console&&<Panel id="terminal" defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({consoleHeight:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
+    <Flex direction="column" style={panel} aria-label="Terminal dock" role="region">
+      <Flex align="center" justify="between" px="2" height="34px" style={top}>
+        <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Output')}><Tabs.List size="1">
+          <Tabs.Trigger value="Terminal"><Terminal size={13}/> Terminal</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+        </Tabs.List></Tabs.Root><Flex gap="1"><Glyph label="Clear command output" onClick={()=>{if(run)setTerminal((old)=>({...old,[run.id]:''}));}}><Trash2 size={13}/></Glyph><Glyph label="Close terminal" onClick={()=>updatePrefs({console:false})}><X size={14}/></Glyph></Flex>
+      </Flex>
+      {run?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2"><pre style={code}>{dockTab==='Output'?run.checks||'No check output yet.':terminal[run.id]||'Read-only checkout. Network disabled.'}</pre></Box></ScrollArea>
+        {dockTab==='Terminal'&&<Box p="2"><form onSubmit={(e)=>{e.preventDefault();void command(cmd);}}><Flex gap="2">
+          <TextField.Root style={{flex:1}} size="1" variant="soft" aria-label="Shell command" autoComplete="off" placeholder={running(run)?'Pause this run to use its shell':'Run a command in this checkout'} value={cmd} disabled={running(run)||commandBusy} onChange={(e)=>setCmd(e.target.value)}><TextField.Slot><Terminal size={13}/></TextField.Slot></TextField.Root>
+          <Button size="1" disabled={running(run)||commandBusy}>Run</Button></Flex></form></Box>}
+      </>:<Empty>Select a run to open its shell.</Empty>}
+    </Flex>
+  </Panel>;
+
+  return <Theme appearance={prefs.theme==='light'?'light':'dark'} grayColor="gray" accentColor="gray" data-tiller-tone={prefs.theme} data-tiller-accent={prefs.accent}
+    scaling={prefs.density==='dense'?'90%':prefs.density==='compact'?'95%':'100%'} radius="medium" style={{height:'100dvh'}}>
+    <Flex direction="column" height="100%" style={{background:'var(--color-background)',overflow:'hidden'}}>
+      <Flex px="3" height="42px" gap="2" justify="between" align="center" style={top}>
+        <Flex align="center" gap="2" style={{minWidth:0}}>
+          <Flex width="22px" height="22px" align="center" justify="center" aria-hidden="true" data-tiller-accent-fill="brand" style={{borderRadius:'var(--radius-2)',flexShrink:0}}><GitBranch size={14}/></Flex>
+          <Heading size="3" weight="bold">Tiller</Heading>
+          <Separator orientation="vertical" mx="1"/>
+          <Choice label="Active project" value={projectId||'fixture'} onChange={(id)=>chooseProject(id==='fixture'?'':id)}
+            items={[[ 'fixture','Calendar fixture' ],...state.projects.map((entry)=>[entry.id,entry.name] as const)]}/>
+          <Glyph label="Add project" onClick={()=>setModal('project-new')}><Plus size={15}/></Glyph>
+          {project&&<Button size="1" variant="soft" onClick={()=>setModal('project-run')}><Play size={13}/> New run</Button>}
+        </Flex>
+        <Button variant="soft" color="gray" size="1" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
+        <Flex align="center" gap="1">
+          <Glyph label="Toggle sidebar" pressed={prefs.sidebar} onClick={()=>updatePrefs({sidebar:!prefs.sidebar})}><PanelLeft size={15}/></Glyph>
+          <Glyph label="Toggle terminal dock" pressed={prefs.console} onClick={()=>updatePrefs({console:!prefs.console})}><PanelBottom size={15}/></Glyph>
+          <Glyph label="Toggle inspector" pressed={prefs.inspector} onClick={()=>updatePrefs({inspector:!prefs.inspector})}><PanelRight size={15}/></Glyph>
+          <Separator orientation="vertical" mx="1"/>
+          <Button color="gray" variant="ghost" size="1" onClick={()=>{setModal('connections');void refreshConnections();}}><Plug size={13}/> Connections</Button>
+          <Glyph label="Appearance" onClick={()=>setModal('appearance')}><Settings2 size={15}/></Glyph>
+        </Flex>
+      </Flex>
+
+      <Flex flexGrow="1" minHeight="0">
+        <Flex direction="column" width="40px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views">
+          {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph key={view} label={view} pressed={!showIntegrations&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setShowIntegrations(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={17}/></Glyph>)}
+          <Separator size="2" my="1"/>
+          <Glyph label="Integrations" pressed={showIntegrations} indicator onClick={()=>setShowIntegrations(!showIntegrations)}><Plug size={17}/></Glyph>
+          <Flex flexGrow="1"/><Glyph label="Open command palette" onClick={()=>setModal('commands')}><CommandIcon size={16}/></Glyph>
+        </Flex>
+        <Group key={`${remembered}-${prefs.dock}-${layoutRevision}`} orientation="horizontal" style={{flex:1,minWidth:0}}>
+          {sidebarPanel}{sidebarPanel&&<PanelSeparator aria-label="Resize sidebar" style={divider}/>}
+          {prefs.dock==='left'&&inspectPanel}{prefs.dock==='left'&&inspectPanel&&<PanelSeparator aria-label="Resize inspector" style={divider}/>}
+          <Panel id="conversation" minSize="230px">
+            <Group orientation="vertical">
+              <Panel id="chat" minSize="230px">
+                <Flex direction="column" height="100%" minHeight="0" role="main">
+                  <Flex align="center" justify="between" height="36px" px="2" style={top}>
+                    <Flex ref={chatTabs} gap="1" overflowX="auto" overflowY="hidden" className="tiller-tabstrip" style={{flex:1,minWidth:0}} role="tablist" aria-label="Open chats">{openTabs.map((entry)=>
+                      <Flex key={entry.id} align="center" gap="1" flexShrink="0" maxWidth="220px">
+                        <Button size="1" role="tab" title={entry.title} data-tiller-indicator={entry.id===selected&&!preview&&!showIntegrations?'tab':undefined} aria-selected={entry.id===selected&&!preview&&!showIntegrations} variant={entry.id===selected&&!preview&&!showIntegrations?'soft':'ghost'} color={entry.id===selected&&!preview&&!showIntegrations?undefined:'gray'} onClick={()=>openChat(entry)} style={{minWidth:0}}><MessageSquare size={12}/><Text truncate>{entry.title}</Text></Button>
+                        <Glyph label={'Close '+entry.title} onClick={()=>closeTab(entry.id)}><X size={12}/></Glyph>
+                      </Flex>)}</Flex>
+                    <Flex gap="1" align="center">
+                      {openTabs.length>1&&<DropdownMenu.Root>
+                        <DropdownMenu.Trigger><IconButton size="1" variant="ghost" color="gray" aria-label="Show open chat tabs"><ChevronDown size={15}/></IconButton></DropdownMenu.Trigger>
+                        <DropdownMenu.Content align="end" size="1">{openTabs.map(entry=><DropdownMenu.Item key={entry.id} onSelect={()=>openChat(entry)}>{entry.title}</DropdownMenu.Item>)}</DropdownMenu.Content>
+                      </DropdownMenu.Root>}
+                      <Glyph label="Open new chat tab" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
+                    </Flex>
+                  </Flex>
+                  {problem&&<Callout.Root size="1" color="red" m="2" role="alert"><Callout.Icon><AlertCircle size={15}/></Callout.Icon><Callout.Text>{problem}</Callout.Text><Glyph label="Dismiss error" onClick={()=>setProblem('')}><X size={13}/></Glyph></Callout.Root>}
+                  {showIntegrations?<IntegrationsHub onClose={()=>setShowIntegrations(false)}/>:preview?<Flex direction="column" flexGrow="1" minHeight="0">
+                    <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
+                    {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
+                    {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
+                    {chat&&!chat.archived&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>{attachFile(preview.path);setPreview(undefined);}}>Add reference</Button>}
+                    <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
+                    <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
+                      {imageFile.test(preview.path)
+                        ? <PreviewImage key={preview.path} src={localImage('',preview.path.split('/').map(encodeURIComponent).join('/'),preview.runId)} alt={preview.path}/>
+                        : markdownFile&&!viewSource
+                        ? <FormattedMarkdown text={preview.text} size={prefs.font} onFileLink={followFileLink} resolveImage={(link)=>localImage(preview.path,link,preview.runId)}/>
+                        : <pre style={{...code,whiteSpace:previewWrap?'pre-wrap':'pre'}}>{preview.text}</pre>}
+                    </Box></Box>
+                  </Flex>:chat?<>
+                    <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2">{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{showChatActions(chat)}</Flex></Flex>
+                    {chatRuns.length>0&&<Box role="region" aria-label="Runs in this chat" style={{maxHeight:'27%',overflow:'auto',borderBottom:'1px solid var(--gray-a5)'}}><Box px="3" pt="2"><Text size="1" weight="medium" color="gray">Runs in this chat</Text></Box>{chatRuns.map((entry)=>runRow(entry,true))}</Box>}
+                    <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Flex direction="column" gap="3" px="3" py="3" role="log" aria-label="Messages">
+                      {chat.messages.map((message,index)=>{
+                        const runLink=message.run_id&&<Button size="1" color="gray" variant="outline" onClick={()=>{const entry=state.runs.find((item)=>item.id===message.run_id);if(entry)openRun(entry);}}><Activity size={13}/> Open run</Button>;
+                        if(message.speaker==='You')return <Flex key={index} justify="end">
+                          <Flex direction="column" gap="1" align="end" maxWidth="min(82%, 44rem)" minWidth="0">
+                            <Text size="1" color="gray" weight="medium">You</Text>
+                            <Box data-user-message="" px="3" py="2" maxWidth="100%">
+                              <Text as="div" size="2" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:prefs.font}}>{message.text}</Text>
+                            </Box>
+                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((path)=><Button key={path} size="1" variant="soft" color="gray" onClick={()=>void readFile(path)}><Paperclip size={12}/>{path}</Button>)}</Flex> : null}
+                            {runLink}
+                          </Flex>
+                        </Flex>;
+                        const modelReply=message.speaker==='GPT'||message.speaker==='Claude';
+                        return <Flex key={index} id={'reply-'+chat.id+'-'+index} gap="2" align="start">
+                          <Avatar size="1" fallback={message.speaker==='GPT'?'G':message.speaker==='Claude'?'C':'T'} color="gray" variant="soft"/>
+                          <Flex direction="column" gap="1" align="start" minWidth="0">
+                            <Flex gap="2" align="center">
+                              <Text size="2" weight="bold">{message.speaker==='Workbench'?'Tiller':message.speaker}</Text>
+                              {modelReply&&<Flex gap="1">
+                                <Glyph label={message.saved?'Remove saved reply':'Save reply'} pressed={Boolean(message.saved)} disabled={replyAction} onClick={()=>void handleReply(chat,index,'save')}><Bookmark size={13} fill={message.saved?'currentColor':'none'}/></Glyph>
+                                <Glyph label="Branch from reply" disabled={replyAction} onClick={()=>void handleReply(chat,index,'branch')}><GitFork size={13}/></Glyph>
+                              </Flex>}
+                            </Flex>
+                            <FormattedMarkdown text={message.text} size={prefs.font} resolveImage={(link)=>localImage('',link,message.run_id)}/>
+                            {runLink}
+                          </Flex>
+                        </Flex>;
+                      })}
+                      {chat.busy&&<Text role="status" size="2" color="gray">Waiting for {model}…</Text>}
+                      <div ref={bottom}/>
+                    </Flex></Box>
+                    {chat.archived?<Flex px="3" py="2" align="center" justify="between" gap="2">
+                      <Text size="2" color="gray">Archived chat</Text>
+                      <Button size="1" variant="soft" onClick={()=>void updateChat(chat,{action:'archive',archived:false}).catch(showProblem)}>Restore chat</Button>
+                    </Flex>:<Box px="3" py="2"><form onSubmit={(e)=>{e.preventDefault();void send();}}>
+                      {!!attachments[chat.id]?.length&&<Flex wrap="wrap" gap="2" mb="2">{attachments[chat.id].map((path)=><Badge key={path} color="gray" variant="soft">
+                        <Paperclip size={12}/><Text truncate title={path}>{path}</Text><Glyph label={'Remove attachment '+path} onClick={()=>detachFile(path)}><X size={12}/></Glyph>
+                      </Badge>)}</Flex>}
+                      <TextArea ref={composer} size="2" variant="surface" resize="vertical" rows={2} aria-label="Chat message" value={drafts[chat.id]||''} placeholder="Ask a question or describe a task…" onChange={(e)=>setDrafts((old)=>({...old,[chat.id]:e.target.value}))} onKeyDown={(e)=>{
+                        if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
+                        if(e.key==='Enter'&&!e.shiftKey){
+                          e.preventDefault();
+                          if(!chat.busy&&!submitting)e.currentTarget.form?.requestSubmit();
+                        }
+                        if(projectId&&e.key==='@'&&(attachments[chat.id]?.length||0)<5&&(!e.currentTarget.selectionStart||/\s/.test(e.currentTarget.value[e.currentTarget.selectionStart-1]))){e.preventDefault();setModal('reference');}}}/>
+                      <Flex mt="2" align="center" wrap="wrap" gap="2">
+                        <Glyph label="Attach project file" disabled={!projectId||(attachments[chat.id]?.length||0)>=5} onClick={()=>setModal('reference')}><Paperclip size={14}/></Glyph>
+                        <Flex align="center" gap="1"><Text size="1" color="gray">Chat</Text><ProviderPicker label="Chat model" value={model} onChange={(value)=>setChatModels((old)=>({...old,[chat.id]:value}))}/></Flex>
+                        <Flex align="center" gap="1"><Text size="1" color="gray">Run</Text><ProviderPicker label="Run model" value={runModels[chat.id]||model} onChange={(value)=>setRunModels((old)=>({...old,[chat.id]:value}))}/></Flex>
+                        <Choice label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
+                        <Flex gap="1" align="center"><Switch size="1" checked={auto[chat.id]!==false} aria-label="Auto-start" onCheckedChange={(value)=>setAuto((old)=>({...old,[chat.id]:value}))}/><Text size="1" color="gray">Auto</Text></Flex>
+                        <Flex flexGrow="1"/>
+                        <Button type="button" size="1" variant="soft" disabled={submitting||chat.busy} onClick={()=>void send(true)}><Play size={12}/> Start run</Button>
+                        <Button size="1" title="Send (Enter)" data-tiller-accent-fill="send" disabled={submitting||chat.busy}>Send <ArrowUp size={13}/></Button>
+                      </Flex>
+                    </form></Box>}
+                  </>:<Flex flexGrow="1" direction="column" align="center" justify="center" gap="2" p="3">
+                    <Avatar size="3" fallback={<MessageSquare size={18}/>} color="gray" variant="soft"/>
+                    <Heading size="4">{project?.name||'Calendar fixture'}</Heading>
+                    <Flex gap="2" mt="1"><Button size="2" onClick={()=>void newChat()}><Plus size={15}/> New chat</Button>{activeChats.length>0&&<Button size="2" color="gray" variant="soft" onClick={()=>openChat(activeChats.at(-1)!)}>Resume latest chat</Button>}</Flex>
+                  </Flex>}
+                </Flex>
+              </Panel>
+              {consolePanel&&<PanelSeparator aria-label="Resize terminal dock" style={{background:'var(--gray-a5)',height:1}}/>}{consolePanel}
+            </Group>
+          </Panel>
+          {prefs.dock==='right'&&inspectPanel&&<PanelSeparator aria-label="Resize inspector" style={divider}/>}
+          {prefs.dock==='right'&&inspectPanel}
+        </Group>
+      </Flex>
+
+      <Flex align="center" height="25px" px="2" gap="2" style={{background:'var(--color-panel-solid)',borderTop:'1px solid var(--gray-a5)',flexShrink:0}}>
+        <Text size="1" color="gray"><Circle size={8} fill="currentColor"/> Local</Text><Text size="1" color="gray">{scopedRuns.filter(running).length} active</Text><Flex flexGrow="1"/>
+        <Button color="gray" variant="ghost" size="1" onClick={()=>setModal('find')}><Kbd>Ctrl P</Kbd> Files</Button><Button color="gray" variant="ghost" size="1" onClick={()=>setModal('appearance')}>{prefs.density}</Button>
+      </Flex>
+      {modal==='appearance'&&<Appearance prefs={prefs} update={(next)=>{
+        updatePrefs(next);
+        if(next.inspectWidth!==undefined)setLayoutRevision((revision)=>revision+1);
+      }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
+      {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
+      {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
+      {modal==='project-run'&&project&&<ProjectRunDialog project={project.name} model={prefs.model} check={project.check}
+        review={prefs.review}
+        onStart={startProjectRun} onClose={()=>setModal(undefined)}/>}
+      {modal==='saved'&&<SavedReplies chats={scopedChats} onOpen={openReply} onClose={()=>setModal(undefined)}/>}
+      {approval&&<PlanApproval key={approval.id} plan={proposalFor(approval)} model={runModels[approval.chat_id]||approval.model}
+        onApprove={(plan,provider)=>approvePlan(approval,plan,provider)} onClose={()=>setApprovalId(undefined)}/>}
+      {renameTarget&&<RenameChat key={renameTarget.id} chat={renameTarget} onClose={()=>setRenameId(undefined)} onSave={(title)=>updateChat(renameTarget,{action:'rename',title})}/>}
+      {(modal==='commands'||modal==='find'||modal==='reference')&&<Palette key={modal} entries={modal==='commands'?commands:files
+        .filter((path)=>modal!=='reference'||!imageFile.test(path)).map((path)=>({label:path,hint:'File',action:()=>{if(modal==='reference')attachFile(path);else void readFile(path);}}))}
+        title={modal==='reference'?'Attach a project file':undefined} files={modal!=='commands'} onClose={()=>{
+          setModal(undefined);
+          if(modal==='reference')requestAnimationFrame(()=>composer.current?.focus());
+        }}/>}
+    </Flex>
+  </Theme>;
+}

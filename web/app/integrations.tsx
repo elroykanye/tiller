@@ -1,0 +1,157 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Badge, Box, Button, Callout, Card, Flex, Heading, Link, ScrollArea, Tabs, Text, TextField } from '@radix-ui/themes';
+import { ArrowLeft, ExternalLink, LogIn, RefreshCw, Search } from 'lucide-react';
+import { request } from './workspace';
+
+type Tool = 'github' | 'slack' | 'jira' | 'gmail' | 'calendar' | 'linear';
+type Entry = { id:string; title:string; detail:string; url?:string };
+type Status = { available:boolean; connected:boolean; pending:boolean; url?:string|null; error?:string|null };
+type AccountStatus = Record<Tool,Status>;
+
+const tools = {
+  github: { name:'GitHub', view:'Open pull requests and issues you’re involved in' },
+  slack: { name:'Slack', view:'Channels and recent messages' },
+  jira: { name:'Jira', view:'Open issues assigned to you' },
+  gmail: { name:'Gmail', view:'Recent inbox messages' },
+  calendar: { name:'Calendar', view:'Upcoming events on your Google Calendar' },
+  linear: { name:'Linear', view:'Open issues assigned to you' },
+} as const;
+
+function ToolPanel({tool}:{tool:Tool}) {
+  const service=tools[tool];
+  const [status,setStatus]=useState<Status>();
+  const [entries,setEntries]=useState<Entry[]>([]);
+  const [channel,setChannel]=useState<Entry>();
+  const [filter,setFilter]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+
+  const statusRequest=useCallback(async()=>{
+    const data=await request<AccountStatus>('integrations');
+    return data[tool];
+  },[tool]);
+
+  useEffect(()=>{
+    let active=true;
+    let checking=false;
+    async function refreshStatus() {
+      if(checking)return;
+      checking=true;
+      try {
+        const next=await statusRequest();
+        if(active)setStatus(next);
+      } catch(failure){if(active)setError((failure as Error).message);}
+      finally{checking=false;}
+    }
+    void refreshStatus();
+    const timer=setInterval(()=>void refreshStatus(),1000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[statusRequest]);
+
+  const connected=status?.connected===true;
+  useEffect(()=>{
+    if(!connected||status?.pending)return;
+    let active=true;
+    setBusy(true);
+    request<{entries:Entry[]}>('integrations/'+tool,{action:'list'})
+      .then(data=>{if(active)setEntries(data.entries);})
+      .catch(failure=>{if(active)setError((failure as Error).message);})
+      .finally(()=>{if(active)setBusy(false);});
+    return ()=>{active=false;};
+  },[connected,status?.pending,tool]);
+
+  async function signIn(){
+    setBusy(true);setError('');
+    try {
+      const {status:next}=await request<{status:Status}>('integrations/'+tool,{action:'start'});
+      setStatus(next);
+      if(next.url && location.protocol==='tiller:'){
+        await request('desktop/open-sign-in',{url:next.url},{'x-tiller-desktop':'open-sign-in'});
+      } else if(next.url){
+        window.open(next.url,'_blank','noopener,noreferrer');
+      }
+    } catch(failure){setError((failure as Error).message);}
+    finally{setBusy(false);}
+  }
+
+  async function disconnect(){
+    setBusy(true);setError('');
+    try {
+      await request('integrations/'+tool,{action:'disconnect'});
+      setStatus(old=>old?{...old,connected:false,pending:false,error:null,url:null}:old);
+      setEntries([]);setChannel(undefined);setFilter('');
+    } catch(failure){setError((failure as Error).message);}
+    finally{setBusy(false);}
+  }
+
+  async function load(nextChannel?:Entry){
+    setBusy(true);setError('');
+    try {
+      const result=await request<{entries:Entry[]}>('integrations/'+tool,{action:'list',channel:nextChannel?.id});
+      setEntries(result.entries);setChannel(nextChannel);setFilter('');
+    } catch(failure){setError((failure as Error).message);}
+    finally{setBusy(false);}
+  }
+
+  const visible=entries.filter((entry)=>`${entry.title} ${entry.detail} ${entry.id}`.toLowerCase().includes(filter.toLowerCase()));
+  const problem=error||status?.error;
+  return <Flex direction="column" gap="3" p="3">
+    <Flex align="center" wrap="wrap" justify="between" gap="2">
+      <Box><Heading size="3">{channel?.title||service.name}</Heading><Text color="gray" size="2">{channel?'Recent messages':service.view}</Text></Box>
+      <Flex align="center" gap="2">
+        {status&&<Badge color={connected?'green':'gray'}>{connected?'Connected':status.pending?'Signing in…':status.available?'Disconnected':'Unavailable'}</Badge>}
+        {connected&&<Button variant="ghost" color="gray" size="1" disabled={busy} onClick={()=>void disconnect()}>{tool==='github'?'Disconnect from Tiller':'Disconnect'}</Button>}
+      </Flex>
+    </Flex>
+    {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
+    {connected?<Flex direction="column" gap="2">
+      <Flex gap="2" align="center" wrap="wrap">
+        {channel&&<Button size="1" variant="soft" disabled={busy} onClick={()=>void load()}><ArrowLeft size={13}/> Channels</Button>}
+        <TextField.Root size="1" style={{flex:1}} aria-label="Filter integration items" placeholder="Filter items…" value={filter} onChange={(event)=>setFilter(event.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root>
+        <Button size="1" variant="soft" disabled={busy} onClick={()=>void load(channel)}><RefreshCw size={13}/> Refresh</Button>
+        {problem&&<Button size="1" variant="ghost" disabled={busy} onClick={()=>void signIn()}>Sign in again</Button>}
+      </Flex>
+      {!busy&&visible.length===0&&<Text color="gray" size="2">{filter?'No matching items.':'No items to show.'}</Text>}
+      {visible.map(entry=><Card key={entry.id} size="1">
+        <Flex direction="column" gap="1">
+          <Flex align="center" justify="between" gap="2">
+            {tool==='slack'&&!channel?<Button size="1" variant="ghost" disabled={busy} onClick={()=>void load(entry)}>{entry.title}</Button>:<Text weight="bold" size="2">{entry.title}</Text>}
+            {entry.url&&<Link href={entry.url} target="_blank" rel="noreferrer" size="1" aria-label={'Open in '+service.name}><ExternalLink size={14}/></Link>}
+          </Flex>
+          {(tool==='jira'||tool==='linear'||tool==='github')&&<Text size="1" color="gray">{entry.id}</Text>}
+          {entry.detail&&<Text size="2" color="gray" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.detail}</Text>}
+        </Flex>
+      </Card>)}
+    </Flex>:status&&<Flex direction="column" align="start" gap="2" maxWidth="440px">
+      {status.available?<Text size="2" color="gray">
+        {tool==='github'?'Use your existing GitHub sign-in or authorize in your browser.':'Sign in on the provider’s website and approve read-only access.'}
+      </Text>:<Text size="2" color="gray">Browser sign-in for {service.name} hasn’t been set up in this build.</Text>}
+      {tool==='github'&&status.pending&&<Text size="2" color="gray">If GitHub asks for a one-time code, it’s on your clipboard.</Text>}
+      <Flex gap="2" align="center">
+        <Button size="1" disabled={!status.available||busy||(tool==='github'&&status.pending)} onClick={()=>void signIn()}><LogIn size={13}/>{status.pending&&tool!=='github'?'Reopen sign-in':`Sign in with ${service.name}`}</Button>
+        {status.pending&&<Button size="1" variant="ghost" color="gray" disabled={busy} onClick={()=>void disconnect()}>Cancel</Button>}
+      </Flex>
+    </Flex>}
+    {busy&&<Text size="2" color="gray" role="status">Loading {service.name}…</Text>}
+  </Flex>;
+}
+
+export function IntegrationsHub({onClose}:{onClose:()=>void}) {
+  const [tool,setTool]=useState<Tool>('github');
+  return <Flex direction="column" flexGrow="1" minHeight="0" aria-label="Integrations">
+    <Flex align="center" justify="between" gap="2" px="3" py="2" style={{borderBottom:'1px solid var(--gray-a5)'}}>
+      <Heading size="3">Integrations</Heading>
+      <Button size="1" variant="soft" color="gray" onClick={onClose}><ArrowLeft size={13}/> Back to workspace</Button>
+    </Flex>
+    <Tabs.Root value={tool} onValueChange={(key)=>setTool(key as Tool)} style={{display:'flex',flexDirection:'column',flex:1,minHeight:0}}>
+      <Tabs.List aria-label="Integrated tools" size="1" mx="3" style={{overflowX:'auto',whiteSpace:'nowrap'}}>
+        {(Object.keys(tools) as Tool[]).map(key=><Tabs.Trigger key={key} value={key} aria-label={tools[key].name} data-tiller-tab="">{tools[key].name}</Tabs.Trigger>)}
+      </Tabs.List>
+      <Tabs.Content value={tool} key={tool} style={{flex:1,minHeight:0}}>
+        <ScrollArea scrollbars="vertical" style={{height:'100%'}}><ToolPanel tool={tool}/></ScrollArea>
+      </Tabs.Content>
+    </Tabs.Root>
+  </Flex>;
+}

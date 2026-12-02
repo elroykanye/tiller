@@ -1,0 +1,8 @@
+[package]
+name = "tiller-providers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "process", "time"] }

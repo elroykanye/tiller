@@ -1,0 +1,189 @@
+'use client';
+
+import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { Badge, Box, Button, Callout, Dialog as RadixDialog, Flex, Heading, IconButton, Kbd, ScrollArea, Select, Separator, Slider, Switch, Text, TextField, Tooltip } from '@radix-ui/themes';
+import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
+
+export type Provider = 'GPT' | 'Claude';
+export type Mode = 'Build' | 'Plan' | 'Review';
+export type Project = { id: string; name: string; root: string; check: string };
+export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean };
+export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; branch?: {chat_id:string;message_count:number} };
+export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; status: string; events: string[]; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string };
+export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
+export type ConnectionStatus = { gpt: boolean; claude: boolean };
+export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };
+export type View = 'Run' | 'Plan' | 'Changes' | 'Checks' | 'Context';
+export type Preferences = {
+  theme: 'graphite' | 'midnight' | 'light'; density: 'dense' | 'compact' | 'relaxed';
+  accent: 'grass' | 'bronze' | 'brown'; font: number; navWidth: number; inspectWidth: number;
+  consoleHeight: number; sidebar: boolean; inspector: boolean; console: boolean;
+  dock: 'left' | 'right'; wrap: boolean; review: Provider | 'Off'; model: Provider;
+};
+
+export const defaults: Preferences = {
+  theme:'graphite', density:'compact', accent:'grass', font:14, navWidth:218, inspectWidth:395, consoleHeight:180,
+  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, review:'Off', model:'Claude',
+};
+
+export async function request<T>(path: string, data?: object, headers?: Record<string,string>): Promise<T> {
+  const response = await fetch('/api/'+path, {
+    cache:'no-store',
+    ...(data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)}),
+  });
+  const result = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(result.error || `Local runner returned HTTP ${response.status}.`);
+  return result as T;
+}
+
+export const running = (run: Run) => ['Queued','Running','Checking'].includes(run.status);
+export const resumable = (run: Run) => ['Paused','Blocked'].includes(run.status);
+
+
+export function Choice<T extends string>({ label, value, items, onChange }: {
+  label: string; value: T; items: readonly (readonly [T, string])[]; onChange: (value: T)=>void;
+}) {
+  return <Select.Root size="1" value={value} onValueChange={(value)=>onChange(value as T)}>
+    <Select.Trigger aria-label={label}/>
+    <Select.Content>{items.map(([key,text])=><Select.Item key={key} value={key}>{text}</Select.Item>)}</Select.Content>
+  </Select.Root>;
+}
+
+export function ProviderPicker({label,value,onChange}:{label:string;value:Provider;onChange:(provider:Provider)=>void}) {
+  return <Choice label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
+}
+
+export function Glyph({label,children,onClick,pressed,disabled,indicator}:{
+  label:string;children:ReactNode;onClick:()=>void;pressed?:boolean;disabled?:boolean;indicator?:boolean;
+}) {
+  return <Tooltip content={label}><IconButton type="button" size="1" variant={pressed===true?'soft':'ghost'} color={pressed===true?undefined:'gray'} aria-label={label} aria-pressed={pressed} data-tiller-indicator={pressed&&indicator?'rail':undefined} disabled={disabled} onClick={onClick}>{children}</IconButton></Tooltip>;
+}
+
+export function RunStatus({run}:{run:Run}) {
+  if(run.status==='Completed'&&run.checks.startsWith('Verification skipped.'))return run.model_review==='Passed'
+    ? <Badge color="green" variant="soft">Model reviewed</Badge> : <Badge color="gray" variant="soft">Completed · unverified</Badge>;
+  const color=run.status==='Completed'?'green':run.status==='Blocked'?'red':running(run)?'amber':'gray';
+  return <Badge color={color} variant="soft">{run.status==='Completed'&&<Check size={12}/>} {run.status}</Badge>;
+}
+
+export function Dialog({title,subtitle,children,onClose,maxWidth='460px'}: {title:string;subtitle?:string;children:ReactNode;onClose:()=>void;maxWidth?:string}) {
+  return <RadixDialog.Root open onOpenChange={(open)=>{if(!open)onClose();}}>
+    <RadixDialog.Content maxWidth={maxWidth} aria-describedby={subtitle?'tiller-dialog-description':undefined}>
+      <Flex justify="between" align="start" mb="3">
+        <Box><RadixDialog.Title mb="0">{title}</RadixDialog.Title>{subtitle&&<RadixDialog.Description id="tiller-dialog-description" size="2" mt="1" color="gray">{subtitle}</RadixDialog.Description>}</Box>
+        <Glyph label={`Close ${title.toLowerCase()}`} onClick={onClose}><X size={15}/></Glyph>
+      </Flex>
+      {children}
+    </RadixDialog.Content>
+  </RadixDialog.Root>;
+}
+
+function Setting({label,children}:{label:string;children:ReactNode}) {
+  return <Flex justify="between" align="center" gap="3" py="2"><Text size="2">{label}</Text>{children}</Flex>;
+}
+
+export function Appearance({prefs,update,reset,onClose}:{prefs:Preferences;update:(changes:Partial<Preferences>)=>void;reset:()=>void;onClose:()=>void}) {
+  return <Dialog title="Appearance" subtitle="Saved on this device" onClose={onClose}>
+    <Setting label="Theme"><Choice label="Theme" value={prefs.theme} items={[[ 'graphite','Dark' ],[ 'midnight','Dim' ],[ 'light','Light' ]]} onChange={(theme)=>update({theme})}/></Setting>
+    <Setting label="Density"><Choice label="Density" value={prefs.density} items={[[ 'dense','Dense' ],[ 'compact','Compact' ],[ 'relaxed','Relaxed' ]]} onChange={(density)=>update({density})}/></Setting>
+    <Setting label={`Text size · ${prefs.font}px`}><Box width="115px"><Slider aria-label="Text size" size="1" min={12} max={18} step={1} value={[prefs.font]} onValueChange={([font])=>update({font})}/></Box></Setting>
+    <Setting label="Accent"><Choice label="Accent" value={prefs.accent} items={[[ 'grass','Fern' ],[ 'bronze','Clay' ],[ 'brown','Sand' ]]} onChange={(accent)=>update({accent})}/></Setting>
+    <Setting label="Layout"><Flex gap="1"><Button size="1" variant="soft" onClick={()=>update({sidebar:true,inspector:true,console:false,inspectWidth:395})}>Workspace</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:true,console:false,inspectWidth:620})}>Review</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:false,console:false})}>Focus</Button></Flex></Setting>
+    <Setting label="Inspector side"><Choice label="Inspector side" value={prefs.dock} items={[[ 'right','Right' ],[ 'left','Left' ]]} onChange={(dock)=>update({dock})}/></Setting>
+    <Setting label="Wrap code and diffs"><Switch aria-label="Wrap code and diffs" size="1" checked={prefs.wrap} onCheckedChange={(wrap)=>update({wrap})}/></Setting>
+    <Separator size="4" my="2"/>
+    <Setting label="Default model"><ProviderPicker label="Default model" value={prefs.model} onChange={(model)=>update({model})}/></Setting>
+    <Setting label="Build reviewer"><Choice label="Build reviewer" value={prefs.review} items={[[ 'Off','Finish run' ],[ 'Claude','Review with Claude' ],[ 'GPT','Review with GPT' ]]} onChange={(review)=>update({review})}/></Setting>
+    <Flex justify="between" mt="3"><Button size="1" color="gray" variant="soft" onClick={reset}>Reset</Button><Button size="1" onClick={onClose}>Done</Button></Flex>
+  </Dialog>;
+}
+
+export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:ConnectionStatus;login?:{provider:Provider;progress:Login};onConnect:(provider:Provider)=>void;onRefresh:()=>void;onClose:()=>void}) {
+  return <Dialog title="Subscription connections" subtitle="Sign in with your existing subscriptions" onClose={onClose}>
+    <Flex direction="column" gap="3">
+      {([['GPT','ChatGPT','Pi · OpenAI Codex',status?.gpt],['Claude','Claude','Pi · Claude Code bridge',status?.claude]] as const).map(([provider,name,engine,connected])=>
+        <Flex justify="between" align="center" key={provider}><Box><Text as="div" weight="medium">{name}</Text><Text size="1" color="gray">{engine}</Text></Box>
+          {connected?<Badge color="green"><Check size={12}/> Connected</Badge>:<Button size="1" variant="soft" disabled={login?.provider===provider&&login.progress.pending} onClick={()=>onConnect(provider)}>Connect {name}</Button>}
+        </Flex>)}
+      {login?.progress.pending&&(login.progress.url?<Button asChild size="1" variant="soft"><a href={login.progress.url} target="_blank" rel="noreferrer">Continue with ChatGPT <ArrowRight size={13}/></a></Button>:<Text size="2" color="gray">{login.provider==='Claude'?'Finish in the browser Claude Code opened.':'Preparing browser sign-in…'}</Text>)}
+      {login?.progress.error&&<Callout.Root color="red" size="1"><Callout.Icon><AlertCircle size={14}/></Callout.Icon><Callout.Text>{login.progress.error}</Callout.Text></Callout.Root>}
+    </Flex>
+    <Flex justify="between" mt="4"><Button size="1" color="gray" variant="soft" onClick={onRefresh}>Refresh status</Button><Button size="1" onClick={onClose}>Done</Button></Flex>
+  </Dialog>;
+}
+
+export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSave:(path:string,check:string)=>Promise<void>;onClose:()=>void}) {
+  const [path,setPath]=useState(project?.root||'');
+  const [check,setCheck]=useState(project?.check||'');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [native,setNative]=useState(false);
+  const [picking,setPicking]=useState(false);
+  useEffect(()=>setNative(location.protocol==='tiller:'),[]);
+  async function browse(){
+    setPicking(true);setError('');
+    try {
+      const chosen=await request<{path:string|null}>('desktop/pick-folder',{}, {'x-tiller-desktop':'pick-folder'});
+      if(chosen.path)setPath(chosen.path);
+    } catch(failure){setError((failure as Error).message);}
+    finally{setPicking(false);}
+  }
+  async function save(event:FormEvent) {
+    event.preventDefault();setBusy(true);setError('');
+    try {await onSave(path,check);}
+    catch(failure){setError((failure as Error).message);}
+    finally{setBusy(false);}
+  }
+  return <Dialog title={project?'Project settings':'Add project'} onClose={onClose}>
+    <form onSubmit={(event)=>void save(event)}>
+      <Flex direction="column" gap="3">
+        <Box><Text as="label" htmlFor="project-folder" size="2">Local Git folder</Text>
+          <Flex mt="1" gap="2" align="center"><TextField.Root id="project-folder" style={{flex:1}} value={path} readOnly={!!project} onChange={(e)=>setPath(e.target.value)} required placeholder="/home/you/projects/app" autoFocus/>
+            {native&&!project&&<Button type="button" variant="soft" disabled={picking} onClick={()=>void browse()}><FolderOpen size={14}/> Browse</Button>}
+          </Flex>
+        </Box>
+        <Box>
+          <Text as="label" htmlFor="project-verification" size="2">Test command <Text color="gray">(optional)</Text></Text>
+          <TextField.Root id="project-verification" mt="1" value={check} onChange={(e)=>setCheck(e.target.value)} placeholder="Example: node --test" maxLength={1024} aria-describedby="project-verification-help"/>
+          <Text as="div" id="project-verification-help" size="1" color="gray" mt="1">Tiller runs this after edits in an isolated checkout. Leave it blank to skip verification.</Text>
+        </Box>
+        {error&&<Callout.Root size="1" color="red"><Callout.Text>{error}</Callout.Text></Callout.Root>}
+        <Flex justify="end" gap="2"><Button type="button" size="1" color="gray" variant="soft" onClick={onClose}>Cancel</Button><Button size="1" disabled={busy||picking}>{project?'Save project':'Add project'}</Button></Flex>
+      </Flex>
+    </form>
+  </Dialog>;
+}
+
+export type PaletteEntry = { label:string; hint:string; action:()=>void };
+export function Palette({entries,files,onClose,title}:{entries:PaletteEntry[];files:boolean;onClose:()=>void;title?:string}) {
+  const [search,setSearch]=useState('');
+  const [index,setIndex]=useState(0);
+  const matches=entries.filter((entry)=>entry.label.toLowerCase().includes(search.toLowerCase())).slice(0,40);
+  function choose(entry:PaletteEntry){onClose();entry.action();}
+  return <Dialog title={title||(files?'Find a file':'Find a command')} onClose={onClose}>
+    <TextField.Root autoFocus aria-label={files?'Search files':'Search commands'} value={search} onChange={(e)=>{setSearch(e.target.value);setIndex(0);}}
+      placeholder={files?'File path…':'Command or chat…'} onKeyDown={(e)=>{
+        if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setIndex((old)=>Math.max(0,Math.min(matches.length-1,old+(e.key==='ArrowDown'?1:-1))));}
+        if(e.key==='Enter'&&matches[index]){e.preventDefault();choose(matches[index]);}
+      }}><TextField.Slot side="right"><Kbd>Esc</Kbd></TextField.Slot></TextField.Root>
+    <ScrollArea mt="2" style={{maxHeight:360}}><Flex gap="1" direction="column" p="1">
+      {matches.map((entry,i)=><Button key={entry.label+entry.hint} size="1" variant={i===index?'soft':'ghost'} color={i===index?undefined:'gray'} style={{justifyContent:'space-between'}} onClick={()=>choose(entry)}><Text truncate>{entry.label}</Text><Text size="1" color="gray">{entry.hint}</Text></Button>)}
+      {!matches.length&&<Text size="2" color="gray">{files?'No matching project files.':'No matching commands.'}</Text>}
+    </Flex></ScrollArea>
+  </Dialog>;
+}
+
+export function Empty({children}:{children:ReactNode}) {
+  return <Box p="3"><Text size="2" color="gray">{children}</Text></Box>;
+}
+
+export function Patch({run,wrap}:{run:Run;wrap:boolean}) {
+  const codeStyle:CSSProperties={whiteSpace:wrap?'pre-wrap':'pre',overflowWrap:wrap?'anywhere':'normal',font:'12px/1.65 var(--code-font-family)',margin:0};
+  if(run.patch)return <Box asChild p="2"><pre style={codeStyle}>{run.patch.split('\n').map((line,index)=>{
+    const lineHeader=/^(?:\+\+\+|---|diff --git|@@)/.test(line);
+    const color=lineHeader?'var(--accent-11)':line.startsWith('+')?'var(--green-11)':line.startsWith('-')?'var(--red-11)':undefined;
+    return <span key={index} style={{color}}>{line||' '}{'\n'}</span>;
+  })}</pre></Box>;
+  if(run.after)return <Box p="2"><Heading size="1">calendar.mjs · Before</Heading><pre style={{...codeStyle,color:'var(--red-11)'}}>{run.before}</pre><Heading size="1">calendar.mjs · After</Heading><pre style={{...codeStyle,color:'var(--green-11)'}}>{run.after}</pre></Box>;
+  return <Empty>No recorded edits.</Empty>;
+}
