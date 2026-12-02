@@ -70,6 +70,8 @@ The **Context** button in each chat shows the last measured context, the window 
 
 Use **Preview chat input** to see the draft, reference excerpts, conversation seed, and project or run details Tiller will hand to Pi. **Send as chat** checks the preview version and routes the turn as a reply to the displayed model. **Trim to a fresh context** retains the visible transcript and lets you choose how many recent messages to carry into a new Pi session. Pi supplies system instructions, tool definitions, and any history from an existing session separately.
 
+In **New project run**, choose **Preview run input** to review the first prompt for the selected model and commit. The file list comes from that commit. **Start reviewed run** checks the preview again before queuing. Steering queued before the first model reply is handled on a separate turn. The run’s **Context** tab in the desktop app keeps the latest 12 prepared inputs in local workspace storage, including steering and review turns. An input longer than 64 KiB is marked as truncated in that history.
+
 Use **Stop reply** to interrupt an ordinary chat response and **Retry reply** to try the same prompt again. While a reply is active, **Queue** saves one follow-up with its selected models and file references. If the active reply stops or fails, Tiller holds the follow-up until retry succeeds or you choose **Send queued instead**.
 
 Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.
@@ -130,6 +132,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `POST /api/chats/{id}/messages` | `text`, `chat_model`, `run_model`, `auto`, `manual`, optional `mode`, `review_model`, project file `references`, and an optional `request_id` with 32 hex digits for idempotent submissions |
 | `POST /api/chats/{id}/context/preview` | Preview the text Tiller will pass to Pi for `text`, `model`, and optional `references`. Pass the returned `version` as `context_version` with `auto: false` and `manual: false` when sending the reviewed draft. |
 | `POST /api/chats/{id}/context/trim` | Start a fresh chat session and `keep` up to 16 recent eligible messages as seed context. The chat transcript stays visible. |
+| `POST /api/projects/{id}/runs/preview` | Prepare the first input from the selected task, model, mode, and commit. Use the returned `version` as `preview_version` when creating the reviewed run. |
 | `GET /api/chats/{id}/live` | In-progress reply text when Pi has emitted visible text |
 | `POST /api/chats/{id}/reply` | `stop` an active reply or `retry` the same prompt with a selected `model` |
 | `POST /api/chats/{id}/messages/{index}` | `save` with `saved` or `branch` from a zero-based model reply index |

@@ -155,6 +155,8 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_usage: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<DeliveryMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub delivery_files: BTreeMap<String, String>,

@@ -3,6 +3,7 @@ mod checkouts;
 mod connectors;
 mod fixture;
 mod project;
+mod run_inputs;
 mod run_queue;
 mod shell;
 
@@ -165,15 +166,14 @@ struct ProjectRunInput {
     review_model: Option<String>,
     base_revision: Option<String>,
     delivery: Option<DeliveryMode>,
+    preview_version: Option<String>,
 }
 
-async fn create_project_run(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectRunInput>,
-) -> ResultJson {
-    origin(&app, &headers)?;
+async fn resolve_project_run(
+    app: &App,
+    id: &str,
+    input: &ProjectRunInput,
+) -> Result<(PathBuf, String), (StatusCode, Json<Value>)> {
     let task = input.task.trim();
     let mode = input.mode.as_deref().unwrap_or("Build");
     if task.is_empty()
@@ -190,7 +190,7 @@ async fn create_project_run(
             "Enter a task and choose a valid model and run mode.",
         ));
     }
-    let root = project_folder(&app, &id, None).await?;
+    let root = project_folder(app, id, None).await?;
     let reference = input
         .base_revision
         .as_deref()
@@ -206,6 +206,66 @@ async fn create_project_run(
     let base_revision = project::revision(&root, reference)
         .await
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    Ok((root, base_revision))
+}
+
+async fn prepared_project_prompt(
+    project_id: &str,
+    root: &FsPath,
+    revision: &str,
+    input: &ProjectRunInput,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    let mode = input.mode.as_deref().unwrap_or("Build");
+    let paths = if mode == "Build" {
+        project::committed_files(root, revision)
+            .await
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
+    } else {
+        Vec::new()
+    };
+    let prompt = run_inputs::initial_prompt(mode, input.task.trim(), Some(&paths));
+    let binding = json!({"project_id":project_id,"folder":root.to_string_lossy(),"base_revision":revision,
+        "model":input.model,"mode":mode,"review_model":input.review_model,"delivery":input.delivery,"prompt":prompt});
+    let version = run_inputs::digest(&binding.to_string());
+    Ok((prompt, version))
+}
+
+async fn preview_project_run(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectRunInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let (root, revision) = resolve_project_run(&app, &id, &input).await?;
+    let (text, version) = prepared_project_prompt(&id, &root, &revision, &input).await?;
+    Ok(Json(
+        json!({"text":text,"version":version,"base_revision":revision}),
+    ))
+}
+
+async fn create_project_run(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectRunInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
+    let task = input.task.trim();
+    let mode = input.mode.as_deref().unwrap_or("Build");
+    let reviewed_input = if let Some(expected) = &input.preview_version {
+        let (prompt, version) = prepared_project_prompt(&id, &root, &base_revision, &input).await?;
+        if expected != &version {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Run input changed. Refresh the preview before starting.",
+            ));
+        }
+        Some(run_inputs::reviewed_digest(&input.model, &prompt))
+    } else {
+        None
+    };
     let mut data = app.data.lock().await;
     if !data
         .projects
@@ -244,6 +304,7 @@ async fn create_project_run(
         goal: task.into(),
         mode: mode.into(),
         base_revision: Some(base_revision),
+        reviewed_input,
         delivery: (mode == "Build").then(|| input.delivery.unwrap_or_default()),
         model: input.model,
         status: "Queued".into(),
@@ -1372,6 +1433,9 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
             run.base_revision.as_deref(),
         )
         .await?;
+        if run.reviewed_input.is_some() && run.base_revision.as_deref() != Some(&base) {
+            return Err("The checkout revision changed after the input was reviewed.".into());
+        }
         if run.base_revision.as_deref() != Some(&base) {
             update_run(app, id, |run| run.base_revision = Some(base)).await?;
         }
@@ -1418,33 +1482,22 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     } else {
         ToolAccess::Fixture
     };
-    let mut prompt = if run.mode == "Plan" {
-        format!(
-            "Draft an implementation plan for this task without editing any files: {}. Use Markdown. State the relevant files and why they matter, list the proposed changes in order, and specify how to verify the result. Call out decisions the user needs to make before approving the build.",
-            run.goal
-        )
-    } else if run.mode == "Review" {
-        format!(
-            "Mode: {}. Investigate this task without editing: {}. Summarize findings and cite files.",
-            run.mode, run.goal
-        )
+    let paths = if selected.is_some() && run.mode == "Build" {
+        Some(if run.reviewed_input.is_some() {
+            let revision = run
+                .base_revision
+                .as_deref()
+                .ok_or("Reviewed run has no pinned revision.")?;
+            project::committed_files(&dir, revision).await?
+        } else {
+            project::files(&dir).await?
+        })
     } else if selected.is_some() {
-        let files = project::files(&dir)
-            .await?
-            .into_iter()
-            .take(120)
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "Complete this task in the isolated Git checkout: {}. Inspect the relevant tracked files, edit only what the task needs, and summarize the changes with paths relative to the run checkout. Describe where files are in that checkout and report only checks you actually performed. Tiller separately reports configured verification. File paths:\n{}",
-            run.goal, files
-        )
+        Some(Vec::new())
     } else {
-        format!(
-            "Complete this task in the disposable calendar checkout: {}. Inspect calendar.mjs and calendar.test.mjs. Edit calendar.mjs only. Preserve the tests. The runner executes them after you finish. Make the edit with your tools, then summarize briefly.",
-            run.goal
-        )
+        None
     };
+    let mut prompt = run_inputs::initial_prompt(&run.mode, &run.goal, paths.as_deref());
 
     if let Some(context) = &run.reference_context {
         prompt.push_str(context);
@@ -1468,6 +1521,11 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
         .find(|chat| chat.id == run.chat_id && chat.branch.is_some())
     {
         prompt.push_str(&branch_context(chat));
+    }
+    if let Some(expected) = &run.reviewed_input
+        && &run_inputs::reviewed_digest(&run.model, &prompt) != expected
+    {
+        return Err("The run input changed after it was reviewed.".into());
     }
     update_run(app, id, |run| {
         run.evidence.begin(RunPhase::Model, evidence_now())
@@ -1598,7 +1656,12 @@ async fn turn_with_instructions(
     let mut first = true;
     let mut pending = update_run(app, id, |run| run.accepting_input = true).await?;
     loop {
-        let size = pending.instructions.len();
+        // Steering arriving after review belongs in a separate turn.
+        let size = if first && pending.reviewed_input.is_some() {
+            0
+        } else {
+            pending.instructions.len()
+        };
         let prompt = if first && size == 0 {
             base.to_string()
         } else {
@@ -1609,11 +1672,12 @@ async fn turn_with_instructions(
                 } else {
                     "Continue the current task."
                 },
-                pending.instructions.join("\n")
+                pending.instructions[..size].join("\n")
             )
         };
         let answer = observed_turn(app, id, model, dir, &prompt, access).await?;
         pending = update_run(app, id, |run| {
+            run.reviewed_input = None;
             run.instructions.drain(..size);
             run.accepting_input = !run.instructions.is_empty();
         })
@@ -1634,17 +1698,29 @@ async fn observed_turn(
     access: ToolAccess,
 ) -> Result<tiller_providers::Response, String> {
     let (send, mut events) = mpsc::unbounded_channel();
-    let project = if matches!(access, ToolAccess::Project) {
-        app.data
-            .lock()
-            .await
+    let (project, stage) = {
+        let data = app.data.lock().await;
+        let run = data
             .runs
             .iter()
             .find(|run| run.id == id)
-            .and_then(|run| run.project_id.clone())
-    } else {
-        None
+            .ok_or("Run not found.")?;
+        let project = if matches!(access, ToolAccess::Project) {
+            run.project_id.clone()
+        } else {
+            None
+        };
+        (
+            project,
+            if run.review_pending {
+                "Review".to_owned()
+            } else {
+                run.mode.clone()
+            },
+        )
     };
+    run_inputs::record(&app.runtime, id, model, &stage, dir, prompt)
+        .map_err(|_| "Could not save the prepared run input.")?;
     let operation = connectors::operation(app, project.as_deref(), id, "run")?;
     let call = app.engine.call_reporting(
         model,
@@ -3274,6 +3350,17 @@ async fn control(
         }
         "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
             shell::check_run_shell(&app, &id)?;
+            if previous.reviewed_input.is_some()
+                && body
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model != &previous.model)
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Resume with the model shown in the input preview. Choose a different model after its first reply or start a new reviewed run.",
+                ));
+            }
             if checkouts::must_restore(&app.runtime, &id)
                 .map_err(|_| error(StatusCode::CONFLICT, "Checkout storage is unavailable."))?
             {
@@ -3619,6 +3706,7 @@ impl Runner {
         let mut routes = Router::new();
         if private_connector_host {
             routes = routes
+                .route("/api/runs/{id}/inputs", post(run_inputs::get))
                 .route(
                     "/api/desktop/shell",
                     post(shell::handle).layer(DefaultBodyLimit::max(128 * 1024)),
@@ -3668,6 +3756,7 @@ impl Runner {
             .route("/api/projects", post(register_project))
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
+            .route("/api/projects/{id}/runs/preview", post(preview_project_run))
             .route("/api/projects/{id}/files", get(browse))
             .route("/api/projects/{id}/reference", get(preview_reference))
             .route(

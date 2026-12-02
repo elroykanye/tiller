@@ -4,9 +4,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Callout, Code, Flex, Text, TextArea, TextField } from '@radix-ui/themes';
 import { Play } from 'lucide-react';
 import { Choice, Dialog, ProviderPicker, deliveryChoices, request, type DeliveryMode, type Mode, type Project, type Provider } from './workspace';
+import { PreparedRunText } from './run-prepared-inputs';
 
-export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode};
+export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode;preview_version?:string};
 type GitContext={revision:string;branch:string;dirty_count:number;dirty:string[];branches:string[]};
+type Preview={text:string;version:string;base_revision:string};
 
 export function ProjectRunDialog({project,model:initial,review,delivery:initialDelivery,onClose,onStart}:{
   project:Project; model:Provider; review:Provider|'Off'; delivery:DeliveryMode;
@@ -22,6 +24,12 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
   const [gitError,setGitError]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const [reviewing,setReviewing]=useState(false);
+  const [preview,setPreview]=useState<{value:Preview;key:string}>();
+  const input:ProjectRunInput={task:task.trim(),model,mode,review_model:mode==='Build'&&reviewer!=='Off'?reviewer:undefined,
+    base_revision:revision.trim()||git?.revision,delivery:mode==='Build'?delivery:undefined};
+  const key=JSON.stringify(input);
+  const prepared=preview?.key===key?preview.value:undefined;
   useEffect(()=>{
     let current=true;
     void request<GitContext>(`projects/${project.id}/git`).then(value=>{if(current)setGit(value);})
@@ -30,13 +38,21 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
   },[project.id]);
   async function start(event:FormEvent) {
     event.preventDefault();
-    if(!task.trim()||busy)return;
+    if(!input.task||busy||reviewing&&!prepared)return;
     setBusy(true);setError('');
     try {
-      await onStart({task:task.trim(),model,mode,review_model:mode==='Build'&&reviewer!=='Off'?reviewer:undefined,
-        base_revision:revision.trim()||git?.revision,delivery:mode==='Build'?delivery:undefined});
+      await onStart({...input,preview_version:prepared?.version});
       onClose();
-    } catch (failure) {setError((failure as Error).message);setBusy(false);}
+    } catch (failure) {setError((failure as Error).message);setPreview(undefined);setBusy(false);}
+  }
+  async function inspectInput(){
+    if(busy||!input.task)return;
+    setBusy(true);setReviewing(true);setError('');
+    try{
+      const value=await request<Preview>(`projects/${project.id}/runs/preview`,input);
+      setPreview({value,key});
+    }catch(failure){setPreview(undefined);setError((failure as Error).message);}
+    finally{setBusy(false);}
   }
   return <Dialog title="New project run" subtitle={project.name} maxWidth="550px" onClose={onClose}>
     <form onSubmit={event=>void start(event)}>
@@ -72,9 +88,17 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
           <Text size="1" color="gray">{project.check?'Tiller runs the project tests before any model review.':'This project has no test command. Model review can inspect the diff.'}</Text>
         </>}
         {error&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{error}</Callout.Text></Callout.Root>}
+        {reviewing&&<Flex direction="column" gap="2">
+          {prepared&&<>
+            <Text size="1" color="gray">First input for {model} · Base {prepared.base_revision.slice(0,12)}. Pi adds system instructions and available tools.</Text>
+            <PreparedRunText text={prepared.text}/>
+          </>}
+          {!prepared&&!busy&&!error&&<Text size="1" color="gray">Run settings changed. Preview the updated input.</Text>}
+        </Flex>}
         <Flex justify="end" gap="2">
           <Button type="button" variant="soft" color="gray" size="1" onClick={onClose}>Cancel</Button>
-          <Button size="1" disabled={busy||!task.trim()}><Play size={13}/> Start project run</Button>
+          <Button type="button" variant="soft" color="gray" size="1" disabled={busy||!input.task} onClick={()=>void inspectInput()}>{reviewing?'Refresh run preview':'Preview run input'}</Button>
+          <Button size="1" disabled={busy||!input.task||reviewing&&!prepared}><Play size={13}/> {reviewing?'Start reviewed run':'Start project run'}</Button>
         </Flex>
       </Flex>
     </form>

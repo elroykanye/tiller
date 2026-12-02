@@ -878,6 +878,49 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (received?.speaker !== 'GPT' || !received.text.includes('CONTEXT-REVIEW-794103'))
         throw Error('GPT did not answer the reviewed prompt: '+received?.text);
     }
+    if (document.querySelector('button[aria-label="Close chat input preview"]'))
+      document.querySelector('button[aria-label="Close chat input preview"]').click();
+    button('New run').click();
+    const reviewedRun = 'Create input-preview.html with the heading Run input verified. Edit only that file.';
+    inputValue(await waitFor(() => document.querySelector('textarea[aria-label="Run task"]'), 'Direct run form did not open'),
+      reviewedRun);
+    if (window.verifyRunInputs) {
+      await choose('Run model','GPT');
+      await choose('Model reviewer','Claude');
+    }
+    (await waitFor(() => button('Preview run input'), 'The run dialog offered no input preview')).click();
+    const runPreview = await waitFor(() => document.querySelector('[aria-label="Prepared run input"]'), 'No run input preview was displayed');
+    if (!runPreview.textContent.includes('input-preview.html') || !runPreview.textContent.includes('README.md') ||
+        runPreview.textContent.includes('rendered-hello.html'))
+      throw Error('The preview did not use the task and committed file inventory.');
+    const projectRunRoute = '/api/projects/sample-project/runs';
+    const post = (path, body) => fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const settings = {task: reviewedRun, mode:'Build', model:'GPT'};
+    const response = await post(projectRunRoute+'/preview',settings);
+    const review = await response.json();
+    const stale = await post(projectRunRoute,{...settings,model:'Claude',preview_version:review.version});
+    if (stale.status !== 409) throw Error('The server accepted a run with a stale input preview');
+    if (window.verifyRunInputs) {
+      const reviewedPrompt = runPreview.textContent;
+      button('Start reviewed run').click();
+      let run;
+      for (let attempt=0; attempt<230; attempt++){
+        const projectState = await (await fetch('/api/state')).json();
+        run = projectState.runs.find(run=>run.goal===reviewedRun);
+        if (run?.status==='Ready to apply' || run?.status==='Completed' || run?.status==='Blocked') break;
+        await new Promise(resolve=>setTimeout(resolve,600));
+      }
+      if (!run || !['Ready to apply','Completed'].includes(run.status)) throw Error('The reviewed project run did not finish: '+run?.events.at(-1));
+      const {turns} = await (await post('/api/runs/'+run.id+'/inputs',{})).json();
+      const reviewTurn = turns.find(turn=>turn.model==='Claude'&&turn.stage==='Review');
+      if (turns[0]?.model!=='GPT'||turns[0].text!==reviewedPrompt||
+          !reviewTurn?.text.includes('input-preview.html')||!reviewTurn.text.includes('Diff:'))
+        throw Error('The recorded build and reviewer inputs did not match the actual prompts.');
+      selectRunTab('Context');
+      const history = await waitFor(()=>document.querySelector('[aria-label="Run model inputs"]')?.querySelector('summary')?.textContent.includes('Review · Claude')&&document.querySelector('[aria-label="Run model inputs"]'),'Run Context did not show the reviewer input');
+      history.querySelector('details').open=true;
+      await waitFor(()=>history.querySelector('[aria-label="Prepared run input"]')?.textContent.includes('Diff:'),'The reviewer input was not inspectable');
+    }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

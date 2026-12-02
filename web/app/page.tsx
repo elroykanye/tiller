@@ -23,6 +23,7 @@ import { ManageCheckoutButton } from './checkout-storage';
 import { InteractiveShell } from './interactive-shell';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatInputPreview } from './chat-input-preview';
+import { RunPreparedInputs } from './run-prepared-inputs';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
@@ -750,6 +751,7 @@ export default function Tiller() {
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
           <RunContextMeter samples={run.context_usage||[]}/>
+          <RunPreparedInputs key={run.id} id={run.id} status={run.status} count={run.context_usage?.length||0}/>
           <RunHandoff key={run.id} run={run} revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:run.id):undefined} onChanges={()=>openRun(run,'Changes')} onApplied={refreshHandoff}/>
           {run.base_revision&&<Box><Text as="div" size="1" color="gray">Base commit</Text><Code size="1" style={{overflowWrap:'anywhere'}}>{run.base_revision}</Code></Box>}
           <Box><Text as="div" size="1" color="gray">Run ID</Text><Code size="1">{run.id}</Code></Box><Box><Text as="div" size="1" color="gray">Provider</Text><Text size="2">{run.model==='GPT'?'ChatGPT plan':'Claude Code subscription'}</Text></Box></Flex>}
@@ -767,7 +769,11 @@ export default function Tiller() {
           ? <Button size="1" variant="soft" onClick={()=>openRun(linkedBuilds.get(run.id)!)}>Open linked build</Button>
           : <Button size="1" onClick={()=>setApprovalId(run.id)}>Review and approve</Button>)}
         {running(run)&&<Button size="1" variant="soft" color="gray" onClick={()=>void control(run,'pause')}><Pause size={13}/> Pause</Button>}
-        {resumable(run)&&<><ProviderPicker label="Resume with model" value={resumeModel} onChange={setResumeModel}/><Button size="1" onClick={()=>void control(run,'resume')}><Play size={13}/> Resume</Button></>}
+        {resumable(run)&&<>
+          {run.reviewed_input?<Badge color="gray" title="The first reply uses the model from the input preview">Reviewed for {run.model}</Badge>
+            :<ProviderPicker label="Resume with model" value={resumeModel} onChange={setResumeModel}/>}
+          <Button size="1" onClick={()=>void control(run,'resume',run.reviewed_input?run.model:undefined)}><Play size={13}/> Resume</Button>
+        </>}
         {(running(run)||resumable(run)||run.status==='Ready to apply')&&<Button size="1" variant="soft" color="red" onClick={()=>void control(run,'cancel')}>Cancel run</Button>}
       </Flex>
     </Flex>

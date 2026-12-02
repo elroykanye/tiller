@@ -471,7 +471,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_runner_does_not_expose_shell_operations() {
+    async fn standalone_runner_hides_desktop_only_routes() {
         let runtime = tempfile::tempdir().unwrap();
         let origin = "http://127.0.0.1:8790";
         let runner = tiller_server::Runner::open(runtime.path(), origin.into()).unwrap();
@@ -484,6 +484,17 @@ mod tests {
             .body(Body::from(
                 r#"{"action":"attach","target":{"project_id":"fixture"}}"#,
             ))
+            .unwrap();
+        assert_eq!(
+            runner.router().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/runs/fixture/inputs")
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
             .unwrap();
         assert_eq!(
             runner.router().oneshot(request).await.unwrap().status(),

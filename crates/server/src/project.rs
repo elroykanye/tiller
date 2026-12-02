@@ -174,6 +174,15 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
         ],
     )
     .await?;
+    Ok(normalize_paths(&paths))
+}
+
+pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, String> {
+    let paths = git(dir, &["ls-tree", "-r", "--name-only", "-z", revision]).await?;
+    Ok(normalize_paths(&paths))
+}
+
+fn normalize_paths(paths: &str) -> Vec<String> {
     let mut result: Vec<String> = paths
         .split('\0')
         .filter(|name| safe_name(Path::new(name)))
@@ -181,7 +190,7 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
         .collect();
     result.sort();
     result.dedup();
-    Ok(result)
+    result
 }
 
 pub async fn files(dir: &Path) -> Result<Vec<String>, String> {

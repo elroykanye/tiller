@@ -162,9 +162,10 @@ fn main() {
     let verify_stream = std::env::var_os("TILLER_VERIFY_STREAM").is_some();
     let verify_delivery = std::env::var_os("TILLER_VERIFY_DELIVERY").is_some();
     let verify_context_delivery = std::env::var_os("TILLER_VERIFY_CONTEXT_DELIVERY").is_some();
+    let verify_run_inputs = std::env::var_os("TILLER_VERIFY_RUN_INPUTS").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
     let setup = format!(
-        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyTerminal = {verify_terminal};",
+        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -230,7 +231,11 @@ fn main() {
     });
     gtk::glib::timeout_add_local_once(
         Duration::from_secs(
-            if verify_delivery || verify_context_delivery || mcp_model.as_deref() == Some("GPT") {
+            if verify_delivery
+                || verify_context_delivery
+                || verify_run_inputs
+                || mcp_model.as_deref() == Some("GPT")
+            {
                 240
             } else if verify_plan_build || verify_stream || mcp_model.is_some() {
                 180
@@ -263,6 +268,47 @@ fn main() {
     assert_eq!(exported["schema_version"], 1);
     assert_eq!(exported["run_id"], "sample-plan");
     assert_eq!(exported["tool_activity"]["0"]["path"], "math.mjs");
+    if verify_run_inputs {
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(state_dir.join("state.json")).unwrap()).unwrap();
+        let run = state["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| {
+                run["goal"]
+                    .as_str()
+                    .is_some_and(|goal| goal.starts_with("Create input-preview.html"))
+            })
+            .expect("reviewed run persisted");
+        let id = run["id"].as_str().unwrap();
+        let artifact: serde_json::Value = serde_json::from_slice(
+            &fs::read(state_dir.join("run-inputs").join(format!("{id}.json"))).unwrap(),
+        )
+        .unwrap();
+        let suffix = format!("_{id}.jsonl");
+        let session = fs::read_dir(state_dir.join("pi-sessions"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+            .expect("reviewed run has a Pi session");
+        let log = fs::read_to_string(session.path()).unwrap();
+        let user = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["type"] == "message" && event["message"]["role"] == "user")
+            .expect("Pi recorded the initial user message");
+        let content = &user["message"]["content"];
+        let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+            content
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .collect()
+        });
+        assert_eq!(Some(text.as_str()), artifact[0]["text"].as_str());
+    }
     if mcp_model.is_some() {
         let file = fs::read_to_string(mcp_receipts).unwrap();
         let receipts: Vec<serde_json::Value> = file
