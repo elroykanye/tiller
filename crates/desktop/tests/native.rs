@@ -161,9 +161,10 @@ fn main() {
     let verify_skip_checks = std::env::var_os("TILLER_VERIFY_SKIP_CHECKS").is_some();
     let verify_stream = std::env::var_os("TILLER_VERIFY_STREAM").is_some();
     let verify_delivery = std::env::var_os("TILLER_VERIFY_DELIVERY").is_some();
+    let verify_context_delivery = std::env::var_os("TILLER_VERIFY_CONTEXT_DELIVERY").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
     let setup = format!(
-        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyTerminal = {verify_terminal};",
+        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyTerminal = {verify_terminal};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -228,13 +229,15 @@ fn main() {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_delivery || mcp_model.as_deref() == Some("GPT") {
-            240
-        } else if verify_plan_build || verify_stream || mcp_model.is_some() {
-            180
-        } else {
-            65
-        }),
+        Duration::from_secs(
+            if verify_delivery || verify_context_delivery || mcp_model.as_deref() == Some("GPT") {
+                240
+            } else if verify_plan_build || verify_stream || mcp_model.is_some() {
+                180
+            } else {
+                65
+            },
+        ),
         gtk::main_quit,
     );
     gtk::main();

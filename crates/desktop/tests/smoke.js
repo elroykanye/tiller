@@ -844,6 +844,40 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!(await preserve()).ok) throw Error('The shell did not release the checkout after exiting');
     button('End shell').click();
     await waitFor(() => button('Start shell'), 'Ending the shell did not release its terminal session');
+    document.querySelector('button[aria-label="Close terminal"]').click();
+    const reviewedText = window.verifyContextDelivery
+      ? 'Create no files. Reply with exactly CONTEXT-REVIEW-794103 and use no tools.'
+      : 'Show the checked input for this turn.';
+    inputValue(await waitFor(() => document.querySelector('textarea[aria-label="Chat message"]'), 'Chat composer unavailable'), reviewedText);
+    (await waitFor(() => button('Preview chat input'), 'The composer offered no chat input preview')).click();
+    const contextPreview = await waitFor(() => document.querySelector('[aria-label="Prepared chat input"]'), 'No prepared chat input was displayed');
+    if (!contextPreview.textContent.includes(reviewedText) || !contextPreview.textContent.includes(window.testProject))
+      throw Error('The prepared input did not include the draft and project context.');
+    (await waitFor(() => button('Trim to a fresh context'), 'The preview did not expose manual trimming')).click();
+    await waitFor(() => document.querySelector('[aria-label="Fresh context settings"]'), 'Context trim settings were unavailable');
+    button('Start fresh context').click();
+    await waitFor(() => document.querySelector('[role="dialog"]')?.textContent.includes('Fresh Pi session') &&
+      document.querySelector('[aria-label="Prepared chat input"]')?.textContent.includes(reviewedText), 'Trimming did not rebuild the prompt for a fresh Pi session');
+    const contextChat = (await (await fetch('/api/state')).json()).chats.find(chat => chat.id === 'sample-html-chat');
+    if (!contextChat.messages.some(message => message.text.includes('Delivered the HTML page')) || !contextChat.reply_session || !contextChat.context_seed)
+      throw Error('Trimming lost the visible transcript or did not persist a fresh session.');
+    if (window.verifyContextDelivery) {
+      button('Send as chat').click();
+      await waitFor(() => !document.querySelector('[aria-label="Prepared chat input"]'), 'The reviewed prompt did not send');
+      let received;
+      for (let attempt = 0; attempt < 150 && !received; attempt++) {
+        const state = await (await fetch('/api/state')).json();
+        const active = state.chats.find(chat => chat.id === contextChat.id);
+        if (!active.busy && active.messages.some(message => message.speaker === 'You' && message.text === reviewedText)) {
+          if (active.context_seed || state.runs.some(run => run.goal === reviewedText)) throw Error('A reviewed chat input used the wrong session or started a run');
+          received = active.messages.at(-1);
+        } else {
+          await new Promise(resolve => setTimeout(resolve,500));
+        }
+      }
+      if (received?.speaker !== 'GPT' || !received.text.includes('CONTEXT-REVIEW-794103'))
+        throw Error('GPT did not answer the reviewed prompt: '+received?.text);
+    }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

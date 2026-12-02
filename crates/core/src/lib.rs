@@ -94,6 +94,10 @@ pub struct Chat {
     pub retry_message: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_seed: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -22,6 +22,7 @@ import { RunHandoff } from './run-handoff';
 import { ManageCheckoutButton } from './checkout-storage';
 import { InteractiveShell } from './interactive-shell';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
+import { ChatInputPreview } from './chat-input-preview';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
@@ -34,6 +35,7 @@ type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'pr
 type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
+const emptyReferences:ProjectReference[]=[];
 function projectReference(document:string, link:string) {
   try {
     const origin='https://project.invalid';
@@ -71,6 +73,7 @@ export default function Tiller() {
   const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
   const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
   const [sentExcerpt,setSentExcerpt]=useState<string>();
+  const [contextPreviewId,setContextPreviewId]=useState<string>();
   const [approvalHistoryChat,setApprovalHistoryChat]=useState<string>();
   const [queued,setQueued]=useState<Record<string,ChatInput>>({});
   const [queueErrors,setQueueErrors]=useState<Record<string,string>>({});
@@ -881,7 +884,7 @@ export default function Tiller() {
                           : preview.text}</pre>}
                     </Box></Box>
                   </Flex>:chat?<>
-                    <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2"><ChatContextMeter samples={chat.messages.flatMap(message=>message.context_usage?[message.context_usage]:[])} selection={model}/>{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{project&&<Glyph size="1" label="Connector approval history" onClick={()=>setApprovalHistoryChat(chat.id)}><History size={14}/></Glyph>}{showChatActions(chat)}</Flex></Flex>
+                    <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2"><ChatContextMeter samples={chat.context_seed?[]:chat.messages.flatMap(message=>message.context_usage?[message.context_usage]:[])} selection={model}/>{chat.context_seed&&<Badge variant="soft" color="green">Fresh context</Badge>}{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{project&&<Glyph size="1" label="Connector approval history" onClick={()=>setApprovalHistoryChat(chat.id)}><History size={14}/></Glyph>}{showChatActions(chat)}</Flex></Flex>
                     {chatRuns.length>0&&<Box role="region" aria-label="Runs in this chat" style={{maxHeight:'27%',overflow:'auto',borderBottom:'1px solid var(--gray-a5)'}}><Box px="3" pt="2"><Text size="1" weight="medium" color="gray">Runs in this chat</Text></Box>{chatRuns.map((entry)=>runRow(entry,true))}</Box>}
                     <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}} onScroll={event=>{
                       const viewport=event.currentTarget;
@@ -957,6 +960,8 @@ export default function Tiller() {
                         if(projectId&&e.key==='@'&&(attachments[chat.id]?.length||0)<5&&(!e.currentTarget.selectionStart||/\s/.test(e.currentTarget.value[e.currentTarget.selectionStart-1]))){e.preventDefault();setModal('reference');}}}/>
                       <Flex mt="2" align="center" wrap="wrap" gap="2">
                         <Glyph size="2" label="Attach project file" disabled={!projectId||(attachments[chat.id]?.length||0)>=5} onClick={()=>setModal('reference')}><Paperclip size={14}/></Glyph>
+                        <Button type="button" size="2" variant="ghost" color="gray" disabled={submitting||chat.busy||!!queued[chat.id]}
+                          onClick={()=>setContextPreviewId(chat.id)}>Preview chat input</Button>
                         <Flex align="center" gap="1"><Text size="1" color="gray">Chat</Text><ProviderPicker size="2" label="Chat model" value={model} onChange={(value)=>setChatModels((old)=>({...old,[chat.id]:value}))}/></Flex>
                         <Flex align="center" gap="1"><Text size="1" color="gray">Run</Text><ProviderPicker size="2" label="Run model" value={runModels[chat.id]||model} onChange={(value)=>setRunModels((old)=>({...old,[chat.id]:value}))}/></Flex>
                         <Choice size="2" label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
@@ -993,6 +998,9 @@ export default function Tiller() {
         if(next.inspectWidth!==undefined)setLayoutRevision((revision)=>revision+1);
       }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
       {approvalHistoryChat&&project&&<ConnectorHistory project={project} chat={approvalHistoryChat} onClose={()=>setApprovalHistoryChat(undefined)}/>}
+      {chat&&contextPreviewId===chat.id&&<ChatInputPreview key={chat.id} chatId={chat.id} draft={drafts[chat.id]||''} model={model}
+        references={attachments[chat.id]||emptyReferences} onTrimmed={()=>void refresh()} onClose={()=>setContextPreviewId(undefined)}
+        onSent={()=>{setDrafts(old=>({...old,[chat.id]:''}));setAttachments(old=>({...old,[chat.id]:[]}));setContextPreviewId(undefined);void refresh();}}/>}
       {sentExcerpt&&<Dialog title="Sent references" onClose={()=>setSentExcerpt(undefined)} maxWidth="620px">
         <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
       </Dialog>}

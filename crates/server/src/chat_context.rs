@@ -1,0 +1,369 @@
+use super::{
+    App, Chat, ProjectReference, ResultJson, chat_run_context, error, model, origin,
+    read_chat_references, save,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{path::PathBuf, sync::Arc};
+use tiller_providers::ToolAccess;
+use uuid::Uuid;
+
+pub(super) struct Resolved {
+    pub cwd: PathBuf,
+    pub access: ToolAccess,
+    pub text: String,
+    pub project: Option<String>,
+    pub sources: [u8; 32],
+}
+
+pub(super) fn sources<'a>(
+    data: &'a tiller_core::Workbench,
+    chat_id: &str,
+) -> (
+    Option<&'a tiller_core::Project>,
+    Option<&'a tiller_core::Run>,
+) {
+    let project = data
+        .chats
+        .iter()
+        .find(|chat| chat.id == chat_id)
+        .and_then(|chat| chat.project_id.as_deref())
+        .and_then(|id| {
+            data.projects
+                .iter()
+                .find(|project| project.id == id && !project.archived)
+        });
+    let latest = data.runs.iter().rev().find(|run| run.chat_id == chat_id);
+    (project, latest)
+}
+
+pub(super) fn source_stamp(
+    project: Option<&tiller_core::Project>,
+    run: Option<&tiller_core::Run>,
+) -> [u8; 32] {
+    let binding = json!({
+        "project": project.map(|project| (&project.id, &project.root)),
+        "run": run.map(|run| json!({
+            "id":run.id, "mode":run.mode, "status":run.status, "goal":run.goal,
+            "checks":run.checks.lines().next(), "review":run.model_review, "fixture_output":!run.after.is_empty(),
+            "delivery_files":run.delivery_files.keys().collect::<Vec<_>>(), "verified":run.verified_files,
+        })),
+    });
+    Sha256::digest(binding.to_string().as_bytes()).into()
+}
+
+impl Resolved {
+    pub(super) fn check_sources(
+        &self,
+        data: &tiller_core::Workbench,
+        id: &str,
+    ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+        let (project, run) = sources(data, id);
+        if self.sources != source_stamp(project, run) {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Project or run context changed. Refresh the chat input preview.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PreviewInput {
+    text: String,
+    model: String,
+    #[serde(default)]
+    references: Vec<ProjectReference>,
+}
+
+pub(super) fn eligible(speaker: &str) -> bool {
+    speaker == "You" || model(speaker)
+}
+
+pub(super) fn retained(chat: &Chat, end: usize) -> &[tiller_core::Message] {
+    let end = end.min(chat.messages.len());
+    let start = chat.context_start.unwrap_or(0).min(end);
+    &chat.messages[start..end]
+}
+
+pub(super) fn inherited(chat: &Chat) -> String {
+    if chat.context_seed || chat.retry_message.is_some() {
+        let messages = retained(chat, chat.messages.len());
+        if !messages.iter().any(|message| eligible(&message.speaker)) {
+            return String::new();
+        }
+        let introduction = if chat.context_start.is_some() {
+            "Earlier messages retained in this chat."
+        } else {
+            "Earlier messages in this chat."
+        };
+        super::transcript_context(messages, introduction)
+    } else {
+        chat.branch
+            .as_ref()
+            .filter(|branch| branch.needs_seed)
+            .map(|_| super::branch_context(chat))
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn version(chat: &Chat, provider: &str, prompt: &str, context: &Resolved) -> String {
+    let metadata = json!({
+        "chat": chat.id, "messages": chat.messages.len(), "session": chat.reply_session,
+        "cutoff": chat.context_start, "seed": chat.context_seed, "retry": chat.retry_message,
+        "provider": provider, "folder": context.cwd.to_string_lossy(), "project": context.project,
+    });
+    let mut hash = Sha256::new();
+    hash.update(metadata.to_string().as_bytes());
+    hash.update([0]);
+    hash.update(prompt.as_bytes());
+    hash.update(context.text.as_bytes());
+    hash.update(context.sources);
+    format!("{:x}", hash.finalize())
+}
+
+pub(super) async fn preview(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<PreviewInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let text = input.text.trim();
+    if text.is_empty() || text.len() > 8000 || !model(&input.model) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a message and select a subscription model.",
+        ));
+    }
+    let context = chat_run_context(&app, &id).await;
+    let data = app.data.lock().await;
+    let index = data
+        .chats
+        .iter()
+        .position(|chat| chat.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    let chat = &data.chats[index];
+    if chat.busy || chat.archived {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Open an idle chat to preview its next input.",
+        ));
+    }
+    context.check_sources(&data, &id)?;
+    let references = read_chat_references(&data, index, &input.references, &app.runtime)?;
+    let inherited = inherited(chat);
+    let prompt = format!("{text}{references}{inherited}");
+    let fresh = chat.context_seed
+        || chat.retry_message.is_some()
+        || chat.branch.as_ref().is_some_and(|branch| branch.needs_seed);
+    Ok(Json(json!({
+        "version": version(chat, &input.model, &prompt, &context),
+        "text": prompt + &context.text,
+        "fresh": fresh,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrimInput {
+    keep: usize,
+}
+
+pub(super) async fn trim(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<TrimInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if input.keep > 16 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Keep up to 16 recent chat messages.",
+        ));
+    }
+    let _jobs = app.chat_jobs.lock().await;
+    let mut data = app.data.lock().await;
+    let index = data
+        .chats
+        .iter()
+        .position(|chat| chat.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    let chat = &mut data.chats[index];
+    if chat.busy || chat.archived {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Open an idle chat before changing its context.",
+        ));
+    }
+    let saved = chat.clone();
+    let start = chat.context_start.unwrap_or(0).min(chat.messages.len());
+    let eligible = chat.messages[start..]
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, message)| self::eligible(&message.speaker));
+    let kept: Vec<_> = eligible.take(input.keep).collect();
+    let floor = kept
+        .last()
+        .map_or(chat.messages.len(), |(index, _)| start + index);
+    let count = kept.len();
+    chat.context_start = Some(floor);
+    chat.context_seed = true;
+    chat.reply_session = Some(Uuid::new_v4().to_string());
+    chat.retry_message = None;
+    if let Some(branch) = &mut chat.branch {
+        branch.needs_seed = false;
+    }
+    if let Err(problem) = save(&app, &data) {
+        data.chats[index] = saved;
+        return Err(problem);
+    }
+    Ok(Json(json!({"kept":count})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Input, MessageAction, Runner, Workbench, add_message, message_action, new_chat, send, store,
+    };
+
+    const ORIGIN: &str = "http://127.0.0.1:8790";
+    const CHAT: &str = "preview-test";
+
+    fn headers() -> HeaderMap {
+        HeaderMap::from_iter([(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static(ORIGIN),
+        )])
+    }
+
+    fn setup() -> (tempfile::TempDir, Runner) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut chat = new_chat(CHAT.into(), None);
+        chat.reply_session = Some("original-session".into());
+        add_message(&mut chat, "You", "hidden historical marker", None);
+        add_message(&mut chat, "GPT", "recent retained marker", None);
+        add_message(&mut chat, "Tiller", "operational event", None);
+        store(
+            &temp.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
+        let runner = Runner::open(temp.path(), ORIGIN.into()).unwrap();
+        (temp, runner)
+    }
+
+    async fn assemble(runner: &Runner) -> serde_json::Value {
+        let Json(result) = preview(
+            State(runner.app.clone()),
+            Path(CHAT.into()),
+            headers(),
+            Json(PreviewInput {
+                text: "  next draft  ".into(),
+                model: "GPT".into(),
+                references: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn trims_history_and_rejects_the_stale_prompt_without_adding_a_message() {
+        let (_temp, runner) = setup();
+        let prior = assemble(&runner).await;
+        let Json(trimmed) = trim(
+            State(runner.app.clone()),
+            Path(CHAT.into()),
+            headers(),
+            Json(TrimInput { keep: 1 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(trimmed["kept"], 1);
+        let current = assemble(&runner).await;
+        assert_eq!(current["fresh"], true);
+        assert_ne!(current["version"], prior["version"]);
+        let preview = current["text"].as_str().unwrap();
+        assert!(preview.starts_with("next draft"));
+        assert!(preview.contains("recent retained marker"));
+        assert!(!preview.contains("hidden historical marker"));
+        assert!(!preview.contains("operational event"));
+        let error = send(
+            State(runner.app.clone()),
+            Path(CHAT.into()),
+            headers(),
+            Json(Input {
+                text: "next draft".into(),
+                chat_model: "GPT".into(),
+                run_model: "GPT".into(),
+                auto: false,
+                manual: false,
+                references: vec![],
+                request_id: None,
+                mode: None,
+                review_model: None,
+                delivery: None,
+                context_version: Some(prior["version"].as_str().unwrap().into()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        let data = runner.app.data.lock().await;
+        let chat = &data.chats[0];
+        assert_eq!(chat.messages.len(), 3);
+        assert_ne!(chat.reply_session.as_deref(), Some("original-session"));
+        assert_eq!(retained(chat, 3)[0].text, "recent retained marker");
+        drop(data);
+        let Json(branch) = message_action(
+            State(runner.app.clone()),
+            Path((CHAT.into(), 1)),
+            headers(),
+            Json(MessageAction::Branch),
+        )
+        .await
+        .unwrap();
+        let branch: Chat = serde_json::from_value(branch["chat"].clone()).unwrap();
+        assert_eq!(branch.messages.len(), 2);
+        let branch_seed = inherited(&branch);
+        assert!(branch_seed.contains("recent retained marker"));
+        assert!(!branch_seed.contains("hidden historical marker"));
+        let Json(_) = trim(
+            State(runner.app.clone()),
+            Path(CHAT.into()),
+            headers(),
+            Json(TrimInput { keep: 0 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(assemble(&runner).await["text"], "next draft");
+    }
+
+    #[tokio::test]
+    async fn source_stamp_detects_a_run_changing_after_resolution() {
+        let (_temp, runner) = setup();
+        let context = chat_run_context(&runner.app, CHAT).await;
+        let mut data = runner.app.data.lock().await;
+        data.runs.push(tiller_core::Run {
+            chat_id: CHAT.into(),
+            status: "Queued".into(),
+            ..tiller_core::Run::default()
+        });
+        assert!(context.check_sources(&data, CHAT).is_err());
+    }
+}

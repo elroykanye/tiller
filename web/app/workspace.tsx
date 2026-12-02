@@ -29,7 +29,7 @@ export function isProjectReference(value:unknown):value is ProjectReference{
     &&'end_line' in value&&(value.end_line===null||typeof value.end_line==='number'));
 }
 export type Message = { speaker: string; text: string; run_id?: string; references?: ProjectReference[]; reference_context?:string; saved?: boolean; request_id?:string;context_usage?:TokenContext };
-export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; branch?: {chat_id:string;message_count:number} };
+export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; context_seed?:boolean; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;

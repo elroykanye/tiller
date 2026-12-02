@@ -1,3 +1,4 @@
+mod chat_context;
 mod checkouts;
 mod connectors;
 mod fixture;
@@ -151,6 +152,8 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
         branch: None,
         retry_message: None,
         reply_session: None,
+        context_start: None,
+        context_seed: false,
     }
 }
 
@@ -327,9 +330,11 @@ async fn message_action(
                     message_count: messages.len(),
                     needs_seed: true,
                 }),
+                context_start: source.context_start.map(|start| start.min(messages.len())),
                 messages,
                 retry_message: None,
                 reply_session: None,
+                context_seed: false,
             };
             data.chats.push(branch.clone());
             if let Err(error) = save(&app, &data) {
@@ -345,7 +350,10 @@ fn branch_context(chat: &Chat) -> String {
     let Some(branch) = &chat.branch else {
         return String::new();
     };
-    let messages = &chat.messages[..branch.message_count.min(chat.messages.len())];
+    let messages = chat_context::retained(chat, branch.message_count);
+    if chat.context_start.is_some() && messages.is_empty() {
+        return String::new();
+    }
     transcript_context(messages, "Earlier messages copied into this branch.")
 }
 
@@ -355,7 +363,7 @@ fn transcript_context(messages: &[Message], introduction: &str) -> String {
     for message in messages
         .iter()
         .rev()
-        .filter(|message| message.speaker == "You" || model(&message.speaker))
+        .filter(|message| chat_context::eligible(&message.speaker))
         .take(16)
     {
         if budget == 0 {
@@ -442,6 +450,7 @@ struct Input {
     references: Vec<ProjectReference>,
     request_id: Option<String>,
     delivery: Option<DeliveryMode>,
+    context_version: Option<String>,
 }
 
 async fn send(
@@ -468,6 +477,21 @@ async fn send(
             "Enter a message and select a subscription model.",
         ));
     }
+    let reviewed_context = if let Some(version) = &input.context_version {
+        if input.auto
+            || input.manual
+            || version.len() != 64
+            || !version.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Review and send this input as a chat reply.",
+            ));
+        }
+        Some(chat_run_context(&app, &id).await)
+    } else {
+        None
+    };
     let mut jobs = app.chat_jobs.lock().await;
     let mut data = app.data.lock().await;
     let chat = data
@@ -497,19 +521,34 @@ async fn send(
         ));
     }
     let references = input.references;
-    if references.len() > 5
-        || references
-            .iter()
-            .any(|reference| reference.path().is_empty() || reference.path().len() > 1024)
-    {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Attach up to five project files.",
-        ));
-    }
     let reference_context = read_chat_references(&data, chat, &references, &app.runtime)?;
     let saved_reference_context = (!references.is_empty()).then(|| reference_context.clone());
     let previous = data.chats[chat].clone();
+    let inherited = chat_context::inherited(&previous);
+    let prompt = format!(
+        "{}{reference_context}{inherited}",
+        if reviewed_context.is_some() {
+            text
+        } else {
+            &input.text
+        }
+    );
+    if let Some(context) = &reviewed_context {
+        context.check_sources(&data, &id)?;
+        if input.context_version.as_deref()
+            != Some(&chat_context::version(
+                &previous,
+                &input.chat_model,
+                &prompt,
+                context,
+            ))
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Chat input changed. Refresh the preview before sending.",
+            ));
+        }
+    }
     data.chats[chat].model = input.chat_model.clone();
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
         data.chats[chat].title = text.trim_start_matches("/task ").chars().take(46).collect();
@@ -604,17 +643,9 @@ async fn send(
         return Ok(Json(json!({"runId":run_id})));
     }
 
-    let inherited = if previous.retry_message.is_some() {
+    if previous.retry_message.is_some() {
         data.chats[chat].reply_session = Some(Uuid::new_v4().to_string());
-        transcript_context(&previous.messages, "Earlier messages in this chat.")
-    } else {
-        previous
-            .branch
-            .as_ref()
-            .filter(|branch| branch.needs_seed)
-            .map(|_| branch_context(&previous))
-            .unwrap_or_default()
-    };
+    }
     data.chats[chat].busy = true;
     data.chats[chat].retry_message = data.chats[chat].messages.len().checked_sub(1);
     let session = data.chats[chat]
@@ -626,7 +657,6 @@ async fn send(
         return Err(error);
     }
     drop(data);
-    let prompt = format!("{}{reference_context}{inherited}", input.text);
     launch_chat(
         app.clone(),
         &mut jobs,
@@ -634,6 +664,7 @@ async fn send(
         session,
         input.chat_model,
         prompt,
+        reviewed_context,
     );
     Ok(Json(json!({"accepted":true})))
 }
@@ -645,12 +676,22 @@ fn launch_chat(
     session: String,
     provider: String,
     prompt: String,
+    reviewed_context: Option<chat_context::Resolved>,
 ) {
     let preview = Arc::new(SyncMutex::new(String::new()));
     let active_preview = Arc::clone(&preview);
     let job_id = id.clone();
     let task = tokio::spawn(async move {
-        let (folder, access, context, project) = chat_run_context(&app, &job_id).await;
+        let chat_context::Resolved {
+            cwd: folder,
+            access,
+            text: context,
+            project,
+            ..
+        } = match reviewed_context {
+            Some(context) => context,
+            None => chat_run_context(&app, &job_id).await,
+        };
         let prompt = prompt + &context;
         let response = match connectors::operation(&app, project.as_deref(), &job_id, "chat") {
             Ok(operation) => {
@@ -696,6 +737,7 @@ fn launch_chat(
             match response {
                 Ok(response) => {
                     chat.retry_message = None;
+                    chat.context_seed = false;
                     if let Some(branch) = &mut chat.branch {
                         branch.needs_seed = false;
                     }
@@ -791,7 +833,7 @@ async fn reply_action(
                 read_chat_references(&data, index, &original.references, &app.runtime)?
             };
             let context = transcript_context(
-                &chat.messages[..message_index],
+                chat_context::retained(chat, message_index),
                 "Earlier messages in this chat.",
             );
             let prompt = format!("{}{references}{context}", original.text);
@@ -804,7 +846,7 @@ async fn reply_action(
                 return Err(error);
             }
             drop(data);
-            launch_chat(app.clone(), &mut jobs, id, session, provider, prompt);
+            launch_chat(app.clone(), &mut jobs, id, session, provider, prompt, None);
         }
     }
     Ok(Json(json!({"accepted":true})))
@@ -816,6 +858,16 @@ fn read_chat_references(
     references: &[ProjectReference],
     private: &FsPath,
 ) -> Result<String, (StatusCode, Json<Value>)> {
+    if references.len() > 5
+        || references
+            .iter()
+            .any(|reference| reference.path().is_empty() || reference.path().len() > 1024)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Attach up to five project files.",
+        ));
+    }
     if references.is_empty() {
         return Ok(String::new());
     }
@@ -2369,27 +2421,16 @@ async fn run_handoff(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
     )))
 }
 
-async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String, Option<String>) {
-    let (project, linked) = {
+async fn chat_run_context(app: &App, id: &str) -> chat_context::Resolved {
+    let (project, linked, sources) = {
         let data = app.data.lock().await;
-        let project = data
-            .chats
-            .iter()
-            .find(|chat| chat.id == id)
-            .and_then(|chat| chat.project_id.as_deref())
-            .and_then(|id| {
-                data.projects
-                    .iter()
-                    .find(|project| project.id == id && !project.archived)
-            })
-            .map(|project| (project.id.clone(), PathBuf::from(&project.root)));
-        let linked = data
-            .runs
-            .iter()
-            .rev()
-            .find(|run| run.chat_id == id)
-            .cloned();
-        (project, linked)
+        let (project, linked) = chat_context::sources(&data, id);
+        let stamp = chat_context::source_stamp(project, linked);
+        (
+            project.map(|project| (project.id.clone(), PathBuf::from(&project.root))),
+            linked.cloned(),
+            stamp,
+        )
     };
     let project = project.filter(|(_, root)| {
         fs::canonicalize(root).is_ok_and(|path| path == *root && path.is_dir())
@@ -2407,7 +2448,13 @@ async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String, 
         (app.runtime.join("fixture"), ToolAccess::None, String::new())
     };
     let Some(run) = linked else {
-        return (folder, access, project_context, project.map(|(id, _)| id));
+        return chat_context::Resolved {
+            cwd: folder,
+            access,
+            text: project_context,
+            project: project.map(|(id, _)| id),
+            sources,
+        };
     };
     let project_root = project.as_ref().map(|(_, root)| root.clone());
     let project_id = project.map(|(id, _)| id);
@@ -2430,9 +2477,21 @@ async fn chat_run_context(app: &App, id: &str) -> (PathBuf, ToolAccess, String, 
             "Completed" | "Ready to apply" | "Blocked"
         )
     {
-        (handoff.cwd, ToolAccess::ReadOnly, context, project_id)
+        chat_context::Resolved {
+            cwd: handoff.cwd,
+            access: ToolAccess::ReadOnly,
+            text: context,
+            project: project_id,
+            sources,
+        }
     } else {
-        (folder, access, project_context + &context, project_id)
+        chat_context::Resolved {
+            cwd: folder,
+            access,
+            text: project_context + &context,
+            project: project_id,
+            sources,
+        }
     }
 }
 
@@ -3578,6 +3637,11 @@ impl Runner {
             .route("/api/chats", post(create_chat))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/messages", post(send))
+            .route(
+                "/api/chats/{id}/context/preview",
+                post(chat_context::preview),
+            )
+            .route("/api/chats/{id}/context/trim", post(chat_context::trim))
             .route("/api/chats/{id}/live", get(live_reply))
             .route("/api/chats/{id}/reply", post(reply_action))
             .route("/api/chats/{id}/messages/{index}", post(message_action))
