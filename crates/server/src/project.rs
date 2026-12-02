@@ -757,7 +757,7 @@ pub async fn command(
             .output(),
     )
     .await
-    .map_err(|_| io::Error::other("Isolated command timed out"))??;
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Isolated command timed out"))??;
     let mut text: String = String::from_utf8_lossy(&output.stdout)
         .chars()
         .take(12000)

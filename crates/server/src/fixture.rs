@@ -63,7 +63,7 @@ pub async fn verify(dir: &Path, bundled_node: Option<&Path>) -> io::Result<(bool
             .output(),
     )
     .await
-    .map_err(|_| io::Error::other("Isolated checks timed out"))??;
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Isolated checks timed out"))??;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

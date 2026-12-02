@@ -15,6 +15,7 @@ fn main() {
     gtk::init().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path().join("repo");
+    let export_file = folder.path().join("exported-run.json");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(project.join("images/examples")).unwrap();
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
@@ -161,6 +162,22 @@ fn main() {
         }
         gtk::glib::ControlFlow::Continue
     });
+    let requested_export = export_file.clone();
+    gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+        for window in gtk::Window::list_toplevels() {
+            if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>()
+                && chooser.action() == gtk::FileChooserAction::Save
+            {
+                if chooser.filename().as_deref() == Some(requested_export.as_path()) {
+                    chooser.response(gtk::ResponseType::Accept);
+                    return gtk::glib::ControlFlow::Break;
+                }
+                chooser.set_current_folder(requested_export.parent().unwrap());
+                chooser.set_current_name("exported-run.json");
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
     gtk::glib::timeout_add_local_once(
         Duration::from_secs(if verify_delivery || mcp_model.as_deref() == Some("GPT") {
             240
@@ -178,6 +195,11 @@ fn main() {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    let exported: serde_json::Value =
+        serde_json::from_slice(&fs::read(export_file).unwrap()).unwrap();
+    assert_eq!(exported["schema_version"], 1);
+    assert_eq!(exported["run_id"], "sample-plan");
+    assert_eq!(exported["tool_activity"]["0"]["path"], "math.mjs");
     if mcp_model.is_some() {
         let file = fs::read_to_string(mcp_receipts).unwrap();
         let receipts: Vec<serde_json::Value> = file

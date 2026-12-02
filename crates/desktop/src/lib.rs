@@ -8,6 +8,7 @@ pub use bundle::install as install_pi;
 use gtk::{gio, prelude::*};
 use include_dir::{Dir, include_dir};
 use std::{
+    io::{self, Write},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -21,6 +22,7 @@ const HOME_URL: &str = "tiller://app/";
 const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
+const EXPORT_RUN: &str = "/api/desktop/export-run";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
 fn is_app_url(uri: &Uri) -> bool {
@@ -214,6 +216,101 @@ fn pick_folder(responder: RequestAsyncResponder) {
     dialog.show();
 }
 
+fn export_run_request(body: &[u8]) -> Option<String> {
+    if body.len() > 1024 {
+        return None;
+    }
+    let input: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let id = input["run_id"].as_str()?;
+    (!id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
+    .then(|| id.to_owned())
+}
+
+fn write_evidence(path: &Path, content: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Choose an export folder."))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(content)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|error| error.error)?;
+    let _ = std::fs::File::open(parent).and_then(|folder| folder.sync_all());
+    Ok(())
+}
+
+fn save_run_evidence(
+    id: &str,
+    reply: Response<Vec<u8>>,
+    responder: RequestAsyncResponder,
+    handle: tokio::runtime::Handle,
+) {
+    if !reply.status().is_success() {
+        responder.respond(reply);
+        return;
+    }
+    let parent = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.is_active());
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Save run evidence"),
+        parent.as_ref(),
+        gtk::FileChooserAction::Save,
+        &[
+            ("Cancel", gtk::ResponseType::Cancel),
+            ("Save", gtk::ResponseType::Accept),
+        ],
+    );
+    dialog.set_modal(true);
+    dialog.set_destroy_with_parent(true);
+    dialog.set_current_name(&format!("tiller-run-{id}.json"));
+    let pending = std::cell::RefCell::new(Some((responder, reply.into_body())));
+    dialog.connect_response(move |dialog, choice| {
+        let Some((responder, content)) = pending.borrow_mut().take() else {
+            return;
+        };
+        let path = (choice == gtk::ResponseType::Accept)
+            .then(|| dialog.filename())
+            .flatten();
+        dialog.close();
+        let Some(path) = path else {
+            responder.respond(response(
+                StatusCode::OK,
+                "application/json",
+                br#"{"saved":false}"#.to_vec(),
+            ));
+            return;
+        };
+        let writer = handle.spawn_blocking(move || write_evidence(&path, &content));
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let reply = match writer.await {
+                Ok(Ok(())) => response(
+                    StatusCode::OK,
+                    "application/json",
+                    br#"{"saved":true}"#.to_vec(),
+                ),
+                Ok(Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => response(
+                    StatusCode::CONFLICT,
+                    "application/json",
+                    br#"{"error":"Choose a new filename. The existing file was preserved."}"#
+                        .to_vec(),
+                ),
+                _ => response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "application/json",
+                    br#"{"error":"Could not save the run evidence."}"#.to_vec(),
+                ),
+            };
+            responder.respond(reply);
+        });
+    });
+    dialog.show();
+}
+
 pub fn webview<'a>(
     context: &'a mut WebContext,
     runtime: &Runtime,
@@ -240,6 +337,29 @@ pub fn webview<'a>(
                 responder.respond(reply);
                 return;
             }
+            let mut export = None;
+            let request = if is_app_url(request.uri()) && request.uri().path() == EXPORT_RUN {
+                if !trusted_desktop_request(&request, "export-run") {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                    return;
+                }
+                let Some(id) = export_run_request(request.body()) else {
+                    responder.respond(response(
+                        StatusCode::BAD_REQUEST,
+                        "application/json",
+                        br#"{"error":"Choose a run to export."}"#.to_vec(),
+                    ));
+                    return;
+                };
+                let evidence = Request::builder()
+                    .uri(format!("{ORIGIN}/api/runs/{id}/evidence"))
+                    .body(Vec::new())
+                    .expect("validated run evidence request");
+                export = Some(id);
+                evidence
+            } else {
+                request
+            };
             let terminal = is_app_url(request.uri()) && request.uri().path() == OPEN_TERMINAL;
             if terminal && !trusted_desktop_request(&request, "open-terminal") {
                 responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
@@ -258,12 +378,17 @@ pub fn webview<'a>(
                     reply
                 }
             });
+            let export_handle = handle.clone();
             // WebKit must release its request objects on the GTK thread, including at shutdown.
             gtk::glib::MainContext::default().spawn_local(async move {
                 let reply = reply.await.unwrap_or_else(|_| {
                     response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
                 });
-                responder.respond(reply);
+                if let Some(id) = export {
+                    save_run_evidence(&id, reply, responder, export_handle);
+                } else {
+                    responder.respond(reply);
+                }
             });
         })
         .with_navigation_handler(|url| url.parse().is_ok_and(|uri| is_app_url(&uri)))
@@ -284,6 +409,23 @@ pub fn webview<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_export_validates_run_id_and_preserves_existing_files() {
+        assert!(export_run_request(br#"{"run_id":"../private"}"#).is_none());
+        assert_eq!(
+            export_run_request(br#"{"run_id":"run-1"}"#).as_deref(),
+            Some("run-1")
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("evidence.json");
+        write_evidence(&path, b"first").unwrap();
+        assert_eq!(
+            write_evidence(&path, b"replacement").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+    }
 
     #[test]
     fn terminal_launch_passes_the_working_directory_as_one_argument() {

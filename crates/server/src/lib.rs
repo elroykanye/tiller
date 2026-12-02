@@ -26,8 +26,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tiller_core::{
-    Chat, ChatBranch, DeliveryMode, Message, Project, ProjectReference, Run, RunToolActivity,
-    Workbench, active, add_message, confirmed_goal, load, store,
+    Chat, ChatBranch, DeliveryMode, Message, Project, ProjectReference, Run, RunEnd, RunEvidence,
+    RunFailure, RunPhase, RunToolActivity, Workbench, active, add_message, confirmed_goal, load,
+    store,
 };
 use tiller_integrations::{Integrations, Tool};
 pub use tiller_providers::PiRuntime;
@@ -240,6 +241,7 @@ async fn create_project_run(
         model: input.model,
         status: "Queued".into(),
         queue_order: Some(order),
+        evidence: queued_evidence(),
         review_model: input.review_model.filter(|_| mode == "Build"),
         events: vec!["Task started directly from the project.".into()],
         accepting_input: true,
@@ -563,6 +565,7 @@ async fn send(
             model: input.run_model.clone(),
             status: "Queued".into(),
             queue_order: Some(order),
+            evidence: queued_evidence(),
             events: vec!["Task confirmed in the parent chat.".into()],
             checks: String::new(),
             before: String::new(),
@@ -1053,14 +1056,17 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
         let mut admitted = Vec::new();
         for id in chosen {
             if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
+                let previous = run.evidence.clone();
                 run.status = "Running".into();
-                admitted.push((id, run.project_id.clone()));
+                run.evidence.begin(RunPhase::Preparing, evidence_now());
+                admitted.push((id, run.project_id.clone(), previous));
             }
         }
         if let Err(problem) = store(&app.file, &data) {
-            for (id, _) in &admitted {
-                if let Some(run) = data.runs.iter_mut().find(|run| &run.id == id) {
+            for (id, _, evidence) in admitted {
+                if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
                     run.status = "Queued".into();
+                    run.evidence = evidence;
                 }
             }
             if !app.queue_retry_pending.swap(true, Ordering::Relaxed) {
@@ -1076,7 +1082,7 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
             }
             return;
         }
-        for (id, project) in admitted {
+        for (id, project, _) in admitted {
             let launch_app = Arc::clone(&app);
             let worker_id = id.clone();
             let worker = tokio::spawn(async move {
@@ -1092,17 +1098,18 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
             );
             let task_app = Arc::clone(&app);
             tokio::spawn(async move {
-                let result = worker
-                    .await
-                    .unwrap_or_else(|_| Err("The run worker stopped unexpectedly.".into()));
-                finish_job(&task_app, &id, result).await;
+                finish_job(&task_app, &id, worker.await).await;
                 schedule(task_app).await;
             });
         }
     })
 }
 
-async fn finish_job(app: &App, id: &str, result: Result<(&'static str, String), String>) {
+async fn finish_job(
+    app: &App,
+    id: &str,
+    result: Result<Result<(&'static str, String), String>, tokio::task::JoinError>,
+) {
     let mut jobs = app.jobs.lock().await;
     let mut data = app.data.lock().await;
     if let Some(run) = data
@@ -1111,14 +1118,28 @@ async fn finish_job(app: &App, id: &str, result: Result<(&'static str, String), 
         .find(|run| run.id == id && run_queue::working(&run.status))
     {
         let text = match result {
-            Ok((status, summary)) => {
+            Ok(Ok((status, summary))) => {
                 run.status = status.into();
+                run.evidence.finish(RunEnd::Completed, evidence_now());
                 run.review_pending = false;
                 summary
             }
-            Err(problem) => {
+            Ok(Err(problem)) => {
                 run.status = "Blocked".into();
+                if run.evidence.failure.is_none() {
+                    let category = run
+                        .evidence
+                        .phase()
+                        .map(RunPhase::failure)
+                        .unwrap_or(RunFailure::Worker);
+                    run.evidence.fail(category, evidence_now());
+                }
                 problem
+            }
+            Err(_) => {
+                run.status = "Blocked".into();
+                run.evidence.fail(RunFailure::Worker, evidence_now());
+                "The run worker stopped unexpectedly.".into()
             }
         };
         run.accepting_input = false;
@@ -1132,6 +1153,19 @@ async fn finish_job(app: &App, id: &str, result: Result<(&'static str, String), 
         }
     }
     jobs.remove(id);
+}
+
+fn evidence_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn queued_evidence() -> RunEvidence {
+    let mut evidence = RunEvidence::default();
+    evidence.begin(RunPhase::Queued, evidence_now());
+    evidence
 }
 
 fn queue_order(data: &Workbench, project: Option<&str>) -> Result<u64, (StatusCode, Json<Value>)> {
@@ -1211,6 +1245,7 @@ async fn approve_plan(
         mode: "Build".into(),
         status: "Queued".into(),
         queue_order: Some(order),
+        evidence: queued_evidence(),
         review_model: input.review_model,
         plan: plan.into(),
         source_plan: Some(id),
@@ -1313,6 +1348,10 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     }
 
     if run.review_pending {
+        update_run(app, id, |run| {
+            run.evidence.begin(RunPhase::Review, evidence_now())
+        })
+        .await?;
         return finish_review(app, id, &dir, &run).await;
     }
 
@@ -1374,6 +1413,10 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     {
         prompt.push_str(&branch_context(chat));
     }
+    update_run(app, id, |run| {
+        run.evidence.begin(RunPhase::Model, evidence_now())
+    })
+    .await?;
     let answer = turn_with_instructions(app, id, &run.model, &dir, &prompt, access).await?;
     let summary: String = answer.text.chars().take(4000).collect();
     if run.mode != "Build" {
@@ -1386,6 +1429,10 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
             run.mode, run.model, summary
         ));
     }
+    update_run(app, id, |run| {
+        run.evidence.begin(RunPhase::Output, evidence_now())
+    })
+    .await?;
     let (after, patch) = if selected.is_some() {
         (String::new(), project::diff(&dir).await?)
     } else {
@@ -1409,6 +1456,7 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
             r.test_command = None;
         } else {
             r.status = "Checking".into();
+            r.evidence.begin(RunPhase::Verification, evidence_now());
             r.checks.clear();
             r.test_command = Some(selected.as_ref().map_or_else(
                 || "node --test calendar.test.mjs".into(),
@@ -1440,11 +1488,17 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     let (passed, output) = match verification {
         Ok(outcome) => outcome,
         Err(problem) => {
+            let (category, message) = if problem.kind() == io::ErrorKind::TimedOut {
+                (RunFailure::VerificationTimeout, "Verification timed out.")
+            } else {
+                (RunFailure::VerificationSetup, "Verification could not run.")
+            };
             update_run(app, id, |run| {
-                run.checks = "Verification could not run.".into()
+                run.checks = message.into();
+                run.evidence.fail(category, evidence_now());
             })
             .await?;
-            return Err(format!("Isolated verification could not run: {problem}"));
+            return Err(format!("{message} {problem}"));
         }
     };
     let verified = format!(
@@ -1452,7 +1506,7 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
         if passed {
             "Checks passed."
         } else {
-            "Checks failed."
+            "Verification failed."
         },
         output
     );
@@ -1718,6 +1772,7 @@ async fn start_review(
     let review = update_run(app, id, |run| {
         run.review_pending = true;
         run.status = "Running".into();
+        run.evidence.begin(RunPhase::Review, evidence_now());
         let before = std::mem::replace(&mut run.model, provider.into());
         run.events.push(format!(
             "{verification} Switched from {before} to {provider} for review."
@@ -2122,6 +2177,8 @@ async fn prepare_delivery(
             return Ok(("Completed", summary));
         };
         run.status = "Delivering".into();
+        run.evidence
+            .begin(RunPhase::PreparingDelivery, evidence_now());
         run.accepting_input = false;
         store(&app.file, &data).map_err(|_| "Could not save delivery state.")?;
         delivery
@@ -2131,6 +2188,10 @@ async fn prepare_delivery(
     let expected = delivery_manifest(&checkout).await?;
     update_run(app, id, |run| run.delivery_files.clone_from(&expected)).await?;
     if delivery == DeliveryMode::Automatic {
+        update_run(app, id, |run| {
+            run.evidence.begin(RunPhase::Delivery, evidence_now())
+        })
+        .await?;
         match project_patches(&checkout, &root, &expected, &expected, true).await {
             Ok(verified) => {
                 update_run(app, id, |run| run.verified_files = verified).await?;
@@ -2144,6 +2205,10 @@ async fn prepare_delivery(
                 ));
             }
             Err(problem) => {
+                update_run(app, id, |run| {
+                    run.evidence.fail(RunFailure::Delivery, evidence_now())
+                })
+                .await?;
                 return Ok((
                     "Ready to apply",
                     format!("Automatic apply needs attention. {problem}\n\n{summary}"),
@@ -2416,6 +2481,7 @@ async fn revise_run(
     run.model = input.model;
     run.status = "Queued".into();
     run.queue_order = Some(order);
+    run.evidence.begin(RunPhase::Queued, evidence_now());
     run.review_pending = false;
     run.checks.clear();
     run.test_command = None;
@@ -2451,6 +2517,17 @@ async fn apply_run_changes(
     Json(input): Json<ApplyChanges>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    tokio::spawn(apply_confirmed_changes(app, id, input))
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The delivery worker stopped.",
+            )
+        })?
+}
+
+async fn apply_confirmed_changes(app: Arc<App>, id: String, input: ApplyChanges) -> ResultJson {
     let _apply = app.applying.lock().await;
     let (snapshot, checkout, root) = delivery_target(&app, &id)
         .await
@@ -2503,9 +2580,37 @@ async fn apply_run_changes(
             "The selected change differs from the run’s finished output.",
         ));
     }
-    let selected = project_patches(&checkout, &root, &expected, &reviewed, false)
-        .await
-        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    {
+        let mut data = app.data.lock().await;
+        let run = data
+            .runs
+            .iter_mut()
+            .find(|run| run.id == id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
+        let previous = run.evidence.clone();
+        if run.evidence.phase().is_some() {
+            run.evidence.interrupt();
+        }
+        run.evidence.begin(RunPhase::Delivery, evidence_now());
+        if let Err(problem) = save(&app, &data) {
+            if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
+                run.evidence = previous;
+            }
+            return Err(problem);
+        }
+    }
+    let selected = match project_patches(&checkout, &root, &expected, &reviewed, false).await {
+        Ok(files) => files,
+        Err(problem) => {
+            let mut data = app.data.lock().await;
+            if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
+                run.evidence.fail(RunFailure::Delivery, evidence_now());
+                run.events.push(format!("Apply failed. {problem}"));
+                save(&app, &data)?;
+            }
+            return Err(error(StatusCode::CONFLICT, problem));
+        }
+    };
     let mut verified = selected.clone();
     for path in &snapshot.verified_files {
         if !verified.contains(path)
@@ -2543,6 +2648,7 @@ async fn apply_run_changes(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
     let should_announce = run.status != status || run.verified_files.len() != verified.len();
     run.status = status.into();
+    run.evidence.finish(RunEnd::Completed, evidence_now());
     run.delivery_files = expected;
     run.verified_files = verified;
     let chat_id = run.chat_id.clone();
@@ -2554,6 +2660,77 @@ async fn apply_run_changes(
     }
     save(&app, &data)?;
     Ok(Json(json!({"applied":selected,"status":status})))
+}
+
+fn evidence_document(run: &Run, project: Option<&str>) -> Value {
+    json!({
+        "schema_version": 1,
+        "run_id": run.id,
+        "project": project,
+        "task": run.goal,
+        "status": run.status,
+        "mode": run.mode,
+        "model": run.model,
+        "base_revision": run.base_revision,
+        "timing": run.evidence,
+        "events": run.events,
+        "tool_activity": run.tool_activity,
+        "verification": {
+            "command": run.test_command,
+            "output": run.checks,
+            "review_model": run.review_model,
+            "model_review": run.model_review,
+        },
+        "changes": {
+            "patch": run.patch,
+            "verified_files": run.verified_files,
+            "fixture_before": run.before,
+            "fixture_after": run.after,
+        },
+    })
+}
+
+async fn export_evidence(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let snapshot = {
+        let data = app.data.lock().await;
+        let run = data
+            .runs
+            .iter()
+            .find(|run| run.id == id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
+        let project = data
+            .projects
+            .iter()
+            .find(|project| Some(&project.id) == run.project_id.as_ref());
+        evidence_document(run, project.map(|project| project.name.as_str()))
+    };
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not prepare run evidence.",
+        )
+    })?;
+    if bytes.len() > 12 * 1024 * 1024 {
+        return Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Run evidence is too large to export.",
+        ));
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"tiller-run-evidence.json\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn search_files(
@@ -2937,12 +3114,18 @@ async fn control(
     match body.action.as_str() {
         "pause" if active(&previous.status) => {
             data.runs[index].status = "Paused".into();
+            data.runs[index]
+                .evidence
+                .finish(RunEnd::Paused, evidence_now());
         }
         "cancel"
             if active(&previous.status)
                 || matches!(previous.status.as_str(), "Paused" | "Blocked") =>
         {
             data.runs[index].status = "Cancelled".into();
+            data.runs[index]
+                .evidence
+                .finish(RunEnd::Cancelled, evidence_now());
         }
         "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
             let order = queue_order(&data, previous.project_id.as_deref())?;
@@ -2955,6 +3138,7 @@ async fn control(
             }
             run.status = "Queued".into();
             run.queue_order = Some(order);
+            run.evidence.begin(RunPhase::Queued, evidence_now());
             run.accepting_input = true;
         }
         _ => {
@@ -3220,6 +3404,9 @@ impl Runner {
             if run.status == "Queued" && run.queue_order.is_some() {
                 continue;
             }
+            if run.evidence.phase().is_some() {
+                run.evidence.interrupt();
+            }
             if active(&run.status) || run.status == "Delivering" {
                 if run.delivery_files.is_empty() {
                     run.status = "Paused".into();
@@ -3301,6 +3488,7 @@ impl Runner {
             .route("/api/desktop/open-terminal", post(terminal_location))
             .route("/api/runs/{id}/instructions", post(instruction))
             .route("/api/runs/{id}/handoff", get(run_handoff))
+            .route("/api/runs/{id}/evidence", get(export_evidence))
             .route("/api/runs/{id}/revise", post(revise_run))
             .route(
                 "/api/runs/{id}/changes",
@@ -3458,7 +3646,13 @@ mod queue_restart_tests {
         })
         .await
         .expect("admitted worker should finish when its fixture checkout is unavailable");
-        assert_eq!(load(&file).unwrap().runs[0].status, "Blocked");
+        let saved = load(&file).unwrap();
+        assert_eq!(saved.runs[0].status, "Blocked");
+        assert_eq!(saved.runs[0].evidence.failure, Some(RunFailure::Checkout));
+        assert_eq!(
+            saved.runs[0].evidence.spans.last().unwrap().end,
+            Some(RunEnd::Failed)
+        );
     }
 
     #[test]
@@ -3488,5 +3682,26 @@ mod queue_restart_tests {
         assert_eq!(restored.runs[0].queue_order, Some(2));
         assert_eq!(restored.runs[1].status, "Paused");
         assert_eq!(restored.runs[2].status, "Paused");
+    }
+}
+
+#[cfg(test)]
+mod evidence_export_tests {
+    use super::*;
+
+    #[test]
+    fn evidence_exports_diagnostics_without_copying_reference_context() {
+        let run = Run {
+            id: "example".into(),
+            test_command: Some("node --test".into()),
+            checks: "Checks failed.".into(),
+            patch: "+example".into(),
+            reference_context: Some("private model context".into()),
+            ..Run::default()
+        };
+        let artifact = evidence_document(&run, Some("Test project"));
+        assert_eq!(artifact["verification"]["command"], "node --test");
+        assert_eq!(artifact["changes"]["patch"], "+example");
+        assert!(!artifact.to_string().contains("private model context"));
     }
 }

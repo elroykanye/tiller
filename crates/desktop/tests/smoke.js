@@ -278,6 +278,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(()=>runTab('Run'),'The run inspector did not open');
     selectRunTab('Run');
     await waitFor(()=>document.querySelector('[aria-label="Run activity"]')?.textContent.includes('math.mjs'),'Compact activity did not show the file Pi read');
+    const evidencePanel=document.querySelector('[aria-label="Run evidence"]');
+    if(!evidencePanel?.textContent.includes('No timing recorded'))throw Error('The legacy fixture showed invented timing.');
+    (await waitFor(()=>button('Export evidence'),'Run inspector did not offer a native export')).click();
+    await waitFor(()=>evidencePanel.textContent.includes('Run evidence saved.'),'Run evidence was not saved from the native picker.',200);
     const activity=document.querySelector('[aria-label="Run activity"]');
     if(activity.textContent.includes('19 ms'))throw Error('Verbose details appeared with the switch off');
     activity.querySelector('[role="switch"]').click();
@@ -668,6 +672,14 @@ window.addEventListener('DOMContentLoaded', async () => {
           if(!applied)await new Promise(resolve=>setTimeout(resolve,350));
         }
         if(!applied)throw Error('The connector receipt was not applied to the working project.');
+        const record=await (await fetch('/api/runs/'+run.id+'/evidence')).json();
+        for(const phase of ['queued','preparing','model','output','delivery']){
+          const span=record.timing?.spans.find(entry=>entry.phase===phase);
+          if(!span||span.end!=='completed'||span.ended_at_ms<span.started_at_ms)throw Error('Missing or invalid measured '+phase+' phase.');
+        }
+        if(record.changes?.verified_files[0]!=='connector-proof.txt'||!record.changes.patch.includes('RECEIPT-tiller-run'))
+          throw Error('Run evidence did not include the verified change and patch.');
+
         let next;
         for(let i=0;i<110;i++){
           next=await readRun(waitingId);

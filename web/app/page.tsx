@@ -9,6 +9,7 @@ import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
 import { RunQueue } from './run-queue';
+import { RunEvidencePanel } from './run-evidence';
 import { ReferencePreview, type ReferenceTarget } from './reference-preview';
 import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
@@ -720,8 +721,11 @@ export default function Tiller() {
       <Box p="3"><Flex align="center" gap="2" mb="1"><RunStatus run={run}/><Text size="1" color="gray">{run.model} · {run.mode||'Build'}</Text></Flex><Heading size="2">{run.goal}</Heading></Box>
       <Separator size="4"/>
       <ScrollArea scrollbars="vertical" style={{flex:1,minHeight:0,minWidth:0}}>
-        {inspector==='Run'&&<RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
-          onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>}
+        {inspector==='Run'&&<>
+          <RunEvidencePanel key={run.id} run={run}/>
+          <RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
+            onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>
+        </>}
         {inspector==='Changes'&&<RunChanges key={run.id} run={run} wrap={prefs.wrap} onApplied={()=>{
           refreshHandoff();
           if(preview&&!preview.runId)void readFile(preview.path,undefined,preview.line);
