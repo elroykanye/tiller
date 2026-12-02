@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
-import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Cable, ChevronRight, Globe, History, LogIn, Plus, RefreshCw, Search, Terminal } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
 type Transport = {type:'http';url:string;oauth?:{clientId?:string;callbackUrl?:string;scope?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
@@ -13,7 +13,21 @@ type Catalog = {
   sign_in:Record<string,{pending?:boolean;cancellable?:boolean;cancelling?:boolean;cancelled?:boolean;finished?:boolean;error?:string}>;
 };
 type Probe = {state:string;tools:string[];error?:string};
+type SignIn = Catalog['sign_in'][string];
 const endpoint=(name:string)=>'connectors/server/'+encodeURIComponent(name);
+
+function inspectServer(name:string):Promise<Probe> {
+  return request<Probe>(endpoint(name),{action:'inspect'})
+    .catch(failure=>({state:'failed',tools:[],error:(failure as Error).message}));
+}
+
+function connectionStatus(probe?:Probe,auth?:SignIn):{label:string;color:'green'|'gray'|'amber'|'red'} {
+  if(auth?.pending)return {label:auth.cancelling?'Cancelling':'Signing in',color:'amber'};
+  if(probe?.state==='needs-auth')return {label:'Needs sign-in',color:'amber'};
+  if(probe?.state==='connected')return {label:'Connected',color:'green'};
+  if(auth?.error||probe?.error||probe?.state==='failed')return {label:'Needs attention',color:'red'};
+  return {label:'Unchecked',color:'gray'};
+}
 
 const presets=[
   {id:'atlassian',label:'Atlassian',url:'https://mcp.atlassian.com/v2/mcp',docs:'https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/',requiresClientId:false},
@@ -42,14 +56,19 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   const [clientId,setClientId]=useState('');
   const [callbackUrl,setCallbackUrl]=useState('');
   const [scopes,setScopes]=useState('');
-  const [probe,setProbe]=useState<Probe>();
+  const [probes,setProbes]=useState<Record<string,Probe>>({});
+  const [filter,setFilter]=useState('');
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
   const [remove,setRemove]=useState(false);
   const server=catalog?.servers[selected];
   const auth=catalog?.sign_in[selected];
+  const probe=probes[selected];
+  const status=connectionStatus(probe,auth);
+  const servers=Object.values(catalog?.servers||{}).sort((left,right)=>left.name.localeCompare(right.name));
   const granted=project?catalog?.projects[project.id]?.[selected]||[]:[];
   const available=Array.from(new Set([...(probe?.tools||[]),...granted])).sort();
+  const filtered=available.filter(tool=>tool.toLowerCase().includes(filter.trim().toLowerCase()));
   const preset=presets.find(entry=>entry.id===presetId);
   const requiresClientId=preset?.requiresClientId===true;
   const canAdd=!busy&&Boolean(name.trim()&&target.trim())
@@ -77,14 +96,21 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   useEffect(()=>{
     if(!selected||!auth?.finished)return;
     let active=true;
-    void request<Probe>(endpoint(selected),{action:'inspect'})
-      .then(result=>{if(active)setProbe(result);})
-      .catch(failure=>{if(active)setProblem((failure as Error).message);});
+    void inspectServer(selected).then(result=>{
+      if(active)setProbes(previous=>({...previous,[selected]:result}));
+    });
     return ()=>{active=false;};
   },[selected,auth?.finished]);
 
   function select(value:string){
-    setSelected(value);setAdding(false);setProbe(undefined);setProblem('');setRemove(false);
+    setSelected(value);setAdding(false);setFilter('');setProblem('');setRemove(false);
+  }
+  function clearProbe(serverName:string){
+    setProbes(previous=>{
+      const next={...previous};
+      delete next[serverName];
+      return next;
+    });
   }
   async function perform(action:()=>Promise<void>){
     setBusy(true);setProblem('');
@@ -104,7 +130,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     }
   }
   async function signIn(serverName:string){
-    setProbe(undefined);
+    clearProbe(serverName);
     await request(endpoint(serverName),{action:'login'});
     setCatalog(await request<Catalog>('connectors'));
   }
@@ -137,21 +163,46 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     setCatalog(await request<Catalog>('connectors'));
   }
 
-  return <Flex direction="column" flexGrow="1" minHeight="0" aria-label="Connectors">
-    <Flex align="center" justify="between" p="3" gap="2">
-      <Heading size="3">Connectors</Heading>
-      <Flex gap="2" align="center">
-        {project&&<Button size="1" variant="soft" color="gray" onClick={()=>setShowHistory(true)}>Approval history</Button>}
-        <Button size="1" variant="ghost" color="gray" onClick={onClose}><ArrowLeft size={15}/> Back to chat</Button>
+  return <Flex direction="column" flexGrow="1" minHeight="0" className="tiller-mcp" aria-label="Connectors">
+    <Flex align="center" justify="between" px="4" py="3" gap="3" wrap="wrap" className="tiller-mcp-header">
+      <Flex gap="2" align="center"><Cable size={19} aria-hidden="true"/><Heading size="4">MCP connectors</Heading></Flex>
+      <Flex gap="2" align="center" wrap="wrap">
+        {project&&<Button size="2" variant="ghost" color="gray" onClick={()=>setShowHistory(true)}><History size={15}/> Approval history</Button>}
+        <Button size="2" variant="ghost" color="gray" onClick={onClose}><ArrowLeft size={15}/> Back to chat</Button>
       </Flex>
     </Flex>
-    <ScrollArea style={{flex:'1 1 0',minHeight:0}}><Flex direction="column" gap="3" px="3" pb="3">
-      <Flex gap="2" wrap="wrap" align="center">
-        {Object.values(catalog?.servers||{}).map(entry=><Button key={entry.name} size="2" variant={selected===entry.name&&!adding?'solid':'soft'} disabled={busy} onClick={()=>select(entry.name)}><Cable size={14}/>{entry.name}</Button>)}
-        <Button size="2" variant={adding?'solid':'outline'} disabled={busy} onClick={()=>{setAdding(true);setProblem('');}}><Plus size={14}/> Add MCP server</Button>
-      </Flex>
+    <div className="tiller-mcp-layout">
+      <nav aria-label="MCP servers" className="tiller-mcp-directory">
+        <Flex align="center" justify="between" px="2">
+          <Heading size="2">Servers</Heading>
+          {catalog&&<Text size="1" color="gray">{servers.length}</Text>}
+        </Flex>
+        <Button size="2" variant={adding?'soft':'outline'} color={adding?undefined:'gray'} disabled={busy}
+          onClick={()=>{setAdding(true);setProblem('');}}><Plus size={15}/> Add MCP server</Button>
+        <ScrollArea className="tiller-mcp-server-scroll" scrollbars="vertical">
+          <Flex direction="column" gap="1" pr="1">
+            {servers.map(entry=>{
+              const current=!adding&&selected===entry.name;
+              const health=connectionStatus(probes[entry.name],catalog?.sign_in[entry.name]);
+              const Icon=entry.type==='http'?Globe:Terminal;
+              const statusId='mcp-server-status-'+entry.name;
+              return <Button key={entry.name} className="tiller-mcp-server" aria-label={entry.name} title={entry.name} aria-describedby={statusId} aria-current={current||undefined}
+                size="2" variant={current?'soft':'ghost'} color="gray" disabled={busy} onClick={()=>select(entry.name)}>
+                <Box className="tiller-mcp-server-icon"><Icon size={16} aria-hidden="true"/></Box>
+                <Flex direction="column" align="start" minWidth="0">
+                  <Text size="2" weight="medium" className="tiller-mcp-server-name">{entry.name}</Text>
+                  <Text id={statusId} size="1" color={health.color}>{health.label}</Text>
+                </Flex>
+                {current&&<ChevronRight size={14} aria-hidden="true" className="tiller-mcp-current"/>}
+              </Button>;
+            })}
+            {catalog&&!servers.length&&<Box px="2"><Text size="1" color="gray">No servers added</Text></Box>}
+          </Flex>
+        </ScrollArea>
+      </nav>
+    <ScrollArea className="tiller-mcp-detail" scrollbars="vertical"><Flex direction="column" gap="4" p="4" className="tiller-mcp-content">
       {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
-      {adding?<Card><form onSubmit={add}><Flex direction="column" gap="3">
+      {adding?<><Heading size="4">Add a server</Heading><Card size="2"><form onSubmit={add}><Flex direction="column" gap="3">
         <Flex gap="2" wrap="wrap" align="center">
           <Choice size="2" label="Server preset" value={presetId} items={presetChoices} onChange={choosePreset}/>
           {preset&&<Link size="2" href={preset.docs} target="_blank" rel="noreferrer" aria-label={preset.label+' setup documentation'}>Provider setup</Link>}
@@ -180,43 +231,62 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           {type==='http'&&<Button type="submit" value="login" size="2" variant="soft" disabled={!canAdd}>Add and sign in</Button>}
           <Button type="button" size="2" variant="ghost" color="gray" disabled={busy} onClick={()=>setAdding(false)}>Cancel</Button>
         </Flex>
-      </Flex></form></Card>:server?<Card><Flex direction="column" gap="3">
+      </Flex></form></Card></>:server?<>
         <Flex justify="between" gap="2" align="start">
-          <Box minWidth="0"><Heading size="2">{server.name}</Heading><Text size="1" color="gray" style={{overflowWrap:'anywhere'}}>{server.type==='http'?server.url:server.command}</Text></Box>
-          <Badge color={probe?.state==='connected'?'green':'gray'}>{probe?.state==='needs-auth'?'Needs sign-in':probe?.state||'Unchecked'}</Badge>
+          <Box minWidth="0"><Heading size="4" style={{overflowWrap:'anywhere'}}>{server.name}</Heading><Text size="2" color="gray">{server.type==='http'?'Streamable HTTP':'Local executable'}</Text></Box>
+          <Badge color={status.color}>{status.label}</Badge>
         </Flex>
+        <Card asChild size="2"><section aria-label="Connection"><Flex direction="column" gap="3">
+        <Box minWidth="0"><Heading size="2">Connection</Heading><Text size="2" color="gray" style={{overflowWrap:'anywhere'}}>{server.type==='http'?server.url:server.command}</Text></Box>
         {server.type==='http'&&server.oauth?.scope&&<Box role="region" aria-label="Requested OAuth scopes">
           <Text as="div" size="1" color="gray">Requested OAuth scopes</Text>
           <Text size="2" style={{overflowWrap:'anywhere'}}>{server.oauth.scope}</Text>
         </Box>}
         <Flex gap="2" wrap="wrap">
-          <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>setProbe(await request<Probe>(endpoint(selected),{action:'inspect'})))}><RefreshCw size={13}/> Check connection</Button>
+          <Button size="2" variant="soft" color="gray" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{
+            const result=await inspectServer(selected);
+            setProbes(previous=>({...previous,[selected]:result}));
+          })}><RefreshCw size={14}/> Check connection</Button>
           {server.type==='http'&&<>
-            <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(()=>signIn(selected))}><LogIn size={13}/> Sign in with browser</Button>
-            {auth?.cancellable&&<Button size="1" variant="soft" color="gray" disabled={busy} onClick={()=>void perform(async()=>{
+            <Button size="2" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(()=>signIn(selected))}><LogIn size={14}/> Sign in with browser</Button>
+            {auth?.cancellable&&<Button size="2" variant="soft" color="gray" disabled={busy} onClick={()=>void perform(async()=>{
               await request(endpoint(selected),{action:'cancel_login'});
               setCatalog(await request<Catalog>('connectors'));
             })}>Cancel sign-in</Button>}
-            <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'logout'});setProbe(undefined);setCatalog(await request<Catalog>('connectors'));})}>Sign out</Button>
+            <Button size="2" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'logout'});clearProbe(selected);setCatalog(await request<Catalog>('connectors'));})}>Sign out</Button>
           </>}
-          <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>setRemove(!remove)}>Remove server</Button>
+          <Button size="2" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>setRemove(!remove)}>Remove server</Button>
         </Flex>
-        {remove&&<Flex align="center" gap="2"><Text size="2">Remove this server and its project permissions?</Text><Button size="1" color="red" disabled={busy} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'remove'});setCatalog(await request<Catalog>('connectors'));select('');})}>Remove</Button></Flex>}
+        {remove&&<Flex align="center" gap="2" wrap="wrap"><Text size="2">Remove this server and its project permissions?</Text><Button size="2" color="red" disabled={busy} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'remove'});clearProbe(selected);setCatalog(await request<Catalog>('connectors'));select('');})}>Remove</Button></Flex>}
         {probe?.error&&<Text size="2" color="red" role="alert">{probe.error}</Text>}
         {auth?.pending&&<Text size="2" color="gray" role="status">{auth.cancelling?'Cancelling sign-in…':'Waiting for browser sign-in…'}</Text>}
         {auth?.cancelled&&<Text size="2" color="gray" role="status">Sign-in cancelled.</Text>}
         {auth?.error&&<Text size="2" color="red" role="alert">{auth.error}</Text>}
         {auth?.finished&&!probe&&<Text size="2" color="gray">Authentication request finished. Check the connection for available tools.</Text>}
-        <Heading size="2">{project?'Tools for '+project.name:'Project tools'}</Heading>
+        </Flex></section></Card>
+        <Card asChild size="2"><section aria-label="Project tool access"><Flex direction="column" gap="3">
+        <Flex justify="between" align="start" gap="2" wrap="wrap">
+          <Box minWidth="0"><Heading size="2">Project tool access</Heading>{project&&<Text size="2" color="gray" style={{overflowWrap:'anywhere'}}>{project.name}</Text>}</Box>
+          {project&&available.length>0&&<Badge color="gray">{granted.length} of {available.length} tools enabled</Badge>}
+        </Flex>
         {!project?<Text size="2" color="gray">Open a project to choose which tools its chats and build runs can use.</Text>:<>
-          <Text size="1" color="gray">Every connector call asks for approval in chat.</Text>
-          {!available.length&&<Text size="2" color="gray">Check the connection to find available tools.</Text>}
-          {available.map(tool=><Flex asChild key={tool} gap="2" align="center">
-            <label><Checkbox checked={granted.includes(tool)} disabled={busy||(!granted.includes(tool)&&!probe?.tools.includes(tool))} onCheckedChange={checked=>void perform(()=>setTool(tool,checked===true))}/><Text size="2" style={{overflowWrap:'anywhere'}}>{tool}</Text></label>
-          </Flex>)}
+          <Text size="2" color="gray">Every connector call asks for approval in chat.</Text>
+          {!available.length?<Text size="2" color="gray">{probe?.state==='connected'?'This server did not publish any tools.':'Check the connection to find available tools.'}</Text>:<>
+            <TextField.Root size="2" aria-label="Filter tools" placeholder="Filter tools" value={filter} onChange={event=>setFilter(event.target.value)}>
+              <TextField.Slot><Search size={14} aria-hidden="true"/></TextField.Slot>
+            </TextField.Root>
+            {filtered.length>0?<Box className="tiller-mcp-tools">{filtered.map(tool=><Flex asChild key={tool} gap="2" align="center" px="3" py="2">
+              <label><Checkbox checked={granted.includes(tool)} disabled={busy||(!granted.includes(tool)&&!probe?.tools.includes(tool))} onCheckedChange={checked=>void perform(()=>setTool(tool,checked===true))}/><Text size="2" style={{overflowWrap:'anywhere'}}>{tool}</Text></label>
+            </Flex>)}</Box>:<Text size="2" color="gray">No matching tools.</Text>}
+          </>}
         </>}
-      </Flex></Card>:<Text size="2" color="gray">Add an existing MCP server to make its tools available to GPT and Claude.</Text>}
+        </Flex></section></Card>
+      </>:<Flex direction="column" gap="2">
+        <Heading size="4">{!catalog?'Loading servers…':servers.length?'Choose a server':'Connect an MCP server'}</Heading>
+        <Text size="2" color="gray">{catalog&&(servers.length?'Select a server to check its connection and manage tools for this project.':'Add an existing server to make its tools available to GPT and Claude.')}</Text>
+      </Flex>}
     </Flex></ScrollArea>
+    </div>
     {showHistory&&project&&<ConnectorHistory project={project} onClose={()=>setShowHistory(false)}/>}
   </Flex>;
 }

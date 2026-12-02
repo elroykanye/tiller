@@ -758,7 +758,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     projectOption.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
     await waitFor(()=>projectPicker.textContent.includes('Fixture renamed'),'Restored project was not opened');
     document.querySelector('button[aria-label="Connectors"]').click();
+    await waitFor(()=>document.querySelector('nav[aria-label="MCP servers"] button'),
+      'MCP management did not expose a dedicated server list');
     (await waitFor(()=>button('Add MCP server'),'Connector settings did not open')).click();
+    const serverButton=name=>document.querySelector(`nav[aria-label="MCP servers"] button[aria-label="${name}"]`);
     const connectorLabel=name=>Array.from(document.querySelectorAll('div[aria-label="Connectors"] label')).find(label=>label.textContent.trim().startsWith(name));
     const choosePreset=async name=>{
       const trigger=await waitFor(()=>document.querySelector('[aria-label="Connectors"] [aria-label="Server preset"]'),'MCP server presets were unavailable');
@@ -786,7 +789,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     scopeInput.closest('details').querySelector('summary').click();
     inputValue(scopeInput,'notes:read   pages:read');
     button('Add server').click();
-    (await waitFor(()=>button('notion'),'Notion preset could not be saved')).click();
+    (await waitFor(()=>serverButton('notion'),'Notion preset could not be saved')).click();
     const presets=await (await fetch('/api/connectors')).json();
     if(presets.servers.notion?.url!=='https://mcp.notion.com/mcp'||presets.servers.notion?.oauth?.scope!=='notes:read pages:read'
       ||presets.servers.notion?.oauth?.clientId
@@ -796,7 +799,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       'The saved server did not show its requested OAuth scopes');
     (await waitFor(()=>button('Remove server'),'Saved preset did not offer removal')).click();
     (await waitFor(()=>button('Remove'),'Preset removal had no confirmation')).click();
-    await waitFor(()=>!button('notion'),'Removing a saved preset did not clear it');
+    await waitFor(()=>!serverButton('notion'),'Removing a saved preset did not clear it');
     button('Add MCP server').click();
     await choosePreset('Atlassian');
     if(connectorLabel('OAuth scopes').querySelector('input').value)throw Error('A new connector inherited the prior scopes');
@@ -822,7 +825,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     button('Remove server').click();
     (await waitFor(()=>button('Remove'),'Atlassian preset removal had no confirmation')).click();
-    await waitFor(()=>!button('atlassian'),'Removing the Atlassian preset did not clear it');
+    await waitFor(()=>!serverButton('atlassian'),'Removing the Atlassian preset did not clear it');
     window.ipc.postMessage('TRACE MCP presets, saved grants and sign-in dispatch verified');
     if(window.verifyRouting){
       button('Add MCP server').click();
@@ -841,7 +844,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
       button('Remove server').click();
       (await waitFor(()=>button('Remove'),'Cancelled connector removal had no confirmation')).click();
-      await waitFor(()=>!button('cancel-fixture'),'The cancelled connector could not be removed');
+      await waitFor(()=>!serverButton('cancel-fixture'),'The cancelled connector could not be removed');
       window.ipc.postMessage('TRACE connector browser sign-in cancellation and retry verified');
     }
     button('Add MCP server').click();
@@ -860,7 +863,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if(!button('Add server').disabled)throw Error('Local connector was addable without explicit trust.');
     connectorLabel('I trust this executable').querySelector('[role="checkbox"]').click();
     (await waitFor(()=>button('Add server')?.disabled===false&&button('Add server'),'Trusted MCP server could not be added')).click();
-    (await waitFor(()=>button('fixture'),'Saved MCP server did not appear')).click();
+    (await waitFor(()=>serverButton('fixture'),'Saved MCP server did not appear')).click();
     (await waitFor(()=>button('Check connection'),'The connector offered no connection check')).click();
     const sendTool = await waitFor(()=>{
       const hub=document.querySelector('div[aria-label="Connectors"]');
@@ -869,8 +872,21 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(hub?.textContent.includes('failed'))throw Error('Connector probe failed: '+hub.textContent);
       return Array.from(hub?.querySelectorAll('label')||[]).find(item=>item.textContent.trim()==='send_message');
     },'Pi did not discover the stdio tool');
-    sendTool.querySelector('[role="checkbox"]').click();
-    const disabledTool = sendTool.parentElement.querySelector('label button[aria-checked=false]');
+    const serverList = document.querySelector('nav[aria-label="MCP servers"]');
+    if(!serverList.querySelector('[aria-current="true"]')?.textContent.includes('fixture'))
+      throw Error('The server list did not identify the selected server');
+    const permissions = document.querySelector('section[aria-label="Project tool access"]');
+    if(!permissions?.contains(sendTool)||!permissions.textContent.includes('0 of 2 tools enabled'))
+      throw Error('The connector details did not summarize the current project grants');
+    const toolFilter = permissions.querySelector('input[aria-label="Filter tools"]');
+    inputValue(toolFilter,'does-not-match');
+    await waitFor(()=>permissions.textContent.includes('No matching tools'),'The connector tool filter did not narrow results');
+    inputValue(toolFilter,'');
+    await waitFor(()=>Array.from(permissions.querySelectorAll('label')).some(label=>label.textContent.trim()==='send_message'),
+      'Clearing the tool filter did not restore discovered tools');
+    const restoredTool=Array.from(permissions.querySelectorAll('label')).find(label=>label.textContent.trim()==='send_message');
+    restoredTool.querySelector('[role="checkbox"]').click();
+    const disabledTool = restoredTool.parentElement.querySelector('label button[aria-checked=false]');
     if(!disabledTool)throw Error('The other connector tool did not default to off.');
     let configured=false;
     for(let i=0;i<40&&!configured;i++){
@@ -879,6 +895,49 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(!configured)await new Promise(resolve=>setTimeout(resolve,150));
     }
     if(!configured)throw Error('The project tool allowance was not saved.');
+    await waitFor(()=>permissions.textContent.includes('1 of 2 tools enabled'),'The connector grant count did not update');
+    window.fetch=async(input,init)=>{
+      if(input==='/api/connectors/server/fixture'&&JSON.parse(init?.body||'{}').action==='inspect')
+        return Response.json({error:'Connection check timed out'},{status:504});
+      return originalFetch(input,init);
+    };
+    try{
+      button('Check connection').click();
+      const connection=document.querySelector('section[aria-label="Connection"]');
+      await waitFor(()=>connection.querySelector('[role="alert"]')?.textContent==='Connection check timed out'
+        &&serverButton('fixture').textContent.includes('Needs attention'),
+        'A failed recheck did not clear the previous connected status');
+    }finally{
+      window.fetch=originalFetch;
+    }
+    button('Check connection').click();
+    await waitFor(()=>serverButton('fixture').textContent.includes('Connected')&&permissions.textContent.includes('1 of 2 tools enabled'),
+      'Retry did not recover the connection and retain the project grant');
+    const longName='long-server-name-to-test-the-directory-width';
+    const savedLongName=await fetch('/api/connectors',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:longName,type:'http',url:'https://example.invalid/mcp'})});
+    if(!savedLongName.ok)throw Error('Could not create the long MCP directory fixture');
+    const longRow=await waitFor(()=>serverButton(longName),'The server directory did not update');
+    const directoryViewport=longRow.closest('.rt-ScrollAreaViewport');
+    if(directoryViewport.scrollWidth>directoryViewport.clientWidth+1)
+      throw Error('A long connector name forced the server list to scroll horizontally');
+    const longRowStatus=document.getElementById(longRow.getAttribute('aria-describedby'));
+    if(longRowStatus.getBoundingClientRect().bottom>longRow.getBoundingClientRect().bottom)
+      throw Error('A long connector name pushed its status out of the row');
+    const connectors=serverList.closest('[aria-label="Connectors"]');
+    const detail=permissions.closest('.tiller-mcp-detail');
+    connectors.style.inlineSize='22rem';
+    try{
+      await waitFor(()=>detail.getBoundingClientRect().top>=serverList.getBoundingClientRect().bottom-1
+        &&detail.getBoundingClientRect().width>0&&detail.getBoundingClientRect().width<=connectors.getBoundingClientRect().width,
+        'MCP management did not reflow in a narrow workspace');
+    }finally{
+      connectors.style.inlineSize='';
+    }
+    const removedLongName=await fetch('/api/connectors/server/'+longName,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'remove'})});
+    if(!removedLongName.ok)throw Error('Could not remove the long MCP directory fixture');
+    window.ipc.postMessage('TRACE MCP directory, connection retry, narrow layout and tool access verified');
     button('Back to chat').click();
     document.querySelector('button[aria-label="Chats"]').click();
     const chatButton=await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Project chat not available for MCP test');

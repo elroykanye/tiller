@@ -53,6 +53,66 @@ body { margin: 0; }
 .tiller-tabstrip [role="tab"]:focus-visible { outline-offset: -2px; }
 .tiller-tabstrip::-webkit-scrollbar { display: none; }
 .tiller-shell-surface { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 0 6px; background: #141719; }
+.tiller-mcp { container-type: inline-size; }
+.tiller-mcp-header { border-bottom: 1px solid var(--gray-a5); }
+.tiller-mcp-layout {
+  display: grid;
+  grid-template-columns: clamp(11rem, 27%, 16rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.tiller-mcp-directory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  background: var(--color-panel-solid);
+  border-inline-end: 1px solid var(--gray-a5);
+}
+.tiller-mcp-server-scroll, .tiller-mcp-detail { min-height: 0; min-width: 0; }
+:is(.tiller-mcp-server-scroll, .tiller-mcp-detail) .rt-ScrollAreaViewport > div { width: 100%; min-width: 0; }
+.tiller-mcp-content { max-width: 52rem; margin-inline: auto; }
+.tiller-mcp .tiller-mcp-server {
+  box-sizing: border-box;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 2.75rem;
+  margin: 0;
+  padding-inline: var(--space-2);
+  text-align: start;
+}
+.tiller-mcp-server[aria-current="true"] { box-shadow: inset 2px 0 var(--tiller-selection); }
+.tiller-mcp-server-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-2);
+  background: var(--gray-a3);
+}
+.tiller-mcp-server-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tiller-mcp-current { flex: none; margin-inline-start: auto; }
+.tiller-mcp-tools {
+  border: 1px solid var(--gray-a5);
+  border-radius: var(--radius-3);
+  background: var(--gray-a2);
+}
+.tiller-mcp-tools > label + label { border-top: 1px solid var(--gray-a5); }
+.tiller-mcp-tools > label:hover { background: var(--gray-a3); }
+@container (max-width: 34rem) {
+  .tiller-mcp-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .tiller-mcp-directory {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--gray-a5);
+  }
+  .tiller-mcp-server-scroll { grid-column: 1 / -1; max-height: min(7rem, 18vh); }
+}
 .tiller-markdown-code pre {
   margin: 0;
   white-space: pre-wrap;
