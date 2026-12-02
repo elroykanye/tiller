@@ -5,7 +5,7 @@ import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, Scrol
 import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
-type Transport = {type:'http';url:string;oauth?:{clientId:string;callbackUrl?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
+type Transport = {type:'http';url:string;oauth?:{clientId?:string;callbackUrl?:string;scope?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
 type Server = {name:string} & Transport;
 type Catalog = {
   servers:Record<string,Server>;
@@ -41,6 +41,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   const [trusted,setTrusted]=useState(false);
   const [clientId,setClientId]=useState('');
   const [callbackUrl,setCallbackUrl]=useState('');
+  const [scopes,setScopes]=useState('');
   const [probe,setProbe]=useState<Probe>();
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
@@ -94,12 +95,12 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   function choosePreset(value:Preset){
     const chosen=presets.find(entry=>entry.id===value);
     setPresetId(value);setType('http');setName(chosen?.id||'');setTarget(chosen?.url||'');
-    setArgs('');setMounts('');setClientId('');setCallbackUrl('');setTrusted(false);
+    setArgs('');setMounts('');setClientId('');setCallbackUrl('');setScopes('');setTrusted(false);
   }
   function changeTarget(value:string){
     setTarget(value);
     if(preset&&value!==preset.url){
-      setPresetId('custom');setClientId('');setCallbackUrl('');
+      setPresetId('custom');setClientId('');setCallbackUrl('');setScopes('');
     }
   }
   async function signIn(serverName:string){
@@ -111,9 +112,12 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     event.preventDefault();
     if(!canAdd)return;
     const login=type==='http'&&(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='login';
+    const id=clientId.trim()||undefined;
+    const scope=scopes.trim().split(/\s+/).join(' ')||undefined;
+    const oauth=id||scope?{clientId:id,callbackUrl:id?(callbackUrl.trim()||undefined):undefined,scope}:undefined;
     void perform(async()=>{
       const entry:Server=type==='http'
-        ? {name:name.trim(),type,url:target.trim(),oauth:clientId.trim()?{clientId:clientId.trim(),callbackUrl:callbackUrl.trim()||undefined}:undefined}
+        ? {name:name.trim(),type,url:target.trim(),oauth}
         : {name:name.trim(),type,command:target.trim(),args:args.split('\n').filter(Boolean),mounts:mounts.split('\n').map(path=>path.trim()).filter(Boolean)};
       await request('connectors',{...entry,trusted});
       setCatalog(previous=>({
@@ -153,7 +157,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           {preset&&<Link size="2" href={preset.docs} target="_blank" rel="noreferrer" aria-label={preset.label+' setup documentation'}>Provider setup</Link>}
         </Flex>
         <Text as="label" size="2">Server name<TextField.Root value={name} onChange={event=>setName(event.target.value)} required maxLength={48}/></Text>
-        <Choice size="2" label="Transport" value={type} items={[[ 'http','Streamable HTTP' ],[ 'stdio','Local executable' ]]} onChange={value=>{setType(value as Transport['type']);setPresetId('custom');setTarget('');setClientId('');setCallbackUrl('');setTrusted(false);}}/>
+        <Choice size="2" label="Transport" value={type} items={[[ 'http','Streamable HTTP' ],[ 'stdio','Local executable' ]]} onChange={value=>{setType(value as Transport['type']);setPresetId('custom');setTarget('');setClientId('');setCallbackUrl('');setScopes('');setTrusted(false);}}/>
         <Text as="label" size="2">{type==='http'?'Server URL':'Executable'}<TextField.Root value={target} onChange={event=>changeTarget(event.target.value)} required type={type==='http'?'url':'text'} placeholder={type==='http'?'https://example.com/mcp':'npx'}/></Text>
         {type==='http'&&<details open={requiresClientId||undefined}>
           <summary>OAuth client settings</summary>
@@ -161,6 +165,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
             <Text as="label" size="2">Client ID<TextField.Root value={clientId} onChange={event=>setClientId(event.target.value)} required={requiresClientId} maxLength={256}/></Text>
             <Text as="label" size="2">Registered callback URL<TextField.Root value={callbackUrl} onChange={event=>setCallbackUrl(event.target.value)} disabled={!clientId.trim()} required={requiresClientId} type="url" placeholder="http://localhost:8765/callback"/></Text>
             <Text size="1" color="gray">{requiresClientId?'Use the client ID for a PKCE-enabled Slack app and the localhost callback URL registered for that app.':'Use these settings if the server requires a preregistered public OAuth client.'}</Text>
+            <Text as="label" size="2">OAuth scopes (optional)<TextField.Root value={scopes} onChange={event=>setScopes(event.target.value)} maxLength={2048} placeholder="Space-separated scopes"/></Text>
           </Flex>
         </details>}
         {type==='stdio'&&<>
@@ -180,6 +185,10 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           <Box minWidth="0"><Heading size="2">{server.name}</Heading><Text size="1" color="gray" style={{overflowWrap:'anywhere'}}>{server.type==='http'?server.url:server.command}</Text></Box>
           <Badge color={probe?.state==='connected'?'green':'gray'}>{probe?.state==='needs-auth'?'Needs sign-in':probe?.state||'Unchecked'}</Badge>
         </Flex>
+        {server.type==='http'&&server.oauth?.scope&&<Box role="region" aria-label="Requested OAuth scopes">
+          <Text as="div" size="1" color="gray">Requested OAuth scopes</Text>
+          <Text size="2" style={{overflowWrap:'anywhere'}}>{server.oauth.scope}</Text>
+        </Box>}
         <Flex gap="2" wrap="wrap">
           <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>setProbe(await request<Probe>(endpoint(selected),{action:'inspect'})))}><RefreshCw size={13}/> Check connection</Button>
           {server.type==='http'&&<>

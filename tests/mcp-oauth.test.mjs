@@ -13,11 +13,13 @@ const run = promisify(execFile);
 const assets = new URL('../crates/providers/assets/', import.meta.url);
 const sdk = new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url);
 
-test('Pi completes browser OAuth and cancels a second login without removing the existing credential', async () => {
+test('Pi requests configured OAuth scopes, completes browser sign-in, and safely cancels a second login', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'tiller-mcp-oauth-'));
   let root;
   let challenge;
   let callbacks = 0;
+  let registrations = 0;
+  let authorizationScope;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, root);
     const send = (data, status = 200) => {
@@ -32,11 +34,19 @@ test('Pi completes browser OAuth and cancels a second login without removing the
       case '/.well-known/oauth-authorization-server':
         return send({
           issuer:root,authorization_endpoint:root+'/authorize',token_endpoint:root+'/token',
+          registration_endpoint:root+'/register',
           response_types_supported:['code'],grant_types_supported:['authorization_code'],
           token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256'],
         });
+      case '/register': {
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        registrations++;
+        return send({...JSON.parse(body),client_id:'fixture-dynamic-client'},201);
+      }
       case '/authorize': {
         challenge = url.searchParams.get('code_challenge');
+        authorizationScope = url.searchParams.get('scope');
         const redirect = new URL(url.searchParams.get('redirect_uri'));
         redirect.searchParams.set('code','fixture-code');
         redirect.searchParams.set('state',url.searchParams.get('state'));
@@ -84,7 +94,7 @@ test('Pi completes browser OAuth and cancels a second login without removing the
     root = 'http://127.0.0.1:'+server.address().port;
     await mkdir(join(folder,'stdio'));
     await writeFile(join(folder,'mcp.json'),JSON.stringify({mcpServers:{
-      example:{url:root+'/mcp',oauth:{clientId:'test-public-client'}},
+      example:{url:root+'/mcp',oauth:{scope:'lookup send'}},
     }}));
     // This browser double follows Pi's authorization URL to the real OAuth callback.
     await writeFile(join(folder,'xdg-open'), '#!'+process.execPath+'\nfetch(process.argv[2]).then(async response => { await response.text(); });\n', {mode:0o700});
@@ -99,6 +109,8 @@ test('Pi completes browser OAuth and cancels a second login without removing the
     await assert.rejects(call('list','--json'), error => JSON.parse(error.stdout).servers[0].state === 'needs-auth');
     await call('login','example','--timeout','8');
     assert.equal(callbacks,1);
+    assert.equal(registrations,1);
+    assert.equal(authorizationScope,'lookup send');
     assert.deepEqual((await status()).tools,['lookup']);
     assert.match(await readFile(join(folder,'mcp-auth.json'),'utf-8'),/fixture-token/);
 

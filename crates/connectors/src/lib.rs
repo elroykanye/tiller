@@ -36,9 +36,12 @@ pub enum Transport {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuth {
-    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 pub fn browser_url(value: &str) -> bool {
@@ -69,16 +72,26 @@ impl Server {
                     return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
                 }
                 if let Some(oauth) = oauth {
-                    if oauth.client_id.trim().is_empty()
-                        || oauth.client_id.len() > 256
-                        || oauth.client_id.contains(char::is_control)
-                    {
+                    if oauth.client_id.as_deref().is_some_and(|id| {
+                        id.trim().is_empty() || id.len() > 256 || id.contains(char::is_control)
+                    }) {
                         return Err("Enter a valid OAuth client ID.");
                     }
                     if oauth.callback_url.as_deref().is_some_and(|url| {
                         !browser_url(url) || !url.starts_with("http://") || url.len() > 2048
                     }) {
                         return Err("The OAuth callback must use a local HTTP URL.");
+                    }
+                    if oauth.scope.as_deref().is_some_and(|scope| {
+                        scope.len() > 2048
+                            || scope.split(' ').any(|token| {
+                                token.is_empty()
+                                    || !token.bytes().all(
+                                        |byte| matches!(byte, b'!' | b'#'..=b'[' | b']'..=b'~'),
+                                    )
+                            })
+                    }) {
+                        return Err("Enter valid OAuth scopes separated by spaces.");
                     }
                 }
                 Ok(())
@@ -472,6 +485,33 @@ mod tests {
         )
         .unwrap();
         assert!(store.history("project").unwrap()[0].outcome.is_none());
+    }
+
+    #[test]
+    fn scope_only_oauth_reaches_pi_without_granting_any_tools() {
+        let document = |scope: Value| json!({"name":"scoped", "type":"http", "url":"https://example.test/mcp", "oauth":{"scope":scope}});
+        let server: Server =
+            serde_json::from_value(document(json!("read:issues https://example.test/send")))
+                .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("connectors")).unwrap();
+        let mut catalog = Catalog::default();
+        catalog.add(server.clone()).unwrap();
+        assert!(catalog.session_config("first").is_empty());
+        let lease = store.probe(&server).unwrap();
+        let pi: Value =
+            serde_json::from_slice(&fs::read(lease.path().join("mcp.json")).unwrap()).unwrap();
+        assert_eq!(
+            pi["mcpServers"]["scoped"]["oauth"],
+            json!({"scope":"read:issues https://example.test/send"})
+        );
+        for invalid in ["", "read  send", "read\nsend", "\"read\"", "réad"] {
+            let server: Server = serde_json::from_value(document(json!(invalid))).unwrap();
+            assert!(
+                server.validate().is_err(),
+                "accepted an invalid scope: {invalid:?}"
+            );
+        }
     }
 
     #[test]

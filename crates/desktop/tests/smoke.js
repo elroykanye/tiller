@@ -782,17 +782,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     if(connectorLabel('Client ID').querySelector('input').value||connectorLabel('Registered callback URL').querySelector('input').value
       ||connectorLabel('Server URL').querySelector('input').value!=='https://mcp.notion.com/mcp')
       throw Error('Switching presets did not replace the URL and clear the prior OAuth client');
+    const scopeInput=await waitFor(()=>connectorLabel('OAuth scopes')?.querySelector('input'),'The connector form did not offer OAuth scopes');
+    scopeInput.closest('details').querySelector('summary').click();
+    inputValue(scopeInput,'notes:read   pages:read');
     button('Add server').click();
     (await waitFor(()=>button('notion'),'Notion preset could not be saved')).click();
     const presets=await (await fetch('/api/connectors')).json();
-    if(presets.servers.notion?.url!=='https://mcp.notion.com/mcp'||presets.servers.notion?.oauth
+    if(presets.servers.notion?.url!=='https://mcp.notion.com/mcp'||presets.servers.notion?.oauth?.scope!=='notes:read pages:read'
+      ||presets.servers.notion?.oauth?.clientId
       ||presets.sign_in.notion||Object.values(presets.projects).some(project=>project.notion))
-      throw Error('Saving a preset unexpectedly changed OAuth state or granted a project tool');
+      throw Error('Saving scopes changed sign-in or grants, lost the scopes, or required a client ID');
+    await waitFor(()=>document.querySelector('[aria-label="Requested OAuth scopes"]')?.textContent.includes('notes:read pages:read'),
+      'The saved server did not show its requested OAuth scopes');
     (await waitFor(()=>button('Remove server'),'Saved preset did not offer removal')).click();
     (await waitFor(()=>button('Remove'),'Preset removal had no confirmation')).click();
     await waitFor(()=>!button('notion'),'Removing a saved preset did not clear it');
     button('Add MCP server').click();
     await choosePreset('Atlassian');
+    if(connectorLabel('OAuth scopes').querySelector('input').value)throw Error('A new connector inherited the prior scopes');
     const originalFetch=window.fetch;
     let signInRequests=0;
     window.fetch=async(input,init)=>{
