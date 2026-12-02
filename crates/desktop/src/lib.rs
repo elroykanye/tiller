@@ -22,6 +22,7 @@ const HOME_URL: &str = "tiller://app/";
 const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
+const ANNOUNCE_CONNECTOR_APPROVAL: &str = "/api/desktop/announce-connector-approval";
 const SHELL: &str = "/api/desktop/shell";
 const EXPORT_RUN: &str = "/api/desktop/export-run";
 const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
@@ -98,6 +99,36 @@ fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
             .headers()
             .get("x-tiller-desktop")
             .is_some_and(|value| value == action)
+}
+
+fn announce_connector_approval(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    use gtk::glib::subclass::SignalId;
+
+    if !trusted_desktop_request(request, "announce-connector-approval") {
+        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+    }
+    let message = match request.body().as_slice() {
+        b"{}" => "A connector action is waiting for approval.",
+        br#"{"multiple":true}"# => "Multiple connector actions are waiting for approval.",
+        _ => return response(StatusCode::BAD_REQUEST, "text/plain", Vec::new()),
+    };
+    let Some(accessible) = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.is_active())
+        .and_then(|window| window.accessible())
+    else {
+        return response(StatusCode::CONFLICT, "text/plain", Vec::new());
+    };
+    if let Some(notification) = SignalId::lookup("notification", accessible.type_()) {
+        // ATK_LIVE_POLITE leaves current speech uninterrupted.
+        accessible.emit::<()>(notification, &[&message, &1i32]);
+    } else if let Some(announcement) = SignalId::lookup("announcement", accessible.type_()) {
+        accessible.emit::<()>(announcement, &[&message]);
+    } else {
+        return response(StatusCode::NOT_IMPLEMENTED, "text/plain", Vec::new());
+    }
+    response(StatusCode::NO_CONTENT, "text/plain", Vec::new())
 }
 
 fn terminal_command(program: &str, argument: Option<&str>, cwd: &Path) -> Command {
@@ -401,6 +432,10 @@ pub fn webview<'a>(
     WebViewBuilder::new_with_web_context(context)
         .with_url(HOME_URL)
         .with_asynchronous_custom_protocol("tiller".into(), move |_, request, responder| {
+            if is_app_url(request.uri()) && request.uri().path() == ANNOUNCE_CONNECTOR_APPROVAL {
+                responder.respond(announce_connector_approval(&request));
+                return;
+            }
             if is_app_url(request.uri())
                 && request.uri().path() == SHELL
                 && !trusted_desktop_request(&request, "shell")

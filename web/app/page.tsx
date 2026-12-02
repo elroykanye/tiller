@@ -131,6 +131,7 @@ export default function Tiller() {
   const previewMatch=useRef<HTMLElement>(null);
   const stickToLatest=useRef(true);
   const submittingQueued=useRef(new Set<string>());
+  const connectorAnnouncementNonces=useRef(new Set<string>());
 
   const nativeApp=remembered&&window.location.protocol==='tiller:';
   const project=state.projects.find((entry)=>entry.id===projectId);
@@ -1036,7 +1037,8 @@ export default function Tiller() {
                         :<Text role="status" size="2" color="gray">Waiting for {chat.model}…</Text>)}
                       <div ref={bottom}/>
                     </Flex></Box>
-                    {project&&<ConnectorApprovals key={chat.id} chat={chat.id} busy={chat.busy} runs={chatRuns.filter(running).map(entry=>entry.id)}/>}
+                    {project&&<ConnectorApprovals key={chat.id} chat={chat.id} busy={chat.busy}
+                      runs={chatRuns.filter(running).map(entry=>entry.id)} nativeApp={nativeApp} announcementNonces={connectorAnnouncementNonces}/>}
                     {chat.archived?<Flex px="3" py="2" align="center" justify="between" gap="2">
                       <Text size="2" color="gray">Archived chat</Text>
                       <Button size="1" variant="soft" onClick={()=>void updateChat(chat,{action:'archive',archived:false}).catch(showProblem)}>Restore chat</Button>

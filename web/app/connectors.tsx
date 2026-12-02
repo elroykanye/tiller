@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
 import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
@@ -268,10 +268,13 @@ export function ConnectorHistory({project,chat,onClose}:{project:Project;chat?:s
 
 type Approval = {id:string; owner:string; kind:'chat'|'run'; request:{nonce:string;tool:string;input:unknown}};
 
-export function ConnectorApprovals({chat,busy,runs}:{chat:string;busy:boolean;runs:string[]}) {
+export function ConnectorApprovals({chat,busy,runs,nativeApp,announcementNonces}:{
+  chat:string;busy:boolean;runs:string[];nativeApp:boolean;announcementNonces:RefObject<Set<string>>;
+}) {
   const [approvals,setApprovals]=useState<Approval[]>([]);
   const [working,setWorking]=useState('');
   const [error,setError]=useState('');
+  const [nativeSpeech,setNativeSpeech]=useState(true);
   const decisionRevision=useRef(0);
   const scope=runs.join(',');
   useEffect(()=>{
@@ -303,9 +306,33 @@ export function ConnectorApprovals({chat,busy,runs}:{chat:string;busy:boolean;ru
     } catch(failure){setError((failure as Error).message);}
     finally {setWorking('');}
   }
-  const visible=approvals.filter(item=>item.kind==='chat'?busy&&item.owner===chat:runs.includes(item.owner));
+  const visible=useMemo(()=>approvals.filter(item=>item.kind==='chat'?busy&&item.owner===chat:runs.includes(item.owner)),
+    [approvals,busy,chat,runs]);
+  const announceNatively=nativeApp&&nativeSpeech;
+  useEffect(()=>{
+    if(!announceNatively||!visible.length)return;
+    const announce=()=>{
+      if(!document.hasFocus())return;
+      const nonces=announcementNonces.current;
+      const fresh=visible.map(item=>item.request.nonce).filter(nonce=>!nonces.has(nonce));
+      if(!fresh.length)return;
+      // Reserve before sending so switching views while the request is in flight cannot repeat it.
+      for(const nonce of fresh)nonces.add(nonce);
+      const retry=()=>{for(const nonce of fresh)nonces.delete(nonce);};
+      void fetch('/api/desktop/announce-connector-approval',{
+        method:'POST',headers:{'x-tiller-desktop':'announce-connector-approval'},
+        body:JSON.stringify(fresh.length>1?{multiple:true}:{}),
+      }).then(response=>{
+        if(response.status!==204)retry();
+        if(response.status===501)setNativeSpeech(false);
+      }).catch(retry);
+    };
+    announce();
+    window.addEventListener('focus',announce);
+    return ()=>window.removeEventListener('focus',announce);
+  },[announcementNonces,announceNatively,visible]);
   return <>
-    <VisuallyHidden role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions" data-connector-approval-status>
+    <VisuallyHidden role="status" aria-live={announceNatively?'off':'polite'} aria-atomic="false" aria-relevant="additions" data-connector-approval-status>
       {visible.map(entry=><span key={entry.request.nonce}>A connector action is waiting for approval. </span>)}
     </VisuallyHidden>
     {(visible.length>0||error)&&<Box px="3" py="2" style={{maxHeight:'33%',overflow:'auto'}} aria-label="Connector approvals">

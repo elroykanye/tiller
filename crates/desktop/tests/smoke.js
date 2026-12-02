@@ -818,24 +818,82 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Chats"]').click();
     const chatButton=await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Project chat not available for MCP test');
     chatButton.click();
-    const statusSelector='[role="status"][aria-live="polite"][data-connector-approval-status]';
+    const statusSelector='[role="status"][aria-live="off"][data-connector-approval-status]';
     const approvalStatus=await waitFor(()=>document.querySelector(statusSelector),
-      'The active project chat has no persistent connector approval announcement');
+      'Desktop approval status was not configured for native speech');
     if(approvalStatus.textContent)throw Error('A connector approval was announced in an idle chat');
+    const announcementPath='/api/desktop/announce-connector-approval';
+    const deniedAnnouncement=await fetch(announcementPath,{method:'POST',body:'{}'});
+    if(deniedAnnouncement.status!==403)throw Error('The announcement route accepted an unmarked request');
+    const suppliedAnnouncement=await fetch(announcementPath,{method:'POST',
+      headers:{'x-tiller-desktop':'announce-connector-approval'},body:'{"text":"custom message"}'});
+    if(suppliedAnnouncement.status!==400)throw Error('The announcement route accepted arbitrary text');
     if(window.mcpModel){
       const invoke=async (message,allow)=>{
-        const status=document.querySelector(statusSelector);
+        let status=document.querySelector(statusSelector);
         const composer=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The chat composer is missing');
         composer.focus();
-        const turn=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({text:'Use the Pi tool mcp__fixture__send_message with {"message":"'+message+'"}. Call it exactly once, then quote its reply or say it was blocked. This is a test of a disposable local connector.',chat_model:window.mcpModel,run_model:window.mcpModel,auto:false,manual:false})});
-        if(!turn.ok)throw Error('Connector chat turn was rejected.');
         const pendingInputs=()=>document.querySelector('[aria-label="Connector approvals"] pre');
-        await waitFor(()=>pendingInputs()?.textContent.includes(message),'Model did not request approval for '+message,650);
+        let spokenRequests=0;
+        let batchAnnouncements=0;
+        let showConcurrentApprovals=false;
+        const originalHasFocus=document.hasFocus;
+        if(!allow)document.hasFocus=()=>false;
+        window.fetch=async(input,init)=>{
+          const response=await originalFetch(input,init);
+          if(input===announcementPath){
+            if(!response.ok)throw Error('The desktop could not deliver the native approval announcement');
+            spokenRequests++;
+            if(init.body==='{"multiple":true}')batchAnnouncements++;
+          }
+          if(showConcurrentApprovals&&input==='/api/connectors/approvals'){
+            const snapshot=await response.json();
+            const pending=snapshot.approvals.find(entry=>entry.request.input.message===message);
+            if(pending){
+              const other=['batch-fixture-a','batch-fixture-b'].map(nonce=>({
+                ...pending,request:{...pending.request,nonce,input:{message:nonce}},
+              }));
+              return new Response(JSON.stringify({approvals:[...snapshot.approvals,...other]}),{headers:{'content-type':'application/json'}});
+            }
+            return new Response(JSON.stringify(snapshot),{headers:{'content-type':'application/json'}});
+          }
+          return response;
+        };
+        try{
+          const turn=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({text:'Use the Pi tool mcp__fixture__send_message with {"message":"'+message+'"}. Call it exactly once, then quote its reply or say it was blocked. This is a test of a disposable local connector.',chat_model:window.mcpModel,run_model:window.mcpModel,auto:false,manual:false})});
+          if(!turn.ok)throw Error('Connector chat turn was rejected.');
+          await waitFor(()=>pendingInputs()?.textContent.includes(message),'Model did not request approval for '+message,650);
+          if(!allow){
+            if(spokenRequests!==0)throw Error('An approval interrupted another window');
+            document.hasFocus=originalHasFocus;
+            window.dispatchEvent(new Event('focus'));
+          }
+          await waitFor(()=>spokenRequests===1,'Pending approval did not send a native notification');
+          if(document.activeElement!==composer)throw Error('The pending approval moved focus');
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          if(spokenRequests!==1)throw Error('Repeated polls sent multiple notifications for the same approval');
+          if(!allow){
+            document.querySelector('button[aria-label="Connectors"]').click();
+            await waitFor(()=>!status.isConnected,'Leaving chat did not unmount the approval panel');
+            (await waitFor(()=>button('Back to chat'),'Could not return to the pending approval')).click();
+            await waitFor(()=>pendingInputs()?.textContent.includes(message),'Pending approval did not return with its chat');
+            status=document.querySelector(statusSelector);
+            await new Promise(resolve=>setTimeout(resolve,1000));
+            if(spokenRequests!==1)throw Error('Reopening the chat repeated speech for the same approval');
+            showConcurrentApprovals=true;
+            await waitFor(()=>batchAnnouncements===1,'Simultaneous approvals did not send a plural notification');
+            showConcurrentApprovals=false;
+            await waitFor(()=>!document.querySelector('[aria-label="Connector approvals"]').textContent.includes('batch-fixture'),
+              'The disposable concurrent approvals did not clear');
+            if(spokenRequests!==2)throw Error('The simultaneous approval batch was repeated');
+          }
+        }finally{
+          window.fetch=originalFetch;
+          document.hasFocus=originalHasFocus;
+        }
         if(!status?.textContent.includes('waiting for approval')||!status.isConnected)
           throw Error('The pending action did not update the existing live region');
-        if(document.activeElement!==composer)throw Error('The pending approval moved focus');
-        await new Promise(resolve=>setTimeout(resolve,1000));
         const inputs=document.querySelector('[aria-label="Connector approvals"] pre[aria-label="Connector action inputs"]');
         inputs?.focus();
         if(!inputs||document.activeElement!==inputs||inputs.tabIndex!==0)throw Error('The connector inputs have no keyboard scroll target');
@@ -897,6 +955,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       };
       await invoke('tiller-denied',false);
       await invoke('tiller-allowed',true);
+      window.ipc.postMessage('TRACE native connector speech sent once per request after focus');
       window.ipc.postMessage('TRACE connector approval focus, replacement and delayed poll verified');
       if(window.mcpModel==='GPT'){
         const runRequest=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
