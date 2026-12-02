@@ -42,10 +42,21 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
 | 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
+| 35 | Completed-run handoff and follow-up | Partial | Completion identifies the exact output file, where it lives, and whether it has been applied to the working project. Follow-up chat can inspect the linked run with read-only access and explain what was verified. |
+
+## Reported problem with a completed Hello World run
+
+Claude reported creating `hello-world.html` at “the repo root.” The user looked in the working folder and could not find it. The linked chat then asked what “it” meant and said it could not look up the file. The completion message combined a passing project check with a model summary that said the model had never reopened the page.
+
+- **Show where the file landed.** List new and changed files in the completion card. Label each file **Run checkout** or **Working project**, show its relative path, and expose **Open file** and **Review and apply** there. Update the label after a successful apply.
+- **Keep the run context in follow-up chat.** A reply such as “I don’t see it” in the linked chat should resolve the most recent run and its changed files. Give the chat a read-only way to distinguish files in the checkout from files in the working project. Ask for clarification when several outputs could reasonably match.
+- **Show what was checked.** Report which command ran and its outcome, whether a model reviewer passed, and whether Tiller reopened or otherwise checked the actual output. Report HTML rendering as a separate result when a browser check ran.
+
+Reproduce with a direct project run that creates `hello-world.html`. Open the linked chat, ask “Where is it?”, open the file from the completion card, and apply it. Verify that the file appears in the working folder and that the completion evidence reflects the checks actually performed.
 
 ## Build order
 
-1. **Make runs recoverable** — checkout management, verification evidence and export, queue limits, and model routing rules.
+1. **Make run outputs easy to locate and deliver** — file links and apply state in completion, follow-up context, checkout management, verification evidence and export, queue limits, and model routing rules.
 2. **Make project context practical** — editor, line-level references, and context usage.
 3. **Make the product installable and diagnosable** — signed releases, backups, and migration tests.
 4. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
