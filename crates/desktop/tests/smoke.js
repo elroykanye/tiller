@@ -269,6 +269,16 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(run?.status!=='Completed'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
         !run.events.some(event=>event.includes('Switched from GPT to Claude for review')))throw Error('Direct GPT build did not complete with Claude model review and skipped tests. '+(run?.events.at(-1)||''));
       if(!Object.values(run.tool_activity||{}).some(entry=>entry.model==='GPT'&&entry.tool==='read'&&entry.path==='math.mjs'&&entry.failed===false))throw Error('Live Pi run did not record the file it read');
+      const buildContext=run.context_usage?.find(entry=>entry.provider==='openai-codex');
+      const reviewContext=run.context_usage?.find(entry=>entry.provider==='claude-code-cli');
+      if(!buildContext?.context_tokens||!buildContext.context_window||!reviewContext?.context_tokens||!reviewContext.context_window||
+        buildContext.resumed||!reviewContext.resumed)throw Error('The model handoff did not record distinct window sizes and session continuity');
+      if(buildContext.stage!=='Build'||reviewContext.stage!=='Review'||!buildContext.turn_usage?.output)throw Error('The run did not separate stages and reported token usage');
+      selectRunTab('Context');
+      await waitFor(()=>document.querySelector('[aria-label="Context usage"]')?.textContent.includes(reviewContext.model),'The Run Context tab did not display review usage');
+      const earlier=await waitFor(()=>Array.from(document.querySelectorAll('summary')).find(node=>node.textContent.includes('Earlier model turns')),'Earlier model usage was not accessible');
+      earlier.click();
+      await waitFor(()=>Array.from(document.querySelectorAll('[aria-label="Context usage"]')).some(node=>node.textContent.includes(buildContext.model)),'The Context tab did not retain the GPT measurement');
       if(!run.base_revision?.startsWith(revision))throw Error('The run did not retain the Git revision shown in its setup');
       const endpoint='/api/projects/sample-project/files?path=math.mjs';
       const before=await (await fetch(endpoint)).json();
@@ -295,6 +305,12 @@ window.addEventListener('DOMContentLoaded', async () => {
         if(!found)await new Promise(resolve=>setTimeout(resolve,500));
       }
       if(!found)throw Error('The linked Claude turn did not locate the run output');
+      const turnState=await (await fetch('/api/state')).json();
+      const linkedReply=turnState.chats.find(entry=>entry.id===run.chat_id).messages.at(-1);
+      if(!linkedReply.context_usage?.context_tokens||!linkedReply.context_usage.context_window)throw Error('The linked reply did not save its context measurement');
+      document.querySelector('button[aria-label="Chat context usage"]').click();
+      await waitFor(()=>Array.from(document.querySelectorAll('[aria-label="Context usage"]')).some(node=>node.textContent.includes(linkedReply.context_usage.model)&&node.textContent.includes('Fresh Pi session')),'The chat meter did not show a fresh measured session');
+      document.querySelector('button[aria-label="Chat context usage"]').click();
       if((await (await fetch(endpoint)).json()).text!==before.text)throw Error('A read-only follow-up changed the working project');
       const stale=await fetch(`/api/runs/${run.id}/changes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reviewed:{'math.mjs':'stale version'}})});
       if(stale.status!==409||(await (await fetch(endpoint)).json()).text!==before.text)throw Error('The project accepted an unreviewed patch');

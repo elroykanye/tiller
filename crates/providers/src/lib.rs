@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -39,6 +40,47 @@ pub enum ToolAccess {
 pub struct Response {
     pub text: String,
     pub events: Vec<String>,
+    pub context: Option<ContextUsage>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ContextUsage {
+    pub model: String,
+    pub provider: String,
+    pub context_window: Option<u64>,
+    pub context_tokens: Option<u64>,
+    pub resumed: bool,
+    #[serde(default)]
+    pub compactions: u64,
+    #[serde(default)]
+    pub turn_usage: Option<ResponseUsage>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct ResponseUsage {
+    pub input: u64,
+    pub output: u64,
+    #[serde(rename = "cacheRead")]
+    pub cache_read: u64,
+    #[serde(rename = "cacheWrite")]
+    pub cache_write: u64,
+}
+
+impl ResponseUsage {
+    fn parse(message: &Value) -> Option<Self> {
+        serde_json::from_value::<Self>(message["usage"].clone())
+            .ok()
+            .filter(|usage| {
+                usage.input > 0 || usage.output > 0 || usage.cache_read > 0 || usage.cache_write > 0
+            })
+    }
+
+    fn add(&mut self, usage: Self) {
+        self.input = self.input.saturating_add(usage.input);
+        self.output = self.output.saturating_add(usage.output);
+        self.cache_read = self.cache_read.saturating_add(usage.cache_read);
+        self.cache_write = self.cache_write.saturating_add(usage.cache_write);
+    }
 }
 
 pub enum ToolEvent {
@@ -170,6 +212,7 @@ impl Engine {
         for (name, source) in [
             ("connect.mjs", include_str!("../assets/connect.mjs")),
             ("guard.ts", include_str!("../assets/guard.ts")),
+            ("context.ts", include_str!("../assets/context.ts")),
             ("claude-child.sh", include_str!("../assets/claude-child.sh")),
         ] {
             let output = assets.join(name);
@@ -436,7 +479,8 @@ impl Engine {
             ])
             .arg("--session-dir")
             .arg(&self.sessions)
-            .args(["--session-id", session]);
+            .args(["--session-id", session, "--extension"])
+            .arg(self.assets.join("context.ts"));
         match access {
             ToolAccess::None => {
                 command.arg("--no-tools");
@@ -459,39 +503,60 @@ impl Engine {
             .arg("--")
             .arg(prompt)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .stdin(Stdio::null());
         let mut child = command
             .spawn()
             .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
         let stdout = child.stdout.take().ok_or("Could not read Pi output.")?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or("Could not read Pi diagnostics.")?;
         tokio::time::timeout(Duration::from_secs(115), async {
-            let mut lines = BufReader::new(stdout).lines();
-            let mut result = PiEvents::default();
-            while let Some(line) = lines
-                .next_line()
-                .await
-                .map_err(|_| "Could not read Pi output.")?
-            {
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    if let Some(text) = assistant_delta(&value) {
-                        delta(Some(text));
-                    } else if value["type"] == "agent_end" && value["willRetry"] == true {
-                        delta(None);
-                    }
-                    let summary = result.record(&value);
-                    let tool = ToolEvent::parse(&value, dir);
-                    if summary.is_some() || tool.is_some() {
-                        observe(summary, tool);
+            let read_turn = async {
+                let mut lines = BufReader::new(stdout).lines();
+                let mut result = PiEvents::default();
+                while let Some(line) = lines
+                    .next_line()
+                    .await
+                    .map_err(|_| "Could not read Pi output.")?
+                {
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(text) = assistant_delta(&value) {
+                            delta(Some(text));
+                        } else if value["type"] == "agent_end" && value["willRetry"] == true {
+                            delta(None);
+                        }
+                        let summary = result.record(&value);
+                        let tool = ToolEvent::parse(&value, dir);
+                        if summary.is_some() || tool.is_some() {
+                            observe(summary, tool);
+                        }
                     }
                 }
-            }
-            let success = child
-                .wait()
-                .await
-                .map_err(|_| "Pi process did not exit cleanly.")?
-                .success();
-            result.finish(success)
+                let success = child
+                    .wait()
+                    .await
+                    .map_err(|_| "Pi process did not exit cleanly.")?
+                    .success();
+                Ok::<_, String>((result, success))
+            };
+            let read_context = async {
+                let mut lines = BufReader::new(stderr).lines();
+                let mut context = None;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(record) = line.strip_prefix("TILLER_CONTEXT ") {
+                        if let Ok(report) = serde_json::from_str::<ContextUsage>(record) {
+                            context = Some(report);
+                        }
+                    }
+                }
+                context
+            };
+            let (turn, context) = tokio::join!(read_turn, read_context);
+            let (turn, success) = turn?;
+            turn.finish(success, context)
         })
         .await
         .map_err(|_| "Provider call timed out.".to_string())?
@@ -588,11 +653,21 @@ struct PiEvents {
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    response_usage: Option<ResponseUsage>,
+    turn_usage: Option<ResponseUsage>,
+    compactions: u64,
 }
 
 impl PiEvents {
     fn record(&mut self, value: &Value) -> Option<&str> {
         match value["type"].as_str() {
+            Some("message_end") if value["message"]["role"] == "assistant" => {
+                if let Some(usage) = ResponseUsage::parse(&value["message"]) {
+                    self.turn_usage
+                        .get_or_insert_with(ResponseUsage::default)
+                        .add(usage);
+                }
+            }
             Some("tool_execution_end") => {
                 let name = value["toolName"].as_str()?;
                 self.events.push(format!(
@@ -612,6 +687,7 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.response_usage = ResponseUsage::parse(message);
                     self.final_text = message["content"].as_array().map(|items| {
                         items
                             .iter()
@@ -622,11 +698,14 @@ impl PiEvents {
                 }
             }
             Some("agent_settled") => self.settled = value["aborted"] != true,
+            Some("compaction_end") if value["aborted"] != true && !value["result"].is_null() => {
+                self.compactions += 1
+            }
             _ => {}
         }
         None
     }
-    fn finish(self, success: bool) -> Result<Response, String> {
+    fn finish(self, success: bool, mut context: Option<ContextUsage>) -> Result<Response, String> {
         if !success || !self.settled || self.provider_failure {
             return Err("Pi did not complete the provider turn. Check the subscription connection and configured model.".into());
         }
@@ -634,9 +713,14 @@ impl PiEvents {
             .final_text
             .filter(|text| !text.trim().is_empty())
             .ok_or("Pi returned no final answer.")?;
+        if let Some(usage) = &mut context {
+            usage.turn_usage = self.turn_usage.or(self.response_usage);
+            usage.compactions = self.compactions;
+        }
         Ok(Response {
             text,
             events: self.events,
+            context,
         })
     }
 }
@@ -649,12 +733,14 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
             result.record(&value);
         }
     }
-    result.finish(success)
+    result.finish(success, None)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity};
+    use super::{
+        ContextUsage, PiEvents, ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity,
+    };
     use std::path::Path;
 
     #[test]
@@ -716,6 +802,36 @@ mod tests {
         event["assistantMessageEvent"]["type"] = "text_delta".into();
         event["type"] = "tool_execution_end".into();
         assert_eq!(assistant_delta(&event), None);
+    }
+
+    #[test]
+    fn context_meter_keeps_occupancy_and_accumulated_turn_usage_separate() {
+        let mut events = PiEvents::default();
+        for event in [
+            serde_json::json!({"type":"message_end","message":{"role":"assistant","usage":{"input":150,"output":3,"cacheRead":100,"cacheWrite":0}}}),
+            serde_json::json!({"type":"message_end","message":{"role":"assistant","usage":{"input":12,"output":7,"cacheRead":250,"cacheWrite":3}}}),
+            serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Done."}],"usage":{"input":12,"output":7,"cacheRead":250,"cacheWrite":3}}]}),
+            serde_json::json!({"type":"compaction_end","aborted":false,"result":{"summary":"local summary"}}),
+            serde_json::json!({"type":"agent_settled","aborted":false}),
+        ] {
+            events.record(&event);
+        }
+        let context:ContextUsage=serde_json::from_value(serde_json::json!({
+            "model":"gpt-test","provider":"openai-codex","context_tokens":null,"context_window":272000,"resumed":true
+        })).unwrap();
+        let context = events.finish(true, Some(context)).unwrap().context.unwrap();
+        assert_eq!(context.context_tokens, None);
+        assert_eq!(context.compactions, 1);
+        let usage = context.turn_usage.unwrap();
+        assert_eq!(
+            (
+                usage.input,
+                usage.output,
+                usage.cache_read,
+                usage.cache_write
+            ),
+            (162, 10, 350, 3)
+        );
     }
 
     #[test]

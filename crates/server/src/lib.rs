@@ -283,6 +283,7 @@ async fn message_action(
             for message in &mut messages {
                 message.run_id = None;
                 message.saved = false;
+                message.context_usage = None;
             }
             let branch = Chat {
                 id: id.clone(),
@@ -644,6 +645,11 @@ fn launch_chat(
                         branch.needs_seed = false;
                     }
                     add_message(chat, &provider, response.text, None);
+                    if let (Some(message), Some(context)) =
+                        (chat.messages.last_mut(), response.context)
+                    {
+                        message.context_usage = serde_json::to_value(context).ok();
+                    }
                 }
                 Err(problem) => add_message(chat, "Tiller", problem, None),
             }
@@ -1242,6 +1248,25 @@ async fn observed_turn(
                 while let Ok((summary, tool)) = events.try_recv() {
                     update_run(app, id, |run| {
                         record_tool_activity(run, model, &mut pending_tools, summary, tool)
+                    })
+                    .await?;
+                }
+                if let Some(context) = outcome
+                    .as_ref()
+                    .ok()
+                    .and_then(|response| response.context.as_ref())
+                    && let Ok(mut sample) = serde_json::to_value(context)
+                {
+                    update_run(app, id, |run| {
+                        sample["stage"] = json!(if run.review_pending {
+                            "Review"
+                        } else {
+                            &run.mode
+                        });
+                        if run.context_usage.len() >= 32 {
+                            run.context_usage.remove(0);
+                        }
+                        run.context_usage.push(sample);
                     })
                     .await?;
                 }

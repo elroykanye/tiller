@@ -13,6 +13,8 @@ pub struct Message {
     pub saved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -94,6 +96,8 @@ pub struct Run {
     pub source_plan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_review: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_usage: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -141,6 +145,7 @@ pub fn add_message(
         references: Vec::new(),
         saved: false,
         request_id: None,
+        context_usage: None,
     });
 }
 

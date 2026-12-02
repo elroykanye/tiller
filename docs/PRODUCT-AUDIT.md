@@ -21,7 +21,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 11 | Reply and run controls | Implemented | Runs can pause, resume, or cancel. Ordinary chat supports Stop, Retry, and one queued follow-up per chat. A stopped or failed reply holds the pending follow-up for a decision. |
 | 12 | Live responses | Implemented | Render Pi’s visible text updates as Markdown and show ongoing tool activity in a run. Chats follow new text while the reader is at the bottom. |
 | 13 | Context selection | Partial | The picker attaches text excerpts from up to five project files. Add line ranges, selected text, supported images and documents, and a preview of what will be sent. |
-| 14 | Context and usage visibility | Missing | Explain which files and messages go to each model, show available usage information, and support manual trimming. |
+| 14 | Context and usage visibility | Partial | Chats and runs show measured context, model windows, input/output/cache usage, and session and compaction indicators. Add a full preview of what goes to each model and manual trimming. |
 | 15 | Project tree and previews | Implemented | Expand folders, filter paths, and read source, rendered Markdown, and repo images. Separate pane scrolling and default line wrapping keep text readable. |
 | 16 | Code editor | Missing | Add an embedded editor with syntax highlighting, line numbers, editor tabs, selection, and explicit save. The file viewer is read-only today. |
 | 17 | Search inside project files | Implemented | Search browsable text files with a path filter and line previews. Open a result at its highlighted line. |

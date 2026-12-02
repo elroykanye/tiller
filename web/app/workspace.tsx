@@ -7,13 +7,18 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
 export type Project = { id: string; name: string; root: string; check: string; archived?: boolean };
-export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean; request_id?:string };
+export type TokenContext = {
+  model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
+  stage?:Mode;
+  turn_usage?:{input:number;output:number;cacheRead:number;cacheWrite:number}|null;
+};
+export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean; request_id?:string;context_usage?:TokenContext };
 export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
 };
-export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string };
+export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[] };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
 export type ConnectionStatus = { gpt: boolean; claude: boolean };
 export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };

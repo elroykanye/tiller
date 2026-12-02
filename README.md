@@ -58,6 +58,8 @@ The Chats sidebar’s search button can search across projects and open a matchi
 
 Chat replies render as Markdown while Pi sends text. Tiller follows new output while you’re at the bottom and preserves your position when you scroll up.
 
+The **Context** button in each chat shows the last measured context, the window Pi was given for that model, and the input, output, and cache tokens that Pi reported during the turn. Open a run’s **Context** tab to compare its model turns. Tiller shows when a turn started a fresh Pi session and when Pi compacted history. Model windows come from local provider metadata and may differ from subscription quotas.
+
 Use **Stop reply** to interrupt an ordinary chat response and **Retry reply** to try the same prompt again. While a reply is active, **Queue** saves one follow-up with its selected models and file references. If the active reply stops or fails, Tiller holds the follow-up until retry succeeds or you choose **Send queued instead**.
 
 Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.
