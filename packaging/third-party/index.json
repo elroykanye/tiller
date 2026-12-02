@@ -115,7 +115,7 @@
       ]
     },
     "proxy-agent-negotiate@1.1.0": {
-      "note": "The release manifest names Nathan Rajlich and declares MIT. The package and pinned source omit a separate notice. https://github.com/TooTallNate/proxy-agents/blob/04af2dd5365059650ad7209cc46457adca9b5ecb/packages/negotiate/package.json"
+      "note": "The npm provenance attestation identifies source commit b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16 for the locked archive. The release manifest names Nathan Rajlich and declares MIT. The archive and attested source omit a separate notice. https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/negotiate/package.json"
     },
     "react-remove-scroll-bar@2.3.8": {
       "files": [
