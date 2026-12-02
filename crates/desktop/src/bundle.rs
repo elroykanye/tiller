@@ -3,7 +3,7 @@ use std::{env, fs, io, os::unix::fs::DirBuilderExt, path::Path};
 use tiller_server::PiRuntime;
 
 const ID: &str = env!("TILLER_PI_BUNDLE_ID");
-static ARCHIVE: &[u8] = include_bytes!(concat!(
+pub static PI_ARCHIVE: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/pi-",
     env!("TILLER_PI_BUNDLE_ID"),
@@ -30,7 +30,7 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
             fs::remove_dir_all(&stage)?;
         }
         fs::DirBuilder::new().mode(0o700).create(&stage)?;
-        tar::Archive::new(GzDecoder::new(ARCHIVE)).unpack(&stage)?;
+        tar::Archive::new(GzDecoder::new(PI_ARCHIVE)).unpack(&stage)?;
         fs::rename(stage, &root)?;
     }
     let architecture = match env::consts::ARCH {

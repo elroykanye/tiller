@@ -4,7 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, Response, StatusCode, Uri, header},
 };
-pub use bundle::install as install_pi;
+pub use bundle::{PI_ARCHIVE, install as install_pi};
 use gtk::{gio, prelude::*};
 use include_dir::{Dir, include_dir};
 use std::{

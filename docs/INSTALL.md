@@ -16,6 +16,8 @@ gh attestation verify ./tiller_VERSION_ARCH.deb --repo elroykanye/tiller \
 
 [GitHub attestation verification](https://cli.github.com/manual/gh_attestation_verify)
 
+The installed package lists third-party dependencies and their notices in `/usr/share/doc/tiller/copyright`.
+
 ## Upgrade or return to an earlier version
 
 Quit Tiller and back up its data folder before changing versions. An installed copy uses `$XDG_DATA_HOME/tiller` or `~/.local/share/tiller`. Project folders stay where you opened them. To upgrade, install the newer package over the current one, then launch Tiller again.

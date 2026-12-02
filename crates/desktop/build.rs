@@ -37,6 +37,7 @@ fn bundle_pi() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("pi");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     let mut hash = DefaultHasher::new();
+    "pi-runtime-tar-v1".hash(&mut hash);
     for name in ["package.json", "package-lock.json"] {
         let file = root.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
@@ -69,10 +70,18 @@ fn bundle_pi() {
     let status = Command::new("tar")
         .arg("-C")
         .arg(root)
-        .arg("-czf")
+        .args([
+            "--sort=name",
+            "--mtime=@0",
+            "--owner=0",
+            "--group=0",
+            "--numeric-owner",
+            "--mode=u=rwX,go=rX",
+            "--use-compress-program=gzip -n -1",
+            "-cf",
+        ])
         .arg(&stage)
         .arg("node_modules")
-        .env("GZIP", "-1")
         .status()
         .expect("tar and gzip are required to package Pi");
     assert!(status.success(), "Could not archive the Pi runtime.");

@@ -1,6 +1,11 @@
 use gtk::prelude::*;
-use std::{env, path::PathBuf};
-use tiller_desktop::{ORIGIN, install_pi, webview};
+use std::{
+    env,
+    ffi::OsStr,
+    io::{self, Write},
+    path::PathBuf,
+};
+use tiller_desktop::{ORIGIN, PI_ARCHIVE, install_pi, webview};
 use tiller_server::Runner;
 use tokio::runtime::Runtime;
 use wry::{WebContext, WebView, WebViewBuilderExtUnix};
@@ -27,8 +32,13 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+    let argument = env::args_os().nth(1);
+    if argument.as_deref() == Some(OsStr::new("--version")) {
         println!("Tiller {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if argument.as_deref() == Some(OsStr::new("--print-pi-archive")) {
+        io::stdout().lock().write_all(PI_ARCHIVE)?;
         return Ok(());
     }
     gtk::init()?;

@@ -31,6 +31,12 @@ check_version() {
 install_package "$package"
 check_version "$version"
 desktop-file-validate "$launcher"
+notice=$root/usr/share/doc/tiller/copyright
+test -s "$notice"
+grep -Eq '^Tiller project license: [0-9a-f]{64}$' "$notice"
+for header in 'Rust desktop dependencies' 'Bundled Pi and Node.js dependencies' 'Dependencies for the embedded browser interface'; do
+  grep -Fx "## $header" "$notice" >/dev/null
+done
 test "$(env -u DISPLAY -u WAYLAND_DISPLAY "$root/usr/bin/tiller" --version)" = "Tiller $version"
 (cd "$root" && md5sum --check "$admindir/info/tiller.md5sums")
 
