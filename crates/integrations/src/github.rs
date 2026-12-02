@@ -2,13 +2,16 @@ use crate::{Entry, oauth::Status, rows, safe_id, text};
 use reqwest::Url;
 use serde_json::Value;
 use std::{
-    env,
+    env, fs,
+    io::{self, Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
-use tokio::{process::Command, sync::Mutex, task::AbortHandle, time::timeout};
+use tokio::{process::Command, task::AbortHandle, time::timeout};
+use uuid::Uuid;
 
 pub struct Repository {
     owner: String,
@@ -80,32 +83,229 @@ impl Repository {
 #[derive(Default)]
 struct Session {
     status: Status,
-    managed: bool,
+    source: Option<Source>,
+    restore_checked: bool,
+    attempt: u64,
     login: Option<AbortHandle>,
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Managed,
+    External,
+}
+
+impl Source {
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Managed => "managed\n",
+            Self::External => "external\n",
+        }
+    }
+}
+
 #[derive(Clone)]
-pub struct GitHub {
+struct CliProfile {
     config: PathBuf,
+    connection: PathBuf,
+    #[cfg(test)]
+    executable_override: Option<PathBuf>,
+}
+
+pub struct GitHub {
+    profile: CliProfile,
     session: Arc<Mutex<Session>>,
 }
 
 impl GitHub {
     pub fn new(runtime: &Path) -> Self {
         Self {
-            config: runtime.join("github-cli"),
+            profile: CliProfile {
+                config: runtime.join("github-cli"),
+                connection: runtime.join("github-connection"),
+                #[cfg(test)]
+                executable_override: None,
+            },
             session: Arc::default(),
         }
     }
 
-    fn executable() -> Option<PathBuf> {
+    #[cfg(test)]
+    fn with_executable(mut self, path: PathBuf) -> Self {
+        self.profile.executable_override = Some(path);
+        self
+    }
+
+    fn lock_session(&self) -> MutexGuard<'_, Session> {
+        self.session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub async fn status(&self) -> Status {
+        let mut session = self.lock_session();
+        session.status.available = self.profile.executable().is_some();
+        if !session.status.available && session.source.take().is_some() {
+            session.status.connected = false;
+            session.restore_checked = false;
+        }
+        if session.status.available && !session.restore_checked {
+            session.restore_checked = true;
+            match self.profile.saved_source() {
+                Ok(Some(source)) => self.begin(&mut session, Some(source)),
+                Ok(None) => (),
+                Err(_) => {
+                    session.status.storage_warning = Some(
+                        "Tiller couldn’t read its saved GitHub connection. Sign in again to replace it.",
+                    )
+                }
+            }
+        }
+        session.status.clone()
+    }
+
+    pub async fn start(&self) -> Result<Status, String> {
+        if self.profile.executable().is_none() {
+            return Err("GitHub sign-in is unavailable in this build.".into());
+        }
+        let mut session = self.lock_session();
+        if session.status.pending {
+            return Ok(session.status.clone());
+        }
+        self.begin(&mut session, None);
+        Ok(session.status.clone())
+    }
+
+    fn begin(&self, session: &mut Session, restore: Option<Source>) {
+        session.attempt = session.attempt.wrapping_add(1);
+        let attempt = session.attempt;
+        session.restore_checked = true;
+        session.source = None;
+        session.status = Status {
+            available: true,
+            pending: true,
+            restoring: restore.is_some(),
+            ..Status::default()
+        };
+        let profile = self.profile.clone();
+        let session_state = self.session.clone();
+        let handle = tokio::spawn(async move {
+            let outcome = match restore {
+                Some(source) if profile.authenticated(source).await => Ok(source),
+                Some(_) => Err(
+                    "Tiller couldn’t use the saved GitHub sign-in. Please sign in again.".into(),
+                ),
+                None => profile.connect().await,
+            };
+            let mut session = session_state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            profile.finish(&mut session, attempt, restore.is_some(), outcome);
+        });
+        session.login = Some(handle.abort_handle());
+    }
+
+    fn cancel_pending(session: &mut Session) {
+        session.attempt = session.attempt.wrapping_add(1);
+        if let Some(login) = session.login.take() {
+            login.abort();
+        }
+        session.status.pending = false;
+        session.status.restoring = false;
+    }
+
+    pub async fn cancel(&self) {
+        Self::cancel_pending(&mut *self.lock_session());
+    }
+
+    pub async fn disconnect(&self) {
+        let mut session = self.lock_session();
+        Self::cancel_pending(&mut session);
+        let failure = match fs::remove_file(&self.profile.connection) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(()) => self.profile.connection.parent().is_none_or(|parent| {
+                fs::File::open(parent)
+                    .and_then(|folder| folder.sync_all())
+                    .is_err()
+            }),
+        };
+        *session = Session {
+            restore_checked: true,
+            attempt: session.attempt,
+            ..Session::default()
+        };
+        if failure {
+            session.status.forget_pending = true;
+            session.status.storage_warning = Some(
+                "Disconnected for now. Tiller couldn’t remove the saved GitHub connection. Try forgetting it again.",
+            );
+        }
+    }
+
+    async fn connected_config(&self) -> Result<Source, String> {
+        self.status().await;
+        self.lock_session()
+            .source
+            .ok_or_else(|| "Sign in to GitHub first.".into())
+    }
+
+    pub async fn list(&self) -> Result<Vec<Entry>, String> {
+        let source = self.connected_config().await?;
+        let profile = self.api(source, "user").await?;
+        let data = self.api(source, &search_path(&profile, "")?).await?;
+        Ok(entries(rows(&data, "items").iter(), None))
+    }
+
+    pub async fn list_repository(&self, repository: &Repository) -> Result<Vec<Entry>, String> {
+        let source = self.connected_config().await?;
+        let data = self.api(source, &repository.issues_path()).await?;
+        repository_entries(&data, repository)
+    }
+
+    async fn api(&self, source: Source, path: &str) -> Result<Value, String> {
+        let output = timeout(
+            Duration::from_secs(18),
+            self.profile
+                .command(source)?
+                .args(["api", "--hostname", "github.com", path])
+                .output(),
+        )
+        .await
+        .map_err(|_| "GitHub request timed out.")?
+        .map_err(|_| "Could not start GitHub CLI.")?;
+        if !output.status.success() || output.stdout.len() > 5 * 1024 * 1024 {
+            return Err(
+                "GitHub could not return this view. Check that the signed-in account has access."
+                    .into(),
+            );
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|_| "GitHub returned an unreadable response.".into())
+    }
+}
+
+impl Drop for GitHub {
+    fn drop(&mut self) {
+        Self::cancel_pending(&mut self.lock_session());
+    }
+}
+
+impl CliProfile {
+    fn executable(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = &self.executable_override {
+            return Some(path.clone());
+        }
         env::split_paths(&env::var_os("PATH")?)
             .map(|path| path.join("gh"))
             .find(|path| path.is_file())
     }
 
-    fn command(&self, managed: bool) -> Result<Command, String> {
-        let exe = Self::executable().ok_or("GitHub sign-in is unavailable in this build.")?;
+    fn command(&self, source: Source) -> Result<Command, String> {
+        let exe = self
+            .executable()
+            .ok_or("GitHub sign-in is unavailable in this build.")?;
         let mut command = Command::new(exe);
         command
             .kill_on_drop(true)
@@ -120,14 +320,14 @@ impl GitHub {
             .env("GH_PROMPT_DISABLED", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        if managed {
+        if matches!(source, Source::Managed) {
             command.env("GH_CONFIG_DIR", &self.config);
         }
         Ok(command)
     }
 
-    async fn authenticated(&self, managed: bool) -> bool {
-        let Ok(mut command) = self.command(managed) else {
+    async fn authenticated(&self, source: Source) -> bool {
+        let Ok(mut command) = self.command(source) else {
             return false;
         };
         timeout(
@@ -144,47 +344,83 @@ impl GitHub {
         .is_some_and(|status| status.success())
     }
 
-    pub async fn status(&self) -> Status {
-        let mut status = self.session.lock().await.status.clone();
-        status.available = Self::executable().is_some();
-        status
+    fn finish(
+        &self,
+        session: &mut Session,
+        attempt: u64,
+        restoring: bool,
+        outcome: Result<Source, String>,
+    ) {
+        if session.attempt != attempt {
+            return;
+        }
+        session.status.pending = false;
+        session.status.restoring = false;
+        session.login = None;
+        match outcome {
+            Ok(source) => {
+                session.source = Some(source);
+                session.status.connected = true;
+                if !restoring && self.save_source(source).is_err() {
+                    session.status.storage_warning = Some(
+                        "Connected for now. Tiller couldn’t save the GitHub connection for restart.",
+                    );
+                }
+            }
+            Err(error) => session.status.error = Some(error),
+        }
     }
 
-    pub async fn start(&self) -> Result<Status, String> {
-        if Self::executable().is_none() {
-            return Err("GitHub sign-in is unavailable in this build.".into());
+    async fn connect(&self) -> Result<Source, String> {
+        if self.authenticated(Source::Managed).await {
+            Ok(Source::Managed)
+        } else if self.authenticated(Source::External).await {
+            Ok(Source::External)
+        } else {
+            self.login().await.map(|()| Source::Managed)
         }
-        let mut session = self.session.lock().await;
-        if session.status.pending {
-            return Ok(session.status.clone());
+    }
+
+    fn saved_source(&self) -> io::Result<Option<Source>> {
+        match fs::symlink_metadata(&self.connection) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(metadata) if metadata.is_file() => (),
+            Ok(_) => return Err(io::Error::other("Invalid GitHub connection file")),
+            Err(error) => return Err(error),
         }
-        session.status = Status {
-            available: true,
-            pending: true,
-            ..Status::default()
-        };
-        let this = self.clone();
-        let handle = tokio::spawn(async move {
-            let outcome = if this.authenticated(true).await {
-                Ok(true)
-            } else if this.authenticated(false).await {
-                Ok(false)
-            } else {
-                this.login().await.map(|()| true)
-            };
-            let mut session = this.session.lock().await;
-            session.status.pending = false;
-            session.login = None;
-            match outcome {
-                Ok(managed) => {
-                    session.managed = managed;
-                    session.status.connected = true;
-                }
-                Err(error) => session.status.error = Some(error),
-            }
-        });
-        session.login = Some(handle.abort_handle());
-        Ok(session.status.clone())
+        let mut marker = String::new();
+        fs::File::open(&self.connection)?
+            .take(32)
+            .read_to_string(&mut marker)?;
+        match marker.as_str() {
+            "managed\n" => Ok(Some(Source::Managed)),
+            "external\n" => Ok(Some(Source::External)),
+            _ => Err(io::Error::other("Invalid GitHub connection choice")),
+        }
+    }
+
+    fn save_source(&self, source: Source) -> io::Result<()> {
+        let parent = self
+            .connection
+            .parent()
+            .ok_or_else(|| io::Error::other("Invalid GitHub profile"))?;
+        fs::create_dir_all(parent)?;
+        let temporary = parent.join(format!(".github-connection-{}", Uuid::new_v4()));
+        let result = (|| {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.write_all(source.marker().as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&temporary, &self.connection)?;
+            fs::File::open(parent)?.sync_all()
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
     }
 
     async fn login(&self) -> Result<(), String> {
@@ -192,7 +428,7 @@ impl GitHub {
             .map_err(|_| "Could not initialize the Tiller GitHub session.")?;
         let status = timeout(
             Duration::from_secs(180),
-            self.command(true)?
+            self.command(Source::Managed)?
                 .args([
                     "auth",
                     "login",
@@ -211,60 +447,13 @@ impl GitHub {
         .await
         .ok()
         .and_then(Result::ok);
-        if status.is_some_and(|status| status.success()) && self.authenticated(true).await {
+        if status.is_some_and(|status| status.success())
+            && self.authenticated(Source::Managed).await
+        {
             Ok(())
         } else {
             Err("GitHub browser sign-in did not finish. Try again and complete authorization in the browser.".into())
         }
-    }
-
-    pub async fn disconnect(&self) {
-        let mut session = self.session.lock().await;
-        if let Some(login) = session.login.take() {
-            login.abort();
-        }
-        *session = Session::default();
-    }
-
-    async fn connected_config(&self) -> Result<bool, String> {
-        let session = self.session.lock().await;
-        if !session.status.connected {
-            return Err("Sign in to GitHub first.".into());
-        }
-        Ok(session.managed)
-    }
-
-    pub async fn list(&self) -> Result<Vec<Entry>, String> {
-        let managed = self.connected_config().await?;
-        let profile = self.api(managed, "user").await?;
-        let data = self.api(managed, &search_path(&profile, "")?).await?;
-        Ok(entries(rows(&data, "items").iter(), None))
-    }
-
-    pub async fn list_repository(&self, repository: &Repository) -> Result<Vec<Entry>, String> {
-        let managed = self.connected_config().await?;
-        let data = self.api(managed, &repository.issues_path()).await?;
-        repository_entries(&data, repository)
-    }
-
-    async fn api(&self, managed: bool, path: &str) -> Result<Value, String> {
-        let output = timeout(
-            Duration::from_secs(18),
-            self.command(managed)?
-                .args(["api", "--hostname", "github.com", path])
-                .output(),
-        )
-        .await
-        .map_err(|_| "GitHub request timed out.")?
-        .map_err(|_| "Could not start GitHub CLI.")?;
-        if !output.status.success() || output.stdout.len() > 5 * 1024 * 1024 {
-            return Err(
-                "GitHub could not return this view. Check that the signed-in account has access."
-                    .into(),
-            );
-        }
-        serde_json::from_slice(&output.stdout)
-            .map_err(|_| "GitHub returned an unreadable response.".into())
     }
 }
 
@@ -360,6 +549,111 @@ fn entries<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn explicit_cli_connection_restores_and_disconnect_only_forgets_tiller() {
+        let profile = tempfile::tempdir().unwrap();
+        let executable = profile.path().join("gh-fixture");
+        let ready = profile.path().join("cli-signed-in");
+        std::fs::write(&ready, "yes").unwrap();
+        std::fs::write(&executable, "#!/bin/sh\ncase \"$1:$2\" in\n  auth:status) test -f \"${0%/*}/cli-signed-in\" && test \"${GH_CONFIG_DIR:-}\" != \"${0%/*}/profile/github-cli\";;\n  api:--hostname) printf '[]';;\n  *) exit 1;;\nesac\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = profile.path().join("profile");
+        let open = || GitHub::new(&runtime).with_executable(executable.clone());
+        let app = open();
+        assert!(!app.status().await.connected);
+        assert!(!app.status().await.pending);
+        app.start().await.unwrap();
+        assert!(settled(&app).await.connected);
+        assert_eq!(
+            fs::read_to_string(&app.profile.connection).unwrap(),
+            "external\n"
+        );
+        assert_eq!(
+            fs::metadata(&app.profile.connection)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        drop(app);
+
+        let app = open();
+        assert!(settled(&app).await.connected);
+        let repository = Repository::from_origin("https://github.com/Acme/project").unwrap();
+        assert!(app.list_repository(&repository).await.unwrap().is_empty());
+        app.disconnect().await;
+        assert!(!app.status().await.connected);
+        drop(app);
+        let app = open();
+        assert!(!app.status().await.pending);
+        assert!(app.list_repository(&repository).await.is_err());
+        assert!(ready.exists());
+        app.start().await.unwrap();
+        assert!(settled(&app).await.connected);
+        drop(app);
+
+        std::fs::remove_file(ready).unwrap();
+        let app = open();
+        let expired = settled(&app).await;
+        assert!(!expired.connected);
+        assert!(expired.error.unwrap().contains("sign in again"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_or_disconnected_attempts_cannot_restore_a_connection() {
+        let profile = tempfile::tempdir().unwrap();
+        let app = GitHub::new(profile.path()).with_executable(PathBuf::from("/bin/false"));
+        app.start().await.unwrap();
+        let interrupted = app.lock_session().attempt;
+        app.cancel().await;
+        {
+            let mut session = app.lock_session();
+            app.profile
+                .finish(&mut session, interrupted, false, Ok(Source::External));
+            assert!(!session.status.connected);
+        }
+        app.start().await.unwrap();
+        let disconnected = app.lock_session().attempt;
+        app.disconnect().await;
+        let mut session = app.lock_session();
+        app.profile
+            .finish(&mut session, disconnected, false, Ok(Source::External));
+        assert!(!session.status.connected);
+        assert!(!app.profile.connection.exists());
+    }
+
+    #[tokio::test]
+    async fn dropping_github_invalidates_an_unfinished_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = GitHub::new(directory.path()).with_executable(PathBuf::from("/bin/false"));
+        app.start().await.unwrap();
+        let interrupted = app.lock_session().attempt;
+        let state = app.session.clone();
+        let profile = app.profile.clone();
+        drop(app);
+        let mut session = state.lock().unwrap();
+        profile.finish(&mut session, interrupted, false, Ok(Source::External));
+        assert!(!session.status.connected);
+        assert!(!profile.connection.exists());
+    }
+
+    async fn settled(github: &GitHub) -> Status {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let status = github.status().await;
+            if !status.pending {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "GitHub has not settled"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 
     #[test]
     fn repository_origin_matches_only_literal_github_remotes() {

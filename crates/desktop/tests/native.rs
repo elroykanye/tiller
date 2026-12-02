@@ -22,11 +22,32 @@ fn main() {
         );
         return;
     }
+    const PROFILE: &str = "TILLER_NATIVE_GITHUB_CHILD_PROFILE";
+    if let Some(profile) = std::env::var_os(PROFILE) {
+        smoke(std::path::Path::new(&profile));
+        return;
+    }
     let folder = tempfile::tempdir().unwrap();
-    let project = folder.path().join("repo");
-    let export_file = folder.path().join("exported-run.json");
-    let backup_file = folder.path().join("workspace-backup.json");
-    let terminal_project = folder.path().join("terminal-fixture");
+    if std::env::var_os("TILLER_VERIFY_GITHUB").is_some() {
+        // The desktop and its native webview must exit before reopening this same profile.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env(PROFILE, folder.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "GitHub desktop phase failed");
+        Runtime::new()
+            .unwrap()
+            .block_on(verify_github_restart(&folder.path().join("state")));
+    } else {
+        smoke(folder.path());
+    }
+}
+
+fn smoke(folder: &std::path::Path) {
+    let project = folder.join("repo");
+    let export_file = folder.join("exported-run.json");
+    let backup_file = folder.join("workspace-backup.json");
+    let terminal_project = folder.join("terminal-fixture");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(project.join("images/examples")).unwrap();
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
@@ -131,12 +152,12 @@ fn main() {
         );
     }
     let verify_routing = std::env::var_os("TILLER_VERIFY_ROUTING").is_some();
-    let routing_node = folder.path().join("routing-provider");
+    let routing_node = folder.join("routing-provider");
     if verify_routing {
         use std::os::unix::fs::PermissionsExt;
         fs::write(&routing_node, include_str!("routing-provider.sh")).unwrap();
         fs::set_permissions(&routing_node, fs::Permissions::from_mode(0o700)).unwrap();
-        let claude = folder.path().join("routing-auth");
+        let claude = folder.join("routing-auth");
         fs::write(
             &claude,
             "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n",
@@ -150,7 +171,7 @@ fn main() {
     }
     gtk::init().unwrap();
     let runtime = Runtime::new().unwrap();
-    let state_dir = folder.path().join("state");
+    let state_dir = folder.join("state");
     let mut pi = install_pi(&state_dir).unwrap();
     fs::create_dir_all(state_dir.join("runs/sample-plan")).unwrap();
     let html_output = state_dir.join("runs/sample-html");
@@ -228,7 +249,7 @@ fn main() {
     let mcp_model = std::env::var("TILLER_VERIFY_MCP_MODEL").ok();
     let model_setting = serde_json::to_string(&mcp_model).unwrap();
     if verify_routing {
-        std::os::unix::fs::symlink(&pi.node, folder.path().join("routing-node")).unwrap();
+        std::os::unix::fs::symlink(&pi.node, folder.join("routing-node")).unwrap();
         pi.node = routing_node;
     }
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
@@ -388,7 +409,7 @@ fn main() {
     if verify_routing && result.as_deref() != Some("PASS") {
         eprintln!(
             "Routing fixture launches:\n{}",
-            fs::read_to_string(folder.path().join("routing-audit")).unwrap_or_default()
+            fs::read_to_string(folder.join("routing-audit")).unwrap_or_default()
         );
     }
     assert_eq!(result.as_deref(), Some("PASS"));
@@ -428,8 +449,8 @@ fn main() {
     assert_eq!(exported["run_id"], "sample-plan");
     assert_eq!(exported["tool_activity"]["0"]["path"], "math.mjs");
     if verify_routing {
-        let cancelled = fs::read_to_string(folder.path().join("cancelled-mcp-children")).unwrap();
-        let graceful = fs::read_to_string(folder.path().join("mcp-children-exited")).unwrap();
+        let cancelled = fs::read_to_string(folder.join("cancelled-mcp-children")).unwrap();
+        let graceful = fs::read_to_string(folder.join("mcp-children-exited")).unwrap();
         assert_eq!(cancelled, graceful);
         let pids: Vec<u32> = cancelled
             .lines()
@@ -506,5 +527,83 @@ fn main() {
     }
     println!(
         "Native folder selection, bundled Pi without PATH, GFM image preview, Source toggle, and integrations navigation passed."
+    );
+}
+
+async fn verify_github_restart(state_dir: &std::path::Path) {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, Value) {
+        let mut request = Request::builder().uri(path).header("origin", ORIGIN);
+        if data.is_some() {
+            request = request
+                .method("POST")
+                .header("content-type", "application/json");
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                request
+                    .body(data.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let code = response.status();
+        let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        (code, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    let choice = state_dir.join("github-connection");
+    assert_eq!(fs::read_to_string(&choice).unwrap(), "external\n");
+    let restarted = Runner::open(state_dir, ORIGIN.into()).expect("reopen verified GitHub profile");
+    let routes = restarted.router();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let (code, status) = call(&routes, "/api/integrations", None).await;
+        assert_eq!(code, StatusCode::OK);
+        if status["github"]["connected"] == true {
+            break;
+        }
+        assert!(
+            status["github"]["restoring"] == true && tokio::time::Instant::now() < deadline,
+            "the reopened workspace did not restore its selected GitHub sign-in"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let query = json!({"action":"list","project_id":"sample-project"});
+    let (code, results) = call(&routes, "/api/integrations/github", Some(query.clone())).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(results["repository"], "octocat/Hello-World");
+    assert!(!results["entries"].as_array().unwrap().is_empty());
+    let (code, status) = call(
+        &routes,
+        "/api/integrations/github",
+        Some(json!({"action":"disconnect"})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(status["status"]["connected"], false);
+    assert!(!choice.exists());
+    drop(routes);
+    drop(restarted);
+
+    let restarted = Runner::open(state_dir, ORIGIN.into()).expect("reopen verified GitHub profile");
+    let routes = restarted.router();
+    let (_, status) = call(&routes, "/api/integrations", None).await;
+    assert_eq!(status["github"]["connected"], false);
+    assert_eq!(status["github"]["pending"], false);
+    let (_, blocked) = call(&routes, "/api/integrations/github", Some(query)).await;
+    assert_eq!(blocked["error"], "Sign in to GitHub first.");
+    println!(
+        "GitHub: explicit sign-in restored after workspace restart, read live public repository, disconnect persisted."
     );
 }

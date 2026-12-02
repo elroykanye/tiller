@@ -95,7 +95,7 @@ impl Integrations {
 
     pub async fn cancel(&self, tool: Tool) {
         if tool == Tool::GitHub && !oauth::OAuth::available(tool) {
-            self.github.disconnect().await;
+            self.github.cancel().await;
         } else {
             self.oauth.cancel(tool).await;
         }

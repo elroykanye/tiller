@@ -54,7 +54,6 @@ use uuid::Uuid;
 type ResultJson = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 struct App {
-    _lock: fs::File,
     runtime: PathBuf,
     ui_origin: String,
     data: Mutex<Workbench>,
@@ -78,6 +77,8 @@ struct App {
     checkout_verifications: SyncMutex<HashSet<String>>,
     shells: tiller_terminal::Sessions,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
+    // Keep exclusive ownership until the workspace's integrations and shells have dropped.
+    _lock: fs::File,
 }
 
 struct CheckoutVerification<'a> {

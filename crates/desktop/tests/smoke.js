@@ -368,6 +368,16 @@ window.addEventListener('DOMContentLoaded', async () => {
         await switchProject(activeProject);
         await waitFor(()=>repoItems().length,'Returning to the open project did not restore its GitHub view');
         assertScope();
+        const beforeRefresh=scopedRequests;
+        (await waitFor(()=>button('Refresh')&&!button('Refresh').disabled&&button('Refresh'),'The GitHub refresh action was unavailable')).click();
+        await waitFor(()=>scopedRequests===beforeRefresh+1&&repoItems().length,'GitHub did not refresh the project repository');
+        assertScope();
+        (await waitFor(()=>button('Disconnect from Tiller'),'GitHub did not offer disconnect')).click();
+        const reconnect=await waitFor(()=>button('Sign in with GitHub')&&!repoItems().length&&button('Sign in with GitHub'),
+          'Disconnect did not clear GitHub records and return to the sign-in screen');
+        reconnect.click();
+        await waitFor(()=>repoItems().length,'GitHub did not reconnect with the existing CLI sign-in',300);
+        assertScope();
       }finally{window.fetch=fetchBeforeGitHub;}
     } else {
       const response=await listProjectGitHub('sample-project');

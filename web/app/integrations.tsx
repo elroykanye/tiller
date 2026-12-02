@@ -7,7 +7,7 @@ import { Choice, request, type Project } from './workspace';
 
 type Tool = 'github' | 'slack' | 'jira' | 'gmail' | 'calendar' | 'linear';
 type Entry = { id:string; title:string; detail:string; url?:string };
-type Status = { available:boolean; connected:boolean; pending:boolean; url?:string|null; error?:string|null; storage_warning?:string; forget_pending?:boolean };
+type Status = { available:boolean; connected:boolean; pending:boolean; restoring?:boolean; url?:string|null; error?:string|null; storage_warning?:string; forget_pending?:boolean };
 type AccountStatus = Record<Tool,Status>;
 
 const tools = {
@@ -131,7 +131,9 @@ function ToolPanel({tool,project}:{tool:Tool;project?:Project}) {
     <Flex align="center" wrap="wrap" justify="between" gap="2">
       <Box minWidth="0"><Heading size="3">{channel?.title||service.name}</Heading><Text color="gray" size="2">{githubProjectView?'Open issues and pull requests in the project’s GitHub repository':channel?'Recent messages':service.view}</Text></Box>
       <Flex align="center" gap="2">
-        {status&&<Badge color={connected?'green':'gray'}>{connected?'Connected':status.pending?'Signing in…':status.available?'Disconnected':'Unavailable'}</Badge>}
+        {status&&<Badge color={connected?'green':'gray'} role="status">
+          {connected?'Connected':status.restoring?'Checking saved sign-in…':status.pending?'Signing in…':status.available?'Disconnected':'Unavailable'}
+        </Badge>}
         {connected&&<Button variant="ghost" color="gray" size="1" disabled={busy} onClick={()=>void endSignIn('disconnect')}>{tool==='github'?'Disconnect from Tiller':'Disconnect'}</Button>}
       </Flex>
     </Flex>
@@ -148,7 +150,7 @@ function ToolPanel({tool,project}:{tool:Tool;project?:Project}) {
     {status?.storage_warning&&<Callout.Root color="amber" size="1" role="status">
       <Callout.Text>{status.storage_warning}</Callout.Text>
     </Callout.Root>}
-    {status?.pending&&<Button size="1" variant="ghost" color="gray" style={{alignSelf:'start'}} disabled={busy} onClick={()=>void endSignIn('cancel')}>Cancel sign-in</Button>}
+    {status?.pending&&!status.restoring&&<Button size="1" variant="ghost" color="gray" style={{alignSelf:'start'}} disabled={busy} onClick={()=>void endSignIn('cancel')}>Cancel sign-in</Button>}
     {status?.forget_pending&&<Button size="1" variant="soft" color="gray" style={{alignSelf:'start'}} disabled={busy}
       onClick={()=>void endSignIn('disconnect')}>Forget saved sign-in</Button>}
     {connected&&!needsProject?<Flex direction="column" gap="2">
@@ -173,7 +175,7 @@ function ToolPanel({tool,project}:{tool:Tool;project?:Project}) {
       {status.available?<Text size="2" color="gray">
         {tool==='github'?'Use your existing GitHub sign-in or authorize in your browser.':'Sign in on the provider’s website and approve read-only access.'}
       </Text>:<Text size="2" color="gray">Browser sign-in for {service.name} hasn’t been set up in this build.</Text>}
-      {tool==='github'&&status.pending&&<Text size="2" color="gray">If GitHub asks for a one-time code, it’s on your clipboard.</Text>}
+      {tool==='github'&&status.pending&&!status.restoring&&<Text size="2" color="gray">If GitHub asks for a one-time code, it’s on your clipboard.</Text>}
       <Flex gap="2" align="center">
         <Button size="1" disabled={!status.available||busy||(tool==='github'&&status.pending)} onClick={()=>void signIn()}><LogIn size={13}/>{status.pending&&tool!=='github'?'Reopen sign-in':`Sign in with ${service.name}`}</Button>
       </Flex>

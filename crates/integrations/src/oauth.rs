@@ -30,6 +30,8 @@ pub struct Status {
     pub available: bool,
     pub connected: bool,
     pub pending: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub restoring: bool,
     pub url: Option<String>,
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
