@@ -20,6 +20,7 @@ import { RunActivity } from './run-activity';
 import { RunChanges } from './run-changes';
 import { RunHandoff } from './run-handoff';
 import { ManageCheckoutButton } from './checkout-storage';
+import { InteractiveShell } from './interactive-shell';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
@@ -94,7 +95,7 @@ export default function Tiller() {
   const [commandBusy,setCommandBusy]=useState(false);
   const [terminal,setTerminal]=useState<Record<string,string>>({});
   const [terminalScope,setTerminalScope]=useState<'Project'|'Run checkout'>('Project');
-  const [dockTab,setDockTab]=useState<'Terminal'|'Output'>('Terminal');
+  const [dockTab,setDockTab]=useState<'Terminal'|'Shell'|'Output'>('Terminal');
   const [layoutRevision,setLayoutRevision]=useState(0);
   const [handoffRevision,setHandoffRevision]=useState(0);
   const bottom=useRef<HTMLDivElement>(null);
@@ -276,6 +277,7 @@ export default function Tiller() {
 
   useEffect(()=>{
     function key(event:KeyboardEvent){
+      if(event.defaultPrevented||(event.target instanceof Element&&event.target.closest('.tiller-shell-surface')))return;
       if((event.ctrlKey||event.metaKey)&&['k','p'].includes(event.key.toLowerCase())){
         event.preventDefault();
         setModal((old)=>old?undefined:event.key.toLowerCase()==='k'?'commands':'find');
@@ -607,7 +609,7 @@ export default function Tiller() {
   }
 
   const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
-    if(event.defaultPrevented||modal||renameTarget||approval)return;
+    if(event.defaultPrevented||modal||renameTarget||approval||(event.target instanceof Element&&event.target.closest('.tiller-shell-surface')))return;
     if(event.key==='F2'&&chat&&!preview&&!toolPanel&&!activeEditor){event.preventDefault();setRenameId(chat.id);}
     else if(event.shiftKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='t'&&lastClosed){
       event.preventDefault();reopenChat();
@@ -771,8 +773,9 @@ export default function Tiller() {
   const consolePanel=prefs.console&&<Panel id="terminal" defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({consoleHeight:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
     <Flex direction="column" style={panel} aria-label="Terminal dock" role="region">
       <Flex align="center" justify="between" px="2" height="38px" style={top}>
-        <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Output')}><Tabs.List size="1">
-          <Tabs.Trigger value="Terminal" aria-label="Terminal"><Terminal size={14}/> Terminal</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+        <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')}><Tabs.List size="1">
+          <Tabs.Trigger value="Terminal" aria-label="Terminal"><Terminal size={14}/> Commands</Tabs.Trigger>
+          <Tabs.Trigger value="Shell" aria-label="Interactive shell">Shell</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
         </Tabs.List></Tabs.Root>
         <Flex gap="2" align="center">
           {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}
@@ -781,7 +784,8 @@ export default function Tiller() {
           <Glyph label="Close terminal" onClick={()=>updatePrefs({console:false})}><X size={14}/></Glyph>
         </Flex>
       </Flex>
-      {commandKey?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
+      {commandKey?dockTab==='Shell'?<InteractiveShell key={commandKey} projectId={projectId||undefined} runId={terminalTarget?.id}
+        disabled={!!terminalTarget&&(running(terminalTarget)||terminalTarget.status==='Delivering')}/>:<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
         <Text as="div" size="1" color="gray">{terminalTarget?'Run checkout':project?.root} · Read-only commands</Text>
         <pre style={code}>{dockTab==='Output'?run?.checks||'No check output yet.':terminal[commandKey]||'Run a command here or open an interactive terminal.'}</pre>
       </Box></ScrollArea>

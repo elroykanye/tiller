@@ -3,6 +3,7 @@ mod connectors;
 mod fixture;
 mod project;
 mod run_queue;
+mod shell;
 
 use axum::{
     Json, Router,
@@ -59,6 +60,7 @@ struct App {
     queue_retry_pending: AtomicBool,
     applying: Mutex<()>,
     checkout_changes: Mutex<()>,
+    shells: tiller_terminal::Sessions,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
 }
 
@@ -1946,6 +1948,12 @@ async fn manage_project(
             data.projects[index].name = name.into();
         }
         ProjectAction::Relocate { .. } => {
+            if app.shells.is_active(&format!("project-{id}")) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "End the project's interactive shell before changing its folder.",
+                ));
+            }
             let root = relocation.expect("the relocation path was checked");
             if data
                 .projects
@@ -1969,6 +1977,12 @@ async fn manage_project(
             data.projects[index].root = root;
         }
         ProjectAction::Archive { archived } => {
+            if archived && app.shells.is_active(&format!("project-{id}")) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "End the project's interactive shell before archiving it.",
+                ));
+            }
             if archived
                 && data.runs.iter().any(|run| {
                     run.project_id.as_deref() == Some(&id)
@@ -2482,6 +2496,7 @@ async fn revise_run(
         ));
     }
     let applying = app.applying.lock().await;
+    shell::check_run_shell(&app, &id)?;
     let (snapshot, checkout, root) = delivery_target(&app, &id)
         .await
         .map_err(|problem| error(StatusCode::NOT_FOUND, problem))?;
@@ -2565,6 +2580,7 @@ async fn apply_run_changes(
 
 async fn apply_confirmed_changes(app: Arc<App>, id: String, input: ApplyChanges) -> ResultJson {
     let _apply = app.applying.lock().await;
+    shell::check_run_shell(&app, &id)?;
     let (snapshot, checkout, root) = delivery_target(&app, &id)
         .await
         .map_err(|problem| error(StatusCode::NOT_FOUND, problem))?;
@@ -3030,6 +3046,15 @@ struct TerminalTarget {
     run_id: Option<String>,
 }
 
+impl TerminalTarget {
+    fn key(&self) -> Option<String> {
+        self.run_id
+            .as_ref()
+            .map(|id| format!("run-{id}"))
+            .or_else(|| self.project_id.as_ref().map(|id| format!("project-{id}")))
+    }
+}
+
 async fn terminal_location(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -3038,11 +3063,21 @@ async fn terminal_location(
     origin(&app, &headers)?;
     let jobs = app.jobs.lock().await;
     let data = app.data.lock().await;
-    let cwd = if let Some(id) = target.run_id {
+    let cwd = terminal_folder(&app, &target, &jobs, &data)?;
+    Ok(Json(json!({"cwd":cwd})))
+}
+
+fn terminal_folder(
+    app: &App,
+    target: &TerminalTarget,
+    jobs: &HashMap<String, RunJob>,
+    data: &Workbench,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    let cwd = if let Some(id) = &target.run_id {
         let run = data
             .runs
             .iter()
-            .find(|run| run.id == id && run.project_id == target.project_id)
+            .find(|run| &run.id == id && run.project_id == target.project_id)
             .ok_or_else(|| {
                 error(
                     StatusCode::NOT_FOUND,
@@ -3060,7 +3095,7 @@ async fn terminal_location(
         let project = data
             .projects
             .iter()
-            .find(|project| Some(&project.id) == target.project_id.as_ref())
+            .find(|project| Some(&project.id) == target.project_id.as_ref() && !project.archived)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Select a project first."))?;
         PathBuf::from(&project.root)
     };
@@ -3070,7 +3105,7 @@ async fn terminal_location(
             "The terminal folder is unavailable.",
         ));
     }
-    Ok(Json(json!({"cwd":cwd})))
+    Ok(cwd)
 }
 
 async fn project_terminal(
@@ -3179,6 +3214,7 @@ async fn control(
                 .finish(RunEnd::Cancelled, evidence_now());
         }
         "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
+            shell::check_run_shell(&app, &id)?;
             if checkouts::must_restore(&app.runtime, &id)
                 .map_err(|_| error(StatusCode::CONFLICT, "Checkout storage is unavailable."))?
             {
@@ -3500,6 +3536,7 @@ impl Runner {
         store(&file, &data)?;
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
         let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
+        let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
         let app = Arc::new(App {
             _lock: lock,
             runtime,
@@ -3517,11 +3554,16 @@ impl Runner {
             queue_retry_pending: AtomicBool::new(false),
             applying: Mutex::new(()),
             checkout_changes: Mutex::new(()),
+            shells,
             chat_jobs: Mutex::new(HashMap::new()),
         });
         let mut routes = Router::new();
         if private_connector_host {
             routes = routes
+                .route(
+                    "/api/desktop/shell",
+                    post(shell::handle).layer(DefaultBodyLimit::max(128 * 1024)),
+                )
                 .route(
                     "/api/connectors",
                     get(connectors::list).post(connectors::add),

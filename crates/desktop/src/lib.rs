@@ -22,6 +22,7 @@ const HOME_URL: &str = "tiller://app/";
 const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
+const SHELL: &str = "/api/desktop/shell";
 const EXPORT_RUN: &str = "/api/desktop/export-run";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
@@ -320,6 +321,13 @@ pub fn webview<'a>(
     WebViewBuilder::new_with_web_context(context)
         .with_url(HOME_URL)
         .with_asynchronous_custom_protocol("tiller".into(), move |_, request, responder| {
+            if is_app_url(request.uri())
+                && request.uri().path() == SHELL
+                && !trusted_desktop_request(&request, "shell")
+            {
+                responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                return;
+            }
             if is_app_url(request.uri()) && request.uri().path() == PICK_FOLDER {
                 if trusted_desktop_request(&request, "pick-folder") {
                     pick_folder(responder);
@@ -460,6 +468,27 @@ mod tests {
         ));
         assert!(!is_sign_in_url("https://github.com/settings"));
         assert!(!is_sign_in_url("http://slack.com/oauth/v2/authorize"));
+    }
+
+    #[tokio::test]
+    async fn standalone_runner_does_not_expose_shell_operations() {
+        let runtime = tempfile::tempdir().unwrap();
+        let origin = "http://127.0.0.1:8790";
+        let runner = tiller_server::Runner::open(runtime.path(), origin.into()).unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(SHELL)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-tiller-desktop", "shell")
+            .body(Body::from(
+                r#"{"action":"attach","target":{"project_id":"fixture"}}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            runner.router().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

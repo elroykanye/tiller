@@ -45,6 +45,7 @@ body { margin: 0; }
 }
 .tiller-tabstrip { scrollbar-width: none; }
 .tiller-tabstrip::-webkit-scrollbar { display: none; }
+.tiller-shell-surface { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 0 6px; background: #141719; }
 .tiller-markdown-code pre {
   margin: 0;
   white-space: pre-wrap;

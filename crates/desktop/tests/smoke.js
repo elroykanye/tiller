@@ -797,6 +797,53 @@ window.addEventListener('DOMContentLoaded', async () => {
     const retainedHandoff = () => Array.from(document.querySelectorAll('[aria-label="Run handoff"]'))
       .find(card => card.textContent.includes('rendered-hello.html') && card.textContent.includes('Open in working project'));
     await waitFor(retainedHandoff, 'The delivered file link disappeared when the checkout was removed');
+    if (!document.querySelector('[aria-label="Terminal dock"]')) {
+      document.querySelector('button[aria-label="Toggle terminal dock"]').click();
+    }
+    (await waitFor(() => document.querySelector('[role="tab"][aria-label="Interactive shell"]'), 'The terminal dock offered no interactive shell'))
+      .dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,key:'Enter'}));
+    (await waitFor(() => button('Start shell') && !button('Start shell').disabled && button('Start shell'), 'The interactive shell could not start from the dock')).click();
+    await waitFor(() => button('End shell'), 'The shell process did not start');
+    const shell = await waitFor(() => document.querySelector('[aria-label="Interactive shell session"] .xterm'), 'The embedded terminal emulator did not open');
+    const paste = command => {
+      const data = new DataTransfer();
+      data.setData('text/plain', command);
+      const input = shell.querySelector('textarea');
+      input.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}));
+      input.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true,cancelable:true,key:'Enter',code:'Enter',keyCode:13}));
+    };
+    paste('p'+'wd');
+    await waitFor(() => shell.querySelector('.xterm-rows')?.textContent.includes(window.testProject), 'The interactive shell did not report the working project');
+    const shellRequest = (data, guarded = true) => fetch('/api/desktop/shell', {method:'POST',
+      headers:{'Content-Type':'application/json',...(guarded ? {'x-tiller-desktop':'shell'} : {})},body:JSON.stringify(data)});
+    const projectTarget = {project_id:'sample-project'};
+    if ((await shellRequest({action:'attach',target:projectTarget}, false)).status !== 403)
+      throw Error('The native terminal protocol accepted an unguarded request');
+    const openedShell = await (await shellRequest({action:'attach',target:projectTarget})).json();
+    document.querySelector('button[aria-label="Close terminal"]').click();
+    await waitFor(() => !document.querySelector('[aria-label="Terminal dock"]'), 'Terminal dock did not hide');
+    document.querySelector('button[aria-label="Toggle terminal dock"]').click();
+    await waitFor(() => document.querySelector('.xterm-rows')?.textContent.includes(window.testProject), 'Shell scrollback did not return with the dock');
+    const reattachedShell = await (await shellRequest({action:'attach',target:projectTarget})).json();
+    if (openedShell.id !== reattachedShell.id) throw Error('Reopening the dock started another shell');
+    const runTarget = {...projectTarget,run_id:'sample-plan'};
+    const runShell = await (await shellRequest({action:'start',target:runTarget,size:{cols:80,rows:24}})).json();
+    if (!runShell.active || !runShell.cwd.endsWith('/runs/sample-plan'))
+      throw Error('The checkout shell did not start in the selected run');
+    if ((await shellRequest({action:'attach',target:{...runTarget,project_id:'unrelated'}})).status !== 404)
+      throw Error('A different project could attach to the run shell');
+    const preserve = () => fetch('/api/runs/sample-plan/checkout', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'preserve'})});
+    if ((await preserve()).status !== 409) throw Error('An open shell did not protect its run checkout');
+    await shellRequest({action:'end',id:runShell.id});
+    for (let attempt=0;attempt<40;attempt++) {
+      const state = await (await shellRequest({action:'exchange',id:runShell.id,cursor:0})).json();
+      if (!state.active) break;
+      if (attempt===39) throw Error('The checkout shell did not exit');
+      await new Promise(resolve => setTimeout(resolve,100));
+    }
+    if (!(await preserve()).ok) throw Error('The shell did not release the checkout after exiting');
+    button('End shell').click();
+    await waitFor(() => button('Start shell'), 'Ending the shell did not release its terminal session');
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

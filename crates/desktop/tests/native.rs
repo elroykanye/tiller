@@ -72,6 +72,7 @@ fn main() {
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.path().join("state");
     let pi = install_pi(&state_dir).unwrap();
+    fs::create_dir_all(state_dir.join("runs/sample-plan")).unwrap();
     let html_output = state_dir.join("runs/sample-html");
     fs::create_dir_all(html_output.parent().unwrap()).unwrap();
     assert!(

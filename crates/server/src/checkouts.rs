@@ -303,6 +303,7 @@ async fn update(app: Arc<App>, id: &str, action: Action) -> ResultJson {
     let locations = Locations::new(&app.runtime, id).map_err(checkout_error)?;
     {
         let _apply = app.applying.lock().await;
+        super::shell::check_run_shell(&app, id)?;
         let jobs = app.jobs.lock().await;
         let data = app.data.lock().await;
         let run = data

@@ -1,0 +1,13 @@
+[package]
+name = "tiller-terminal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libc = "0.2"
+portable-pty = "0.9"
+rustix = { version = "1", features = ["event", "process"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
