@@ -12,6 +12,23 @@ const button = text => Array.from(document.querySelectorAll('button')).find(b =>
 const runTab = name => document.querySelector(`[role="complementary"] [role="tab"][aria-label="${name}"]`);
 const selectRunTab = name => runTab(name)?.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));
 const heading = text => Array.from(document.querySelectorAll('h1')).find(h => h.textContent === text);
+const checkHtmlOutput = async (path, location, title, inspect) => {
+  const renderButton = await waitFor(() => document.querySelector(`button[aria-label="Check HTML rendering for ${path}"]`), 'The run handoff offered no HTML browser check');
+  renderButton.click();
+  const dialog = await waitFor(() => {
+    const result = document.querySelector('[role="dialog"] [aria-label="HTML render result"]');
+    if (result?.textContent.includes('Browser rendered')) return result.closest('[role="dialog"]');
+  }, 'No browser render result was reported');
+  const rendered = dialog.querySelector('iframe').contentDocument;
+  const outputHeading = rendered.querySelector('h1');
+  if ((title && rendered.title !== title) || outputHeading?.textContent !== 'Hello, World!' || !outputHeading.getBoundingClientRect().height)
+    throw Error('The Hello World heading did not render in the browser.');
+  if (!dialog.textContent.includes(location) || !dialog.textContent.includes(path))
+    throw Error('The browser result did not identify its source.');
+  inspect?.(rendered);
+  dialog.querySelector('button[aria-label="Close html render check"]').click();
+  await waitFor(() => !document.querySelector('[role="dialog"]'), 'The browser check did not close');
+};
 const inputValue = (element, value) => {
   const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(prototype,'value').set.call(element,value);
@@ -508,6 +525,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       if((await projectFile('hello-world.html')).ok||pending.verified_files?.length)throw Error('Review edits wrote the working project before approval');
       const findCard=()=>Array.from(document.querySelectorAll('[aria-label="Run handoff"]')).find(node=>node.textContent.includes('hello-world.html')&&node.textContent.includes(window.testProject));
       const firstCard=await waitFor(findCard,'The chat did not show the file and the working destination');
+      await checkHtmlOutput('hello-world.html', 'Run checkout');
       Array.from(firstCard.querySelectorAll('button')).find(node=>node.textContent.trim()==='Request revision').click();
       inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Review feedback"]'),'Review feedback did not open'),
         'Keep the existing Hello World heading and set the HTML title to Tiller Verified.');
@@ -527,6 +545,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         if(!run.verified_files?.includes(name)||!page.text?.includes('<h1>Hello, World!</h1>'))throw Error('Completed without verifying '+name+' in the project');
       };
       await verifyPage(manualDone,'hello-world.html');
+      await checkHtmlOutput('hello-world.html', 'Working project', 'Tiller Verified');
       const automaticTask=await create('automatic-hello-world.html',true);
       await verifyPage(await waitRun(automaticTask,'Completed'),'automatic-hello-world.html');
       const command=await fetch('/api/projects/sample-project/terminal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:'cat hello-world.html'})});
@@ -744,6 +763,14 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>document.querySelector('[aria-label="Run queue totals"]')?.textContent.includes('0 queued'),'Empty run queue did not render');
       document.querySelector('button[aria-label="Close run queue"]').click();
     }
+    document.querySelector('button[aria-label="Chats"]').click();
+    (await waitFor(()=>button('Browser output fixture'),'The HTML fixture chat was unavailable')).click();
+    await checkHtmlOutput('rendered-hello.html', 'Working project', 'Rendered Hello', rendered => {
+      if (rendered.querySelector('script, img, iframe, base, form, meta[http-equiv="refresh"], [href], [onclick]'))
+        throw Error('The HTML preview retained executable or navigable content.');
+      if (rendered.defaultView.getComputedStyle(rendered.querySelector('h1')).color !== 'rgb(12, 34, 56)')
+        throw Error('The browser preview did not apply the page’s inline style.');
+    });
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

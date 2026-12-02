@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Badge, Box, Button, Card, Code, Flex, Text, TextArea } from '@radix-ui/themes';
 import { FileText } from 'lucide-react';
 import { Dialog, ProviderPicker, request, type Run } from './workspace';
+import { RunHtmlPreview } from './run-html-preview';
 
 type Handoff = {
   cwd:string; project:string|null; checkout_available:boolean; checks:string;
@@ -23,6 +24,7 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
   const [revising,setRevising]=useState(false);
   const [feedback,setFeedback]=useState('');
   const [revisionModel,setRevisionModel]=useState(run.model);
+  const [htmlPreview,setHtmlPreview]=useState<{path:string;working:boolean}>();
   useEffect(()=>{
     let current=true;
     void request<Handoff>(`runs/${run.id}/handoff`).then(value=>{
@@ -69,6 +71,15 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
         {output.readable&&(output.matches_project||verified)&&onFile
           ?<Button size="1" variant="soft" color="gray" onClick={()=>onFile(output.path,true)}>Open in working project</Button>
           :<Badge color={verified?'green':'gray'}>{verified?'Verified in working project':output.matches_project?'Matches working project':output.readable?'In run checkout':'Preview unavailable'}</Badge>}
+        {run.project_id&&output.readable&&/\.html?$/i.test(output.path)&&
+          <>
+            <Button size="1" variant="soft" color="gray" aria-label={`Check HTML rendering for ${output.path}`}
+              title={output.matches_project?'Check the working project copy':'Check the run checkout copy'}
+              onClick={()=>setHtmlPreview({path:output.path,working:output.matches_project})}>Check HTML rendering</Button>
+            {verified&&!output.matches_project&&<Button size="1" variant="ghost" color="gray"
+              aria-label={`Check working copy rendering for ${output.path}`}
+              onClick={()=>setHtmlPreview({path:output.path,working:true})}>Check working copy</Button>}
+          </>}
       </Flex>})}
       {info.output_count>outputs.length&&<Text size="1" color="gray">{info.output_count-outputs.length} more changed files</Text>}
       {(info.checks||info.model_review)&&<Box>
@@ -79,6 +90,7 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
         {info.model_review&&<Text as="div" size="1" color="gray">Model review · {info.model_review}</Text>}
       </Box>}
       {!!run.verified_files?.length&&<Text size="2" color="green" role="status">Verified in working project · {run.verified_files.length} of {info.output_count} changed files</Text>}
+      {run.project_id&&htmlPreview&&<RunHtmlPreview projectId={run.project_id} runId={run.id} {...htmlPreview} onClose={()=>setHtmlPreview(undefined)}/>}
       {ready&&<Flex gap="2" wrap="wrap">
         <Button size="2" disabled={!info.manifest_version} onClick={()=>{setApplyProblem('');setConfirm(info);}}>Apply to project</Button>
         <Button size="2" variant="soft" color="gray" onClick={onChanges}>Review changes</Button>

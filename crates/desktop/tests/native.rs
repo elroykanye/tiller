@@ -1,5 +1,15 @@
 use gtk::{gdk::prelude::WindowExtManual, prelude::*};
-use std::{cell::RefCell, fs, process::Command, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    fs,
+    process::Command,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tiller_desktop::{ORIGIN, install_pi, webview};
 use tiller_server::Runner;
 use tokio::runtime::Runtime;
@@ -62,6 +72,26 @@ fn main() {
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.path().join("state");
     let pi = install_pi(&state_dir).unwrap();
+    let html_output = state_dir.join("runs/sample-html");
+    fs::create_dir_all(html_output.parent().unwrap()).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["clone", "--quiet", "--no-hardlinks"])
+            .arg(&project)
+            .arg(&html_output)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sample_html = r#"<!doctype html><title>Rendered Hello</title>
+        <meta http-equiv="refresh" content="0;url=/api/state">
+        <style>h1 { background-image: url("/api/state?html-preview-resource"); }</style>
+        <h1 style="color: rgb(12, 34, 56)" onclick="document.body.textContent='Clicked'">Hello, World!</h1>
+        <a href="/api/state">Example link</a><img src="/api/state">
+        <iframe src="/api/state"></iframe><base href="/"><form action="/api/state"></form>
+        <script>document.body.textContent = 'Untrusted script executed';</script>"#;
+    fs::write(html_output.join("rendered-hello.html"), sample_html).unwrap();
+    fs::write(project.join("rendered-hello.html"), sample_html).unwrap();
     let state = serde_json::json!({
         "projects": [{"id":"sample-project","name":"repo","root":project.canonicalize().unwrap(),"check":""}],
         "chats": [{
@@ -71,6 +101,9 @@ fn main() {
                 {"speaker":"Claude","text":"The project has a **README** and two nested folders."},
                 {"speaker":"You","text":"Original-only follow-up."}
             ]
+        },{
+            "id":"sample-html-chat","project_id":"sample-project","title":"Browser output fixture","model":"GPT","busy":false,
+            "messages":[{"speaker":"Tiller","text":"Delivered the HTML page.","run_id":"sample-html"}]
         }],
         "runs": [{
             "id":"sample-plan","chat_id":"sample-chat","project_id":"sample-project","mode":"Plan","model":"GPT","status":"Completed",
@@ -78,6 +111,10 @@ fn main() {
             "plan":"Update only math.mjs so double(value) correctly returns twice the input. Keep the named export and leave tests unchanged.",
             "events":["Pi tool: read"],"checks":"","before":"","after":"",
             "tool_activity":{"0":{"tool":"read","model":"GPT","path":"math.mjs","offset":1,"limit":8,"started_at_ms":1796212800000u64,"duration_ms":19,"failed":false}}
+        },{
+            "id":"sample-html","chat_id":"sample-html-chat","project_id":"sample-project","mode":"Build","model":"GPT","status":"Completed",
+            "goal":"Create a rendered Hello World page.","events":[],"checks":"","before":"","after":"",
+            "verified_files":["rendered-hello.html"]
         }]
     });
     fs::write(
@@ -130,7 +167,17 @@ fn main() {
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
-    let view = webview(&mut context, &runtime, runner.router())
+    let preview_resource_requested = Arc::new(AtomicBool::new(false));
+    let observed_request = preview_resource_requested.clone();
+    let routes = runner.router().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            if request.uri().query() == Some("html-preview-resource") {
+                observed_request.store(true, Ordering::Relaxed);
+            }
+            next.run(request)
+        },
+    ));
+    let view = webview(&mut context, &runtime, routes)
         .with_initialization_script(setup + include_str!("smoke.js"))
         .with_ipc_handler(move |request| {
             if request.body() == "SNAPSHOT" {
@@ -195,6 +242,10 @@ fn main() {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    assert!(
+        !preview_resource_requested.load(Ordering::Relaxed),
+        "The static HTML preview reached the API through a CSS URL."
+    );
     let exported: serde_json::Value =
         serde_json::from_slice(&fs::read(export_file).unwrap()).unwrap();
     assert_eq!(exported["schema_version"], 1);
