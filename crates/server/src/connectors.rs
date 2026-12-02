@@ -91,7 +91,11 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
             "Pi rejected this MCP server configuration.",
         ));
     }
-    Ok(json!({"state":server["state"], "tools":server["tools"]}))
+    let problem = server["error"].as_str().filter(|message| {
+        message.contains("bwrap:") && (message.contains("namespace")
+            || message.contains("Permission denied") || message.contains("Operation not permitted"))
+    }).map(|_| "Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.");
+    Ok(json!({"state":server["state"], "tools":server["tools"], "error":problem}))
 }
 
 #[derive(Deserialize)]

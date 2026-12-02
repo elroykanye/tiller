@@ -38,6 +38,20 @@ jobs:
         run: |
           cargo test --locked --workspace
           node --test tests/filesystem-guard.test.mjs tests/mcp-oauth.test.mjs
+      - name: Verify the connector sandbox on the hosted runner
+        run: |
+          probe() {
+            /usr/bin/bwrap --unshare-user --unshare-all --share-net --disable-userns --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 -- /usr/bin/true
+          }
+          if ! probe; then
+            sudo apt-get install -y apparmor-profiles
+            profile=/etc/apparmor.d/bwrap-userns-restrict
+            if [ ! -f "$profile" ]; then
+              profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            fi
+            sudo apparmor_parser -r "$profile"
+            probe
+          fi
       - name: Exercise the embedded Linux desktop
         env:
           TILLER_NATIVE_SMOKE: 1
