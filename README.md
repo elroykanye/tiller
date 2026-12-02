@@ -44,6 +44,8 @@ Choose **Add project** and select a Git folder with **Browse**. You can also add
 
 For a changed HTML file, choose **Check HTML rendering** in the run's chat or handoff. Tiller opens a sandboxed browser preview, identifies the checkout or working project it read, and reports the render result separately from tests and file delivery. The preview covers static markup and inline styles. Scripts, forms, navigation, and linked resources are disabled.
 
+Open **Manage checkout** in the run inspector or chat to see the isolated folder and its disk use. **Preserve checkout** keeps its full Git directory and untracked files. **Restore checkout** returns it to the run folder, including after a restart. To reclaim the disk space for a completed or cancelled run, preserve its checkout first and confirm **Permanently delete checkout**. The run record and delivered files remain available.
+
 The linked chat shows the agent checkout, the working project, and the output files. **Review edits** waits at **Ready to apply**, where you can review individual files, request a revision in the same checkout, or use **Apply to project** from the chat. **Apply edits automatically** applies changes after configured checks and model review succeed. Conflicts and deletion or symbolic-link changes return to review. Builds reach **Completed** after Tiller verifies the changed files in the working project. The linked chat can read from a settled checkout.
 
 The terminal dock can run read-only commands against the working project or a paused or settled run checkout. **Open terminal** launches an interactive system terminal in the selected folder. **Open project terminal** in the command palette always targets the selected project.
@@ -133,6 +135,8 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
 | `GET /api/runs/{id}/changes` | Files changed in a completed build or the Git patch for a selected `path` |
 | `GET /api/runs/{id}/handoff` | Exact checkout and project paths, changed files, file matches, and recorded verification evidence |
+| `GET /api/runs/{id}/checkout` | Checkout location, allocated disk bytes when available, and available storage actions |
+| `POST /api/runs/{id}/checkout` | Preserve or restore a settled checkout. Deletion uses `action: "delete", confirm: true` and requires a preserved, completed or cancelled run. |
 | `POST /api/runs/{id}/changes` | Apply and verify the saved output with `all: true`, `destination`, and the handoff’s `manifest_version`. For selected files, pass a `reviewed` object mapping paths to diff versions. |
 | `POST /api/runs/{id}/revise` | Send `feedback` and a `model` to a run that is ready and still awaiting application. |
 | `POST /api/projects/{id}/terminal` | Run a read-only `command` in the working project |

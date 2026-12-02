@@ -197,14 +197,15 @@ fn main() {
         .build_gtk(&container)
         .unwrap();
     window.show_all();
+    let project_for_picker = project.clone();
     gtk::glib::timeout_add_local(Duration::from_millis(150), move || {
         for window in gtk::Window::list_toplevels() {
             if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>() {
-                if chooser.filename().as_deref() == Some(project.as_path()) {
+                if chooser.filename().as_deref() == Some(project_for_picker.as_path()) {
                     chooser.response(gtk::ResponseType::Accept);
                     return gtk::glib::ControlFlow::Break;
                 }
-                chooser.set_filename(&project);
+                chooser.set_filename(&project_for_picker);
             }
         }
         gtk::glib::ControlFlow::Continue
@@ -242,6 +243,13 @@ fn main() {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    for name in ["runs", "preserved-runs", "checkout-cleanup"] {
+        assert!(!state_dir.join(name).join("sample-html").exists());
+    }
+    assert_eq!(
+        fs::read_to_string(project.join("rendered-hello.html")).unwrap(),
+        sample_html,
+    );
     assert!(
         !preview_resource_requested.load(Ordering::Relaxed),
         "The static HTML preview reached the API through a CSS URL."

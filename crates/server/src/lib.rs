@@ -1,3 +1,4 @@
+mod checkouts;
 mod connectors;
 mod fixture;
 mod project;
@@ -57,6 +58,7 @@ struct App {
     jobs: Mutex<HashMap<String, RunJob>>,
     queue_retry_pending: AtomicBool,
     applying: Mutex<()>,
+    checkout_changes: Mutex<()>,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
 }
 
@@ -1840,6 +1842,12 @@ async fn register_project(
     let path = project::register(input.path.trim())
         .await
         .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
+    if path.starts_with(&app.runtime) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Choose a working folder outside Tiller's private runtime.",
+        ));
+    }
     let root = path
         .to_str()
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?;
@@ -1904,6 +1912,12 @@ async fn manage_project(
             let root = project::register(path.trim())
                 .await
                 .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            if root.starts_with(&app.runtime) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose a working folder outside Tiller's private runtime.",
+                ));
+            }
             Some(
                 root.to_str()
                     .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?
@@ -2056,6 +2070,12 @@ async fn completed_checkout(
         return Err(error(
             StatusCode::CONFLICT,
             "Changes become available after build checks and review.",
+        ));
+    }
+    if !checkouts::live_checkout(&app.runtime, id) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The checkout must be in its run folder to review its changes.",
         ));
     }
     Ok((checkout, root))
@@ -2251,12 +2271,14 @@ async fn inspect_handoff(
     let cwd = runtime.join("runs").join(&run.id);
     let checkout_available =
         cwd.is_dir() && cwd.canonicalize().is_ok_and(|resolved| resolved == cwd);
-    let paths = if run.mode != "Build"
-        || !checkout_available
-        || active(&run.status)
-        || run.status == "Delivering"
-    {
+    let paths = if run.mode != "Build" || active(&run.status) || run.status == "Delivering" {
         Vec::new()
+    } else if !checkout_available {
+        if run.delivery_files.is_empty() {
+            run.verified_files.clone()
+        } else {
+            run.delivery_files.keys().cloned().collect()
+        }
     } else if project.is_some() {
         project::change_paths(&cwd).await.unwrap_or_default()
     } else if !run.after.is_empty() {
@@ -2265,7 +2287,12 @@ async fn inspect_handoff(
         Vec::new()
     };
     let output_count = paths.len();
-    let version = if include_manifest && can_apply(run) && project.is_some() && output_count > 0 {
+    let version = if include_manifest
+        && checkout_available
+        && can_apply(run)
+        && project.is_some()
+        && output_count > 0
+    {
         if run.delivery_files.is_empty() {
             delivery_manifest(&cwd)
                 .await
@@ -2282,8 +2309,11 @@ async fn inspect_handoff(
         .into_iter()
         .take(50)
         .map(|path| {
-            let (readable, matches_project) =
-                project::output_state(&cwd, project.as_deref(), &path);
+            let (readable, matches_project) = if checkout_available {
+                project::output_state(&cwd, project.as_deref(), &path)
+            } else {
+                (false, false)
+            };
             RunOutput {
                 path,
                 readable,
@@ -2461,6 +2491,12 @@ async fn revise_run(
             "Request revisions while the run is ready and its changes are still in the checkout.",
         ));
     }
+    if !checkouts::live_checkout(&app.runtime, &id) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Restore the checkout before requesting a revision.",
+        ));
+    }
     for path in snapshot.delivery_files.keys() {
         if let Ok(diff) = project::file_patch(&checkout, path).await
             && project::verify_applied(&root, &diff).await
@@ -2536,6 +2572,12 @@ async fn apply_confirmed_changes(app: Arc<App>, id: String, input: ApplyChanges)
         return Err(error(
             StatusCode::CONFLICT,
             "Changes become available after build checks and review.",
+        ));
+    }
+    if !checkouts::live_checkout(&app.runtime, &id) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Restore the checkout before applying its changes.",
         ));
     }
     if input
@@ -3055,6 +3097,7 @@ async fn terminal(
     Json(input): Json<TerminalInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let _checkout = app.checkout_changes.lock().await;
     let jobs = app.jobs.lock().await;
     let data = app.data.lock().await;
     let run = data
@@ -3103,6 +3146,11 @@ async fn control(
     Json(body): Json<RunAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let applying = if body.action == "cancel" {
+        Some(app.applying.lock().await)
+    } else {
+        None
+    };
     let jobs = app.jobs.lock().await;
     let mut data = app.data.lock().await;
     let index = data
@@ -3120,7 +3168,10 @@ async fn control(
         }
         "cancel"
             if active(&previous.status)
-                || matches!(previous.status.as_str(), "Paused" | "Blocked") =>
+                || matches!(
+                    previous.status.as_str(),
+                    "Paused" | "Blocked" | "Ready to apply"
+                ) =>
         {
             data.runs[index].status = "Cancelled".into();
             data.runs[index]
@@ -3128,6 +3179,14 @@ async fn control(
                 .finish(RunEnd::Cancelled, evidence_now());
         }
         "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
+            if checkouts::must_restore(&app.runtime, &id)
+                .map_err(|_| error(StatusCode::CONFLICT, "Checkout storage is unavailable."))?
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Restore the preserved checkout before resuming.",
+                ));
+            }
             let order = queue_order(&data, previous.project_id.as_deref())?;
             let run = &mut data.runs[index];
             if let Some(model) = body.model.filter(|candidate| model(candidate)) {
@@ -3185,6 +3244,7 @@ async fn control(
     }
     drop(data);
     drop(jobs);
+    drop(applying);
     schedule(app).await;
     Ok(Json(json!({"status":status})))
 }
@@ -3456,6 +3516,7 @@ impl Runner {
             jobs: Mutex::new(HashMap::new()),
             queue_retry_pending: AtomicBool::new(false),
             applying: Mutex::new(()),
+            checkout_changes: Mutex::new(()),
             chat_jobs: Mutex::new(HashMap::new()),
         });
         let mut routes = Router::new();
@@ -3488,6 +3549,10 @@ impl Runner {
             .route("/api/desktop/open-terminal", post(terminal_location))
             .route("/api/runs/{id}/instructions", post(instruction))
             .route("/api/runs/{id}/handoff", get(run_handoff))
+            .route(
+                "/api/runs/{id}/checkout",
+                get(checkouts::info).post(checkouts::change),
+            )
             .route("/api/runs/{id}/evidence", get(export_evidence))
             .route("/api/runs/{id}/revise", post(revise_run))
             .route(

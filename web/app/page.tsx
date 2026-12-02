@@ -19,6 +19,7 @@ import { ProjectManager } from './project-manager';
 import { RunActivity } from './run-activity';
 import { RunChanges } from './run-changes';
 import { RunHandoff } from './run-handoff';
+import { ManageCheckoutButton } from './checkout-storage';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
@@ -722,6 +723,7 @@ export default function Tiller() {
       <Separator size="4"/>
       <ScrollArea scrollbars="vertical" style={{flex:1,minHeight:0,minWidth:0}}>
         {inspector==='Run'&&<>
+          <Flex px="3" pt="2"><ManageCheckoutButton runId={run.id} onChanged={refreshHandoff}/></Flex>
           <RunEvidencePanel key={run.id} run={run}/>
           <RunActivity run={run} font={prefs.font} verbose={prefs.verboseRun}
             onVerbose={verboseRun=>updatePrefs({verboseRun})} onOpenPath={project?path=>void readFile(path,run.id):undefined}/>
@@ -761,7 +763,7 @@ export default function Tiller() {
           : <Button size="1" onClick={()=>setApprovalId(run.id)}>Review and approve</Button>)}
         {running(run)&&<Button size="1" variant="soft" color="gray" onClick={()=>void control(run,'pause')}><Pause size={13}/> Pause</Button>}
         {resumable(run)&&<><ProviderPicker label="Resume with model" value={resumeModel} onChange={setResumeModel}/><Button size="1" onClick={()=>void control(run,'resume')}><Play size={13}/> Resume</Button></>}
-        {(running(run)||resumable(run))&&<Button size="1" variant="soft" color="red" onClick={()=>void control(run,'cancel')}>Cancel run</Button>}
+        {(running(run)||resumable(run)||run.status==='Ready to apply')&&<Button size="1" variant="soft" color="red" onClick={()=>void control(run,'cancel')}>Cancel run</Button>}
       </Flex>
     </Flex>
   </Panel>;
@@ -906,7 +908,7 @@ export default function Tiller() {
                                 <Glyph label="Branch from reply" disabled={replyAction} onClick={()=>void handleReply(chat,index,'branch')}><GitFork size={13}/></Glyph>
                               </Flex>}
                             </Flex>
-                            {entry?.mode==='Build'&&['Completed','Ready to apply','Blocked'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&
+                            {entry?.mode==='Build'&&['Completed','Ready to apply','Blocked','Paused','Cancelled'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&
                               <RunHandoff run={entry} compact revision={handoffRevision} onFile={project?(path,working)=>void readFile(path,working?undefined:entry.id):undefined} onChanges={()=>openRun(entry,'Changes')} onApplied={refreshHandoff}/>}
                             <FormattedMarkdown text={message.text} size={prefs.font} resolveImage={(link)=>localImage('',link,message.run_id)}/>
                             {runLink}

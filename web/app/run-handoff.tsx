@@ -5,6 +5,7 @@ import { Badge, Box, Button, Card, Code, Flex, Text, TextArea } from '@radix-ui/
 import { FileText } from 'lucide-react';
 import { Dialog, ProviderPicker, request, type Run } from './workspace';
 import { RunHtmlPreview } from './run-html-preview';
+import { ManageCheckoutButton } from './checkout-storage';
 
 type Handoff = {
   cwd:string; project:string|null; checkout_available:boolean; checks:string;
@@ -34,7 +35,7 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
   },[run.id,run.status,revision]);
   if(!info)return <Text size="2" color="gray">{failure?'Run details are unavailable.':'Loading run details…'}</Text>;
   const outputs=compact?info.outputs.slice(0,4):info.outputs;
-  const ready=!!info.project&&info.output_count>0&&(run.status==='Ready to apply'||
+  const ready=info.checkout_available&&!!info.project&&info.output_count>0&&(run.status==='Ready to apply'||
     run.status==='Completed'&&!run.delivery&&(!run.verified_files?.length||run.verified_files.length<info.output_count));
   async function apply(){
     if(applying||!confirm)return;
@@ -59,6 +60,7 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
       <Box><Text as="div" size="2" weight="medium">Agent working folder</Text><Code size="1" style={{whiteSpace:'normal'}}>{info.cwd}</Code>
         {!info.checkout_available&&<Text as="div" size="1" color="gray">Checkout unavailable</Text>}
       </Box>
+      <Flex><ManageCheckoutButton runId={run.id} onChanged={onApplied}/></Flex>
       {info.project&&<Box><Text as="div" size="2" weight="medium">Working project</Text><Code size="1" style={{whiteSpace:'normal'}}>{info.project}</Code></Box>}
       {outputs.map(output=>{
         const verified=run.verified_files?.includes(output.path);
@@ -68,15 +70,15 @@ export function RunHandoff({run,revision,compact,onFile,onChanges,onApplied}:{
             <FileText size={15}/><Text truncate>{output.path}</Text>
           </Button>
           :<Text size="2">{output.path}</Text>}
-        {output.readable&&(output.matches_project||verified)&&onFile
+        {(output.matches_project||verified)&&onFile
           ?<Button size="1" variant="soft" color="gray" onClick={()=>onFile(output.path,true)}>Open in working project</Button>
           :<Badge color={verified?'green':'gray'}>{verified?'Verified in working project':output.matches_project?'Matches working project':output.readable?'In run checkout':'Preview unavailable'}</Badge>}
-        {run.project_id&&output.readable&&/\.html?$/i.test(output.path)&&
+        {run.project_id&&(output.readable||verified)&&/\.html?$/i.test(output.path)&&
           <>
             <Button size="1" variant="soft" color="gray" aria-label={`Check HTML rendering for ${output.path}`}
-              title={output.matches_project?'Check the working project copy':'Check the run checkout copy'}
-              onClick={()=>setHtmlPreview({path:output.path,working:output.matches_project})}>Check HTML rendering</Button>
-            {verified&&!output.matches_project&&<Button size="1" variant="ghost" color="gray"
+              title={output.matches_project||!output.readable?'Check the working project copy':'Check the run checkout copy'}
+              onClick={()=>setHtmlPreview({path:output.path,working:output.matches_project||!output.readable})}>Check HTML rendering</Button>
+            {verified&&output.readable&&!output.matches_project&&<Button size="1" variant="ghost" color="gray"
               aria-label={`Check working copy rendering for ${output.path}`}
               onClick={()=>setHtmlPreview({path:output.path,working:true})}>Check working copy</Button>}
           </>}

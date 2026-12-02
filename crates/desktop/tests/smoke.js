@@ -771,6 +771,32 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (rendered.defaultView.getComputedStyle(rendered.querySelector('h1')).color !== 'rgb(12, 34, 56)')
         throw Error('The browser preview did not apply the page’s inline style.');
     });
+    (await waitFor(() => button('Manage checkout'), 'The run handoff offered no checkout storage controls')).click();
+    const checkoutDialog = await waitFor(() => document.querySelector('[aria-label="Checkout storage"]'), 'Checkout storage did not open');
+    const checkoutStatus = () => checkoutDialog.querySelector('[aria-label="Checkout storage status"]')?.textContent;
+    await waitFor(() => checkoutStatus()?.includes('In run folder') && checkoutDialog.textContent.includes('/runs/sample-html') &&
+      /\d (?:B|KiB|MiB|GiB)/.test(checkoutDialog.textContent), 'Live checkout location or size was unavailable');
+    const outputUrl = '/api/projects/sample-project/files?path=rendered-hello.html';
+    const readCheckout = () => fetch(outputUrl+'&run_id=sample-html');
+    const before = (await (await readCheckout()).json()).text;
+    button('Preserve checkout').click();
+    await waitFor(() => checkoutStatus()?.includes('Preserved'), 'The checkout was not preserved');
+    if ((await readCheckout()).ok) throw Error('Preserved checkout remained at the active run path');
+    button('Restore checkout').click();
+    await waitFor(() => checkoutStatus()?.includes('In run folder'), 'The checkout was not restored');
+    if ((await (await readCheckout()).json()).text !== before) throw Error('Restoring changed the run output');
+    button('Preserve checkout').click();
+    await waitFor(() => checkoutStatus()?.includes('Preserved'), 'The checkout was not preserved before cleanup');
+    button('Delete checkout').click();
+    await waitFor(() => button('Permanently delete checkout'), 'Checkout cleanup was not explicit');
+    button('Permanently delete checkout').click();
+    await waitFor(() => checkoutStatus()?.includes('Checkout unavailable'), 'Checkout cleanup did not finish');
+    if ((await readCheckout()).ok || (await (await fetch(outputUrl)).json()).text !== before)
+      throw Error('Checkout cleanup affected the delivered project file');
+    document.querySelector('button[aria-label="Close manage run checkout"]').click();
+    const retainedHandoff = () => Array.from(document.querySelectorAll('[aria-label="Run handoff"]'))
+      .find(card => card.textContent.includes('rendered-hello.html') && card.textContent.includes('Open in working project'));
+    await waitFor(retainedHandoff, 'The delivered file link disappeared when the checkout was removed');
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });
