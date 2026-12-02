@@ -118,7 +118,13 @@
       "note": "The release manifest names Nathan Rajlich and declares MIT. The package and pinned source omit a separate notice. https://github.com/TooTallNate/proxy-agents/blob/04af2dd5365059650ad7209cc46457adca9b5ecb/packages/negotiate/package.json"
     },
     "react-remove-scroll-bar@2.3.8": {
-      "note": "The release manifest names Anton Korzunov and declares MIT. The package omits a separate notice. https://registry.npmjs.org/react-remove-scroll-bar/2.3.8"
+      "files": [
+        {
+          "file": "react-remove-scroll-bar-2.3.8.txt",
+          "origin": "https://github.com/theKashey/react-remove-scroll-bar/blob/7301c160fda44cb8cf2b9fdfde61efad35736196/LICENSE"
+        }
+      ],
+      "note": "The upstream LICENSE was added after publication. The 2.3.7 and 2.3.8 npm archives contain identical files except for package.json, which changes the version and the react-style-singleton dependency range."
     },
     "standardwebhooks@1.3.0": {
       "files": [
