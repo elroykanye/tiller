@@ -23,7 +23,7 @@ function ContextDetails({sample}:{sample:TokenContext}) {
     </Box>
     {sample.compactions>0&&<Text size="1" color="gray">Pi compacted history {sample.compactions} {sample.compactions===1?'time':'times'} during this turn.</Text>}
     {response&&<Box>
-      <Text as="div" size="1" weight="medium">Reported usage this turn</Text>
+      <Text as="div" size="1" weight="medium">Pi-metered usage this turn</Text>
       <Text as="div" size="1" color="gray">{tokens(response.input)} input · {tokens(response.output)} output</Text>
       <Text as="div" size="1" color="gray">{tokens(response.cacheRead)} cache read · {tokens(response.cacheWrite)} cache write</Text>
     </Box>}

@@ -88,7 +88,7 @@ export default function Tiller() {
   const [runModels,setRunModels]=useState<Record<string,Provider>>({});
   const [modes,setModes]=useState<Record<string,Mode>>({});
   const [auto,setAuto]=useState<Record<string,boolean>>({});
-  const [resumeModel,setResumeModel]=useState<Provider>('Claude');
+  const [resumeChoice,setResumeChoice]=useState<{id:string;current:Provider;selected:Provider}>();
   const [submitting,setSubmitting]=useState(false);
   const [files,setFiles]=useState<string[]>([]);
   const [expandedFolders,setExpandedFolders]=useState<Record<string,ReadonlySet<string>>>({});
@@ -126,6 +126,7 @@ export default function Tiller() {
   const lastClosed=closedTabs.map((id)=>state.chats.find((entry)=>entry.id===id&&!entry.archived&&!tabs.includes(id))).find((entry)=>entry!==undefined);
   const scopedRuns=state.runs.filter((entry)=>(entry.project_id||'')===projectId);
   const run=scopedRuns.find((entry)=>entry.id===runId);
+  const resumeModel=run&&resumeChoice?.id===run.id&&resumeChoice.current===run.model?resumeChoice.selected:run?.model;
   const historicalRun=run?.status==='Imported';
   const inspectorPlan=run&&(run.source_plan||historicalRun?run.plan:proposalFor(run));
   const approval=scopedRuns.find((entry)=>entry.id===approvalId);
@@ -428,7 +429,7 @@ export default function Tiller() {
   }
 
   function openRun(entry:Run,tab:View=proposalFor(entry)?'Plan':'Run'){
-    setRunId(entry.id);setResumeModel(entry.model);setInspector(tab);updatePrefs({inspector:true});
+    setRunId(entry.id);setInspector(tab);updatePrefs({inspector:true});
   }
 
   async function handleReply(entry:Chat,index:number,action:'save'|'branch'){
@@ -456,7 +457,7 @@ export default function Tiller() {
     const {runId:newRun}=await request<{runId:string}>(`runs/${entry.id}/approve`,{
       plan,model:provider,review_model:prefs.review==='Off'?undefined:prefs.review,delivery:prefs.delivery,
     });
-    setRunId(newRun);setResumeModel(provider);setInspector('Run');updatePrefs({inspector:true});
+    setRunId(newRun);setInspector('Run');updatePrefs({inspector:true});
     await refresh();
   }
 
@@ -465,7 +466,7 @@ export default function Tiller() {
     await refresh();
     setEditorId(undefined);setToolPanel(false);setPreview(undefined);
     setTabs(old=>old.includes(chatId)?old:[...old,chatId]);
-    setSelected(chatId);setRunId(newRun);setResumeModel(input.model);setInspector('Run');setSidebar('Runs');
+    setSelected(chatId);setRunId(newRun);setInspector('Run');setSidebar('Runs');
     updatePrefs({sidebar:true,inspector:true});
   }
 
@@ -489,7 +490,7 @@ export default function Tiller() {
       const reply=await request<{runId?:string}>(`chats/${chat.id}/messages`,input);
       setDrafts((old)=>({...old,[chat.id]:''}));
       setAttachments((old)=>({...old,[chat.id]:[]}));
-      if(reply.runId){setRunId(reply.runId);setResumeModel(runModels[chat.id]||model);setInspector('Run');updatePrefs({inspector:true});}
+      if(reply.runId){setRunId(reply.runId);setInspector('Run');updatePrefs({inspector:true});}
       await refresh();
     } catch(error){showProblem(error);}
     finally{setSubmitting(false);}
@@ -497,7 +498,11 @@ export default function Tiller() {
 
   async function control(entry:Run,action:string,modelOverride?:Provider){
     setProblem('');
-    try {await request('runs/'+entry.id,{action,model:action==='resume'?modelOverride||resumeModel:undefined});await refresh();}
+    try {
+      await request('runs/'+entry.id,{action,model:action==='resume'?modelOverride||resumeModel||entry.model:undefined});
+      if(action==='resume')setResumeChoice(previous=>previous?.id===entry.id?undefined:previous);
+      await refresh();
+    }
     catch(error){showProblem(error);}
   }
 
@@ -776,6 +781,9 @@ export default function Tiller() {
           {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>
+          {(run.routing_tokens!==undefined||project?.routing?.token_budget!==undefined)&&
+            <Text size="1" color="gray">{run.routing_tokens===undefined?'Pi has no token count yet':run.routing_tokens.toLocaleString()+' tokens metered by Pi'}
+              {!historicalRun&&project?.routing?.token_budget!==undefined?' · '+project.routing.token_budget.toLocaleString()+' project budget':''}</Text>}
           <RunContextMeter samples={run.context_usage||[]}/>
           {!historicalRun&&<>
             <RunPreparedInputs key={run.id} id={run.id} status={run.status} count={run.context_usage?.length||0}/>
@@ -799,8 +807,9 @@ export default function Tiller() {
         {running(run)&&<Button size="1" variant="soft" color="gray" onClick={()=>void control(run,'pause')}><Pause size={13}/> Pause</Button>}
         {resumable(run)&&<>
           {run.reviewed_input?<Badge color="gray" title="The first reply uses the model from the input preview">Reviewed for {run.model}</Badge>
-            :<ProviderPicker label="Resume with model" value={resumeModel} onChange={setResumeModel}/>}
-          <Button size="1" onClick={()=>void control(run,'resume',run.reviewed_input?run.model:undefined)}><Play size={13}/> Resume</Button>
+            :run.review_pending?<Badge color="gray">Review with {run.model}</Badge>
+            :<ProviderPicker label="Resume with model" value={resumeModel||run.model} onChange={selected=>setResumeChoice({id:run.id,current:run.model,selected})}/>}
+          <Button size="1" onClick={()=>void control(run,'resume',run.reviewed_input||run.review_pending?run.model:undefined)}><Play size={13}/> Resume</Button>
         </>}
         {(running(run)||resumable(run)||run.status==='Ready to apply')&&<Button size="1" variant="soft" color="red" onClick={()=>void control(run,'cancel')}>Cancel run</Button>}
       </Flex>

@@ -22,7 +22,6 @@ fn main() {
         );
         return;
     }
-    gtk::init().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path().join("repo");
     let export_file = folder.path().join("exported-run.json");
@@ -70,9 +69,28 @@ fn main() {
                 .success()
         );
     }
+    let verify_routing = std::env::var_os("TILLER_VERIFY_ROUTING").is_some();
+    let routing_node = folder.path().join("routing-provider");
+    if verify_routing {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&routing_node, include_str!("routing-provider.sh")).unwrap();
+        fs::set_permissions(&routing_node, fs::Permissions::from_mode(0o700)).unwrap();
+        let claude = folder.path().join("routing-auth");
+        fs::write(
+            &claude,
+            "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        // In this standalone test, no worker threads have been started yet.
+        unsafe {
+            std::env::set_var("WORKBENCH_CLAUDE", claude);
+        }
+    }
+    gtk::init().unwrap();
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.path().join("state");
-    let pi = install_pi(&state_dir).unwrap();
+    let mut pi = install_pi(&state_dir).unwrap();
     fs::create_dir_all(state_dir.join("runs/sample-plan")).unwrap();
     let html_output = state_dir.join("runs/sample-html");
     fs::create_dir_all(html_output.parent().unwrap()).unwrap();
@@ -148,6 +166,10 @@ fn main() {
     let mcp_node = serde_json::to_string(&pi.node).unwrap();
     let mcp_model = std::env::var("TILLER_VERIFY_MCP_MODEL").ok();
     let model_setting = serde_json::to_string(&mcp_model).unwrap();
+    if verify_routing {
+        std::os::unix::fs::symlink(&pi.node, folder.path().join("routing-node")).unwrap();
+        pi.node = routing_node;
+    }
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -166,7 +188,7 @@ fn main() {
     let verify_run_inputs = std::env::var_os("TILLER_VERIFY_RUN_INPUTS").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
     let setup = format!(
-        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal};",
+        "window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.verifyGitHub = {}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
         project.to_str().unwrap(),
         std::env::var_os("TILLER_VERIFY_GITHUB").is_some()
     );
@@ -265,7 +287,8 @@ fn main() {
     });
     gtk::glib::timeout_add_local_once(
         Duration::from_secs(
-            if verify_delivery
+            if verify_routing
+                || verify_delivery
                 || verify_context_delivery
                 || verify_run_inputs
                 || mcp_model.as_deref() == Some("GPT")
@@ -285,7 +308,14 @@ fn main() {
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
     }
-    assert_eq!(result.take().as_deref(), Some("PASS"));
+    let result = result.take();
+    if verify_routing && result.as_deref() != Some("PASS") {
+        eprintln!(
+            "Routing fixture launches:\n{}",
+            fs::read_to_string(folder.path().join("routing-audit")).unwrap_or_default()
+        );
+    }
+    assert_eq!(result.as_deref(), Some("PASS"));
     let backup: serde_json::Value =
         serde_json::from_slice(&fs::read(backup_file).unwrap()).unwrap();
     assert_eq!(backup["format"], "tiller-workspace");

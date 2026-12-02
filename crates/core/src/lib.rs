@@ -67,10 +67,27 @@ pub struct Project {
     pub check: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "ProjectRouting::is_default")]
+    pub routing: ProjectRouting,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     #[serde(default = "default_project_run_limit")]
     pub run_limit: usize,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRouting {
+    #[serde(default)]
+    pub switch_on_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+}
+
+impl ProjectRouting {
+    fn is_default(&self) -> bool {
+        !self.switch_on_limit && self.token_budget.is_none()
+    }
 }
 
 pub fn default_project_run_limit() -> usize {
@@ -118,6 +135,10 @@ pub struct Run {
     pub goal: String,
     pub model: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_order: Option<u64>,
     #[serde(default, skip_serializing_if = "RunEvidence::is_empty")]

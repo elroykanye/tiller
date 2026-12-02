@@ -142,6 +142,7 @@ mod tests {
             root: format!("/tmp/{id}"),
             check: String::new(),
             backup_folder: None,
+            routing: Default::default(),
             archived: false,
             run_limit,
         };

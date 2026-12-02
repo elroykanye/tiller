@@ -1028,6 +1028,109 @@ window.addEventListener('DOMContentLoaded', async () => {
         linkedState.runs.find(run=>run.id===history.id)?.project_id!==destinationProject.id)
       throw Error('Linking a project did not move its chat and run history together');
 
+    if (window.verifyRouting) {
+      window.ipc.postMessage('TRACE routing settings');
+      document.querySelector('button[aria-label="Close manage projects"]').click();
+      await waitFor(()=>!document.querySelector('[role=dialog]'),'Project management did not close');
+      document.querySelector('button[aria-label="Manage projects"]').click();
+      const projectRow=await waitFor(()=>[...document.querySelectorAll('[role=dialog] button')].find(element=>element.textContent.trim()===destinationProject.name),'Project was missing from Manage projects');
+      projectRow.click();
+      const switchOption=await waitFor(()=>document.querySelector('[aria-label="Model routing"] [role=switch]'),'Project had no fallback control');
+      if(switchOption.getAttribute('aria-checked')!=='false')throw Error('Automatic fallback was enabled by default');
+      switchOption.click();
+      inputValue(document.querySelector('input[aria-label="Per-run token budget"]'),'20');
+      button('Save routing').click();
+      const readState=async()=>(await fetch('/api/state')).json();
+      const until=async(read,label)=>{
+        for(let attempt=0;attempt<150;attempt++){
+          const result=await read();
+          if(result)return result;
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        throw Error(label);
+      };
+      await until(async()=>{const p=(await readState()).projects.find(row=>row.id==='sample-project');return p.routing?.switch_on_limit&&p.routing?.token_budget===20;},'Routing settings were not stored');
+      document.querySelector('button[aria-label="Close manage projects"]').click();
+      const byGoal=(goal,status)=>until(async()=>{
+        const run=(await readState()).runs.find(run=>run.goal===goal);
+        if(run?.status===status)return run;
+        if(status==='Completed'&&run?.status==='Blocked')throw Error(goal+' blocked with '+run.model+': '+run.events.slice(-5).join(' | '));
+      },'Run did not reach '+status+' for '+goal);
+      const choose=async(label,text)=>{
+        const trigger=await waitFor(()=>document.querySelector('[role=dialog] [aria-label="'+label+'"]'),'Missing '+label);
+        trigger.focus();
+        trigger.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'ArrowDown'}));
+        const option=await waitFor(()=>[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.trim()===text),'Missing '+text);
+        option.focus();
+        option.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter'}));
+        await waitFor(()=>trigger.textContent.trim()===text&&trigger.getAttribute('aria-expanded')==='false', label+' did not select '+text);
+      };
+      button('New run').click();
+      const taskField=await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'Run task field was unavailable');
+      await choose('Run mode','Plan only');
+      await choose('Run model','GPT');
+      inputValue(taskField,'ROUTING-LIMIT');
+      (await waitFor(()=>{const start=button('Start project run');return start&&!start.disabled&&start;},'Project run could not be submitted')).click();
+      await waitFor(()=>!document.querySelector('textarea[aria-label="Run task"]'),'Routing run submission did not close the dialog');
+      const switched=await byGoal('ROUTING-LIMIT','Completed');
+      if(switched.model!=='Claude'||switched.fallback_from!=='GPT'||switched.routing_tokens!==25||
+        !switched.events.some(x=>x.includes('Switching to Claude in the same run checkout.'))||
+        !switched.events.some(x=>x.includes('Plan finished with Claude.')))
+        throw Error('Run did not record the fallback provider, result and usage');
+      window.ipc.postMessage('TRACE routing plan switched providers');
+
+      const budget=await post(projectRunRoute,{task:'ROUTING-BUDGET',model:'Claude',mode:'Build',review_model:'GPT',delivery:'review'});
+      if(!budget.ok)throw Error('Budget test run could not start');
+      const blocked=await byGoal('ROUTING-BUDGET','Blocked');
+      if(blocked.routing_tokens!==25||!blocked.review_pending||blocked.model_review||
+        !blocked.events.some(x=>x.includes('20-token budget')))
+        throw Error('The budget opened another turn or discarded usage');
+      const raised=await post('/api/projects/sample-project',{action:'routing',routing:{switch_on_limit:true,token_budget:100}});
+      if(!raised.ok)throw Error('Could not raise the budget for the same run');
+      const wrongReviewer=await post('/api/runs/'+blocked.id,{action:'resume',model:'Claude'});
+      if(wrongReviewer.status!==409)throw Error('The pending GPT review could be silently replaced');
+      document.querySelector('button[aria-label="Runs"]').click();
+      (await waitFor(()=>button('ROUTING-BUDGET'),'Blocked run was missing from the sidebar')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Run details"]')?.textContent.includes('Review with GPT'),'Resume did not show the assigned reviewer');
+      (await waitFor(()=>button('Resume'),'Blocked run could not resume from the inspector')).click();
+      const ready=await byGoal('ROUTING-BUDGET','Ready to apply');
+      if(ready.id!==blocked.id||ready.routing_tokens!==36||ready.model_review!=='Passed')
+        throw Error('Resume did not reuse the output or keep metering');
+      window.ipc.postMessage('TRACE routing budget and resume');
+
+      const reverse=await post(projectRunRoute,{task:'ROUTING-REVERSE',model:'Claude',mode:'Build',delivery:'automatic'});
+      if(!reverse.ok)throw Error('Could not start a reverse fallback build');
+      const verified=await byGoal('ROUTING-REVERSE','Completed');
+      const builtPage=await (await fetch('/api/projects/sample-project/files?path=routing-fallback.html')).json();
+      if(verified.fallback_from!=='Claude'||verified.model!=='GPT'||!verified.verified_files?.includes('routing-fallback.html')||
+        !builtPage.text?.includes('<h1>Fallback built this page</h1>'))
+        throw Error('The reverse fallback build completed without verifying the working project file');
+      window.ipc.postMessage('TRACE reverse routing build delivered');
+      const doubleLimit=await post(projectRunRoute,{task:'ROUTING-DOUBLE-LIMIT',model:'GPT',mode:'Plan'});
+      if(!doubleLimit.ok)throw Error('Could not start the double-limit fixture');
+      const bothLimited=await byGoal('ROUTING-DOUBLE-LIMIT','Blocked');
+      if(bothLimited.fallback_from!=='GPT'||bothLimited.model!=='Claude'||
+        bothLimited.events.filter(x=>x.includes('Switching to')).length!==1||
+        !bothLimited.events.some(x=>x.includes('Both providers were tried')))
+        throw Error('The run did not stop after one fallback');
+      (await waitFor(()=>button('ROUTING-DOUBLE-LIMIT'),'The double-limit run was missing from the sidebar')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Resume with model"]')?.textContent.trim()==='Claude',
+        'Resume did not default to the fallback provider');
+      const guarded=await post(projectRunRoute,{task:'ROUTING-CONNECTOR',model:'GPT',mode:'Build'});
+      if(!guarded.ok)throw Error('Could not start connector replay guard fixture');
+      const connectorBlocked=await byGoal('ROUTING-CONNECTOR','Blocked');
+      if(connectorBlocked.fallback_from||!connectorBlocked.events.some(x=>x.includes('Check the connector history')))
+        throw Error('An attempted connector call could be automatically replayed');
+
+      const reviewedInput={task:'ROUTING-LIMIT reviewed',model:'GPT',mode:'Plan'};
+      const approvedPreview=await post(projectRunRoute+'/preview',reviewedInput);
+      if(!approvedPreview.ok)throw Error('Could not prepare a reviewed input');
+      const reviewedStart=await post(projectRunRoute,{...reviewedInput,preview_version:(await approvedPreview.json()).version});
+      if(!reviewedStart.ok)throw Error('Could not start reviewed input');
+      const reviewedLimit=await byGoal(reviewedInput.task,'Blocked');
+      if(reviewedLimit.fallback_from||!reviewedLimit.events.some(x=>x.includes('Retry with the reviewed model')))
+        throw Error('The exact reviewed input was permitted to switch models');
+    }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

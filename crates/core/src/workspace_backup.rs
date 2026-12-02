@@ -136,6 +136,7 @@ fn history_usage(sample: Value) -> Option<Value> {
 fn strip_runtime_links(data: &mut Workbench) {
     for project in &mut data.projects {
         project.check.clear();
+        project.routing = Default::default();
     }
     for chat in &mut data.chats {
         chat.busy = false;

@@ -55,6 +55,7 @@ jobs:
       - name: Exercise the embedded Linux desktop
         env:
           TILLER_NATIVE_SMOKE: 1
+          TILLER_VERIFY_ROUTING: 1
           GSETTINGS_BACKEND: memory
           LIBGL_ALWAYS_SOFTWARE: 1
           WEBKIT_DISABLE_COMPOSITING_MODE: 1

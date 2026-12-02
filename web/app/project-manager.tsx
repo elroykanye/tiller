@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Callout, Flex, ScrollArea, Separator, Text, TextField } from '@radix-ui/themes';
+import { Button, Callout, Flex, ScrollArea, Separator, Switch, Text, TextField } from '@radix-ui/themes';
 import { ArrowDown, ArrowUp, FolderOpen } from 'lucide-react';
-import { Choice, Dialog, Glyph, request, type Project } from './workspace';
+import { Choice, Dialog, Glyph, request, type Project, type ProjectRouting } from './workspace';
 
-type ProjectAction={action:'rename';name:string}|{action:'relocate';path:string}|{action:'link_backup';project_id:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'}|{action:'run_limit';limit:number};
+type ProjectAction={action:'rename';name:string}|{action:'relocate';path:string}|{action:'link_backup';project_id:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'}|{action:'run_limit';limit:number}|{action:'routing';routing:ProjectRouting};
 
 export function ProjectManager({projects,active,onUpdate,onClose}:{
   projects:Project[];active:string;onUpdate:(projects:Project[])=>void;onClose:()=>void;
@@ -103,6 +103,8 @@ function ProjectEditor({project,activeProjects,busy,update,report}:{
         items={['1','2','3','4'].map(value=>[value,value])}
         onChange={value=>void update({action:'run_limit',limit:Number(value)})}/>
     </Flex>}
+    {project.backup_folder===undefined&&<RoutingSettings key={project.id+JSON.stringify(project.routing)} routing={project.routing}
+      busy={busy} onSave={routing=>void update({action:'routing',routing})}/>}
     {missing&&<Text size="1" color="amber">Tiller could not read the Git folder. Browse to its current location.</Text>}
     {project.backup_folder===undefined&&<Flex align="center" gap="2">
       {archive?<><Text size="1">Remove this project from the picker and keep its chats and runs?</Text>
@@ -111,4 +113,30 @@ function ProjectEditor({project,activeProjects,busy,update,report}:{
         :<Button size="1" variant="soft" color="gray" onClick={()=>setArchive(true)}>Archive project</Button>}
     </Flex>}
   </Flex>;
+}
+
+
+function RoutingSettings({routing,busy,onSave}:{routing?:ProjectRouting;busy:boolean;onSave:(routing:ProjectRouting)=>void}) {
+  const [fallback,setFallback]=useState(routing?.switch_on_limit??false);
+  const [budget,setBudget]=useState(String(routing?.token_budget??''));
+  const validBudget=budget===''||(/^\d+$/.test(budget)&&Number(budget)>=1&&Number(budget)<=100_000_000);
+  const edited=fallback!==(routing?.switch_on_limit??false)||budget!==String(routing?.token_budget??'');
+  return <form onSubmit={event=>{
+    event.preventDefault();
+    if(validBudget&&edited&&!busy)onSave({switch_on_limit:fallback,token_budget:budget===''?undefined:Number(budget)});
+  }}>
+    <Flex direction="column" gap="2" aria-label="Model routing" role="group">
+      <Text as="label" size="2"><Flex as="span" align="center" gap="2">
+        <Switch size="1" checked={fallback} onCheckedChange={setFallback}/> Switch models on a provider limit
+      </Flex></Text>
+      <Flex align="center" gap="2" wrap="wrap">
+        <TextField.Root size="1" inputMode="numeric" aria-label="Per-run token budget" aria-invalid={!validBudget}
+          placeholder="Per-run token budget" value={budget} onChange={event=>setBudget(event.target.value)}/>
+        <Button type="submit" size="1" variant="soft" disabled={busy||!edited||!validBudget}>Save routing</Button>
+      </Flex>
+      <Text size="1" color={validBudget?'gray':'red'}>
+        {validBudget?'Optional. Tiller checks Pi’s token counts before opening another turn. Counts can include estimates.':'Use a whole number between 1 and 100,000,000.'}
+      </Text>
+    </Flex>
+  </form>;
 }

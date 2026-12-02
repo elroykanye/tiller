@@ -82,6 +82,12 @@ Choose **Plan only** to get a read-only proposal. Open **Review plan**, edit the
 
 Press **Enter** to send or **Shift+Enter** to start a new line. Type **@** at the start of the composer or after a space to pick a project file. The paperclip opens the same picker. Tiller attaches up to five text excerpts and keeps their paths in the chat. Runs read attached files from the committed checkout.
 
+### Model routing and run budgets
+
+In **Manage projects**, select **Switch models on a provider limit** to let an active run switch between GPT and Claude once. The activity log records the original provider and reason. The alternate provider continues in the same Pi session and checkout. Set up both subscriptions in **Connections**. A run retains its selected reviewer and waits for you if the reviewed first input or an attempted connector call makes an automatic switch unavailable.
+
+An optional **Per-run token budget** stops another Pi turn after the run reaches the limit. Pi can report provider counts or use estimates, including counts for tool continuations and compaction when available. An in-progress turn can cross the threshold. Raise or clear the budget in **Manage projects** and resume the same run. The Run **Context** tab shows the accumulated count.
+
 ## Back up a workspace
 
 Open **Workspace backups** in the desktop toolbar to export project entries, chats, and run history. The JSON backup contains conversation text, recorded checks, and saved patches. It may contain sensitive text. Tiller keeps project files, executable test commands, account sessions, connector grants and credentials, shell history, and private Pi request captures in their original locations.
@@ -128,7 +134,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/state` | Projects, chats, runs, and retained evidence |
 | `POST /api/workspace/changes` | Send the previous response’s `cursor` and optional `wait_ms` up to 12,000. Returns a current cursor with a full `snapshot` or ordered `changes`. Omit the cursor to request a snapshot. |
 | `POST /api/projects` | Local Git `path` and optional isolated `check` command |
-| `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, or `move` with `direction` |
+| `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, `move` with `direction`, or `routing` with a `routing` object containing `switch_on_limit` and optional `token_budget` |
 | `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode`, `review_model`, and `base_revision`. Creates a linked chat. |
 | `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |
 | `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |

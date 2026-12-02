@@ -43,10 +43,61 @@ pub struct McpSession<'a> {
     pub operation: &'a Path,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TurnError {
+    Limit {
+        connector_started: bool,
+        metered_tokens: Option<u64>,
+    },
+    Other {
+        message: String,
+        metered_tokens: Option<u64>,
+    },
+}
+
+impl std::fmt::Display for TurnError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Limit { .. } => {
+                out.write_str("The subscription provider reported a usage limit.")
+            }
+            Self::Other { message, .. } => out.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TurnError {}
+
+impl From<&str> for TurnError {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl From<String> for TurnError {
+    fn from(message: String) -> Self {
+        Self::Other {
+            message,
+            metered_tokens: None,
+        }
+    }
+}
+
+impl TurnError {
+    pub fn metered_tokens(&self) -> Option<u64> {
+        match self {
+            Self::Limit { metered_tokens, .. } | Self::Other { metered_tokens, .. } => {
+                *metered_tokens
+            }
+        }
+    }
+}
+
 pub struct Response {
     pub text: String,
     pub events: Vec<String>,
     pub context: Option<ContextUsage>,
+    pub metered_tokens: Option<u64>,
     pub assembly: Vec<PiRequest>,
 }
 
@@ -98,6 +149,13 @@ impl ResponseUsage {
             .filter(|usage| {
                 usage.input > 0 || usage.output > 0 || usage.cache_read > 0 || usage.cache_write > 0
             })
+    }
+
+    fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 
     fn add(&mut self, usage: Self) {
@@ -511,11 +569,27 @@ impl Engine {
         prompt: &str,
         access: ToolAccess,
         mcp: Option<McpSession<'_>>,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, String> {
+        self.call_classified(provider, dir, session, prompt, access, mcp, observe, delta)
+            .await
+            .map_err(|problem| problem.to_string())
+    }
+
+    pub async fn call_classified(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
-    ) -> Result<Response, String> {
+    ) -> Result<Response, TurnError> {
         if !self.ready(provider).await {
-            return Err(format!("{provider} needs a subscription sign-in."));
+            return Err(format!("{provider} needs a subscription sign-in.").into());
         }
         let mut command = self.pi_command();
         let (namespace, selected_model) = if provider == "Claude" {
@@ -641,7 +715,7 @@ impl Engine {
                     .await
                     .map_err(|_| "Pi process did not exit cleanly.")?
                     .success();
-                Ok::<_, String>((result, success))
+                Ok::<_, TurnError>((result, success))
             };
             let read_context = async {
                 let mut lines = BufReader::new(stderr).lines();
@@ -691,7 +765,7 @@ impl Engine {
             Ok(response)
         })
         .await
-        .map_err(|_| "Provider call timed out.".to_string())?
+        .map_err(|_| TurnError::from("Provider call timed out."))?
     }
 }
 
@@ -779,20 +853,55 @@ fn assistant_delta(value: &Value) -> Option<&str> {
     }
 }
 
+fn provider_usage_limit(message: &Value) -> bool {
+    let Some(error) = message["errorMessage"].as_str() else {
+        return false;
+    };
+    let error = error.trim().to_ascii_lowercase();
+    match message["provider"].as_str() {
+        Some("openai-codex") => {
+            error.starts_with("you have hit your chatgpt usage limit")
+                || error.starts_with("http 429 ")
+                || error.starts_with("429 too many requests")
+        }
+        Some("claude-code-cli") => {
+            let error = error.strip_prefix("claude-code-pi: ").unwrap_or(&error);
+            let error = error
+                .strip_prefix("error_during_execution: ")
+                .unwrap_or(error);
+            error.starts_with("you've hit your limit")
+                || error.starts_with("you have hit your limit")
+                || error.starts_with("you've reached your usage limit")
+                || error.starts_with("api error: 429")
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct PiEvents {
     events: Vec<String>,
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    usage_limit: bool,
+    connector_started: bool,
     response_usage: Option<ResponseUsage>,
     turn_usage: Option<ResponseUsage>,
+    compaction_usage: Option<ResponseUsage>,
     compactions: u64,
 }
 
 impl PiEvents {
     fn record(&mut self, value: &Value) -> Option<&str> {
         match value["type"].as_str() {
+            Some("tool_execution_start" | "tool_execution_end")
+                if value["toolName"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("mcp__")) =>
+            {
+                self.connector_started = true;
+            }
             Some("message_end") if value["message"]["role"] == "assistant" => {
                 if let Some(usage) = ResponseUsage::parse(&value["message"]) {
                     self.turn_usage
@@ -819,6 +928,8 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.usage_limit =
+                        message["stopReason"] == "error" && provider_usage_limit(message);
                     self.response_usage = ResponseUsage::parse(message);
                     self.final_text = message["content"].as_array().map(|items| {
                         items
@@ -831,28 +942,57 @@ impl PiEvents {
             }
             Some("agent_settled") => self.settled = value["aborted"] != true,
             Some("compaction_end") if value["aborted"] != true && !value["result"].is_null() => {
-                self.compactions += 1
+                self.compactions += 1;
+                if let Some(usage) = ResponseUsage::parse(&value["result"]) {
+                    self.compaction_usage
+                        .get_or_insert_with(ResponseUsage::default)
+                        .add(usage);
+                }
             }
             _ => {}
         }
         None
     }
-    fn finish(self, success: bool, mut context: Option<ContextUsage>) -> Result<Response, String> {
+    fn finish(
+        self,
+        success: bool,
+        mut context: Option<ContextUsage>,
+    ) -> Result<Response, TurnError> {
+        let mut token_use = self.turn_usage.or(self.response_usage);
+        if let Some(usage) = self.compaction_usage {
+            token_use
+                .get_or_insert_with(ResponseUsage::default)
+                .add(usage);
+        }
+        let metered_tokens = token_use.as_ref().map(ResponseUsage::total);
+        if self.settled && self.usage_limit {
+            return Err(TurnError::Limit {
+                connector_started: self.connector_started,
+                metered_tokens,
+            });
+        }
         if !success || !self.settled || self.provider_failure {
-            return Err("Pi did not complete the provider turn. Check the subscription connection and configured model.".into());
+            return Err(TurnError::Other {
+                message:"Pi did not complete the provider turn. Check the subscription connection and configured model.".into(),
+                metered_tokens,
+            });
         }
         let text = self
             .final_text
             .filter(|text| !text.trim().is_empty())
-            .ok_or("Pi returned no final answer.")?;
+            .ok_or_else(|| TurnError::Other {
+                message: "Pi returned no final answer.".into(),
+                metered_tokens,
+            })?;
         if let Some(usage) = &mut context {
-            usage.turn_usage = self.turn_usage.or(self.response_usage);
+            usage.turn_usage = token_use;
             usage.compactions = self.compactions;
         }
         Ok(Response {
             text,
             events: self.events,
             context,
+            metered_tokens,
             assembly: Vec::new(),
         })
     }
@@ -866,7 +1006,9 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
             result.record(&value);
         }
     }
-    result.finish(success, None)
+    result
+        .finish(success, None)
+        .map_err(|problem| problem.to_string())
 }
 
 #[cfg(test)]
@@ -935,6 +1077,83 @@ mod tests {
         event["assistantMessageEvent"]["type"] = "text_delta".into();
         event["type"] = "tool_execution_end".into();
         assert_eq!(assistant_delta(&event), None);
+    }
+
+    #[test]
+    fn pi_distinguishes_provider_limits_from_final_assistant_text() {
+        let cases = [
+            (
+                "openai-codex",
+                "error",
+                "You have hit your ChatGPT usage limit (plus plan). Try again in ~15 min.",
+                true,
+            ),
+            ("openai-codex", "error", "HTTP 429 Too Many Requests", true),
+            (
+                "claude-code-cli",
+                "error",
+                "claude-code-pi: You've hit your limit · resets 5pm",
+                true,
+            ),
+            (
+                "claude-code-cli",
+                "error",
+                "claude-code-pi: error_during_execution: API Error: 429 Too Many Requests",
+                true,
+            ),
+            (
+                "claude-code-cli",
+                "error",
+                "claude-code-pi: Invalid model, see rate limit documentation",
+                false,
+            ),
+            (
+                "openai-codex",
+                "stop",
+                "You have hit your ChatGPT usage limit.",
+                false,
+            ),
+            (
+                "openai-codex",
+                "aborted",
+                "HTTP 429 Too Many Requests",
+                false,
+            ),
+        ];
+        for (provider, reason, message, is_limit) in cases {
+            let mut events = PiEvents::default();
+            events.record(&serde_json::json!({"type":"agent_end","messages":[{
+                "role":"assistant","provider":provider,"stopReason":reason,"errorMessage":message,
+                "content":[{"text":"Final reply"}]
+            }]}));
+            events.record(&serde_json::json!({"type":"agent_settled"}));
+            let result = events.finish(true, None);
+            let label = result.err().map(|problem| problem.to_string());
+            assert_eq!(
+                label.as_deref() == Some("The subscription provider reported a usage limit."),
+                is_limit,
+                "{provider}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_tokens_even_if_a_later_assistant_exchange_fails() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"message_end","message":{
+            "role":"assistant","usage":{"input":10,"output":2,"cacheRead":13,"cacheWrite":1}
+        }}));
+        events.record(&serde_json::json!({"type":"compaction_end","result":{
+            "usage":{"input":12,"output":4,"cacheRead":0,"cacheWrite":0}
+        }}));
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{
+            "role":"assistant","provider":"openai-codex","stopReason":"error","errorMessage":"Invalid model"
+        }]}));
+        events.record(&serde_json::json!({"type":"agent_settled"}));
+        assert_eq!(
+            events.finish(true, None).err().unwrap().metered_tokens(),
+            Some(42)
+        );
     }
 
     #[test]
