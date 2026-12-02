@@ -11,6 +11,8 @@ pub struct Message {
     pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub saved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,6 +42,10 @@ pub struct Chat {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<ChatBranch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_message: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_session: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -132,6 +138,7 @@ pub fn add_message(
         run_id,
         references: Vec::new(),
         saved: false,
+        request_id: None,
     });
 }
 

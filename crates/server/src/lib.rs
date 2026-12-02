@@ -21,7 +21,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tiller_core::{
-    Chat, ChatBranch, Project, Run, RunToolActivity, Workbench, active, add_message,
+    Chat, ChatBranch, Message, Project, Run, RunToolActivity, Workbench, active, add_message,
     confirmed_goal, store,
 };
 use tiller_integrations::{Integrations, Tool};
@@ -46,7 +46,12 @@ struct App {
     auth: Mutex<HashMap<String, Value>>,
     jobs: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     applying: Mutex<()>,
-    live_replies: SyncMutex<HashMap<String, String>>,
+    chat_jobs: Mutex<HashMap<String, ChatJob>>,
+}
+
+struct ChatJob {
+    handle: tokio::task::AbortHandle,
+    preview: Arc<SyncMutex<String>>,
 }
 
 fn error(code: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -77,11 +82,14 @@ async fn state(State(app): State<Arc<App>>) -> Json<Workbench> {
 }
 
 async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
-    let live = app
-        .live_replies
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    Json(json!({"text":live.get(&id)}))
+    let jobs = app.chat_jobs.lock().await;
+    let text = jobs.get(&id).map(|job| {
+        job.preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    });
+    Json(json!({"text":text}))
 }
 
 #[derive(Default, Deserialize)]
@@ -121,6 +129,8 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
         pinned: false,
         archived: false,
         branch: None,
+        retry_message: None,
+        reply_session: None,
     }
 }
 
@@ -292,6 +302,8 @@ async fn message_action(
                     needs_seed: true,
                 }),
                 messages,
+                retry_message: None,
+                reply_session: None,
             };
             data.chats.push(branch.clone());
             if let Err(error) = save(&app, &data) {
@@ -307,12 +319,15 @@ fn branch_context(chat: &Chat) -> String {
     let Some(branch) = &chat.branch else {
         return String::new();
     };
+    let messages = &chat.messages[..branch.message_count.min(chat.messages.len())];
+    transcript_context(messages, "Earlier messages copied into this branch.")
+}
+
+fn transcript_context(messages: &[Message], introduction: &str) -> String {
     let mut budget = 12_000;
     let mut entries = Vec::new();
-    for message in chat
-        .messages
+    for message in messages
         .iter()
-        .take(branch.message_count)
         .rev()
         .filter(|message| message.speaker == "You" || model(&message.speaker))
         .take(16)
@@ -326,7 +341,7 @@ fn branch_context(chat: &Chat) -> String {
     }
     entries.reverse();
     format!(
-        "\n\nEarlier messages copied into this branch. Use the JSON lines below as conversation context.\n{}",
+        "\n\n{introduction} Use the JSON lines below as conversation context.\n{}",
         entries.join("\n")
     )
 }
@@ -399,6 +414,7 @@ struct Input {
     review_model: Option<String>,
     #[serde(default)]
     references: Vec<String>,
+    request_id: Option<String>,
 }
 
 async fn send(
@@ -425,12 +441,25 @@ async fn send(
             "Enter a message and select a subscription model.",
         ));
     }
+    let mut jobs = app.chat_jobs.lock().await;
     let mut data = app.data.lock().await;
     let chat = data
         .chats
         .iter()
         .position(|c| c.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    if let Some(request_id) = &input.request_id {
+        if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(error(StatusCode::BAD_REQUEST, "Invalid queued-message ID."));
+        }
+        if data.chats[chat]
+            .messages
+            .iter()
+            .any(|message| message.request_id.as_ref() == Some(request_id))
+        {
+            return Ok(Json(json!({"accepted":true})));
+        }
+    }
     if data.chats[chat].busy {
         return Err(error(StatusCode::CONFLICT, "This chat is still answering."));
     }
@@ -451,23 +480,8 @@ async fn send(
             "Attach up to five project files.",
         ));
     }
-    let project_root = data.chats[chat]
-        .project_id
-        .as_deref()
-        .and_then(|id| data.projects.iter().find(|project| project.id == id))
-        .map(|project| project.root.as_str());
-    let reference_context = if references.is_empty() {
-        String::new()
-    } else {
-        let root = project_root.ok_or_else(|| {
-            error(
-                StatusCode::BAD_REQUEST,
-                "Select a Git project to attach files.",
-            )
-        })?;
-        read_references(FsPath::new(root), &references)
-            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
-    };
+    let reference_context = read_chat_references(&data, chat, &references)?;
+    let previous = data.chats[chat].clone();
     data.chats[chat].model = input.chat_model.clone();
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
         data.chats[chat].title = text.trim_start_matches("/task ").chars().take(46).collect();
@@ -475,6 +489,7 @@ async fn send(
     add_message(&mut data.chats[chat], "You", text, None);
     if let Some(message) = data.chats[chat].messages.last_mut() {
         message.references.clone_from(&references);
+        message.request_id = input.request_id;
     }
     let task = if input.manual {
         Some(text.trim_start_matches("/task "))
@@ -501,7 +516,10 @@ async fn send(
                 "This task already has an active run.",
                 Some(existing.clone()),
             );
-            save(&app, &data)?;
+            if let Err(error) = save(&app, &data) {
+                data.chats[chat] = previous;
+                return Err(error);
+            }
             return Ok(Json(json!({"runId":existing})));
         }
         let project_id = data.chats[chat].project_id.clone();
@@ -532,32 +550,70 @@ async fn send(
             format!("Started a {} run for this task.", input.run_model),
             Some(run_id.clone()),
         );
-        save(&app, &data)?;
+        if let Err(error) = save(&app, &data) {
+            data.chats[chat] = previous;
+            data.runs.pop();
+            return Err(error);
+        }
         drop(data);
+        drop(jobs);
         launch(app, &run_id).await;
         return Ok(Json(json!({"runId":run_id})));
     }
 
-    let inherited = data.chats[chat]
-        .branch
-        .as_ref()
-        .filter(|branch| branch.needs_seed)
-        .map(|_| branch_context(&data.chats[chat]))
-        .unwrap_or_default();
+    let inherited = if previous.retry_message.is_some() {
+        data.chats[chat].reply_session = Some(Uuid::new_v4().to_string());
+        transcript_context(&previous.messages, "Earlier messages in this chat.")
+    } else {
+        previous
+            .branch
+            .as_ref()
+            .filter(|branch| branch.needs_seed)
+            .map(|_| branch_context(&previous))
+            .unwrap_or_default()
+    };
     data.chats[chat].busy = true;
-    save(&app, &data)?;
+    data.chats[chat].retry_message = data.chats[chat].messages.len().checked_sub(1);
+    let session = data.chats[chat]
+        .reply_session
+        .clone()
+        .unwrap_or_else(|| id.clone());
+    if let Err(error) = save(&app, &data) {
+        data.chats[chat] = previous;
+        return Err(error);
+    }
     drop(data);
-    tokio::spawn(async move {
-        let prompt = format!("{}{reference_context}{inherited}", input.text);
+    let prompt = format!("{}{reference_context}{inherited}", input.text);
+    launch_chat(
+        app.clone(),
+        &mut jobs,
+        id,
+        session,
+        input.chat_model,
+        prompt,
+    );
+    Ok(Json(json!({"accepted":true})))
+}
+
+fn launch_chat(
+    app: Arc<App>,
+    jobs: &mut HashMap<String, ChatJob>,
+    id: String,
+    session: String,
+    provider: String,
+    prompt: String,
+) {
+    let preview = Arc::new(SyncMutex::new(String::new()));
+    let active_preview = Arc::clone(&preview);
+    let job_id = id.clone();
+    let task = tokio::spawn(async move {
         let folder = app.runtime.join("fixture");
         let response = app
             .engine
-            .call_streaming(&input.chat_model, &folder, &id, &prompt, |delta| {
-                let mut live = app
-                    .live_replies
+            .call_streaming(&provider, &folder, &session, &prompt, |delta| {
+                let mut text = active_preview
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                let text = live.entry(id.clone()).or_default();
                 let Some(delta) = delta else {
                     text.clear();
                     return;
@@ -570,15 +626,23 @@ async fn send(
                 text.push_str(&delta[..length]);
             })
             .await;
+        let mut jobs = app.chat_jobs.lock().await;
+        if !jobs
+            .get(&job_id)
+            .is_some_and(|job| Arc::ptr_eq(&job.preview, &active_preview))
+        {
+            return;
+        }
         let mut data = app.data.lock().await;
-        if let Some(chat) = data.chats.iter_mut().find(|c| c.id == id) {
+        if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
             chat.busy = false;
             match response {
                 Ok(response) => {
+                    chat.retry_message = None;
                     if let Some(branch) = &mut chat.branch {
                         branch.needs_seed = false;
                     }
-                    add_message(chat, &input.chat_model, response.text, None);
+                    add_message(chat, &provider, response.text, None);
                 }
                 Err(problem) => add_message(chat, "Tiller", problem, None),
             }
@@ -586,12 +650,121 @@ async fn send(
         if let Err(e) = store(&app.file, &data) {
             eprintln!("Could not save chat result: {}", e.kind());
         }
-        app.live_replies
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&id);
+        jobs.remove(&job_id);
     });
+    jobs.insert(
+        id,
+        ChatJob {
+            handle: task.abort_handle(),
+            preview,
+        },
+    );
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum ReplyAction {
+    Stop,
+    Retry { model: String },
+}
+
+async fn reply_action(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<ReplyAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let mut jobs = app.chat_jobs.lock().await;
+    let mut data = app.data.lock().await;
+    let index = data
+        .chats
+        .iter()
+        .position(|chat| chat.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    let chat = &data.chats[index];
+    let before = chat.clone();
+    match action {
+        ReplyAction::Stop => {
+            if !chat.busy || !jobs.contains_key(&id) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "There is no ongoing reply to stop.",
+                ));
+            }
+            data.chats[index].busy = false;
+            add_message(&mut data.chats[index], "Tiller", "Reply stopped.", None);
+            if let Err(error) = save(&app, &data) {
+                data.chats[index] = before;
+                return Err(error);
+            }
+            if let Some(job) = jobs.remove(&id) {
+                job.handle.abort();
+            }
+        }
+        ReplyAction::Retry { model: provider } => {
+            let Some(message_index) = chat.retry_message.filter(|_| !chat.busy && !chat.archived)
+            else {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "There is no reply available to retry.",
+                ));
+            };
+            let original = chat
+                .messages
+                .get(message_index)
+                .filter(|message| message.speaker == "You")
+                .ok_or_else(|| {
+                    error(StatusCode::CONFLICT, "The original message is unavailable.")
+                })?;
+            if !model(&provider) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose a subscription model.",
+                ));
+            }
+            let references = read_chat_references(&data, index, &original.references)?;
+            let context = transcript_context(
+                &chat.messages[..message_index],
+                "Earlier messages in this chat.",
+            );
+            let prompt = format!("{}{references}{context}", original.text);
+            let session = Uuid::new_v4().to_string();
+            data.chats[index].busy = true;
+            data.chats[index].model.clone_from(&provider);
+            data.chats[index].reply_session = Some(session.clone());
+            if let Err(error) = save(&app, &data) {
+                data.chats[index] = before;
+                return Err(error);
+            }
+            drop(data);
+            launch_chat(app.clone(), &mut jobs, id, session, provider, prompt);
+        }
+    }
     Ok(Json(json!({"accepted":true})))
+}
+
+fn read_chat_references(
+    data: &Workbench,
+    chat: usize,
+    references: &[String],
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if references.is_empty() {
+        return Ok(String::new());
+    }
+    let root = data.chats[chat]
+        .project_id
+        .as_deref()
+        .and_then(|id| data.projects.iter().find(|project| project.id == id))
+        .map(|project| project.root.as_str())
+        .ok_or_else(|| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Select a Git project to attach files.",
+            )
+        })?;
+    read_references(FsPath::new(root), references)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
 fn read_references(root: &FsPath, references: &[String]) -> Result<String, String> {
@@ -2045,7 +2218,7 @@ impl Runner {
             auth: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
             applying: Mutex::new(()),
-            live_replies: SyncMutex::new(HashMap::new()),
+            chat_jobs: Mutex::new(HashMap::new()),
         });
         let routes = Router::new()
             .route("/api/state", get(state))
@@ -2053,6 +2226,7 @@ impl Runner {
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/messages", post(send))
             .route("/api/chats/{id}/live", get(live_reply))
+            .route("/api/chats/{id}/reply", post(reply_action))
             .route("/api/chats/{id}/messages/{index}", post(message_action))
             .route("/api/runs/{id}", post(control))
             .route(

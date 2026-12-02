@@ -22,6 +22,7 @@ import {
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
 type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'chat-search' | 'file-search';
+type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:string[];mode:Mode;review_model?:Provider;request_id?:string};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 function projectReference(document:string, link:string) {
@@ -58,6 +59,9 @@ export default function Tiller() {
   const [liveReply,setLiveReply]=useState<{chatId:string;text:string}>();
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const [attachments,setAttachments]=useState<Record<string,string[]>>({});
+  const [queued,setQueued]=useState<Record<string,ChatInput>>({});
+  const [queueErrors,setQueueErrors]=useState<Record<string,string>>({});
+  const [releasedQueue,setReleasedQueue]=useState<Record<string,boolean>>({});
   const [chatModels,setChatModels]=useState<Record<string,Provider>>({});
   const [runModels,setRunModels]=useState<Record<string,Provider>>({});
   const [modes,setModes]=useState<Record<string,Mode>>({});
@@ -80,6 +84,7 @@ export default function Tiller() {
   const chatTabs=useRef<HTMLDivElement>(null);
   const previewMatch=useRef<HTMLElement>(null);
   const stickToLatest=useRef(true);
+  const submittingQueued=useRef(new Set<string>());
 
   const project=state.projects.find((entry)=>entry.id===projectId);
   const scopedChats=state.chats.filter((entry)=>(entry.project_id||'')===projectId);
@@ -125,6 +130,8 @@ export default function Tiller() {
       const saved=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
       setDrafts(Object.fromEntries(Object.entries(saved.text||{}).filter((entry):entry is [string,string]=>typeof entry[1]==='string')));
       setAttachments(Object.fromEntries(Object.entries(saved.files||{}).filter((entry):entry is [string,string[]]=>Array.isArray(entry[1])&&entry[1].every(path=>typeof path==='string'))));
+      setQueued(Object.fromEntries(Object.entries(saved.queue||{}).filter((entry):entry is [string,ChatInput]=>
+        !!entry[1]&&typeof entry[1]==='object'&&'text' in entry[1]&&typeof entry[1].text==='string')));
     } catch { /* Invalid stored drafts are ignored. */ }
     setRemembered(true);
     void refresh();void refreshConnections();
@@ -146,9 +153,38 @@ export default function Tiller() {
       localStorage.setItem('tiller.drafts',JSON.stringify({
         text:Object.fromEntries(Object.entries(drafts).filter(([,text])=>text)),
         files:Object.fromEntries(Object.entries(attachments).filter(([,paths])=>paths.length)),
+        queue:queued,
       }));
     } catch { /* Keep the current drafts usable when browser storage is full. */ }
-  },[drafts,attachments,remembered]);
+  },[drafts,attachments,queued,remembered]);
+
+  function removeQueued(id:string,requestId:string|undefined){
+    setQueued(previous=>previous[id]?.request_id===requestId
+      ?Object.fromEntries(Object.entries(previous).filter(([chatId])=>chatId!==id))
+      :previous);
+    setReleasedQueue(previous=>({...previous,[id]:false}));
+    setQueueErrors(previous=>({...previous,[id]:''}));
+  }
+
+  const drainQueued=useEffectEvent(()=>{
+    for(const [id,input] of Object.entries(queued)){
+      const entry=state.chats.find(chat=>chat.id===id);
+      if(!entry)continue;
+      if(input.request_id&&entry.messages.some(message=>message.request_id===input.request_id)){
+        removeQueued(id,input.request_id);
+        continue;
+      }
+      if(entry.busy||entry.archived||queueErrors[id]||submittingQueued.current.has(id))continue;
+      if(entry.retry_message!==undefined&&!releasedQueue[id])continue;
+      submittingQueued.current.add(id);
+      void request(`chats/${id}/messages`,input).then(()=>{
+        removeQueued(id,input.request_id);
+        return refresh();
+      }).catch(error=>setQueueErrors(previous=>({...previous,[id]:(error as Error).message})))
+        .finally(()=>submittingQueued.current.delete(id));
+    }
+  });
+  useEffect(()=>{drainQueued();},[queued,state.chats,queueErrors,releasedQueue]);
 
   useEffect(()=>{
     if(!login?.progress.pending)return;
@@ -349,15 +385,23 @@ export default function Tiller() {
   }
 
   async function send(manual=false){
-    if(!chat||chat.archived||chat.busy||submitting)return;
+    if(!chat||chat.archived||submitting||queued[chat.id]||manual&&chat.busy)return;
     const text=drafts[chat.id]?.trim();
     if(!text)return;
+    const input:ChatInput={
+      text,chat_model:model,run_model:runModels[chat.id]||model,auto:auto[chat.id]!==false,manual,
+      references:attachments[chat.id]||[],mode:modes[chat.id]||'Build',review_model:prefs.review==='Off'?undefined:prefs.review,
+    };
+    if(chat.busy){
+      const request_id=Array.from(crypto.getRandomValues(new Uint32Array(4)),word=>word.toString(16).padStart(8,'0')).join('');
+      setQueued(previous=>({...previous,[chat.id]:{...input,request_id}}));
+      setDrafts(previous=>({...previous,[chat.id]:''}));
+      setAttachments(previous=>({...previous,[chat.id]:[]}));
+      return;
+    }
     setSubmitting(true);setProblem('');
     try {
-      const reply=await request<{runId?:string}>(`chats/${chat.id}/messages`,{
-        text,chat_model:model,run_model:runModels[chat.id]||model,auto:auto[chat.id]!==false,manual,
-        references:attachments[chat.id]||[],mode:modes[chat.id]||'Build',review_model:prefs.review==='Off'?undefined:prefs.review,
-      });
+      const reply=await request<{runId?:string}>(`chats/${chat.id}/messages`,input);
       setDrafts((old)=>({...old,[chat.id]:''}));
       setAttachments((old)=>({...old,[chat.id]:[]}));
       if(reply.runId){setRunId(reply.runId);setResumeModel(runModels[chat.id]||model);setInspector('Run');updatePrefs({inspector:true});}
@@ -370,6 +414,16 @@ export default function Tiller() {
     setProblem('');
     try {await request('runs/'+entry.id,{action,model:action==='resume'?modelOverride||resumeModel:undefined});await refresh();}
     catch(error){showProblem(error);}
+  }
+
+  async function chatReply(action:'stop'|'retry'){
+    if(!chat||submitting)return;
+    setSubmitting(true);setProblem('');
+    try{
+      await request(`chats/${chat.id}/reply`,{action,model:action==='retry'?model:undefined});
+      await refresh();
+    }catch(error){showProblem(error);}
+    finally{setSubmitting(false);}
   }
 
   async function steer(entry:Run) {
@@ -721,6 +775,16 @@ export default function Tiller() {
                       <Text size="2" color="gray">Archived chat</Text>
                       <Button size="1" variant="soft" onClick={()=>void updateChat(chat,{action:'archive',archived:false}).catch(showProblem)}>Restore chat</Button>
                     </Flex>:<Box px="3" py="2"><form onSubmit={(e)=>{e.preventDefault();void send();}}>
+                      {queued[chat.id]&&<Flex align="center" gap="2" mb="2">
+                        <Badge size="1" color={queueErrors[chat.id]||!chat.busy&&chat.retry_message!==undefined?'amber':'gray'}>{queueErrors[chat.id]?'Queue paused':!chat.busy&&chat.retry_message!==undefined?'Queue held':'Queued'}</Badge>
+                        <Text size="1" color="gray" truncate style={{flex:1}}>{queueErrors[chat.id]||queued[chat.id].text}</Text>
+                        {queueErrors[chat.id]&&<Button type="button" size="1" variant="soft" onClick={()=>setQueueErrors(previous=>({...previous,[chat.id]:''}))}>Try queued reply</Button>}
+                        {!chat.busy&&chat.retry_message!==undefined&&!releasedQueue[chat.id]&&<Button type="button" size="1" variant="soft" onClick={()=>setReleasedQueue(previous=>({...previous,[chat.id]:true}))}>Send queued instead</Button>}
+                        <Glyph label="Remove queued message" disabled={submittingQueued.current.has(chat.id)} onClick={()=>{
+                          if(submittingQueued.current.has(chat.id))return;
+                          removeQueued(chat.id,queued[chat.id].request_id);
+                        }}><X size={13}/></Glyph>
+                      </Flex>}
                       {!!attachments[chat.id]?.length&&<Flex wrap="wrap" gap="2" mb="2">{attachments[chat.id].map((path)=><Badge key={path} color="gray" variant="soft">
                         <Paperclip size={12}/><Text truncate title={path}>{path}</Text><Glyph label={'Remove attachment '+path} onClick={()=>detachFile(path)}><X size={12}/></Glyph>
                       </Badge>)}</Flex>}
@@ -728,7 +792,7 @@ export default function Tiller() {
                         if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
                         if(e.key==='Enter'&&!e.shiftKey){
                           e.preventDefault();
-                          if(!chat.busy&&!submitting)e.currentTarget.form?.requestSubmit();
+                          if(!submitting&&!queued[chat.id])e.currentTarget.form?.requestSubmit();
                         }
                         if(projectId&&e.key==='@'&&(attachments[chat.id]?.length||0)<5&&(!e.currentTarget.selectionStart||/\s/.test(e.currentTarget.value[e.currentTarget.selectionStart-1]))){e.preventDefault();setModal('reference');}}}/>
                       <Flex mt="2" align="center" wrap="wrap" gap="2">
@@ -738,8 +802,10 @@ export default function Tiller() {
                         <Choice label="Run mode" value={modes[chat.id]||'Build'} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={(mode)=>setModes((old)=>({...old,[chat.id]:mode}))}/>
                         <Flex gap="1" align="center"><Switch size="1" checked={auto[chat.id]!==false} aria-label="Auto-start" onCheckedChange={(value)=>setAuto((old)=>({...old,[chat.id]:value}))}/><Text size="1" color="gray">Auto</Text></Flex>
                         <Flex flexGrow="1"/>
+                        {chat.busy&&<Button type="button" size="1" variant="soft" color="red" disabled={submitting} onClick={()=>void chatReply('stop')}>Stop reply</Button>}
+                        {!chat.busy&&chat.retry_message!==undefined&&<Button type="button" size="1" variant="soft" disabled={submitting||releasedQueue[chat.id]} onClick={()=>void chatReply('retry')}>Retry reply</Button>}
                         <Button type="button" size="1" variant="soft" disabled={submitting||chat.busy} onClick={()=>void send(true)}><Play size={12}/> Start run</Button>
-                        <Button size="1" title="Send (Enter)" data-tiller-accent-fill="send" disabled={submitting||chat.busy}>Send <ArrowUp size={13}/></Button>
+                        <Button size="1" title={chat.busy?'Queue (Enter)':'Send (Enter)'} data-tiller-accent-fill="send" disabled={submitting||!!queued[chat.id]}>{chat.busy?'Queue':'Send'} <ArrowUp size={13}/></Button>
                       </Flex>
                     </form></Box>}
                   </>:<Flex flexGrow="1" direction="column" align="center" justify="center" gap="2" p="3">

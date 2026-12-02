@@ -7,8 +7,8 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
 export type Project = { id: string; name: string; root: string; check: string; archived?: boolean };
-export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean };
-export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; branch?: {chat_id:string;message_count:number} };
+export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean; request_id?:string };
+export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;

@@ -18,7 +18,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 8 | Search across the workspace | Implemented | Search chat titles and messages across projects, filter by project and archive status, and jump to the matching message. |
 | 9 | Persistent drafts | Implemented | The desktop profile stores unsent text and file references by chat, including across tab switches and restarts. |
 | 10 | Branches and saved replies | Implemented | Branch up to a specific model reply or save it to a project library. The source is reachable. A branch seeds its first turn with bounded transcript text. |
-| 11 | Reply and run controls | Partial | Runs can pause, resume, or cancel. Ordinary chat needs Stop and Retry, and the composer needs a queue for a follow-up while the current turn is working. |
+| 11 | Reply and run controls | Implemented | Runs can pause, resume, or cancel. Ordinary chat supports Stop, Retry, and one queued follow-up per chat. A stopped or failed reply holds the pending follow-up for a decision. |
 | 12 | Live responses | Implemented | Render Pi’s visible text updates as Markdown and show ongoing tool activity in a run. Chats follow new text while the reader is at the bottom. |
 | 13 | Context selection | Partial | The picker attaches text excerpts from up to five project files. Add line ranges, selected text, supported images and documents, and a preview of what will be sent. |
 | 14 | Context and usage visibility | Missing | Explain which files and messages go to each model, show available usage information, and support manual trimming. |
@@ -46,9 +46,8 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 ## Build order
 
 1. **Make runs recoverable** — checkout management, verification evidence and export, queue limits, and model routing rules.
-2. **Give chats interruption controls** — Stop and Retry, and queued follow-ups.
-3. **Make project context practical** — editor, line-level references, and context usage.
-4. **Make the product installable and diagnosable** — readiness checks, signed releases, backups, CI, and migration tests.
-5. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
+2. **Make project context practical** — editor, line-level references, and context usage.
+3. **Make the product installable and diagnosable** — signed releases, backups, and migration tests.
+4. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
 
 Native smoke tests cover key UI paths and live probes have exercised subscription runs and GitHub. The missing and partial items are requirements for a complete workspace, with build status tracked independently of the test coverage.

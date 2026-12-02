@@ -332,6 +332,36 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(!finished)throw Error('The Pi partial reply did not become a saved final message');
       await waitFor(()=>!progress()&&document.querySelector('[role="log"] ol'),'The saved Markdown did not replace its partial reply');
       console.log('A live GPT reply streamed in Markdown and preserved the reader’s scroll position.');
+      const longPrompt='List 60 different trees using Markdown, with one sentence per tree. Start the list immediately.';
+      const queuedPrompt='Reply with exactly READY_END.';
+      const start=await fetch('/api/chats/sample-chat/messages',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:longPrompt,chat_model:'GPT',run_model:'GPT',auto:false,manual:false}),
+      });
+      if(!start.ok)throw Error('The reply to stop did not start');
+      await waitFor(()=>button('Stop reply'),'The live reply did not expose Stop');
+      const currentComposer=document.querySelector('textarea[aria-label="Chat message"]');
+      inputValue(currentComposer,queuedPrompt);
+      currentComposer.form.requestSubmit();
+      await waitFor(()=>document.querySelector('button[aria-label="Remove queued message"]'),'The follow-up did not enter the queue');
+      const queuedInfo=await waitFor(()=>JSON.parse(localStorage.getItem('tiller.drafts')||'{}').queue?.['sample-chat'],'The queued follow-up was not saved');
+      button('Stop reply').click();
+      await waitFor(()=>document.body.textContent.includes('Queue held')&&button('Send queued instead'),'Stopping did not hold the pending follow-up');
+      (await waitFor(()=>button('Retry reply'),'Stopping did not make the prompt retryable')).click();
+      await waitFor(()=>button('Stop reply'),'Retry did not start a fresh reply');
+      let completedQueue=false;
+      for(let attempt=0;attempt<120&&!completedQueue;attempt++){
+        const chat=await sample();
+        const userTexts=chat.messages.filter(message=>message.speaker==='You').map(message=>message.text);
+        completedQueue=!chat.busy&&userTexts.filter(text=>text===longPrompt).length===1&&
+          userTexts.filter(text=>text===queuedPrompt).length===1&&chat.messages.at(-1).text.trim()==='READY_END'&&
+          chat.messages.some(message=>message.text==='Reply stopped.');
+        if(!completedQueue)await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!completedQueue)throw Error('Stop, Retry, and the queued follow-up did not settle in order');
+      await waitFor(()=>!document.querySelector('button[aria-label="Remove queued message"]'),'The sent follow-up remained queued');
+      const replay=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(queuedInfo)});
+      if(!queuedInfo.request_id||!replay.ok||(await sample()).messages.filter(message=>message.text===queuedPrompt).length!==1)throw Error('A queued submission was duplicated after a retry');
     }
     document.querySelector('button[aria-label="Manage projects"]').click();
     const projectName=await waitFor(()=>document.querySelector('input[aria-label="Project name"]'),'Project management did not open');
