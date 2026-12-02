@@ -1,4 +1,5 @@
 mod github;
+mod keyring;
 mod oauth;
 
 use futures_util::future::try_join_all;
@@ -52,7 +53,7 @@ impl Integrations {
             .redirect(Policy::none())
             .build()?;
         Ok(Self {
-            oauth: oauth::OAuth::new(client.clone()),
+            oauth: oauth::OAuth::new(client.clone(), runtime),
             client,
             github: github::GitHub::new(runtime),
         })
@@ -67,11 +68,12 @@ impl Integrations {
     }
 
     pub async fn statuses(&self) -> HashMap<Tool, Status> {
-        let mut statuses = HashMap::new();
-        for tool in Tool::ALL {
-            statuses.insert(tool, self.status(tool).await);
-        }
-        statuses
+        futures_util::future::join_all(
+            Tool::ALL.map(|tool| async move { (tool, self.status(tool).await) }),
+        )
+        .await
+        .into_iter()
+        .collect()
     }
 
     pub async fn start(&self, tool: Tool) -> Result<Status, String> {
@@ -87,6 +89,14 @@ impl Integrations {
             self.github.disconnect().await;
         } else {
             self.oauth.disconnect(tool).await;
+        }
+    }
+
+    pub async fn cancel(&self, tool: Tool) {
+        if tool == Tool::GitHub && !oauth::OAuth::available(tool) {
+            self.github.disconnect().await;
+        } else {
+            self.oauth.cancel(tool).await;
         }
     }
 

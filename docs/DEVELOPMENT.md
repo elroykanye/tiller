@@ -40,7 +40,9 @@ The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifa
 
 ## OAuth setup for distributors
 
-Register these applications once for a Tiller distribution. The desktop app keeps provider credentials in memory and refreshes them during the current session. Keep confidential application secrets outside source control and the executable. For local development, the launcher reads environment variables from the private `runtime/local.env`.
+Run `scripts/check-integration-keyring` with GNOME Keyring and D-Bus installed to test browser callback exchange, refresh, restart, and disconnect in two isolated desktop sessions.
+
+Register these applications once for a Tiller distribution. Tiller keeps browser OAuth credentials in the default Linux Secret Service keyring, scoped to the Tiller profile, service, and OAuth registration. A locked or missing keyring allows a session-only sign-in. Tiller stores pending disconnects in the profile so a locked keyring cannot restore an account you disconnected. Keep confidential application secrets outside source control and the executable. For local development, the launcher reads environment variables from the private `runtime/local.env`.
 
 | Service | Configuration | Registered callback |
 | --- | --- | --- |

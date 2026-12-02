@@ -3629,6 +3629,7 @@ async fn integration_status(State(app): State<Arc<App>>) -> Json<Value> {
 #[serde(tag = "action", rename_all = "lowercase")]
 enum IntegrationAction {
     Start,
+    Cancel,
     Disconnect,
     List { channel: Option<String> },
 }
@@ -3649,9 +3650,15 @@ async fn integration_action(
                 .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
             return Ok(Json(json!({"status":status})));
         }
+        IntegrationAction::Cancel => {
+            app.integrations.cancel(tool).await;
+            let status = app.integrations.status(tool).await;
+            return Ok(Json(json!({"status":status})));
+        }
         IntegrationAction::Disconnect => {
             app.integrations.disconnect(tool).await;
-            return Ok(Json(json!({"entries":[]})));
+            let status = app.integrations.status(tool).await;
+            return Ok(Json(json!({"entries":[],"status":status})));
         }
         IntegrationAction::List { channel } => {
             app.integrations.list(tool, channel.as_deref()).await

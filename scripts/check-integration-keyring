@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export HOME="$scratch" XDG_DATA_HOME="$scratch/data"
+export XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+export TILLER_ISOLATED_KEYRING_TEST="$scratch" TILLER_GOOGLE_CLIENT_ID=fixture-desktop
+unset SSH_AUTH_SOCK
+
+run() {
+  export XDG_RUNTIME_DIR="$scratch/$1" GNOME_KEYRING_CONTROL="$scratch/$1/keyring"
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  dbus-run-session -- sh -eu -c '
+    printf "%s" "tiller-fixture-keyring" | gnome-keyring-daemon --unlock --components=secrets --control-directory "$GNOME_KEYRING_CONTROL"
+    cargo test --locked -p tiller-integrations --lib "oauth::tests::$1" -- --ignored --exact
+  ' sh "$2"
+}
+
+run first restored_browser_credentials_are_removed_by_disconnect
+run second locked_sign_out_stays_disconnected_after_restart

@@ -1,13 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Box, Button, Callout, Card, Flex, Heading, Link, ScrollArea, Tabs, Text, TextField } from '@radix-ui/themes';
 import { ArrowLeft, ExternalLink, LogIn, RefreshCw, Search } from 'lucide-react';
 import { request } from './workspace';
 
 type Tool = 'github' | 'slack' | 'jira' | 'gmail' | 'calendar' | 'linear';
 type Entry = { id:string; title:string; detail:string; url?:string };
-type Status = { available:boolean; connected:boolean; pending:boolean; url?:string|null; error?:string|null };
+type Status = { available:boolean; connected:boolean; pending:boolean; url?:string|null; error?:string|null; storage_warning?:string; forget_pending?:boolean };
 type AccountStatus = Record<Tool,Status>;
 
 const tools = {
@@ -27,6 +27,7 @@ function ToolPanel({tool}:{tool:Tool}) {
   const [filter,setFilter]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const authChange=useRef({pending:false});
 
   const statusRequest=useCallback(async()=>{
     const data=await request<AccountStatus>('integrations');
@@ -37,12 +38,15 @@ function ToolPanel({tool}:{tool:Tool}) {
     let active=true;
     let checking=false;
     async function refreshStatus() {
-      if(checking)return;
+      const change=authChange.current;
+      if(checking||change.pending)return;
       checking=true;
       try {
         const next=await statusRequest();
-        if(active)setStatus(next);
-      } catch(failure){if(active)setError((failure as Error).message);}
+        if(active&&change===authChange.current)setStatus(next);
+      } catch(failure){
+        if(active&&change===authChange.current)setError((failure as Error).message);
+      }
       finally{checking=false;}
     }
     void refreshStatus();
@@ -63,6 +67,7 @@ function ToolPanel({tool}:{tool:Tool}) {
   },[connected,status?.pending,tool]);
 
   async function signIn(){
+    authChange.current={pending:true};
     setBusy(true);setError('');
     try {
       const {status:next}=await request<{status:Status}>('integrations/'+tool,{action:'start'});
@@ -73,17 +78,18 @@ function ToolPanel({tool}:{tool:Tool}) {
         window.open(next.url,'_blank','noopener,noreferrer');
       }
     } catch(failure){setError((failure as Error).message);}
-    finally{setBusy(false);}
+    finally{authChange.current={pending:false};setBusy(false);}
   }
 
-  async function disconnect(){
+  async function endSignIn(action:'disconnect'|'cancel'){
+    authChange.current={pending:true};
     setBusy(true);setError('');
     try {
-      await request('integrations/'+tool,{action:'disconnect'});
-      setStatus(old=>old?{...old,connected:false,pending:false,error:null,url:null}:old);
-      setEntries([]);setChannel(undefined);setFilter('');
+      const {status:next}=await request<{status:Status}>('integrations/'+tool,{action});
+      setStatus(next);
+      if(action==='disconnect'){setEntries([]);setChannel(undefined);setFilter('');}
     } catch(failure){setError((failure as Error).message);}
-    finally{setBusy(false);}
+    finally{authChange.current={pending:false};setBusy(false);}
   }
 
   async function load(nextChannel?:Entry){
@@ -102,16 +108,22 @@ function ToolPanel({tool}:{tool:Tool}) {
       <Box><Heading size="3">{channel?.title||service.name}</Heading><Text color="gray" size="2">{channel?'Recent messages':service.view}</Text></Box>
       <Flex align="center" gap="2">
         {status&&<Badge color={connected?'green':'gray'}>{connected?'Connected':status.pending?'Signing in…':status.available?'Disconnected':'Unavailable'}</Badge>}
-        {connected&&<Button variant="ghost" color="gray" size="1" disabled={busy} onClick={()=>void disconnect()}>{tool==='github'?'Disconnect from Tiller':'Disconnect'}</Button>}
+        {connected&&<Button variant="ghost" color="gray" size="1" disabled={busy} onClick={()=>void endSignIn('disconnect')}>{tool==='github'?'Disconnect from Tiller':'Disconnect'}</Button>}
       </Flex>
     </Flex>
     {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
+    {status?.storage_warning&&<Callout.Root color="amber" size="1" role="status">
+      <Callout.Text>{status.storage_warning}</Callout.Text>
+    </Callout.Root>}
+    {status?.pending&&<Button size="1" variant="ghost" color="gray" style={{alignSelf:'start'}} disabled={busy} onClick={()=>void endSignIn('cancel')}>Cancel sign-in</Button>}
+    {status?.forget_pending&&<Button size="1" variant="soft" color="gray" style={{alignSelf:'start'}} disabled={busy}
+      onClick={()=>void endSignIn('disconnect')}>Forget saved sign-in</Button>}
     {connected?<Flex direction="column" gap="2">
       <Flex gap="2" align="center" wrap="wrap">
         {channel&&<Button size="1" variant="soft" disabled={busy} onClick={()=>void load()}><ArrowLeft size={13}/> Channels</Button>}
         <TextField.Root size="1" style={{flex:1}} aria-label="Filter integration items" placeholder="Filter items…" value={filter} onChange={(event)=>setFilter(event.target.value)}><TextField.Slot><Search size={13}/></TextField.Slot></TextField.Root>
         <Button size="1" variant="soft" disabled={busy} onClick={()=>void load(channel)}><RefreshCw size={13}/> Refresh</Button>
-        {problem&&<Button size="1" variant="ghost" disabled={busy} onClick={()=>void signIn()}>Sign in again</Button>}
+        {(problem||status?.storage_warning)&&!status?.pending&&<Button size="1" variant="ghost" disabled={busy} onClick={()=>void signIn()}>Sign in again</Button>}
       </Flex>
       {!busy&&visible.length===0&&<Text color="gray" size="2">{filter?'No matching items.':'No items to show.'}</Text>}
       {visible.map(entry=><Card key={entry.id} size="1">
@@ -131,7 +143,6 @@ function ToolPanel({tool}:{tool:Tool}) {
       {tool==='github'&&status.pending&&<Text size="2" color="gray">If GitHub asks for a one-time code, it’s on your clipboard.</Text>}
       <Flex gap="2" align="center">
         <Button size="1" disabled={!status.available||busy||(tool==='github'&&status.pending)} onClick={()=>void signIn()}><LogIn size={13}/>{status.pending&&tool!=='github'?'Reopen sign-in':`Sign in with ${service.name}`}</Button>
-        {status.pending&&<Button size="1" variant="ghost" color="gray" disabled={busy} onClick={()=>void disconnect()}>Cancel</Button>}
       </Flex>
     </Flex>}
     {busy&&<Text size="2" color="gray" role="status">Loading {service.name}…</Text>}

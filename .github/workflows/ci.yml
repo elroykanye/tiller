@@ -27,7 +27,7 @@ jobs:
       - name: Install desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev bubblewrap poppler-utils xvfb xauth dbus-x11
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev bubblewrap poppler-utils xvfb xauth dbus-x11 gnome-keyring
       - name: Install frontend dependencies
         run: npm ci --prefix web
       - name: Check formatting and types
@@ -38,6 +38,8 @@ jobs:
         run: |
           cargo test --locked --workspace
           node --test tests/filesystem-guard.test.mjs tests/mcp-oauth.test.mjs tests/pi-context-assembly.test.mjs tests/pi-image-attachments.test.mjs tests/workspace-sync.test.mjs
+      - name: Exercise browser OAuth with a real Linux keyring
+        run: scripts/check-integration-keyring
       - name: Verify the connector sandbox on the hosted runner
         run: |
           probe() {

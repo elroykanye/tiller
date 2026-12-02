@@ -89,6 +89,10 @@ Open **Integrations** in the left rail. Choose a service and click **Sign in**. 
 
 GitHub uses the existing GitHub CLI session when available. For an unsigned-in installation with GitHub CLI, Tiller starts its official browser flow and copies the one-time browser code to the clipboard. **Disconnect from Tiller** detaches the integration and retains the CLI session for reuse. Tiller can also use a distributor-registered GitHub App for direct browser authorization.
 
+### Stay signed in
+
+Browser OAuth sign-ins in **Integrations** use the default system keyring on Linux. When the keyring is available, your sign-in survives closing and reopening Tiller. If it’s locked or missing, you can sign in for this session. Unlock the keyring and sign in again to save the account. **Disconnect** removes the saved sign-in. If the keyring is locked, Tiller stays disconnected and removes the saved sign-in when it can access the keyring again.
+
 ## Use MCP connectors
 
 From a project, open **Connectors**, choose **Add MCP server**, and enter a Streamable HTTP endpoint or a local executable with its arguments. **Check connection** lists the server’s tools. For remote servers that offer OAuth, **Sign in with browser** starts Pi’s sign-in flow. Servers that require a preregistered public client can use the optional OAuth client settings.
