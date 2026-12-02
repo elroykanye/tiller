@@ -37,6 +37,11 @@ body { margin: 0; }
   background-color: color-mix(in srgb, var(--tiller-selection) 86%, var(--tiller-paper));
 }
 .file-tree { list-style: none; margin: 0; padding: 0; }
+.file-tree [role="treeitem"]:focus { outline: none; }
+.file-tree [role="treeitem"]:focus-visible > [data-file-tree-row] {
+  outline: 2px solid var(--accent-9);
+  outline-offset: -2px;
+}
 .radix-themes [data-user-message] {
   background-color: color-mix(in srgb, var(--tiller-selection) 18%, var(--color-background));
   border: 1px solid color-mix(in srgb, var(--tiller-selection) 36%, var(--color-background));
