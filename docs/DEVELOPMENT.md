@@ -1,0 +1,45 @@
+# Development
+
+## Repository layout
+
+| Component | Responsibility | Dependencies within this repo |
+| --- | --- | --- |
+| `tiller-core` | Chat, project, and run records, task intake, local JSON state | None |
+| `tiller-providers` | Pi processes, provider sign-in, scoped file tools, and response events | None |
+| `tiller-integrations` | Read-only Slack, Jira Cloud, and Gmail clients with session-scoped connections | None |
+| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, run lifecycle, and verification | Core, providers, and integrations |
+| `tiller-desktop` | Linux desktop executable with the compiled UI and local runner | Server |
+| `web/` | Next.js and TypeScript frontend source | Runner API |
+
+Use the libraries directly or build a UI against the Rust server. The server runs independently of the web UI.
+
+## Local setup
+
+For a source build, install GTK 3 and WebKitGTK 4.1 development libraries, Node.js 22.19 or later, Rust, tar, and gzip. Run `./scripts/setup` to build `target/debug/tiller`. Use the Tiller desktop menu entry or `./scripts/launch` to open it. Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
+
+The desktop window serves its embedded assets through a private WebKit scheme and dispatches API requests directly to Rust. The Next.js server and HTTP runner are optional tools for frontend development and third-party integrations. The desktop binary uses GTK 3 and WebKitGTK runtime libraries.
+
+For routine use, open **Connections**. ChatGPT uses Pi’s OAuth flow. Claude uses Claude Code’s subscription sign-in via the pinned `claude-code-pi` extension. The runner passes an environment allowlist to providers that excludes API keys and billing overrides.
+
+| Setting | Purpose |
+| --- | --- |
+| `WORKBENCH_CLAUDE` | Path to the official Claude Code binary |
+| `WORKBENCH_CLAUDE_BRIDGE` | Path to an independently installed extension entry for the standalone HTTP runner |
+| `WORKBENCH_GPT_MODEL` and `WORKBENCH_CLAUDE_MODEL` | Provider model IDs, defaulting to `gpt-6-sol` and `haiku` |
+| `WORKBENCH_PI_SDK` | Installed Pi SDK used by the standalone HTTP runner |
+| `WORKBENCH_RUNTIME` | Overrides the desktop data directory. A binary in the checkout uses the existing `runtime/`. An installed copy defaults to `$XDG_DATA_HOME/tiller` or `~/.local/share/tiller`. |
+| `WORKBENCH_UI_ORIGIN` | Accepted browser origin for writes to the optional HTTP server, defaulting to `http://127.0.0.1:8790` |
+
+Pi and Claude Code own their credentials. Subscription authorization can open the system browser when a provider needs it. For standalone HTTP use, install Pi and set a Claude bridge path separately.
+
+## OAuth setup for distributors
+
+Register these applications once for a Tiller distribution. The desktop app keeps provider credentials in memory and refreshes them during the current session. Keep confidential application secrets outside source control and the executable. For local development, the launcher reads environment variables from the private `runtime/local.env`.
+
+| Service | Configuration | Registered callback |
+| --- | --- | --- |
+| Slack | `TILLER_SLACK_CLIENT_ID`. Enable PKCE and Slack user scopes for channel reads and history. | `http://localhost:48171/oauth/callback` |
+| Jira Cloud | `TILLER_ATLASSIAN_CLIENT_ID` and `TILLER_ATLASSIAN_CLIENT_SECRET`. Enable the Jira classic read scopes and 3LO. | `http://localhost:48172/oauth/callback` |
+| Gmail and Calendar | `TILLER_GOOGLE_CLIENT_ID` and, if required, `TILLER_GOOGLE_CLIENT_SECRET` from a Google Desktop OAuth client. Enable each corresponding API and configure consent. | Loopback IPv4 on a dynamically selected port |
+| Linear | `TILLER_LINEAR_CLIENT_ID` with the authorization-code grant and read access. | `http://localhost:48173/oauth/callback` |
+| GitHub App | `TILLER_GITHUB_CLIENT_ID` and `TILLER_GITHUB_CLIENT_SECRET`. Install a GitHub App with read-only permissions for the relevant repositories. | `http://localhost:48174/oauth/callback` |
