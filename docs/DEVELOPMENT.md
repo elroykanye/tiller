@@ -15,7 +15,7 @@ Use the libraries directly or build a UI against the Rust server. The server run
 
 ## Local setup
 
-For a source build, install GTK 3 and WebKitGTK 4.1 development libraries, Node.js 22.19 or later, Rust, tar, and gzip. Run `./scripts/setup` to build `target/debug/tiller`. Use the Tiller desktop menu entry or `./scripts/launch` to open it. Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
+For a source build, install GTK 3 and WebKitGTK 4.1 development libraries, Node.js 22.19 or later, Rust, tar, and gzip. Run `./scripts/setup` to build `target/debug/tiller`. Run `./scripts/launch` to open Tiller. Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
 
 The desktop window serves its embedded assets through a private WebKit scheme and dispatches API requests directly to Rust. The Next.js server and HTTP runner are optional tools for frontend development and third-party integrations. The desktop binary uses GTK 3 and WebKitGTK runtime libraries.
 
