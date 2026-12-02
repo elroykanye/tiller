@@ -6,6 +6,37 @@ use std::{
     path::Path as FsPath,
 };
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProjectReference {
+    File(String),
+    Reviewed(ReviewedReference),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedReference {
+    pub path: String,
+    pub start_line: Option<usize>,
+    pub end_line: Option<usize>,
+    pub version: String,
+}
+
+impl ProjectReference {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::File(path) => path,
+            Self::Reviewed(reference) => &reference.path,
+        }
+    }
+}
+
+impl From<&str> for ProjectReference {
+    fn from(path: &str) -> Self {
+        Self::File(path.into())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
     pub speaker: String,
@@ -13,7 +44,9 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub references: Vec<String>,
+    pub references: Vec<ProjectReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_context: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub saved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,7 +127,9 @@ pub struct Run {
     #[serde(default)]
     pub accepting_input: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub references: Vec<String>,
+    pub references: Vec<ProjectReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_context: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plan: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +262,7 @@ pub fn add_message(
         text: text.into(),
         run_id,
         references: Vec::new(),
+        reference_context: None,
         saved: false,
         request_id: None,
         context_usage: None,

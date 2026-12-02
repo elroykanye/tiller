@@ -21,13 +21,14 @@ const appearance=(dark:boolean,font:number)=>EditorView.theme({
   '.cm-content': {caretColor:'var(--gray-12)'},
 }, {dark});
 
-export function FileEditor({tab,visible,dark,font,onState}:{
-  tab:EditorTab;visible:boolean;dark:boolean;font:number;onState:(id:string,changes:{dirty?:boolean;saving?:boolean})=>void;
+export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
+  tab:EditorTab;visible:boolean;dark:boolean;font:number;onState:(id:string,changes:{dirty?:boolean;saving?:boolean})=>void;onAttach?:(start:number,end:number)=>void;
 }) {
   const [initial,setInitial]=useState({text:tab.session.draft});
   const [problem,setProblem]=useState('');
   const [confirmReload,setConfirmReload]=useState(false);
   const [wrap,setWrap]=useState(true);
+  const [selection,setSelection]=useState<{start:number;end:number}>();
   const parent=useRef<HTMLDivElement>(null);
   const editor=useRef<EditorView>(null);
   const saving=useRef(false);
@@ -62,7 +63,7 @@ export function FileEditor({tab,visible,dark,font,onState}:{
     saving.current=true;update.current(id,{saving:true});setProblem('');
     try {
       const file=await request<EditorFile>(endpoint+'?'+new URLSearchParams({path}));
-      session.file=file;session.draft=file.text;setInitial({text:file.text});setConfirmReload(false);
+      session.file=file;session.draft=file.text;setSelection(undefined);setInitial({text:file.text});setConfirmReload(false);
       update.current(id,{dirty:false});
     } catch(error) {
       setProblem((error as Error).message);setConfirmReload(false);
@@ -96,6 +97,10 @@ export function FileEditor({tab,visible,dark,font,onState}:{
         EditorView.contentAttributes.of({'aria-label':'Edit '+path,'spellcheck':'false'}),
         Prec.high(keymap.of([{key:'Mod-s',run:()=>{saveAction.current();return true;}}])),
         EditorView.updateListener.of(change=>{
+          if(change.selectionSet||change.docChanged){
+            const {from,to,empty}=change.state.selection.main;
+            setSelection(empty?undefined:{start:change.state.doc.lineAt(from).number,end:change.state.doc.lineAt(to-1).number});
+          }
           if(!change.docChanged)return;
           session.draft=change.state.doc.toString().replaceAll('\n',session.file.line_ending);
           update.current(id,{dirty:session.draft!==session.file.text});
@@ -126,6 +131,9 @@ export function FileEditor({tab,visible,dark,font,onState}:{
     <Flex align="center" justify="between" gap="2" px="3" py="2" style={{borderBottom:'1px solid var(--gray-a5)'}}>
       <Flex align="center" gap="2" minWidth="0"><Code truncate title={path}>{path}</Code>{tab.dirty&&<Text size="1" color="gray">Unsaved</Text>}</Flex>
       <Flex gap="2" flexShrink="0">
+        {onAttach&&<Button size="1" variant="ghost" color="gray" disabled={!selection||tab.dirty||tab.saving}
+          title={tab.dirty?'Save the file before attaching its lines':undefined}
+          onClick={()=>{if(selection)onAttach(selection.start,selection.end);}}>Attach selected lines</Button>}
         <Button size="1" variant="ghost" color="gray" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>Wrap lines</Button>
         <Button size="1" variant="soft" disabled={!tab.dirty||tab.saving} onClick={()=>void saveFile()}><Save size={13}/>{tab.saving?'Saving…':'Save'}</Button>
       </Flex>

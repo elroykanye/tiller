@@ -13,7 +13,20 @@ export type TokenContext = {
   stage?:Mode;
   turn_usage?:{input:number;output:number;cacheRead:number;cacheWrite:number}|null;
 };
-export type Message = { speaker: string; text: string; run_id?: string; references?: string[]; saved?: boolean; request_id?:string;context_usage?:TokenContext };
+export type ReviewedReference = {path:string;start_line:number|null;end_line:number|null;version:string};
+export type ProjectReference = string | ReviewedReference;
+export function referencePath(reference:ProjectReference){return typeof reference==='string'?reference:reference.path;}
+export function referenceLabel(reference:ProjectReference){
+  const path=referencePath(reference);
+  return typeof reference==='string'||reference.start_line===null?path:path+' · '+reference.start_line+'–'+reference.end_line;
+}
+export function isProjectReference(value:unknown):value is ProjectReference{
+  return typeof value==='string'||(!!value&&typeof value==='object'
+    &&'path' in value&&typeof value.path==='string'&&'version' in value&&typeof value.version==='string'
+    &&'start_line' in value&&(value.start_line===null||typeof value.start_line==='number')
+    &&'end_line' in value&&(value.end_line===null||typeof value.end_line==='number'));
+}
+export type Message = { speaker: string; text: string; run_id?: string; references?: ProjectReference[]; reference_context?:string; saved?: boolean; request_id?:string;context_usage?:TokenContext };
 export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;

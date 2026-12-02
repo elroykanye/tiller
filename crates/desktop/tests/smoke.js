@@ -163,6 +163,32 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!reply || reply.textContent !== 'README') throw Error('The assistant reply did not render Markdown');
     if (own.getBoundingClientRect().left <= reply.getBoundingClientRect().left + 40) throw Error('The user bubble was not aligned right of the Claude reply');
     if (getComputedStyle(own).backgroundColor === 'rgba(0, 0, 0, 0)') throw Error('The user bubble was not highlighted');
+    files.click();
+    (await waitFor(()=>button('README.md'),'Project file was unavailable for attachment')).click();
+    (await waitFor(()=>button('Add reference'),'File preview did not offer a reference')).click();
+    await waitFor(()=>document.querySelector('pre[aria-label="Text sent to model"]')?.textContent.includes('Desktop Markdown'),'Reference preview did not show what would be sent');
+    document.querySelector('[role="dialog"] [role="checkbox"]').click();
+    const lineInput=label=>Array.from(document.querySelectorAll('[role="dialog"] label')).find(element=>element.textContent.trim()===label)?.querySelector('input');
+    inputValue(await waitFor(()=>lineInput('Last line'),'The end line field was missing'),'3');
+    inputValue(lineInput('First line'),'3');
+    await waitFor(()=>document.querySelector('pre[aria-label="Text sent to model"]')?.textContent==='**Important** and `inline`.','Reference preview included text outside the selected line');
+    (await waitFor(()=>button('Attach excerpt')&&!button('Attach excerpt').disabled&&button('Attach excerpt'),'Selected excerpt could not be attached')).click();
+    (await waitFor(()=>button('README.md · 3–3'),'Selected range did not appear in the composer')).click();
+    await waitFor(()=>lineInput('Last line')?.value==='3','Reopening the attachment lost its line range');
+    button('Cancel').click();
+    document.querySelector('button[aria-label="Remove attachment README.md · 3–3"]').click();
+    const selectedEditor=await openEditor('README.md');
+    selectedEditor.focus();
+    const editKey=(key,options={})=>selectedEditor.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+    editKey('Home',{ctrlKey:true});
+    editKey('ArrowDown');
+    editKey('ArrowDown');
+    editKey('l',{altKey:true});
+    (await waitFor(()=>button('Attach selected lines')&&!button('Attach selected lines').disabled&&button('Attach selected lines'),'Editor selection could not be attached')).click();
+    await waitFor(()=>lineInput('First line')?.value==='3'&&lineInput('Last line')?.value==='3','Selected editor line did not transfer to the preview');
+    button('Cancel').click();
+    document.querySelector('button[aria-label="Close editor README.md"]').click();
+    document.querySelector('button[aria-label="Chats"]').click();
     const saveReply=await waitFor(()=>document.querySelector('button[aria-label="Save reply"]'),'The reply did not have a save action');
     saveReply.click();
     await waitFor(()=>document.querySelector('button[aria-label="Remove saved reply"]'),'The reply did not save');
@@ -211,13 +237,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('textarea[aria-label="Chat message"]').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'@'}));
     await waitFor(()=>document.querySelector('[role="dialog"] input[aria-label="Search files"]'),'The @ file picker did not open');
     (await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"] button')).find(element=>element.textContent.includes('README.md')),'The picker did not list README.md')).click();
+    (await waitFor(()=>button('Attach excerpt')&&!button('Attach excerpt').disabled&&button('Attach excerpt'),'The picked file did not open its preview')).click();
     await waitFor(()=>document.querySelector('button[aria-label="Remove attachment README.md"]'),'The picked file did not attach to the chat');
     const composer = document.querySelector('textarea[aria-label="Chat message"]');
     await waitFor(()=>document.activeElement===composer,'Focus did not return to the composer');
     inputValue(composer,'An unsent draft');
     await waitFor(()=>{
       const drafts=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
-      return drafts.text?.['sample-chat']==='An unsent draft'&&drafts.files?.['sample-chat']?.includes('README.md');
+      return drafts.text?.['sample-chat']==='An unsent draft'&&drafts.files?.['sample-chat']?.some(reference=>reference.path==='README.md'&&reference.version);
     },'The draft text and file reference were not saved together');
     let submissions = 0;
     composer.form.addEventListener('submit',(event)=>{event.preventDefault();event.stopImmediatePropagation();submissions++;},true);
@@ -620,6 +647,39 @@ window.addEventListener('DOMContentLoaded', async () => {
         }
         if(!applied)throw Error('The connector receipt was not applied to the working project.');
       }
+    }
+    if(window.mcpModel==='GPT'){
+      const apiPost=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      const chat = await (await apiPost('chats',{project_id:'sample-project'})).json();
+      const path='next.md';
+      const query=new URLSearchParams({path,start_line:'1',end_line:'1'});
+      const preview=async()=>await (await fetch('/api/projects/sample-project/reference?'+query)).json();
+      const rewrite=async text=>{
+        const current=await readEditor(path);
+        if(!(await apiPost('projects/sample-project/editor',{path,version:current.version,text})).ok)throw Error('Could not update the reference fixture');
+      };
+      const requestWith=version=>apiPost('chats/'+chat.id+'/messages',{
+        text:'Repeat the single line in the attached text excerpt verbatim. Reply with that line only and use no tools.',
+        chat_model:'GPT',run_model:'GPT',auto:false,manual:false,
+        references:[{path,start_line:1,end_line:1,version}],
+      });
+      const stale=await preview();
+      const captured='Tiller reference payload 794103';
+      await rewrite(captured);
+      const rejected=await requestWith(stale.version);
+      if(rejected.ok||!(await rejected.json()).error.includes('changed'))throw Error('A stale text preview was accepted.');
+      const current=await preview();
+      if(current.text!==captured||!(await requestWith(current.version)).ok)throw Error('The reviewed text could not be sent.');
+      await rewrite('Replacement after accepted reference');
+      let complete;
+      for(let i=0;i<180&&!complete;i++){
+        const state=(await (await fetch('/api/state')).json()).chats.find(entry=>entry.id===chat.id);
+        if(!state.busy)complete=state;
+        else await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!complete?.messages[0].reference_context?.includes(captured)||
+         complete.messages.at(-1).speaker!=='GPT'||!complete.messages.at(-1).text.includes(captured))
+        throw Error('GPT did not receive the accepted text snapshot.');
     }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }

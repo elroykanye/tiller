@@ -211,24 +211,29 @@ pub struct EditorFile {
     pub line_ending: &'static str,
 }
 
-fn editor_parent<'a>(
-    dir: &Path,
-    requested: &'a str,
-) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), EditorError> {
+fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
-    let path = Path::new(requested);
-    let outside = EditorError::Unavailable("Choose a file inside the working project.");
-    if !safe_name(path) || image_mime(requested).is_some() {
-        return Err(outside);
-    }
-    let root = openat2(
+    openat2(
         CWD,
         dir,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )
-    .map_err(|_| EditorError::Unavailable("The working project could not be opened."))?;
+}
+
+fn editor_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), EditorError> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    let path = Path::new(requested);
+    let outside = EditorError::Unavailable("Choose a file inside the working project.");
+    if !safe_name(path) || image_mime(requested).is_some() {
+        return Err(outside);
+    }
+    let root = open_project_root(dir)
+        .map_err(|_| EditorError::Unavailable("The working project could not be opened."))?;
     let folder = path
         .parent()
         .filter(|part| !part.as_os_str().is_empty())
@@ -483,17 +488,12 @@ fn open_readable_file(
     limit: u64,
     description: &str,
 ) -> Result<fs::File, String> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     let relative = Path::new(requested);
     if !safe_name(relative) {
         return Err("This file is outside the project browser.".into());
     }
-    let root = open(
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| "The project folder could not be opened.")?;
+    let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
     let opened = openat2(
         root,
         relative,
@@ -772,6 +772,19 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn file_reads_reject_a_symlink_in_the_project_root() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let actual = folder.path().join("real/project");
+        fs::create_dir_all(&actual).unwrap();
+        fs::write(actual.join("readme.md"), "text").unwrap();
+        symlink(folder.path().join("real"), folder.path().join("alias")).unwrap();
+
+        assert_eq!(super::preview(&actual, "readme.md").unwrap(), "text");
+        assert!(super::preview(&folder.path().join("alias/project"), "readme.md").is_err());
+    }
 
     #[test]
     fn editor_preserves_file_mode_and_rejects_stale_or_linked_saves() {

@@ -48,7 +48,7 @@ The terminal dock can run read-only commands against the working project or a pa
 
 Open **Manage projects** next to the project picker to rename, reorder, or archive projects. If a folder moves, use **Locate project** to keep its chats and runs linked to the new location.
 
-The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file.
+The file browser renders Markdown, including tables, code fences, task lists, and repository images. Paths resolve from the Markdown file's folder, or from the repository root when they start with a slash. You can also open image files directly. Remote HTTPS images load when you click **Load image**. Use **Source** to inspect the raw file. Use **Add reference** to preview the text a model will receive. Choose a line range or select saved lines in the editor and use **Attach selected lines**. Reviewed excerpts are preserved with the chat or run.
 
 Choose **Edit file** on a UTF-8 file in the working project to open a CodeMirror tab with syntax highlighting, line numbers, and text selection. Use **Save** or **Ctrl+S** to write the file. You can switch to another file or chat while keeping the draft in the open tab. If the file changes on disk, Tiller keeps your draft and asks before reloading it.
 
@@ -112,6 +112,7 @@ The optional standalone server binds to `127.0.0.1:8791`. The Next.js developmen
 | `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |
 | `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |
 | `GET /api/projects/{id}/files` | Lists paths. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
+| `GET /api/projects/{id}/reference` | Previews a working-project text excerpt by `path` and optional `start_line` and `end_line`. Returns an excerpt version for submission. |
 | `GET /api/projects/{id}/editor` | Opens a UTF-8 project file by `path` and returns its version for saving. |
 | `POST /api/projects/{id}/editor` | Saves `path`, `version`, and `text` to the working project when the file version matches. |
 | `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |

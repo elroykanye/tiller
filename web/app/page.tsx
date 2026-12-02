@@ -8,6 +8,7 @@ import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals } from './connectors';
 import { FileTree } from './file-tree';
+import { ReferencePreview, type ReferenceTarget } from './reference-preview';
 import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
 import { PlanApproval, SavedReplies, proposalFor } from './plan-approval';
@@ -20,13 +21,13 @@ import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
-  defaults, deliveryChoices, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
-  type PaletteEntry, type Preferences, type Provider, type DeliveryMode, type Run, type View, type Workspace,
+  defaults, deliveryChoices, isProjectReference, referenceLabel, referencePath, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
+  type PaletteEntry, type Preferences, type ProjectReference, type ReviewedReference, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
 type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'chat-search' | 'file-search';
-type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:string[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
+type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 function projectReference(document:string, link:string) {
@@ -63,7 +64,9 @@ export default function Tiller() {
   const [problem,setProblem]=useState('');
   const [liveReply,setLiveReply]=useState<{chatId:string;text:string}>();
   const [drafts,setDrafts]=useState<Record<string,string>>({});
-  const [attachments,setAttachments]=useState<Record<string,string[]>>({});
+  const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
+  const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
+  const [sentExcerpt,setSentExcerpt]=useState<string>();
   const [queued,setQueued]=useState<Record<string,ChatInput>>({});
   const [queueErrors,setQueueErrors]=useState<Record<string,string>>({});
   const [releasedQueue,setReleasedQueue]=useState<Record<string,boolean>>({});
@@ -142,7 +145,7 @@ export default function Tiller() {
     try {
       const saved=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
       setDrafts(Object.fromEntries(Object.entries(saved.text||{}).filter((entry):entry is [string,string]=>typeof entry[1]==='string')));
-      setAttachments(Object.fromEntries(Object.entries(saved.files||{}).filter((entry):entry is [string,string[]]=>Array.isArray(entry[1])&&entry[1].every(path=>typeof path==='string'))));
+      setAttachments(Object.fromEntries(Object.entries(saved.files||{}).filter((entry):entry is [string,ProjectReference[]]=>Array.isArray(entry[1])&&entry[1].every(isProjectReference))));
       setQueued(Object.fromEntries(Object.entries(saved.queue||{}).filter((entry):entry is [string,ChatInput]=>
         !!entry[1]&&typeof entry[1]==='object'&&'text' in entry[1]&&typeof entry[1].text==='string')));
     } catch { /* Invalid stored drafts are ignored. */ }
@@ -177,6 +180,18 @@ export default function Tiller() {
       :previous);
     setReleasedQueue(previous=>({...previous,[id]:false}));
     setQueueErrors(previous=>({...previous,[id]:''}));
+  }
+
+  function editQueued(id:string,input:ChatInput){
+    if(submittingQueued.current.has(id)||drafts[id]?.trim()||attachments[id]?.length)return;
+    setDrafts(previous=>({...previous,[id]:input.text}));
+    setAttachments(previous=>({...previous,[id]:input.references||[]}));
+    setChatModels(previous=>({...previous,[id]:input.chat_model}));
+    setRunModels(previous=>({...previous,[id]:input.run_model}));
+    setModes(previous=>({...previous,[id]:input.mode}));
+    setAuto(previous=>({...previous,[id]:input.auto}));
+    removeQueued(id,input.request_id);
+    requestAnimationFrame(()=>composer.current?.focus());
   }
 
   const drainQueued=useEffectEvent(()=>{
@@ -329,16 +344,30 @@ export default function Tiller() {
     }}/>;
   }
 
-  function attachFile(path:string){
-    if(!chat||chat.archived)return;
-    setAttachments((old)=>{
-      const current=old[chat.id]||[];
-      return current.length===5||current.includes(path)?old:{...old,[chat.id]:[...current,path]};
-    });
+  function previewAttachment(path:string,start?:number,end?:number,replace?:number){
+    if(!projectId||!chat||chat.archived)return;
+    if(replace===undefined&&(attachments[chat.id]?.length||0)>=5)return;
+    setReferenceTarget({projectId,chatId:chat.id,path,start,end,replace});
   }
 
-  function detachFile(path:string){
-    if(chat)setAttachments((old)=>({...old,[chat.id]:(old[chat.id]||[]).filter((item)=>item!==path)}));
+  function attachFile(reference:ReviewedReference){
+    if(!referenceTarget)return;
+    const {chatId,replace}=referenceTarget;
+    setAttachments(old=>{
+      const current=old[chatId]||[];
+      if(replace!==undefined)return {...old,[chatId]:current.map((item,index)=>index===replace?reference:item)};
+      const duplicate=current.some(item=>referencePath(item)===reference.path
+        &&(typeof item==='string'?reference.start_line===null:item.start_line===reference.start_line&&item.end_line===reference.end_line));
+      return current.length===5||duplicate?old:{...old,[chatId]:[...current,reference]};
+    });
+    setReferenceTarget(undefined);
+    setPreview(undefined);
+    setEditorId(undefined);
+    requestAnimationFrame(()=>composer.current?.focus());
+  }
+
+  function detachFile(index:number){
+    if(chat)setAttachments(old=>({...old,[chat.id]:(old[chat.id]||[]).filter((_,item)=>item!==index)}));
   }
 
   async function connect(provider:Provider){
@@ -818,13 +847,13 @@ export default function Tiller() {
                       <Glyph label={'Close editor '+tab.path} disabled={tab.saving} onClick={()=>closeEditor(tab)}><X size={12}/></Glyph>
                     </Flex>)}
                   </Flex>}
-                  {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor}/>)}
+                  {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor} onAttach={chat&&!chat.archived&&tab.projectId===projectId&&(attachments[chat.id]?.length||0)<5?(start,end)=>previewAttachment(tab.path,start,end):undefined}/>)}
                   {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Flex align="center" justify="between" px="3" py="2"><Code truncate>{preview.path}</Code><Flex gap="1">
                     {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
                     {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
                     {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
-                    {chat&&!chat.archived&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>{attachFile(preview.path);setPreview(undefined);}}>Add reference</Button>}
+                    {chat&&!chat.archived&&!preview.runId&&!imageFile.test(preview.path)&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
                     <Glyph label="Close file preview" onClick={()=>setPreview(undefined)}><X size={14}/></Glyph></Flex></Flex><Separator size="4"/>
                     <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
                       {imageFile.test(preview.path)
@@ -851,7 +880,8 @@ export default function Tiller() {
                             <Box data-user-message="" px="3" py="2" maxWidth="100%">
                               <Text as="div" size="2" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:prefs.font}}>{message.text}</Text>
                             </Box>
-                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((path)=><Button key={path} size="1" variant="soft" color="gray" onClick={()=>void readFile(path)}><Paperclip size={12}/>{path}</Button>)}</Flex> : null}
+                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" onClick={()=>void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
+                            {message.reference_context&&<Button size="1" variant="ghost" color="gray" onClick={()=>setSentExcerpt(message.reference_context)}>View sent text</Button>}
                             {runLink}
                           </Flex>
                         </Flex>;
@@ -889,15 +919,18 @@ export default function Tiller() {
                       {queued[chat.id]&&<Flex align="center" gap="2" mb="2">
                         <Badge size="1" color={queueErrors[chat.id]||!chat.busy&&chat.retry_message!==undefined?'amber':'gray'}>{queueErrors[chat.id]?'Queue paused':!chat.busy&&chat.retry_message!==undefined?'Queue held':'Queued'}</Badge>
                         <Text size="1" color="gray" truncate style={{flex:1}}>{queueErrors[chat.id]||queued[chat.id].text}</Text>
-                        {queueErrors[chat.id]&&<Button type="button" size="1" variant="soft" onClick={()=>setQueueErrors(previous=>({...previous,[chat.id]:''}))}>Try queued reply</Button>}
+                        {queueErrors[chat.id]&&<>
+                          <Button type="button" size="1" variant="soft" onClick={()=>setQueueErrors(previous=>({...previous,[chat.id]:''}))}>Try queued reply</Button>
+                          <Button type="button" size="1" variant="soft" disabled={!!drafts[chat.id]?.trim()||!!attachments[chat.id]?.length} onClick={()=>editQueued(chat.id,queued[chat.id])}>Edit queued reply</Button>
+                        </>}
                         {!chat.busy&&chat.retry_message!==undefined&&!releasedQueue[chat.id]&&<Button type="button" size="1" variant="soft" onClick={()=>setReleasedQueue(previous=>({...previous,[chat.id]:true}))}>Send queued instead</Button>}
                         <Glyph label="Remove queued message" disabled={submittingQueued.current.has(chat.id)} onClick={()=>{
                           if(submittingQueued.current.has(chat.id))return;
                           removeQueued(chat.id,queued[chat.id].request_id);
                         }}><X size={13}/></Glyph>
                       </Flex>}
-                      {!!attachments[chat.id]?.length&&<Flex wrap="wrap" gap="2" mb="2">{attachments[chat.id].map((path)=><Badge key={path} color="gray" variant="soft">
-                        <Paperclip size={12}/><Text truncate title={path}>{path}</Text><Glyph label={'Remove attachment '+path} onClick={()=>detachFile(path)}><X size={12}/></Glyph>
+                      {!!attachments[chat.id]?.length&&<Flex wrap="wrap" gap="2" mb="2">{attachments[chat.id].map((reference,index)=><Badge key={index} color="gray" variant="soft">
+                        <Button type="button" size="1" variant="ghost" color="gray" onClick={()=>previewAttachment(referencePath(reference),typeof reference==='string'?undefined:reference.start_line??undefined,typeof reference==='string'?undefined:reference.end_line??undefined,index)}><Paperclip size={12}/><Text truncate title={referenceLabel(reference)}>{referenceLabel(reference)}</Text></Button><Glyph label={'Remove attachment '+referenceLabel(reference)} onClick={()=>detachFile(index)}><X size={12}/></Glyph>
                       </Badge>)}</Flex>}
                       <TextArea ref={composer} size="2" variant="surface" resize="vertical" rows={2} aria-label="Chat message" value={drafts[chat.id]||''} placeholder="Ask a question or describe a task…" onChange={(e)=>setDrafts((old)=>({...old,[chat.id]:e.target.value}))} onKeyDown={(e)=>{
                         if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
@@ -943,6 +976,10 @@ export default function Tiller() {
         updatePrefs(next);
         if(next.inspectWidth!==undefined)setLayoutRevision((revision)=>revision+1);
       }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
+      {sentExcerpt&&<Dialog title="Sent references" onClose={()=>setSentExcerpt(undefined)} maxWidth="620px">
+        <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
+      </Dialog>}
+      {referenceTarget&&<ReferencePreview key={JSON.stringify(referenceTarget)} target={referenceTarget} onClose={()=>setReferenceTarget(undefined)} onAttach={attachFile}/>}
       {discardEditor&&<Dialog title="Discard edits" subtitle={'Close '+discardEditor.path+' and discard its unsaved changes?'} onClose={()=>setDiscardEditor(undefined)}>
         <Flex justify="end" gap="2"><Button color="gray" variant="soft" onClick={()=>setDiscardEditor(undefined)}>Keep editing</Button><Button color="red" onClick={()=>closeEditor(discardEditor,true)}>Discard changes</Button></Flex>
       </Dialog>}
@@ -964,7 +1001,7 @@ export default function Tiller() {
         onApprove={(plan,provider)=>approvePlan(approval,plan,provider)} onClose={()=>setApprovalId(undefined)}/>}
       {renameTarget&&<RenameChat key={renameTarget.id} chat={renameTarget} onClose={()=>setRenameId(undefined)} onSave={(title)=>updateChat(renameTarget,{action:'rename',title})}/>}
       {(modal==='commands'||modal==='find'||modal==='reference')&&<Palette key={modal} entries={modal==='commands'?commands:files
-        .filter((path)=>modal!=='reference'||!imageFile.test(path)).map((path)=>({label:path,hint:'File',action:()=>{if(modal==='reference')attachFile(path);else void readFile(path);}}))}
+        .filter((path)=>modal!=='reference'||!imageFile.test(path)).map((path)=>({label:path,hint:'File',action:()=>{if(modal==='reference')previewAttachment(path);else void readFile(path);}}))}
         title={modal==='reference'?'Attach a project file':undefined} files={modal!=='commands'} onClose={()=>{
           setModal(undefined);
           if(modal==='reference')requestAnimationFrame(()=>composer.current?.focus());
