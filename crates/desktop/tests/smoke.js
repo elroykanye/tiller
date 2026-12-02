@@ -222,6 +222,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.ipc.postMessage('SNAPSHOT');
     button('Source').click();
     await waitFor(() => document.querySelector('pre')?.textContent.includes('# Desktop Markdown'), 'Source mode missing');
+    const previewClose=document.querySelector('button[aria-label="Close file preview"]');
+    const previewHeader=previewClose.parentElement;
+    const previewPane=previewHeader.parentElement;
+    const wideCloseOffset=previewClose.getBoundingClientRect().top-previewHeader.getBoundingClientRect().top;
+    previewPane.style.width='230px';
+    try{
+      const bounds=previewHeader.getBoundingClientRect();
+      const closeBounds=previewClose.getBoundingClientRect();
+      if(Math.abs(closeBounds.top-bounds.top-wideCloseOffset)>2||bounds.right-closeBounds.right>18||closeBounds.right>bounds.right)
+        throw Error('The file preview close button moved away from the top right when its actions wrapped');
+      for(const action of ['Wrap lines','Edit file','Preview']){
+        const actionBounds=button(action).getBoundingClientRect();
+        if(actionBounds.left<bounds.left||actionBounds.right>closeBounds.left+1)
+          throw Error(`The ${action} control overflowed a narrow file preview toolbar`);
+      }
+    }finally{
+      previewPane.style.width='';
+    }
     button('Preview').click();
     (await waitFor(() => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Next document'), 'Relative link missing')).click();
     await waitFor(() => heading('Second Document'), 'Relative Markdown link did not open');

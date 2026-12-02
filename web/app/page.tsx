@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
+import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Grid, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
 import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator, usePanelRef } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
@@ -991,12 +991,18 @@ export default function Tiller() {
                     role="tabpanel" id={tabPanelId('chat',entry.id)} aria-labelledby={tabId('chat',entry.id)}/>)}
                   {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor} onAttach={chat&&!chat.archived&&tab.projectId===projectId&&(attachments[chat.id]?.length||0)<5?(start,end)=>previewAttachment(tab.path,start,end):undefined}/>)}
                   {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub project={project} onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
-                    <Flex align="center" justify="between" px="3" py="2" gap="2"><Code truncate style={{minWidth:0}}>{preview.path}</Code><Flex gap="2" align="center" justify="end" wrap="wrap" style={{minWidth:0}}>
-                    {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
-                    {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&!pdfFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
-                    {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
-                    {chat&&!chat.archived&&!preview.runId&&(!imageFile.test(preview.path)||attachableImage.test(preview.path))&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
-                    </Flex><CloseControl label="Close file preview" onClick={()=>setPreview(undefined)}/></Flex><Separator size="4"/>
+                    <Grid columns="minmax(0, 1fr) auto" align="start" px="3" py="2" gap="2">
+                      <Flex align="center" justify="between" wrap="wrap" gap="2" minHeight="var(--space-6)">
+                        <Box minWidth="0" maxWidth="100%"><Text as="div" truncate title={preview.path}><Code>{preview.path}</Code></Text></Box>
+                        <Flex align="center" wrap="wrap" gap="2" minWidth="0" maxWidth="100%">
+                          {!imageFile.test(preview.path)&&(!markdownFile||viewSource)&&<Button size="1" variant="ghost" color="gray" aria-pressed={previewWrap} onClick={()=>setPreviewWrap(!previewWrap)}>Wrap lines</Button>}
+                          {project&&!project.archived&&!preview.runId&&!imageFile.test(preview.path)&&!pdfFile.test(preview.path)&&<Button size="1" variant="soft" onClick={()=>void openEditor()} disabled={openingEditor}>Edit file</Button>}
+                          {markdownFile&&<Button size="1" variant="soft" onClick={()=>setViewSource(!viewSource)}>{viewSource?'Preview':'Source'}</Button>}
+                          {chat&&!chat.archived&&!preview.runId&&(!imageFile.test(preview.path)||attachableImage.test(preview.path))&&<Button size="1" variant="soft" disabled={(attachments[chat.id]?.length||0)>=5} onClick={()=>previewAttachment(preview.path)}>Add reference</Button>}
+                        </Flex>
+                      </Flex>
+                      <CloseControl label="Close file preview" onClick={()=>setPreview(undefined)}/>
+                    </Grid><Separator size="4"/>
                     <Box key={preview.path} overflow="auto" role="region" aria-label="File preview" tabIndex={0} style={{flex:'1 1 0%',minHeight:0,minWidth:0}}><Box p="3">
                       {pdfFile.test(preview.path)&&<Text as="div" size="1" color="gray" mb="2">Extracted PDF text · Choose Add reference to review a line range.</Text>}
                       {imageFile.test(preview.path)
