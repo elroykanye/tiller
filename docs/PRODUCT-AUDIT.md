@@ -29,7 +29,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 19 | Isolated work and recovery | Partial | Runs use isolated Git copies and keep changes. Add checkout size and location, explicit cleanup, recovery, and a way to preserve a finished checkout. |
 | 20 | Review and apply changes | Implemented | Review and apply individual files or apply the saved run output from chat. Request a revision in the same checkout. Automatic delivery is opt-in. Git rejects conflicts and verifies applied changes. |
 | 21 | Plan approval | Implemented | Read-only planning, editable approval, model choice, and one linked isolated build. The user can inspect the source plan from the build. |
-| 22 | Explicit tool permissions | Partial | Runs distinguish plan, review, reviewed delivery, and automatic file delivery. Add approvals and an audit record for individual external tool actions. |
+| 22 | Explicit tool permissions | Implemented | Runs distinguish plan, review, reviewed delivery, and automatic file delivery. Connector calls require one-time approval. Project and chat history retain the tool, decision, time, and reported result. |
 | 23 | Run lifecycle control | Implemented | Start, pause, resume, cancel, and steer at model boundaries. A restart preserves interrupted runs as paused. |
 | 24 | Concurrency controls | Partial | Isolated runs can operate independently. Add a queue, resource limits, per-project concurrency settings, and an overview of all work in progress. |
 | 25 | Verification and environments | Partial | Projects can set a sandboxed test command. Tiller reports test outcomes, including skipped tests, separately from model review. Add presets, execution preflight, dependency setup, and repeatable environments. |

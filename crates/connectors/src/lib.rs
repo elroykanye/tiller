@@ -5,6 +5,7 @@ use std::{
     fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::{NamedTempFile, TempDir};
 use url::Url;
@@ -164,9 +165,11 @@ impl Store {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(root.join("operations"))?;
         fs::create_dir_all(root.join("stdio"))?;
+        fs::create_dir_all(root.join("history"))?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(root.join("operations"), fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(root.join("stdio"), fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(root.join("history"), fs::Permissions::from_mode(0o700))?;
         // The desktop process holds the workspace lock before opening this store.
         for entry in fs::read_dir(root.join("operations"))? {
             let entry = entry?;
@@ -250,6 +253,7 @@ impl Store {
         }
         Some(Approval {
             id: id.to_owned(),
+            project: session["project"].as_str()?.to_owned(),
             owner: session["owner"].as_str()?.to_owned(),
             kind: session["kind"].as_str()?.to_owned(),
             request,
@@ -260,35 +264,142 @@ impl Store {
         let Some(approval) = self.approval(id) else {
             return Ok(false);
         };
-        if approval.request["nonce"].as_str() != Some(nonce) {
+        if approval.request["nonce"].as_str() != Some(nonce)
+            || !valid_key(nonce)
+            || !valid_key(&approval.project)
+        {
             return Ok(false);
         }
         let dir = self.root.join("operations").join(id);
         if allow {
             let session: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
-            let Some(project) = session["project"].as_str() else {
-                return Ok(false);
-            };
-            if session["servers"] != json!(self.load()?.session_config(project)) {
+            if session["servers"] != json!(self.load()?.session_config(&approval.project)) {
                 return Ok(false);
             }
         }
-        let mut file = NamedTempFile::new_in(&dir)?;
-        serde_json::to_writer(&mut file, &json!({ "nonce": nonce, "allow": allow }))?;
-        match file.persist_noclobber(dir.join("decision.json")) {
-            Ok(_) => Ok(true),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(error) => Err(error.error),
+        let Some(tool) = approval.request["tool"]
+            .as_str()
+            .filter(|tool| tool.starts_with("mcp__"))
+        else {
+            return Ok(false);
+        };
+        let history = self.root.join("history").join(&approval.project);
+        fs::create_dir_all(&history)?;
+        fs::set_permissions(&history, fs::Permissions::from_mode(0o700))?;
+        let receipt = history.join(format!("{nonce}.json"));
+        let entry = DecisionRecord {
+            nonce: nonce.to_owned(),
+            tool: tool.to_owned(),
+            owner: approval.owner,
+            kind: approval.kind,
+            allow,
+            timestamp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            outcome: None,
+        };
+        let mut file = NamedTempFile::new_in(&history)?;
+        serde_json::to_writer(&mut file, &entry)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(&receipt) {
+            Ok(_) => {}
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error.error),
         }
+        // The permission file is a hard link to the durable record. A tool cannot receive
+        // permission before its decision has been written.
+        fs::File::open(&history)?.sync_all()?;
+        fs::File::open(self.root.join("history"))?.sync_all()?;
+        fs::File::open(&self.root)?.sync_all()?;
+        match fs::hard_link(receipt, dir.join("decision.json")) {
+            Ok(()) => Ok(true),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn history(&self, project: &str) -> io::Result<Vec<DecisionRecord>> {
+        if !valid_key(project) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid project ID.",
+            ));
+        }
+        let directory = self.root.join("history").join(project);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut records = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(nonce) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|name| valid_key(name))
+            else {
+                continue;
+            };
+            let mut record: DecisionRecord = serde_json::from_slice(&fs::read(entry.path())?)?;
+            if record.allow {
+                record.outcome = match fs::read(directory.join(format!("{nonce}.result.json"))) {
+                    Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
+                };
+            }
+            records.push(record);
+        }
+        records.sort_unstable_by(|left, right| {
+            (right.timestamp_ms, &right.nonce).cmp(&(left.timestamp_ms, &left.nonce))
+        });
+        Ok(records)
     }
 }
 
 #[derive(Serialize)]
 pub struct Approval {
     pub id: String,
+    pub project: String,
     pub owner: String,
     pub kind: String,
     pub request: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct DecisionRecord {
+    pub nonce: String,
+    pub tool: String,
+    pub owner: String,
+    pub kind: String,
+    pub allow: bool,
+    pub timestamp_ms: u64,
+    pub outcome: Option<Outcome>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    ReportedSuccess,
+    ReportedError,
+}
+
+fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
 
 fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -301,6 +412,67 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_failure_leaves_the_tool_without_permission() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("connectors")).unwrap();
+        let lease = store.session(&[], "project", "chat", "chat").unwrap();
+        atomic_json(
+            &lease.path().join("request.json"),
+            &json!({
+                "nonce":"request", "tool":"mcp__fixture__send", "input":{}
+            }),
+        )
+        .unwrap();
+        let approval = store.approvals().unwrap().pop().unwrap();
+        fs::write(store.root().join("history/project"), "unavailable").unwrap();
+        assert!(store.decide(&approval.id, "request", true).is_err());
+        assert!(!lease.path().join("decision.json").exists());
+    }
+
+    #[test]
+    fn approval_history_survives_session_cleanup_and_omits_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("connectors");
+        let store = Store::open(root.clone()).unwrap();
+        let lease = store.session(&[], "project", "chat-id", "chat").unwrap();
+        atomic_json(&lease.path().join("request.json"), &json!({
+            "nonce":"unique-request", "tool":"mcp__fixture__send", "input":{"content":"private-payload"}
+        })).unwrap();
+        let approval = store.approvals().unwrap().pop().unwrap();
+        assert!(store.decide(&approval.id, "unique-request", true).unwrap());
+        assert!(!store.decide(&approval.id, "unique-request", false).unwrap());
+        drop(lease);
+        let store = Store::open(root).unwrap();
+        let history = serde_json::to_value(store.history("project").unwrap()).unwrap();
+        assert_eq!(history[0]["tool"], "mcp__fixture__send");
+        assert_eq!(history[0]["allow"], true);
+        assert!(history[0]["outcome"].is_null());
+        assert!(!history.to_string().contains("private-payload"));
+        let disk =
+            fs::read_to_string(store.root().join("history/project/unique-request.json")).unwrap();
+        assert!(!disk.contains("private-payload"));
+        assert!(store.history("different-project").unwrap().is_empty());
+        atomic_json(
+            &store
+                .root()
+                .join("history/project/unique-request.result.json"),
+            &Outcome::ReportedError,
+        )
+        .unwrap();
+        let outcomes = serde_json::to_value(store.history("project").unwrap()).unwrap();
+        assert_eq!(outcomes[0]["outcome"], "reported_error");
+        assert_eq!(outcomes[0]["allow"], true);
+        fs::write(
+            store
+                .root()
+                .join("history/project/unique-request.result.json"),
+            "{bad",
+        )
+        .unwrap();
+        assert!(store.history("project").unwrap()[0].outcome.is_none());
+    }
 
     #[test]
     fn only_selected_project_tools_are_exposed() {

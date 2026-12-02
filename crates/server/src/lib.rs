@@ -3143,6 +3143,7 @@ impl Runner {
                     get(connectors::list).post(connectors::add),
                 )
                 .route("/api/connectors/server/{name}", post(connectors::action))
+                .route("/api/connectors/history", get(connectors::history))
                 .route("/api/connectors/approvals", get(connectors::approvals))
                 .route("/api/connectors/approvals/{id}", post(connectors::decide));
         }

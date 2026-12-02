@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
@@ -7,7 +7,7 @@ import { piMcp, sandboxStdio } from "./mcp.mjs";
 const directory = process.env.TILLER_MCP_OPERATION;
 const { sdk, credentials, root } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
-const { servers } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
+const { servers, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
 for (const server of servers) {
   server.config = sandboxStdio(server.name, server.config, root, server.config.mounts);
 }
@@ -27,7 +27,7 @@ async function approve(tool, input) {
     while (Date.now() < deadline) {
       try {
         const response = JSON.parse(await readFile(decision, "utf-8"));
-        return response.nonce === nonce && response.allow === true;
+        return response.nonce === nonce && response.allow === true ? nonce : undefined;
       } catch (error) {
         if (error.code !== "ENOENT") return false;
       }
@@ -50,7 +50,27 @@ export default function configure(pi) {
     updateConfig: () => { throw new Error("Manage connectors in Tiller."); },
   })(pi);
   let previous = Promise.resolve();
-  pi.on("tool_call", async ({ toolName, input }) => {
+  const approved = new Map();
+  pi.on("tool_result", async ({ toolCallId, isError }) => {
+    const nonce = approved.get(toolCallId);
+    if (!nonce) return;
+    approved.delete(toolCallId);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(project)) return;
+    const history = join(root, "history", project);
+    const outcome = join(history, nonce + ".result.json");
+    const temporary = outcome + ".tmp";
+    try {
+      await writeFile(temporary, JSON.stringify(isError ? "reported_error" : "reported_success"), { mode: 0o600, flag: "wx", flush: true });
+      await rename(temporary, outcome);
+      const directory = await open(history, "r");
+      await directory.sync().finally(() => directory.close());
+    } catch {
+      // An unavailable outcome record does not change the result of a call already made.
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  });
+  pi.on("tool_call", async ({ toolName, toolCallId, input }) => {
     if (["read", "edit", "write"].includes(toolName)) return;
     if (!toolName.startsWith("mcp__")) {
       return { block: true, reason: "This tool is outside the permissions for this turn." };
@@ -60,6 +80,8 @@ export default function configure(pi) {
     }
     const pending = previous.then(() => approve(toolName, input));
     previous = pending.catch(() => false);
-    if (!await pending) return { block: true, reason: "Tiller did not receive approval for this connector action." };
+    const nonce = await pending;
+    if (!nonce) return { block: true, reason: "Tiller did not receive approval for this connector action." };
+    approved.set(toolCallId, nonce);
   });
 }

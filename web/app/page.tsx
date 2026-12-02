@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme } from '@radix-ui/themes';
-import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
+import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
-import { Connectors, ConnectorApprovals } from './connectors';
+import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
 import { ReferencePreview, type ReferenceTarget } from './reference-preview';
 import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
@@ -67,6 +67,7 @@ export default function Tiller() {
   const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
   const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
   const [sentExcerpt,setSentExcerpt]=useState<string>();
+  const [approvalHistoryChat,setApprovalHistoryChat]=useState<string>();
   const [queued,setQueued]=useState<Record<string,ChatInput>>({});
   const [queueErrors,setQueueErrors]=useState<Record<string,string>>({});
   const [releasedQueue,setReleasedQueue]=useState<Record<string,boolean>>({});
@@ -865,7 +866,7 @@ export default function Tiller() {
                           : preview.text}</pre>}
                     </Box></Box>
                   </Flex>:chat?<>
-                    <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2"><ChatContextMeter samples={chat.messages.flatMap(message=>message.context_usage?[message.context_usage]:[])} selection={model}/>{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{showChatActions(chat)}</Flex></Flex>
+                    <Flex align="center" justify="between" px="3" py="2" gap="2" style={top}><Box minWidth="0"><Heading size="2" truncate>{chat.title}</Heading><Text size="1" color="gray">{model==='GPT'?'Pi · ChatGPT plan':'Pi · Claude subscription'}</Text></Box><Flex align="center" gap="2"><ChatContextMeter samples={chat.messages.flatMap(message=>message.context_usage?[message.context_usage]:[])} selection={model}/>{chat.branch&&<Button size="1" variant="soft" aria-label="Open source reply" onClick={()=>{if(chat.branch)openReply(chat.branch.chat_id,chat.branch.message_count-1);}}><GitFork size={13}/> Source reply</Button>}{prefs.review!=='Off'&&<Badge variant="outline">Review with {prefs.review}</Badge>}{project&&<Glyph size="1" label="Connector approval history" onClick={()=>setApprovalHistoryChat(chat.id)}><History size={14}/></Glyph>}{showChatActions(chat)}</Flex></Flex>
                     {chatRuns.length>0&&<Box role="region" aria-label="Runs in this chat" style={{maxHeight:'27%',overflow:'auto',borderBottom:'1px solid var(--gray-a5)'}}><Box px="3" pt="2"><Text size="1" weight="medium" color="gray">Runs in this chat</Text></Box>{chatRuns.map((entry)=>runRow(entry,true))}</Box>}
                     <Box overflowY="auto" overflowX="hidden" style={{flex:'1 1 0%',minHeight:0,minWidth:0}} onScroll={event=>{
                       const viewport=event.currentTarget;
@@ -976,6 +977,7 @@ export default function Tiller() {
         updatePrefs(next);
         if(next.inspectWidth!==undefined)setLayoutRevision((revision)=>revision+1);
       }} reset={()=>{setPrefs(defaults);setLayoutRevision((revision)=>revision+1);}} onClose={()=>setModal(undefined)}/>}
+      {approvalHistoryChat&&project&&<ConnectorHistory project={project} chat={approvalHistoryChat} onClose={()=>setApprovalHistoryChat(undefined)}/>}
       {sentExcerpt&&<Dialog title="Sent references" onClose={()=>setSentExcerpt(undefined)} maxWidth="620px">
         <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
       </Dialog>}

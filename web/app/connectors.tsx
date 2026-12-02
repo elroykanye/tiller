@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, ScrollArea, Text, TextArea, TextField } from '@radix-ui/themes';
 import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
-import { Choice, request, type Project } from './workspace';
+import { Choice, Dialog, request, type Project } from './workspace';
 
 type Transport = {type:'http';url:string;oauth?:{clientId:string;callbackUrl?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
 type Server = {name:string} & Transport;
@@ -18,6 +18,7 @@ const endpoint=(name:string)=>'connectors/server/'+encodeURIComponent(name);
 export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}) {
   const [catalog,setCatalog]=useState<Catalog>();
   const [selected,setSelected]=useState('');
+  const [showHistory,setShowHistory]=useState(false);
   const [adding,setAdding]=useState(false);
   const [type,setType]=useState<Transport['type']>('http');
   const [name,setName]=useState('');
@@ -93,7 +94,10 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   return <Flex direction="column" flexGrow="1" minHeight="0" aria-label="Connectors">
     <Flex align="center" justify="between" p="3" gap="2">
       <Heading size="3">Connectors</Heading>
-      <Button size="1" variant="ghost" color="gray" onClick={onClose}><ArrowLeft size={15}/> Back to chat</Button>
+      <Flex gap="2" align="center">
+        {project&&<Button size="1" variant="soft" color="gray" onClick={()=>setShowHistory(true)}>Approval history</Button>}
+        <Button size="1" variant="ghost" color="gray" onClick={onClose}><ArrowLeft size={15}/> Back to chat</Button>
+      </Flex>
     </Flex>
     <ScrollArea style={{flex:'1 1 0',minHeight:0}}><Flex direction="column" gap="3" px="3" pb="3">
       <Flex gap="2" wrap="wrap" align="center">
@@ -149,7 +153,67 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
         </>}
       </Flex></Card>:<Text size="2" color="gray">Add an existing MCP server to make its tools available to GPT and Claude.</Text>}
     </Flex></ScrollArea>
+    {showHistory&&project&&<ConnectorHistory project={project} onClose={()=>setShowHistory(false)}/>}
   </Flex>;
+}
+
+type DecisionRecord = {
+  nonce:string;tool:string;owner:string;kind:'chat'|'run';allow:boolean;
+  timestamp_ms:number;outcome:'reported_success'|'reported_error'|null;
+};
+
+export function ConnectorHistory({project,chat,onClose}:{project:Project;chat?:string;onClose:()=>void}) {
+  const [pages,setPages]=useState<string[]>([]);
+  const [revision,setRevision]=useState(0);
+  const [result,setResult]=useState<{key:string;history:DecisionRecord[];older:string|null}>();
+  const [problem,setProblem]=useState<{key:string;message:string}>();
+  const query=new URLSearchParams({project:project.id});
+  const before=pages.at(-1);
+  if(before)query.set('before',before);
+  if(chat)query.set('chat',chat);
+  const url='connectors/history?'+query;
+  const key=url+'#'+revision;
+  const current=result?.key===key?result:undefined;
+  const older=current?.older;
+
+  useEffect(()=>{
+    let active=true;
+    void request<{history:DecisionRecord[];older:string|null}>(url)
+      .then(data=>{if(active){setResult({key,...data});setProblem(undefined);}})
+      .catch(error=>{if(active)setProblem({key,message:(error as Error).message});});
+    return ()=>{active=false;};
+  },[key,url]);
+
+  return <Dialog title="Approval history" subtitle={chat?'This chat and its runs':project.name} onClose={onClose} maxWidth="590px">
+    <Flex direction="column" gap="2">
+      {problem?.key===key?<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem.message}</Callout.Text></Callout.Root>
+      :!current?<Text size="2" role="status" color="gray">Loading decisions…</Text>
+      :current.history.length===0?<Text size="2" color="gray">No connector decisions recorded.</Text>
+      :<Box aria-label="Recorded connector decisions" tabIndex={0} style={{maxHeight:'48vh',overflow:'auto'}}>
+        <Flex direction="column" gap="1">
+          {current.history.map(entry=><Card key={entry.nonce} size="1">
+            <Flex align="start" justify="between" gap="2">
+              <Flex direction="column" minWidth="0">
+                <Text size="2" weight="medium" style={{overflowWrap:'anywhere'}}>{entry.tool}</Text>
+                <Text size="1" color="gray">{entry.kind==='run'?'Build run':'Chat'} · {new Date(entry.timestamp_ms).toLocaleString()}</Text>
+                {entry.allow&&<Text size="1" color="gray">
+                  {entry.outcome==='reported_success'?'Pi reported tool success':entry.outcome==='reported_error'?'Pi reported a tool error':'No tool result recorded'}
+                </Text>}
+              </Flex>
+              <Badge color={entry.allow?'green':'gray'}>{entry.allow?(entry.outcome?'Allowed once':'Approval recorded'):'Denied'}</Badge>
+            </Flex>
+          </Card>)}
+        </Flex>
+      </Box>}
+      <Flex align="center" justify="between" gap="2">
+        <Button size="1" color="gray" variant="ghost" onClick={()=>{setPages([]);setRevision(value=>value+1);}}>Refresh history</Button>
+        <Flex gap="2">
+          <Button size="1" color="gray" variant="soft" disabled={!pages.length} onClick={()=>setPages(previous=>previous.slice(0,-1))}>Newer</Button>
+          <Button size="1" color="gray" variant="soft" disabled={!older} onClick={()=>{if(older)setPages(previous=>[...previous,older]);}}>Older</Button>
+        </Flex>
+      </Flex>
+    </Flex>
+  </Dialog>;
 }
 
 type Approval = {id:string; owner:string; kind:'chat'|'run'; request:{nonce:string;tool:string;input:unknown}};

@@ -681,6 +681,22 @@ window.addEventListener('DOMContentLoaded', async () => {
          complete.messages.at(-1).speaker!=='GPT'||!complete.messages.at(-1).text.includes(captured))
         throw Error('GPT did not receive the accepted text snapshot.');
     }
+    if(window.mcpModel){
+      const history=async query=>await (await fetch('/api/connectors/history?'+query)).json();
+      const projectHistory=(await history('project=sample-project')).history;
+      const chatHistory=(await history('project=sample-project&chat=sample-chat')).history;
+      if(projectHistory.length!==(window.mcpModel==='GPT'?3:2)||chatHistory.length!==2)throw Error('Connector history did not separate this chat from other project runs.');
+      if(!chatHistory.some(entry=>entry.allow&&entry.outcome==='reported_success')||
+         !chatHistory.some(entry=>!entry.allow&&entry.outcome===null))throw Error('Connector history did not distinguish approval, denial, and the reported result.');
+      if(JSON.stringify(projectHistory).includes('tiller-allowed')||JSON.stringify(projectHistory).includes('tiller-denied'))throw Error('Connector history leaked call arguments.');
+      document.querySelector('button[aria-label="Chats"]').click();
+      (await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Could not find the finished chat for approval history')).click();
+      (await waitFor(()=>document.querySelector('button[aria-label="Connector approval history"]'),'Chat did not offer connector approval history')).click();
+      const decisions=await waitFor(()=>document.querySelector('[aria-label="Recorded connector decisions"]'),'No completed approval history was visible');
+      if(!decisions.textContent.includes('Allowed once')||!decisions.textContent.includes('Denied')||!decisions.textContent.includes('Pi reported tool success'))
+        throw Error('The displayed history omitted decision or result status.');
+      document.querySelector('button[aria-label="Close approval history"]').click();
+    }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });

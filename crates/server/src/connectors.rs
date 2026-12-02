@@ -1,13 +1,13 @@
 use super::{App, ResultJson, error, origin};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
-use tiller_connectors::{Server, Transport};
+use tiller_connectors::{DecisionRecord, Server, Transport};
 use tiller_providers::McpSession;
 
 fn unavailable() -> (StatusCode, Json<Value>) {
@@ -274,6 +274,129 @@ pub async fn decide(
         ));
     }
     Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    project: String,
+    chat: Option<String>,
+    before: Option<String>,
+}
+
+pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQuery>) -> ResultJson {
+    let before = query.before.as_deref().map(|cursor| {
+        let (timestamp, nonce) = cursor.split_once(':')?;
+        if nonce.is_empty()
+            || nonce.len() > 64
+            || !nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        {
+            return None;
+        }
+        Some((timestamp.parse::<u64>().ok()?, nonce))
+    });
+    let before = match before {
+        Some(None) => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Invalid approval history cursor.",
+            ));
+        }
+        cursor => cursor.flatten(),
+    };
+    let owners = {
+        let data = app.data.lock().await;
+        if !data
+            .projects
+            .iter()
+            .any(|project| project.id == query.project)
+        {
+            return Err(error(StatusCode::NOT_FOUND, "Project not found."));
+        }
+        if let Some(chat) = &query.chat {
+            if !data.chats.iter().any(|entry| {
+                entry.id == *chat && entry.project_id.as_deref() == Some(&query.project)
+            }) {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "Chat not found in this project.",
+                ));
+            }
+            Some(
+                data.runs
+                    .iter()
+                    .filter(|run| {
+                        run.chat_id == *chat && run.project_id.as_deref() == Some(&query.project)
+                    })
+                    .map(|run| run.id.clone())
+                    .collect::<std::collections::HashSet<_>>(),
+            )
+        } else {
+            None
+        }
+    };
+    let entries = tokio::task::spawn_blocking(move || app.connectors.history(&query.project))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    let matched = entries.into_iter().filter(|entry| {
+        owners.as_ref().is_none_or(|runs| {
+            (entry.kind == "chat" && Some(&entry.owner) == query.chat.as_ref())
+                || (entry.kind == "run" && runs.contains(&entry.owner))
+        })
+    });
+    let (history, older) = history_page(matched, before);
+    Ok(Json(json!({"history":history,"older":older})))
+}
+
+fn history_page(
+    entries: impl Iterator<Item = DecisionRecord>,
+    before: Option<(u64, &str)>,
+) -> (Vec<DecisionRecord>, Option<String>) {
+    let mut matching = entries
+        .filter(|entry| before.is_none_or(|key| (entry.timestamp_ms, entry.nonce.as_str()) < key));
+    let history: Vec<_> = matching.by_ref().take(50).collect();
+    let older = if matching.next().is_some() {
+        history
+            .last()
+            .map(|entry| format!("{}:{}", entry.timestamp_ms, entry.nonce))
+    } else {
+        None
+    };
+    (history, older)
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn an_inserted_decision_does_not_shift_the_next_page() {
+        let records = |max| {
+            (1..=max).rev().map(|timestamp_ms| DecisionRecord {
+                nonce: "test".into(),
+                tool: "mcp__fixture__send".into(),
+                owner: "chat".into(),
+                kind: "chat".into(),
+                allow: true,
+                timestamp_ms,
+                outcome: None,
+            })
+        };
+        let (first, before) = history_page(records(52), None);
+        assert_eq!(first.len(), 50);
+        assert_eq!(before.as_deref(), Some("3:test"));
+        let (second, before) = history_page(records(53), Some((3, "test")));
+        assert_eq!(
+            second
+                .iter()
+                .map(|entry| entry.timestamp_ms)
+                .collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert!(before.is_none());
+    }
 }
 
 pub fn operation(
