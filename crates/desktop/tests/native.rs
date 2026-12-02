@@ -401,6 +401,21 @@ fn main() {
     assert_eq!(exported["schema_version"], 1);
     assert_eq!(exported["run_id"], "sample-plan");
     assert_eq!(exported["tool_activity"]["0"]["path"], "math.mjs");
+    if verify_routing {
+        let cancelled = fs::read_to_string(folder.path().join("cancelled-mcp-children")).unwrap();
+        let graceful = fs::read_to_string(folder.path().join("mcp-children-exited")).unwrap();
+        assert_eq!(cancelled, graceful);
+        let pids: Vec<u32> = cancelled
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        assert_ne!(pids[0], pids[1]);
+        assert!(
+            pids.iter()
+                .all(|pid| !std::path::Path::new("/proc").join(pid.to_string()).exists())
+        );
+    }
     if verify_run_inputs {
         let state: serde_json::Value =
             serde_json::from_slice(&fs::read(state_dir.join("state.json")).unwrap()).unwrap();

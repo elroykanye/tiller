@@ -6,9 +6,17 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
 use tiller_connectors::{DecisionRecord, Server, Transport};
 use tiller_providers::McpSession;
+use tokio::sync::oneshot;
+
+const CANCELLED_LOGIN_EXIT: i32 = 75;
+
+pub(super) struct SignIn {
+    status: Value,
+    cancel: Option<oneshot::Sender<()>>,
+}
 
 fn unavailable() -> (StatusCode, Json<Value>) {
     error(
@@ -20,8 +28,12 @@ fn unavailable() -> (StatusCode, Json<Value>) {
 pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
     let catalog = app.connectors.load().map_err(|_| unavailable())?;
     let auth = app.connector_sign_in.lock().await;
+    let sign_in: HashMap<_, _> = auth
+        .iter()
+        .map(|(name, entry)| (name, &entry.status))
+        .collect();
     Ok(Json(
-        json!({"servers":catalog.servers, "projects":catalog.projects, "sign_in":*auth}),
+        json!({"servers":catalog.servers, "projects":catalog.projects, "sign_in":sign_in}),
     ))
 }
 
@@ -103,6 +115,7 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
 pub enum Action {
     Inspect,
     Login,
+    CancelLogin,
     Logout,
     Remove,
     Tools { project: String, tools: Vec<String> },
@@ -128,7 +141,7 @@ pub async fn action(
             .lock()
             .await
             .get(&name)
-            .is_some_and(|state| state["pending"] == true)
+            .is_some_and(|entry| entry.status["pending"] == true)
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -136,6 +149,24 @@ pub async fn action(
         ));
     }
     match action {
+        Action::CancelLogin => {
+            let mut sign_in = app.connector_sign_in.lock().await;
+            let current = sign_in
+                .get_mut(&name)
+                .filter(|entry| entry.cancel.is_some());
+            let Some(current) = current else {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "No browser sign-in is waiting to be cancelled.",
+                ));
+            };
+            if let Some(cancel) = current.cancel.take()
+                && cancel.send(()).is_ok()
+            {
+                current.status = json!({"pending":true,"cancelling":true});
+            }
+            Ok(Json(current.status.clone()))
+        }
         Action::Inspect => {
             drop(update);
             Ok(Json(inspect(&app, &server).await?))
@@ -220,25 +251,69 @@ pub async fn action(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             if login {
-                command.args(["--timeout", "180"]);
+                command
+                    .args(["--timeout", "180"])
+                    .env("TILLER_MCP_CANCELLABLE", "1")
+                    .stdin(Stdio::piped())
+                    // Dropping the task closes the pipe, including when Tiller quits.
+                    .kill_on_drop(false);
             }
             let mut child = command.spawn().map_err(|_| unavailable())?;
-            app.connector_sign_in
-                .lock()
-                .await
-                .insert(name.clone(), json!({"pending":true}));
+            // Child::wait closes its own stdin handle. The task holds this one until a stop is requested.
+            let mut input = child.stdin.take();
+            let (cancel, mut stop_requested) = oneshot::channel();
+            let pending = if login {
+                json!({"pending":true,"cancellable":true})
+            } else {
+                json!({"pending":true})
+            };
+            app.connector_sign_in.lock().await.insert(
+                name.clone(),
+                SignIn {
+                    status: pending.clone(),
+                    cancel: login.then_some(cancel),
+                },
+            );
             drop(update);
             tokio::spawn(async move {
-                let result = tokio::time::timeout(Duration::from_secs(190), child.wait()).await;
-                let state = if matches!(result, Ok(Ok(status)) if status.success()) {
-                    json!({"finished":true})
-                } else {
-                    json!({"error":"Pi could not finish the connector sign-in request."})
+                let failure = json!({"error":"Pi could not finish the connector sign-in request."});
+                let status = tokio::select! {
+                    biased;
+                    result = tokio::time::timeout(Duration::from_secs(190), child.wait()) => {
+                        if result.is_err() {
+                            if login {
+                                drop(input.take());
+                                let _ = child.wait().await;
+                            } else {
+                                let _ = child.kill().await;
+                            }
+                        }
+                        if matches!(result, Ok(Ok(status)) if status.success()) {
+                            json!({"finished":true})
+                        } else {
+                            failure
+                        }
+                    }
+                    Ok(()) = &mut stop_requested, if login => {
+                        drop(input.take());
+                        match child.wait().await {
+                            Ok(exit) if exit.success() => json!({"finished":true}),
+                            Ok(exit) if exit.code() == Some(CANCELLED_LOGIN_EXIT) => json!({"cancelled":true}),
+                            _ => failure,
+                        }
+                    }
                 };
-                app.connector_sign_in.lock().await.insert(name, state);
                 drop(operation);
+                let mut sign_in = app.connector_sign_in.lock().await;
+                sign_in.insert(
+                    name,
+                    SignIn {
+                        status,
+                        cancel: None,
+                    },
+                );
             });
-            Ok(Json(json!({"pending":true})))
+            Ok(Json(pending))
         }
     }
 }

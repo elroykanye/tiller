@@ -1,5 +1,14 @@
 #!/bin/sh
 # Disposable Pi JSON transport fixture for the native routing test.
+if [ "${1##*/}:${2:-}:${3:-}" = 'mcp-manage.mjs:login:cancel-fixture' ]; then
+  printf '%s\n' "$$" >> "${0%/*}/cancelled-mcp-children"
+  if [ "${TILLER_MCP_CANCELLABLE:-}" = 1 ]; then
+    IFS= read -r stop || :
+    printf '%s\n' "$$" >> "${0%/*}/mcp-children-exited"
+    exit 75
+  fi
+  exec /bin/sleep 120
+fi
 case "$1:$2" in
   --version:|*:--version) exec "${0%/*}/routing-node" "$@" ;;
   */mcp-manage.mjs:*) exec "${0%/*}/routing-node" "$@" ;;

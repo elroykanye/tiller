@@ -10,7 +10,7 @@ type Server = {name:string} & Transport;
 type Catalog = {
   servers:Record<string,Server>;
   projects:Record<string,Record<string,string[]>>;
-  sign_in:Record<string,{pending?:boolean;finished?:boolean;error?:string}>;
+  sign_in:Record<string,{pending?:boolean;cancellable?:boolean;cancelling?:boolean;cancelled?:boolean;finished?:boolean;error?:string}>;
 };
 type Probe = {state:string;tools:string[];error?:string};
 const endpoint=(name:string)=>'connectors/server/'+encodeURIComponent(name);
@@ -184,13 +184,18 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>setProbe(await request<Probe>(endpoint(selected),{action:'inspect'})))}><RefreshCw size={13}/> Check connection</Button>
           {server.type==='http'&&<>
             <Button size="1" variant="soft" disabled={busy||auth?.pending} onClick={()=>void perform(()=>signIn(selected))}><LogIn size={13}/> Sign in with browser</Button>
+            {auth?.cancellable&&<Button size="1" variant="soft" color="gray" disabled={busy} onClick={()=>void perform(async()=>{
+              await request(endpoint(selected),{action:'cancel_login'});
+              setCatalog(await request<Catalog>('connectors'));
+            })}>Cancel sign-in</Button>}
             <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'logout'});setProbe(undefined);setCatalog(await request<Catalog>('connectors'));})}>Sign out</Button>
           </>}
           <Button size="1" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>setRemove(!remove)}>Remove server</Button>
         </Flex>
         {remove&&<Flex align="center" gap="2"><Text size="2">Remove this server and its project permissions?</Text><Button size="1" color="red" disabled={busy} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'remove'});setCatalog(await request<Catalog>('connectors'));select('');})}>Remove</Button></Flex>}
         {probe?.error&&<Text size="2" color="red" role="alert">{probe.error}</Text>}
-        {auth?.pending&&<Text size="2" color="gray" role="status">Waiting for browser sign-in…</Text>}
+        {auth?.pending&&<Text size="2" color="gray" role="status">{auth.cancelling?'Cancelling sign-in…':'Waiting for browser sign-in…'}</Text>}
+        {auth?.cancelled&&<Text size="2" color="gray" role="status">Sign-in cancelled.</Text>}
         {auth?.error&&<Text size="2" color="red" role="alert">{auth.error}</Text>}
         {auth?.finished&&!probe&&<Text size="2" color="gray">Authentication request finished. Check the connection for available tools.</Text>}
         <Heading size="2">{project?'Tools for '+project.name:'Project tools'}</Heading>

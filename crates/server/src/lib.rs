@@ -69,7 +69,7 @@ struct App {
     pdf_references: pdf_reference::Cache,
     image_references: image_reference::Library,
     connector_update: Mutex<()>,
-    connector_sign_in: Mutex<HashMap<String, Value>>,
+    connector_sign_in: Mutex<HashMap<String, connectors::SignIn>>,
     auth: Mutex<HashMap<String, Value>>,
     jobs: Mutex<HashMap<String, RunJob>>,
     queue_retry_pending: AtomicBool,

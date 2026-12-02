@@ -817,6 +817,26 @@ window.addEventListener('DOMContentLoaded', async () => {
     (await waitFor(()=>button('Remove'),'Atlassian preset removal had no confirmation')).click();
     await waitFor(()=>!button('atlassian'),'Removing the Atlassian preset did not clear it');
     window.ipc.postMessage('TRACE MCP presets, saved grants and sign-in dispatch verified');
+    if(window.verifyRouting){
+      button('Add MCP server').click();
+      inputValue(await waitFor(()=>connectorLabel('Server name')?.querySelector('input'),'MCP server form did not open'),'cancel-fixture');
+      inputValue(connectorLabel('Server URL').querySelector('input'),'https://example.invalid/mcp');
+      button('Add and sign in').click();
+      for(let attempt=0;attempt<2;attempt++){
+        const cancel=await waitFor(()=>button('Cancel sign-in'),'Pending connector sign-in could not be cancelled');
+        await new Promise(resolve=>setTimeout(resolve,300));
+        cancel.click();
+        await waitFor(()=>document.querySelector('[aria-label="Connectors"] [role="status"]')?.textContent.includes('Sign-in cancelled.'),
+          'Tiller did not confirm that the connector sign-in stopped');
+        const retry=await waitFor(()=>button('Sign in with browser')&&!button('Sign in with browser').disabled&&button('Sign in with browser'),
+          'Connector sign-in did not become retryable');
+        if(!attempt)retry.click();
+      }
+      button('Remove server').click();
+      (await waitFor(()=>button('Remove'),'Cancelled connector removal had no confirmation')).click();
+      await waitFor(()=>!button('cancel-fixture'),'The cancelled connector could not be removed');
+      window.ipc.postMessage('TRACE connector browser sign-in cancellation and retry verified');
+    }
     button('Add MCP server').click();
     const serverName=await waitFor(()=>connectorLabel('Server name')?.querySelector('input'),'MCP server name field did not open');
     inputValue(serverName,'fixture');

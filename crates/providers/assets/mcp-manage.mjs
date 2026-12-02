@@ -2,6 +2,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
 
+if (process.env.TILLER_MCP_CANCELLABLE === "1") {
+  delete process.env.TILLER_MCP_CANCELLABLE;
+  // EOF is handled between JavaScript callbacks, after any synchronous credential write and lock release.
+  process.stdin.once("end", () => process.exit(75));
+  process.stdin.resume();
+  process.stdin.unref?.();
+}
+
 const { sdk, credentials, root } = await piMcp();
 const [{ runMcpCommand }, { openBrowser }] = await Promise.all([
   import(new URL("extensions/mcp/cli.js", sdk)),
