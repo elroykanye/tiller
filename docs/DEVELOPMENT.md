@@ -6,12 +6,21 @@
 | --- | --- | --- |
 | `tiller-core` | Chat, project, and run records, task intake, local JSON state | None |
 | `tiller-providers` | Pi processes, provider sign-in, scoped file tools, and response events | None |
-| `tiller-integrations` | Read-only Slack, Jira Cloud, and Gmail clients with session-scoped connections | None |
-| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, run lifecycle, and verification | Core, providers, and integrations |
+| `tiller-integrations` | Read-only service clients, browser OAuth, and Linux keyring storage | None |
+| `tiller-connectors` | MCP server catalog, per-project tool grants, and one-time approval records | None |
+| `tiller-terminal` | Pseudoterminal sessions and retained shell output | None |
+| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, run lifecycle, and verification | Core, providers, integrations, connectors, and terminal |
 | `tiller-desktop` | Linux desktop executable with the compiled UI and local runner | Server |
 | `web/` | Next.js and TypeScript frontend source | Runner API |
 
 Use the libraries directly or build a UI against the Rust server. The server runs independently of the web UI.
+
+To reuse the MCP catalog and approval store in your own Rust backend, add this dependency and use `tiller_connectors::Catalog` and `tiller_connectors::Store`. Tiller's server wires the store to Pi's MCP client and the desktop approval UI.
+
+```toml
+[dependencies]
+tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.1.0" }
+```
 
 ## Local setup
 
