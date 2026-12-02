@@ -111,11 +111,14 @@ Register these applications once for a Tiller distribution. The desktop app keep
 
 ## HTTP API
 
+The desktop loads a workspace snapshot on its first connection and then waits for changes. Updates include changed project, chat, and run fields and the affected slices of message and event histories. Tiller sends a new snapshot when the runner restarts or a client falls behind the retained changes.
+
 Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to admit persisted waiting runs. The optional standalone server binds to `127.0.0.1:8791`. The Next.js development server proxies `/api/*` to it. Mutations accept the configured browser `Origin` and JSON.
 
 | Method and path | Request |
 | --- | --- |
 | `GET /api/state` | Projects, chats, runs, and retained evidence |
+| `POST /api/workspace/changes` | Send the previous response’s `cursor` and optional `wait_ms` up to 12,000. Returns a current cursor with a full `snapshot` or ordered `changes`. Omit the cursor to request a snapshot. |
 | `POST /api/projects` | Local Git `path` and optional isolated `check` command |
 | `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, or `move` with `direction` |
 | `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode`, `review_model`, and `base_revision`. Creates a linked chat. |

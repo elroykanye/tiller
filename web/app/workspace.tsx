@@ -52,9 +52,10 @@ export const defaults: Preferences = {
   sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',delivery:'review',
 };
 
-export async function request<T>(path: string, data?: object, headers?: Record<string,string>): Promise<T> {
+export async function request<T>(path: string, data?: object, headers?: Record<string,string>, signal?:AbortSignal): Promise<T> {
   const response = await fetch('/api/'+path, {
     cache:'no-store',
+    signal,
     ...(data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)}),
   });
   const result = await response.json().catch(()=>({}));

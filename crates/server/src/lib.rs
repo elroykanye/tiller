@@ -7,6 +7,7 @@ mod project;
 mod run_inputs;
 mod run_queue;
 mod shell;
+mod workspace_sync;
 
 use axum::{
     Json, Router,
@@ -51,6 +52,7 @@ struct App {
     runtime: PathBuf,
     ui_origin: String,
     data: Mutex<Workbench>,
+    workspace_sync: workspace_sync::WorkspaceSync,
     file: PathBuf,
     engine: Engine,
     integrations: Integrations,
@@ -89,8 +91,15 @@ fn origin(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>
     Ok(())
 }
 
+fn persist(app: &App, data: &Workbench) -> io::Result<()> {
+    let snapshot = serde_json::to_value(data)?;
+    store(&app.file, data)?;
+    app.workspace_sync.record(snapshot);
+    Ok(())
+}
+
 fn save(app: &App, data: &Workbench) -> Result<(), (StatusCode, Json<Value>)> {
-    store(&app.file, data).map_err(|_| {
+    persist(app, data).map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not save local workspace state.",
@@ -815,7 +824,7 @@ fn launch_chat(
                 Err(problem) => add_message(chat, "Tiller", problem, None),
             }
         }
-        if let Err(e) = store(&app.file, &data) {
+        if let Err(e) = persist(&app, &data) {
             eprintln!("Could not save chat result: {}", e.kind());
         }
         jobs.remove(&job_id);
@@ -1182,7 +1191,7 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
                 admitted.push((id, run.project_id.clone(), previous));
             }
         }
-        if let Err(problem) = store(&app.file, &data) {
+        if let Err(problem) = persist(&app, &data) {
             for (id, _, evidence) in admitted {
                 if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
                     run.status = "Queued".into();
@@ -1268,7 +1277,7 @@ async fn finish_job(
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
             add_message(chat, "Tiller", text, Some(id.to_owned()));
         }
-        if let Err(problem) = store(&app.file, &data) {
+        if let Err(problem) = persist(&app, &data) {
             eprintln!("Could not save result: {}", problem.kind());
         }
     }
@@ -1401,7 +1410,7 @@ async fn update_run(app: &App, id: &str, apply: impl FnOnce(&mut Run)) -> Result
         .ok_or("Run is no longer active.")?;
     apply(run);
     let snapshot = run.clone();
-    store(&app.file, &data).map_err(|_| "Local state could not be saved.")?;
+    persist(&app, &data).map_err(|_| "Local state could not be saved.")?;
     Ok(snapshot)
 }
 
@@ -2348,7 +2357,7 @@ async fn prepare_delivery(
         run.evidence
             .begin(RunPhase::PreparingDelivery, evidence_now());
         run.accepting_input = false;
-        store(&app.file, &data).map_err(|_| "Could not save delivery state.")?;
+        persist(&app, &data).map_err(|_| "Could not save delivery state.")?;
         delivery
     };
     let _apply = app.applying.lock().await;
@@ -3690,11 +3699,13 @@ impl Runner {
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
         let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
         let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
+        let workspace_sync = workspace_sync::WorkspaceSync::new(serde_json::to_value(&data)?);
         let app = Arc::new(App {
             _lock: lock,
             runtime,
             ui_origin,
             data: Mutex::new(data),
+            workspace_sync,
             file,
             engine,
             integrations,
@@ -3731,6 +3742,7 @@ impl Runner {
         }
         let routes = routes
             .route("/api/state", get(state))
+            .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/messages", post(send))

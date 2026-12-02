@@ -25,6 +25,7 @@ import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatInputPreview } from './chat-input-preview';
 import { RunPreparedInputs } from './run-prepared-inputs';
 import { PiContextInspector } from './pi-context-inspector';
+import { applyWorkspaceFeed, workspaceResponseIsCurrent, type WorkspaceCursor, type WorkspaceFeed } from './workspace-sync';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
@@ -49,6 +50,8 @@ function projectReference(document:string, link:string) {
 
 export default function Tiller() {
   const [state,setState]=useState<Workspace>({chats:[],runs:[],projects:[]});
+  const workspaceFeed=useRef<{cursor:WorkspaceCursor;workspace:Workspace}|undefined>(undefined);
+  const workspaceContact=useRef({issued:0,latestSuccess:0});
   const [prefs,setPrefs]=useState(defaults);
   const [remembered,setRemembered]=useState(false);
   const [projectId,setProjectId]=useState('');
@@ -129,12 +132,28 @@ export default function Tiller() {
 
   const updatePrefs=useCallback((next:Partial<Preferences>)=>setPrefs((old)=>({...old,...next})),[]);
   const showProblem=(error:unknown)=>setProblem(error instanceof Error?error.message:String(error));
-  const refresh=useCallback(async()=>{
+  const refresh=useCallback(async(wait_ms=0,signal?:AbortSignal)=>{
+    const base=workspaceFeed.current;
+    const contact=workspaceContact.current;
+    const attempt=++contact.issued;
     try {
-      const data=await request<Workspace>('state');
-      setState({...data,projects:data.projects||[]});
+      const result=await request<WorkspaceFeed>('workspace/changes',{cursor:base?.cursor,wait_ms},undefined,signal);
+      if(signal?.aborted)return false;
+      const displayed=workspaceFeed.current;
+      if(workspaceResponseIsCurrent(base?.cursor,displayed?.cursor,result.cursor)){
+        let next;
+        try{next=applyWorkspaceFeed(base?.workspace,result);}
+        catch(error){workspaceFeed.current=undefined;throw error;}
+        workspaceFeed.current={cursor:result.cursor,workspace:next};
+        if(next!==displayed?.workspace)setState(next);
+      }
+      contact.latestSuccess=Math.max(contact.latestSuccess,attempt);
       setProblem((old)=>old==='Local runner is unavailable.'?'':old);
-    } catch {setProblem('Local runner is unavailable.');}
+      return true;
+    } catch {
+      if(!signal?.aborted&&attempt>contact.latestSuccess)setProblem('Local runner is unavailable.');
+      return false;
+    }
   },[]);
   const refreshConnections=useCallback(async()=>{
     try {setStatus(await request<ConnectionStatus>('connections'));}
@@ -160,9 +179,14 @@ export default function Tiller() {
         !!entry[1]&&typeof entry[1]==='object'&&'text' in entry[1]&&typeof entry[1].text==='string')));
     } catch { /* Invalid stored drafts are ignored. */ }
     setRemembered(true);
-    void refresh();void refreshConnections();
-    const interval=setInterval(()=>void refresh(),900);
-    return ()=>clearInterval(interval);
+    const controller=new AbortController();
+    let timer:number|undefined;
+    async function watchWorkspace(){
+      const ready=await refresh(12000,controller.signal);
+      if(!controller.signal.aborted)timer=window.setTimeout(()=>void watchWorkspace(),ready?0:1200);
+    }
+    void watchWorkspace();void refreshConnections();
+    return ()=>{controller.abort();if(timer!==undefined)window.clearTimeout(timer);};
   },[refresh,refreshConnections]);
 
   useEffect(()=>{
@@ -338,8 +362,8 @@ export default function Tiller() {
   }
 
   async function updateChat(entry:Chat,action:ChatAction){
-    const response=await request<{chat:Pick<Chat,'title'|'pinned'|'archived'>}>('chats/'+entry.id,action);
-    setState((old)=>({...old,chats:old.chats.map(item=>item.id===entry.id?{...item,...response.chat}:item)}));
+    await request('chats/'+entry.id,action);
+    await refresh();
     if(action.action==='archive'){
       if(action.archived)closeTab(entry.id,false);
       else {
@@ -409,15 +433,11 @@ export default function Tiller() {
     try {
       const result=await request<{chat?:Chat;saved?:boolean}>(`chats/${entry.id}/messages/${index}`,
         action==='branch'?{action}:{action,saved:!entry.messages[index].saved});
+      await refresh();
       if(result.chat){
         const branch=result.chat;
-        setState(old=>({...old,chats:[...old.chats.filter(item=>item.id!==branch.id),branch]}));
         setRunId(undefined);
         openChat(branch);
-      } else {
-        setState(old=>({...old,chats:old.chats.map(item=>item.id!==entry.id?item:{
-          ...item,messages:item.messages.map((message,position)=>position===index?{...message,saved:result.saved}:message),
-        })}));
       }
     } catch(error){showProblem(error);}
     finally{setReplyAction(false);}
@@ -1025,7 +1045,7 @@ export default function Tiller() {
       {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
       {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
       {modal==='project-manager'&&<ProjectManager projects={state.projects} active={projectId} onClose={()=>setModal(undefined)} onUpdate={projects=>{
-        setState(previous=>({...previous,projects}));
+        void refresh();
         if(projects.some(entry=>entry.id===projectId&&entry.archived))chooseProject('');
       }}/>}
       {modal==='project-run'&&project&&<ProjectRunDialog project={project} model={prefs.model}

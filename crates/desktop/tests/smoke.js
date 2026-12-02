@@ -940,6 +940,23 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>document.querySelector('[aria-label="Pi assembled request"]')?.textContent.includes('System and tools'),
         'System context was not inspectable');
     }
+    const initialFeed = await post('/api/workspace/changes', {});
+    if (!initialFeed.ok) throw Error('The desktop has no workspace change feed');
+    const initialSync = await initialFeed.json();
+    if (!initialSync.cursor || !initialSync.snapshot?.chats.some(chat=>chat.id==='sample-chat'))
+      throw Error('A new change-feed client did not receive the workspace snapshot');
+    const noChange = await (await post('/api/workspace/changes',{cursor:initialSync.cursor})).json();
+    if (noChange.snapshot || noChange.changes?.length) throw Error('An idle refresh resent workspace contents');
+    const feedWait = post('/api/workspace/changes',{cursor:initialSync.cursor,wait_ms:3000});
+    await post('/api/chats/sample-chat',{action:'rename',title:'Change feed renamed'});
+    const changed = await (await feedWait).json();
+    if (changed.snapshot || !changed.changes?.some(c=>c.chats?.edit?.some(item=>item.id==='sample-chat'&&item.set?.title==='Change feed renamed')) ||
+        JSON.stringify(changed).includes('Original-only follow-up'))
+      throw Error('A chat rename did not arrive as a field-level workspace change');
+    document.querySelector('button[aria-label="Close new project run"]')?.click();
+    document.querySelector('button[aria-label="Close pi request context"]')?.click();
+    document.querySelector('button[aria-label="Chats"]').click();
+    await waitFor(()=>button('Change feed renamed'),'The sidebar missed a workspace change made outside its own controls');
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
 });
