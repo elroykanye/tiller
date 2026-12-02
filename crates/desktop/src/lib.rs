@@ -503,6 +503,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_runner_does_not_expose_pi_assembly() {
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::create_dir(runtime.path().join("pi-context")).unwrap();
+        std::fs::write(
+            runtime
+                .path()
+                .join("pi-context/00000000-0000-0000-0000-000000000000.json"),
+            b"[]",
+        )
+        .unwrap();
+        let origin = "http://127.0.0.1:8790";
+        let runner = tiller_server::Runner::open(runtime.path(), origin.into()).unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/pi-context/00000000-0000-0000-0000-000000000000")
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            runner.router().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
     async fn embedded_assets_and_origin_are_checked() {
         let routes = Router::new();
         let get = |url: &str| Request::builder().uri(url).body(vec![]).unwrap();

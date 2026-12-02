@@ -72,6 +72,8 @@ Use **Preview chat input** to see the draft, reference excerpts, conversation se
 
 In **New project run**, choose **Preview run input** to review the first prompt for the selected model and commit. The file list comes from that commit. **Start reviewed run** checks the preview again before queuing. Steering queued before the first model reply is handled on a separate turn. The run’s **Context** tab in the desktop app keeps the latest 12 prepared inputs in local workspace storage, including steering and review turns. An input longer than 64 KiB is marked as truncated in that history.
 
+After a completed chat reply or run turn, choose **Inspect Pi context** beside the reply or in the context meter. It shows the conversation, system instructions, tool declarations, and tool results Pi assembled before provider-specific conversion. The view omits image bytes, reasoning blocks, and provider transport fields. It marks messages that were shortened or omitted. Tiller keeps up to eight requests per turn and the most recent 64 turn snapshots in the private desktop workspace.
+
 Use **Stop reply** to interrupt an ordinary chat response and **Retry reply** to try the same prompt again. While a reply is active, **Queue** saves one follow-up with its selected models and file references. If the active reply stops or fails, Tiller holds the follow-up until retry succeeds or you choose **Send queued instead**.
 
 Save a model reply with its bookmark button and reopen it from **Saved replies** in the Chats sidebar. **Branch from reply** opens a new chat with the transcript through that reply. Its first model turn receives up to 16 copied messages with a 12,000-character context budget. Original run controls and saved markers stay with the source chat.

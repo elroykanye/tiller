@@ -875,8 +875,15 @@ window.addEventListener('DOMContentLoaded', async () => {
           await new Promise(resolve => setTimeout(resolve,500));
         }
       }
-      if (received?.speaker !== 'GPT' || !received.text.includes('CONTEXT-REVIEW-794103'))
-        throw Error('GPT did not answer the reviewed prompt: '+received?.text);
+      if (received?.speaker !== 'GPT' || !received.text || !received.context_usage?.capture_id)
+        throw Error('GPT did not complete with a recorded context: '+received?.text);
+      document.querySelector('button[aria-label="Chat context usage"]').click();
+      (await waitFor(()=>button('Inspect Pi context'),'Chat context had no Pi request snapshot')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Pi assembled request"]')?.textContent.includes(reviewedText),
+        'Chat Pi context did not include the reviewed input');
+      document.querySelector('button[aria-label="Close pi request context"]').click();
+      const contextButton=document.querySelector('button[aria-label="Chat context usage"]');
+      if (contextButton.getAttribute('aria-expanded')==='true') contextButton.click();
     }
     if (document.querySelector('button[aria-label="Close chat input preview"]'))
       document.querySelector('button[aria-label="Close chat input preview"]').click();
@@ -920,6 +927,18 @@ window.addEventListener('DOMContentLoaded', async () => {
       const history = await waitFor(()=>document.querySelector('[aria-label="Run model inputs"]')?.querySelector('summary')?.textContent.includes('Review · Claude')&&document.querySelector('[aria-label="Run model inputs"]'),'Run Context did not show the reviewer input');
       history.querySelector('details').open=true;
       await waitFor(()=>history.querySelector('[aria-label="Prepared run input"]')?.textContent.includes('Diff:'),'The reviewer input was not inspectable');
+      const buildSample = run.context_usage.find(sample=>sample.stage==='Build');
+      const reviewSample = run.context_usage.find(sample=>sample.stage==='Review');
+      for (const sample of [buildSample,reviewSample]) {
+        if (!sample?.capture_id) throw Error('A model turn did not retain a Pi context snapshot');
+        const {requests} = await (await post('/api/pi-context/'+sample.capture_id,{})).json();
+        if (!requests[0]?.messages.some(entry=>entry.role==='system'&&entry.text.includes('toolsAdded')) ||
+            !requests[0].messages.some(entry=>entry.role==='user'&&entry.text.includes('input-preview.html')))
+          throw Error('Pi context omitted the run request or actual system tools');
+      }
+      (await waitFor(()=>button('Inspect Pi context'),'Run context had no Pi request inspector')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Pi assembled request"]')?.textContent.includes('System and tools'),
+        'System context was not inspectable');
     }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }

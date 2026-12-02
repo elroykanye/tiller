@@ -19,6 +19,7 @@ pub struct Engine {
     pub claude: PathBuf,
     pub claude_bridge: PathBuf,
     pi: Option<PiRuntime>,
+    capture_assembly: bool,
 }
 
 /// Absolute paths to the private Pi installation supplied by a desktop host.
@@ -46,6 +47,23 @@ pub struct Response {
     pub text: String,
     pub events: Vec<String>,
     pub context: Option<ContextUsage>,
+    pub assembly: Vec<PiRequest>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PiRequest {
+    pub request: usize,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub messages: Vec<PiMessage>,
+    pub omitted_messages: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PiMessage {
+    pub role: String,
+    pub text: String,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -59,6 +77,8 @@ pub struct ContextUsage {
     pub compactions: u64,
     #[serde(default)]
     pub turn_usage: Option<ResponseUsage>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub capture_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -221,6 +241,7 @@ impl Engine {
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
+            ("assembly.mjs", include_str!("../assets/assembly.mjs")),
             ("claude-child.sh", include_str!("../assets/claude-child.sh")),
         ] {
             let output = assets.join(name);
@@ -240,12 +261,18 @@ impl Engine {
             claude,
             claude_bridge,
             pi: None,
+            capture_assembly: false,
         })
     }
 
     pub fn with_pi(mut self, pi: PiRuntime) -> Self {
         self.claude_bridge.clone_from(&pi.claude_bridge);
         self.pi = Some(pi);
+        self
+    }
+
+    pub fn capture_context(mut self, enabled: bool) -> Self {
+        self.capture_assembly = enabled;
         self
     }
 
@@ -526,6 +553,14 @@ impl Engine {
             .arg(&self.sessions)
             .args(["--session-id", session, "--extension"])
             .arg(self.assets.join("context.ts"));
+        if self.capture_assembly {
+            command.env("TILLER_CAPTURE_ASSEMBLY", "1");
+            if let Some(pi) = &self.pi {
+                command.env("WORKBENCH_PI_SDK", &pi.sdk);
+            }
+        } else {
+            command.env_remove("TILLER_CAPTURE_ASSEMBLY");
+        }
         let has_mcp = mcp.is_some();
         if let Some(mcp) = mcp {
             self.mcp_environment(&mut command, mcp);
@@ -611,18 +646,49 @@ impl Engine {
             let read_context = async {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut context = None;
+                let mut assembly = Vec::new();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(record) = line.strip_prefix("TILLER_CONTEXT ") {
                         if let Ok(report) = serde_json::from_str::<ContextUsage>(record) {
                             context = Some(report);
                         }
+                    } else if self.capture_assembly
+                        && let Some(record) = line.strip_prefix("TILLER_PI_ASSEMBLY ")
+                        && record.len() <= 512 * 1024
+                        && let Ok(request) = serde_json::from_str::<PiRequest>(record)
+                        && request
+                            .model
+                            .as_ref()
+                            .is_none_or(|model| model.len() <= 200)
+                        && request
+                            .provider
+                            .as_ref()
+                            .is_none_or(|provider| provider.len() <= 200)
+                        && request.messages.len() <= 101
+                        && request
+                            .messages
+                            .iter()
+                            .map(|entry| entry.text.len())
+                            .sum::<usize>()
+                            <= 48 * 1024
+                        && assembly
+                            .last()
+                            .is_none_or(|previous: &PiRequest| previous.request < request.request)
+                    {
+                        // Retain the first request and the latest seven of this logical turn.
+                        if assembly.len() == 8 {
+                            assembly.remove(1);
+                        }
+                        assembly.push(request);
                     }
                 }
-                context
+                (context, assembly)
             };
-            let (turn, context) = tokio::join!(read_turn, read_context);
+            let (turn, (context, assembly)) = tokio::join!(read_turn, read_context);
             let (turn, success) = turn?;
-            turn.finish(success, context)
+            let mut response = turn.finish(success, context)?;
+            response.assembly = assembly;
+            Ok(response)
         })
         .await
         .map_err(|_| "Provider call timed out.".to_string())?
@@ -787,6 +853,7 @@ impl PiEvents {
             text,
             events: self.events,
             context,
+            assembly: Vec::new(),
         })
     }
 }

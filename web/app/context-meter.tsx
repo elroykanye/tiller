@@ -3,6 +3,7 @@
 import { Badge, Box, Button, Flex, Popover, Progress, Text } from '@radix-ui/themes';
 import { Gauge } from 'lucide-react';
 import type { Provider, TokenContext } from './workspace';
+import { PiContextInspector } from './pi-context-inspector';
 
 const tokens = (count:number) => count.toLocaleString();
 
@@ -26,6 +27,7 @@ function ContextDetails({sample}:{sample:TokenContext}) {
       <Text as="div" size="1" color="gray">{tokens(response.input)} input · {tokens(response.output)} output</Text>
       <Text as="div" size="1" color="gray">{tokens(response.cacheRead)} cache read · {tokens(response.cacheWrite)} cache write</Text>
     </Box>}
+    {sample.capture_id&&<Flex><PiContextInspector id={sample.capture_id} model={sample.model}/></Flex>}
   </Flex>;
 }
 

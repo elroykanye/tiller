@@ -2,6 +2,7 @@ mod chat_context;
 mod checkouts;
 mod connectors;
 mod fixture;
+mod pi_context;
 mod project;
 mod run_inputs;
 mod run_queue;
@@ -55,6 +56,7 @@ struct App {
     integrations: Integrations,
     connectors: tiller_connectors::Store,
     private_connector_host: bool,
+    context_storage: SyncMutex<()>,
     connector_update: Mutex<()>,
     connector_sign_in: Mutex<HashMap<String, Value>>,
     auth: Mutex<HashMap<String, Value>>,
@@ -796,7 +798,8 @@ fn launch_chat(
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
             chat.busy = false;
             match response {
-                Ok(response) => {
+                Ok(mut response) => {
+                    pi_context::retain(&app, &mut response);
                     chat.retry_message = None;
                     chat.context_seed = false;
                     if let Some(branch) = &mut chat.branch {
@@ -1749,12 +1752,15 @@ async fn observed_turn(
                 })
                 .await?;
             }
-            Err(outcome) => {
+            Err(mut outcome) => {
                 while let Ok((summary, tool)) = events.try_recv() {
                     update_run(app, id, |run| {
                         record_tool_activity(run, model, &mut pending_tools, summary, tool)
                     })
                     .await?;
+                }
+                if let Ok(response) = &mut outcome {
+                    pi_context::retain(app, response);
                 }
                 if let Some(context) = outcome
                     .as_ref()
@@ -3672,7 +3678,8 @@ impl Runner {
         // Connector processes can use the network. The approval routes must be reached via the
         // desktop's in-process protocol, never via the standalone HTTP listener.
         let private_connector_host = pi.is_some() && ui_origin == "tiller://app";
-        let engine = Engine::new(runtime.clone(), claude, claude_bridge)?;
+        let engine = Engine::new(runtime.clone(), claude, claude_bridge)?
+            .capture_context(private_connector_host);
         let engine = if let Some(pi) = pi {
             engine.with_pi(pi)
         } else {
@@ -3693,6 +3700,7 @@ impl Runner {
             integrations,
             connectors,
             private_connector_host,
+            context_storage: SyncMutex::new(()),
             connector_update: Mutex::new(()),
             connector_sign_in: Mutex::new(HashMap::new()),
             auth: Mutex::new(HashMap::new()),
@@ -3706,6 +3714,7 @@ impl Runner {
         let mut routes = Router::new();
         if private_connector_host {
             routes = routes
+                .route("/api/pi-context/{id}", post(pi_context::inspect))
                 .route("/api/runs/{id}/inputs", post(run_inputs::get))
                 .route(
                     "/api/desktop/shell",

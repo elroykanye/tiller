@@ -24,6 +24,7 @@ import { InteractiveShell } from './interactive-shell';
 import { ChatContextMeter, RunContextMeter } from './context-meter';
 import { ChatInputPreview } from './chat-input-preview';
 import { RunPreparedInputs } from './run-prepared-inputs';
+import { PiContextInspector } from './pi-context-inspector';
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
@@ -919,6 +920,7 @@ export default function Tiller() {
                               {modelReply&&<Flex gap="1">
                                 <Glyph label={message.saved?'Remove saved reply':'Save reply'} pressed={Boolean(message.saved)} disabled={replyAction} onClick={()=>void handleReply(chat,index,'save')}><Bookmark size={13} fill={message.saved?'currentColor':'none'}/></Glyph>
                                 <Glyph label="Branch from reply" disabled={replyAction} onClick={()=>void handleReply(chat,index,'branch')}><GitFork size={13}/></Glyph>
+                                {message.context_usage?.capture_id&&<PiContextInspector id={message.context_usage.capture_id} model={message.context_usage.model} compact/>}
                               </Flex>}
                             </Flex>
                             {entry?.mode==='Build'&&['Completed','Ready to apply','Blocked','Paused','Cancelled'].includes(entry.status)&&lastRunMessage.get(entry.id)===index&&

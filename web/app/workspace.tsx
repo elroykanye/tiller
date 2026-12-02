@@ -13,6 +13,7 @@ export type Project = { id: string; name: string; root: string; check: string; a
 export type TokenContext = {
   model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
   stage?:Mode;
+  capture_id?:string;
   turn_usage?:{input:number;output:number;cacheRead:number;cacheWrite:number}|null;
 };
 export type ReviewedReference = {path:string;start_line:number|null;end_line:number|null;version:string};
