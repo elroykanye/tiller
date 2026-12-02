@@ -53,6 +53,19 @@ verify_image() {
 }
 
 case "$provider:$prompt" in
+  *:INTEGRATION-RECORD-*)
+    case "$prompt" in
+      *'Attach'*'approved integration detail'* ) ;;
+      *) exit 5 ;;
+    esac
+    case "$prompt" in *'unreviewed integration detail'*) exit 5 ;; esac
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"The reviewed integration record reached Pi."}]}]}'
+    ;;
+  *:*INTEGRATION-RECORD-RUN*)
+    case "$prompt" in *'Attached integration records'*'approved integration detail'*) ;; *) exit 5 ;; esac
+    case "$prompt" in *'unreviewed integration detail'*) exit 5 ;; esac
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Plan uses the reviewed integration record."}]}]}'
+    ;;
   openai-codex:*ROUTING-LIMIT*|openai-codex:*ROUTING-DOUBLE-LIMIT*|openai-codex:*ROUTING-CONNECTOR*)
     case "$prompt" in
       *ROUTING-CONNECTOR*) printf '%s\n' '{"type":"tool_execution_start","toolName":"mcp__fixture__send"}' ;;

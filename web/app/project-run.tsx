@@ -1,18 +1,19 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Callout, Code, Flex, Text, TextArea, TextField } from '@radix-ui/themes';
+import { Badge, Button, Callout, Code, Flex, Text, TextArea, TextField } from '@radix-ui/themes';
 import { Play } from 'lucide-react';
-import { Choice, Dialog, ProviderPicker, deliveryChoices, request, type DeliveryMode, type Mode, type Project, type Provider } from './workspace';
+import { Choice, CloseControl, Dialog, ProviderPicker, deliveryChoices, referenceLabel, request, type DeliveryMode, type IntegrationReference, type Mode, type Project, type Provider } from './workspace';
 import { PreparedRunText } from './run-prepared-inputs';
 import { VerificationPreflight, type VerificationReport } from './verification-preflight';
 
-export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode;preview_version?:string};
+export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode;preview_version?:string;integration_records?:IntegrationReference[]};
 type GitContext={revision:string;branch:string;dirty_count:number;dirty:string[];branches:string[]};
 type Preview={text:string;version:string;base_revision:string};
 
-export function ProjectRunDialog({project,model:initial,review,delivery:initialDelivery,onClose,onStart}:{
+export function ProjectRunDialog({project,model:initial,review,delivery:initialDelivery,onClose,onStart,records,onRemoveRecord}:{
   project:Project; model:Provider; review:Provider|'Off'; delivery:DeliveryMode;
+  records:IntegrationReference[]; onRemoveRecord:(index:number)=>void;
   onClose:()=>void; onStart:(input:ProjectRunInput)=>Promise<void>;
 }) {
   const [task,setTask]=useState('');
@@ -28,7 +29,7 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
   const [reviewing,setReviewing]=useState(false);
   const [preview,setPreview]=useState<{value:Preview;key:string}>();
   const input:ProjectRunInput={task:task.trim(),model,mode,review_model:mode==='Build'&&reviewer!=='Off'?reviewer:undefined,
-    base_revision:revision.trim()||git?.revision,delivery:mode==='Build'?delivery:undefined};
+    base_revision:revision.trim()||git?.revision,delivery:mode==='Build'?delivery:undefined,integration_records:records.length?records:undefined};
   const key=JSON.stringify(input);
   const prepared=preview?.key===key?preview.value:undefined;
   useEffect(()=>{
@@ -60,6 +61,12 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
       <Flex direction="column" gap="3">
         <Text as="label" size="2">Task<TextArea mt="1" aria-label="Run task" value={task}
             rows={5} maxLength={8000} onChange={event=>setTask(event.target.value)} autoFocus/></Text>
+        {records.length>0&&<Flex gap="2" wrap="wrap" align="center" aria-label="Run integration attachments">
+          {records.map((reference,index)=><Badge key={reference.version} color="gray" size="2">
+            <Text truncate title={referenceLabel(reference)}>{referenceLabel(reference)}</Text>
+            <CloseControl size="1" label={'Remove attachment '+referenceLabel(reference)} disabled={busy} onClick={()=>onRemoveRecord(index)}/>
+          </Badge>)}
+        </Flex>}
         <Flex align="center" gap="2" wrap="wrap">
           <Text size="2">Run with</Text><ProviderPicker label="Run model" value={model} onChange={setModel}/>
           <Choice label="Run mode" value={mode} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={setMode}/>

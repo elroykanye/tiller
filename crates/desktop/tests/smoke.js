@@ -2033,6 +2033,61 @@ window.addEventListener('DOMContentLoaded', async () => {
         throw Error('Dependency setup changed a pinned runtime without blocking tests');
       window.ipc.postMessage('TRACE dependency setup, rerun, and failed preparation verified');
 
+      const integrationRows=[{id:'fixture/repo#7',title:'Reviewed source',detail:'approved integration detail'},
+        {id:'fixture/repo#8',title:'Other source',detail:'unreviewed integration detail'}];
+      const beforeIntegration=window.fetch;
+      window.fetch=async(input,init)=>{
+        if(input==='/api/integrations'){
+          const status=await (await beforeIntegration(input,init)).json();
+          return Response.json({...status,github:{available:true,connected:true,pending:false}});
+        }
+        if(input==='/api/integrations/github'&&JSON.parse(init?.body||'{}').action==='list')
+          return Response.json({repository:'fixture/repo',entries:integrationRows});
+        return beforeIntegration(input,init);
+      };
+      try {
+        const previousChat=JSON.parse(localStorage.getItem('tiller.selection')).chat;
+        document.querySelector('button[aria-label="Open new chat tab"]').click();
+        const draft=await waitFor(()=>JSON.parse(localStorage.getItem('tiller.selection')).chat!==previousChat
+          &&document.querySelector('textarea[aria-label="Chat message"]'),'No new chat for the integration attachment');
+        inputValue(draft,'INTEGRATION-RECORD-CHAT');
+        const reviewRecord=async()=>{
+          if(!document.querySelector('[role="main"][aria-label="Integrations workspace"]'))
+            document.querySelector('button[aria-label="Integrations"]').click();
+          (await waitFor(()=>document.querySelector('button[aria-label="Review attachment fixture/repo#7"]'),'No integration record review action')).click();
+          return await waitFor(()=>document.querySelector('pre[aria-label="Integration text sent to model"]'),'The review did not show the exact record text');
+        };
+        const recordText=(await reviewRecord()).textContent;
+        if(!recordText.includes(integrationRows[0].detail)||recordText.includes(integrationRows[1].detail))throw Error('Review did not isolate the selected record');
+        document.querySelector('button[aria-label="Close review integration record"]').click();
+        await waitFor(()=>!document.querySelector('[role="dialog"]'),'The record preview did not close');
+        const selection=JSON.parse(localStorage.getItem('tiller.selection'));
+        const drafts=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
+        if(drafts.files?.[selection.chat]?.length||drafts.runRecords?.[selection.project]?.length)
+          throw Error('Closing the record preview added a reference without explicit confirmation');
+        if((await reviewRecord()).textContent!==recordText)throw Error('Reopening the record changed the preview');
+        button('Attach to chat').click();
+        await waitFor(()=>document.querySelector('button[aria-label="Remove attachment GitHub · fixture/repo#7"]'),'The chat draft did not receive the reviewed reference');
+        (await waitFor(()=>button('Preview chat input'),'No chat input preview')).click();
+        const context=await waitFor(()=>document.querySelector('pre[aria-label="Prepared chat input"]'),'Chat input preview unavailable');
+        if(!context.textContent.includes(recordText)||context.textContent.includes(integrationRows[1].detail))throw Error('Chat input was broader than the reviewed record');
+        button('Send as chat').click();
+        await waitFor(()=>document.querySelector('[role="log"]')?.textContent.includes('The reviewed integration record reached Pi.'),'The chat model did not receive the reviewed integration record');
+        await reviewRecord();
+        button('Attach to project run').click();
+        const runTask=await waitFor(()=>document.querySelector('[role="dialog"] textarea[aria-label="Run task"]'),'The record did not open a project run draft');
+        inputValue(runTask,'INTEGRATION-RECORD-RUN');
+        await choose('Run mode','Plan only');
+        button('Preview run input').click();
+        const runInput=await waitFor(()=>document.querySelector('[aria-label="Prepared run input"]'),'No reviewed project run input');
+        if(!runInput.textContent.includes(recordText)||runInput.textContent.includes(integrationRows[1].detail))throw Error('The project run preview did not contain exactly the selected record');
+        button('Start reviewed run').click();
+        const withRecord=await byGoal('INTEGRATION-RECORD-RUN','Completed');
+        if(!withRecord.plan?.includes('Plan uses the reviewed integration record.')||!withRecord.reference_context.includes(recordText))
+          throw Error('The run did not use the exact reviewed record');
+        window.ipc.postMessage('TRACE reviewed integration record delivered in chat and project run');
+      } finally {window.fetch=beforeIntegration;}
+
     }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }

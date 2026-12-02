@@ -19,14 +19,24 @@ export type TokenContext = {
   turn_usage?:{input:number;output:number;cacheRead:number;cacheWrite:number}|null;
 };
 export type ReviewedReference = {path:string;start_line:number|null;end_line:number|null;version:string;image?:boolean};
-export type ProjectReference = string | ReviewedReference;
-export function referencePath(reference:ProjectReference){return typeof reference==='string'?reference:reference.path;}
+export type IntegrationReference = {integration:string;record_id:string;preview:string;version:string};
+export type ProjectReference = string | ReviewedReference | IntegrationReference;
+const integrationNames:Record<string,string>={github:'GitHub',slack:'Slack',jira:'Jira',gmail:'Gmail',calendar:'Calendar',linear:'Linear'};
+export function isIntegrationReference(value:unknown):value is IntegrationReference {
+  return !!value&&typeof value==='object'&&'integration' in value&&typeof value.integration==='string'
+    &&Object.hasOwn(integrationNames,value.integration)&&'record_id' in value&&typeof value.record_id==='string'
+    &&'preview' in value&&typeof value.preview==='string'&&'version' in value&&typeof value.version==='string';
+}
+export function referencePath(reference:ProjectReference){
+  return typeof reference==='string'?reference:isIntegrationReference(reference)?reference.record_id:reference.path;
+}
 export function referenceLabel(reference:ProjectReference){
+  if(isIntegrationReference(reference))return `${integrationNames[reference.integration]} · ${reference.record_id}`;
   const path=referencePath(reference);
   return typeof reference==='string'||reference.start_line===null?path:path+' · '+reference.start_line+'–'+reference.end_line;
 }
 export function isProjectReference(value:unknown):value is ProjectReference{
-  return typeof value==='string'||(!!value&&typeof value==='object'
+  return typeof value==='string'||isIntegrationReference(value)||(!!value&&typeof value==='object'
     &&'path' in value&&typeof value.path==='string'&&'version' in value&&typeof value.version==='string'
     &&(!('image' in value)||typeof value.image==='boolean')
     &&'start_line' in value&&(value.start_line===null||typeof value.start_line==='number')

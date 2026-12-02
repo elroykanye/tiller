@@ -5,7 +5,7 @@ import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Grid, He
 import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator, usePanelRef } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
-import { IntegrationsHub } from './integrations';
+import { IntegrationRecordPreview, IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
 import { WorkspaceTabs, tabId, tabPanelId, type WorkspaceTabKind } from './workspace-tabs';
@@ -31,7 +31,7 @@ import { applyWorkspaceFeed, workspaceResponseIsCurrent, type WorkspaceCursor, t
 import { ChatSearch, FileSearch } from './workspace-search';
 import {
   Appearance, Choice, CloseControl, Connections, Dialog, Empty, Glyph, Palette, ProjectSettings, ProviderPicker, RunStatus,
-  defaults, deliveryChoices, isProjectReference, referenceLabel, referencePath, request, resumable, running, type Chat, type ConnectionStatus, type Login, type Mode,
+  defaults, deliveryChoices, isIntegrationReference, isProjectReference, referenceLabel, referencePath, request, resumable, running, type Chat, type ConnectionStatus, type IntegrationReference, type Login, type Mode,
   type PaletteEntry, type Preferences, type ProjectReference, type ReviewedReference, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
 
@@ -95,6 +95,8 @@ export default function Tiller() {
   const [liveReply,setLiveReply]=useState<{chatId:string;text:string}>();
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
+  const [runRecords,setRunRecords]=useState<Record<string,IntegrationReference[]>>({});
+  const [inspectedRecord,setInspectedRecord]=useState<IntegrationReference>();
   const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
   const [sentExcerpt,setSentExcerpt]=useState<string>();
   const [sentImage,setSentImage]=useState<{path:string;version:string;url?:string;error?:string}>();
@@ -204,6 +206,7 @@ export default function Tiller() {
       const saved=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
       setDrafts(Object.fromEntries(Object.entries(saved.text||{}).filter((entry):entry is [string,string]=>typeof entry[1]==='string')));
       setAttachments(Object.fromEntries(Object.entries(saved.files||{}).filter((entry):entry is [string,ProjectReference[]]=>Array.isArray(entry[1])&&entry[1].every(isProjectReference))));
+      setRunRecords(Object.fromEntries(Object.entries(saved.runRecords||{}).filter((entry):entry is [string,IntegrationReference[]]=>Array.isArray(entry[1])&&entry[1].every(isIntegrationReference))));
       setQueued(Object.fromEntries(Object.entries(saved.queue||{}).filter((entry):entry is [string,ChatInput]=>
         !!entry[1]&&typeof entry[1]==='object'&&'text' in entry[1]&&typeof entry[1].text==='string')));
     } catch { /* Invalid stored drafts are ignored. */ }
@@ -232,10 +235,11 @@ export default function Tiller() {
       localStorage.setItem('tiller.drafts',JSON.stringify({
         text:Object.fromEntries(Object.entries(drafts).filter(([,text])=>text)),
         files:Object.fromEntries(Object.entries(attachments).filter(([,paths])=>paths.length)),
+        runRecords:Object.fromEntries(Object.entries(runRecords).filter(([,records])=>records.length)),
         queue:queued,
       }));
     } catch { /* Keep the current drafts usable when browser storage is full. */ }
-  },[drafts,attachments,queued,remembered]);
+  },[drafts,attachments,runRecords,queued,remembered]);
 
   function removeQueued(id:string,requestId:string|undefined){
     setQueued(previous=>previous[id]?.request_id===requestId
@@ -432,7 +436,7 @@ export default function Tiller() {
     setAttachments(old=>{
       const current=old[chatId]||[];
       if(replace!==undefined)return {...old,[chatId]:current.map((item,index)=>index===replace?reference:item)};
-      const duplicate=current.some(item=>referencePath(item)===reference.path
+      const duplicate=current.some(item=>!isIntegrationReference(item)&&referencePath(item)===reference.path
         &&(typeof item==='string'?reference.start_line===null:item.start_line===reference.start_line&&item.end_line===reference.end_line));
       return current.length===5||duplicate?old:{...old,[chatId]:[...current,reference]};
     });
@@ -440,6 +444,25 @@ export default function Tiller() {
     setPreview(undefined);
     setEditorId(undefined);
     requestAnimationFrame(()=>composer.current?.focus());
+  }
+
+  function attachRecordToChat(id:string,reference:IntegrationReference){
+    setAttachments(old=>{
+      const current=old[id]||[];
+      if(current.length>=5||current.some(item=>isIntegrationReference(item)&&item.version===reference.version))return old;
+      return {...old,[id]:[...current,reference]};
+    });
+    setToolPanel(false);setEditorId(undefined);setPreview(undefined);
+    requestAnimationFrame(()=>composer.current?.focus());
+  }
+
+  function attachRecordToRun(id:string,reference:IntegrationReference){
+    setRunRecords(old=>{
+      const current=old[id]||[];
+      if(current.length>=5||current.some(item=>item.version===reference.version))return old;
+      return {...old,[id]:[...current,reference]};
+    });
+    setModal('project-run');
   }
 
   async function openSentImage(chatId:string,reference:ReviewedReference){
@@ -511,6 +534,7 @@ export default function Tiller() {
 
   async function startProjectRun(input:ProjectRunInput){
     const {runId:newRun,chatId}=await request<{runId:string;chatId:string}>(`projects/${projectId}/runs`,input);
+    setRunRecords(previous=>({...previous,[projectId]:[]}));
     await refresh();
     setEditorId(undefined);setToolPanel(false);setPreview(undefined);
     setTabs(old=>old.includes(chatId)?old:[...old,chatId]);
@@ -990,7 +1014,10 @@ export default function Tiller() {
                   {openTabs.filter(entry=>entry.id!==currentChatTab).map(entry=><div key={entry.id} hidden
                     role="tabpanel" id={tabPanelId('chat',entry.id)} aria-labelledby={tabId('chat',entry.id)}/>)}
                   {editorTabs.map(tab=><FileEditor key={tab.id} tab={tab} visible={!toolPanel&&activeEditor?.id===tab.id} dark={prefs.theme!=='light'} font={prefs.font} onState={updateEditor} onAttach={chat&&!chat.archived&&tab.projectId===projectId&&(attachments[chat.id]?.length||0)<5?(start,end)=>previewAttachment(tab.path,start,end):undefined}/>)}
-                  {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub project={project} onClose={()=>setToolPanel(false)}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
+                  {toolPanel==='connectors'?<Connectors project={project} onClose={()=>setToolPanel(false)}/>:toolPanel==='integrations'?<IntegrationsHub project={project} onClose={()=>setToolPanel(false)} targets={{
+                    chat:chat&&!chat.archived&&!project?.archived?{label:chat.title,full:(attachments[chat.id]?.length||0)>=5,attach:reference=>attachRecordToChat(chat.id,reference)}:undefined,
+                    run:project&&!project.archived?{label:project.name,full:(runRecords[project.id]?.length||0)>=5,attach:reference=>attachRecordToRun(project.id,reference)}:undefined,
+                  }}/>:activeEditor?null:preview?<Flex direction="column" flexGrow="1" minHeight="0">
                     <Grid columns="minmax(0, 1fr) auto" align="start" px="3" py="2" gap="2">
                       <Flex align="center" justify="between" wrap="wrap" gap="2" minHeight="var(--space-6)">
                         <Box minWidth="0" maxWidth="100%"><Text as="div" truncate title={preview.path}><Code>{preview.path}</Code></Text></Box>
@@ -1032,8 +1059,13 @@ export default function Tiller() {
                             <Box data-user-message="" px="3" py="2" maxWidth="100%">
                               <Text as="div" size="2" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:prefs.font}}>{message.text}</Text>
                             </Box>
-                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" aria-label={typeof reference!=='string'&&reference.image?'Open approved image '+reference.path:undefined}
-                              onClick={()=>typeof reference!=='string'&&reference.image?void openSentImage(chat.id,reference):void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
+                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray"
+                              aria-label={typeof reference!=='string'&&!isIntegrationReference(reference)&&reference.image?'Open approved image '+reference.path:undefined}
+                              onClick={()=>{
+                                if(isIntegrationReference(reference))setInspectedRecord(reference);
+                                else if(typeof reference!=='string'&&reference.image)void openSentImage(chat.id,reference);
+                                else void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined);
+                              }}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
                             {message.reference_context&&<Button size="1" variant="ghost" color="gray" onClick={()=>setSentExcerpt(message.reference_context)}>View sent text</Button>}
                             {runLink}
                           </Flex>
@@ -1085,7 +1117,10 @@ export default function Tiller() {
                         }}><X size={13}/></Glyph>
                       </Flex>}
                       {!!attachments[chat.id]?.length&&<Flex wrap="wrap" gap="2" mb="2">{attachments[chat.id].map((reference,index)=><Badge key={index} color="gray" variant="soft">
-                        <Button type="button" size="1" variant="ghost" color="gray" onClick={()=>previewAttachment(referencePath(reference),typeof reference==='string'?undefined:reference.start_line??undefined,typeof reference==='string'?undefined:reference.end_line??undefined,index)}><Paperclip size={12}/><Text truncate title={referenceLabel(reference)}>{referenceLabel(reference)}</Text></Button><Glyph label={'Remove attachment '+referenceLabel(reference)} onClick={()=>detachFile(index)}><X size={12}/></Glyph>
+                        <Button type="button" size="1" variant="ghost" color="gray" onClick={()=>{
+                          if(isIntegrationReference(reference))setInspectedRecord(reference);
+                          else previewAttachment(referencePath(reference),typeof reference==='string'?undefined:reference.start_line??undefined,typeof reference==='string'?undefined:reference.end_line??undefined,index);
+                        }}><Paperclip size={12}/><Text truncate title={referenceLabel(reference)}>{referenceLabel(reference)}</Text></Button><Glyph label={'Remove attachment '+referenceLabel(reference)} onClick={()=>detachFile(index)}><X size={12}/></Glyph>
                       </Badge>)}</Flex>}
                       <TextArea ref={composer} size="2" variant="surface" resize="vertical" rows={2} aria-label="Chat message" value={drafts[chat.id]||''} placeholder="Ask a question or describe a task…" onChange={(e)=>setDrafts((old)=>({...old,[chat.id]:e.target.value}))} onKeyDown={(e)=>{
                         if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
@@ -1169,7 +1204,10 @@ export default function Tiller() {
       }}/>}
       {modal==='project-run'&&project&&<ProjectRunDialog project={project} model={prefs.model}
         review={prefs.review} delivery={prefs.delivery}
+        records={runRecords[project.id]||[]}
+        onRemoveRecord={index=>setRunRecords(old=>({...old,[project.id]:(old[project.id]||[]).filter((_,item)=>item!==index)}))}
         onStart={startProjectRun} onClose={()=>setModal(undefined)}/>}
+      {inspectedRecord&&<IntegrationRecordPreview reference={inspectedRecord} onClose={()=>setInspectedRecord(undefined)}/>}
       {modal==='saved'&&<SavedReplies chats={scopedChats} onOpen={openReply} onClose={()=>setModal(undefined)}/>}
       {modal==='chat-search'&&<ChatSearch chats={state.chats} projects={state.projects} onClose={()=>setModal(undefined)}
         onOpen={(entry,index)=>{openChat(entry);if(index!==undefined)setMessageTarget({id:entry.id,index});}}/>}

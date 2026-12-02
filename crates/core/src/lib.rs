@@ -14,6 +14,16 @@ use std::{
 pub enum ProjectReference {
     File(String),
     Reviewed(ReviewedReference),
+    Integration(IntegrationReference),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationReference {
+    pub integration: String,
+    pub record_id: String,
+    pub preview: String,
+    pub version: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +49,14 @@ impl ProjectReference {
         match self {
             Self::File(path) => path,
             Self::Reviewed(reference) => &reference.path,
+            Self::Integration(reference) => &reference.record_id,
+        }
+    }
+
+    pub fn integration(&self) -> Option<&IntegrationReference> {
+        match self {
+            Self::Integration(reference) => Some(reference),
+            _ => None,
         }
     }
 }
