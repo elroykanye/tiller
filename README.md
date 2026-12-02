@@ -40,7 +40,7 @@ Pi and Claude Code own their credentials. Subscription authorization can open th
 
 Choose **Add project** and select a Git folder with **Browse**. You can also add a test command such as `node --test`. To assign work directly, click **New run** in the project, describe the task, and choose a model and mode. Tiller creates a linked chat and copies committed HEAD into an independent checkout under `runtime/runs/`. Open the run to see progress, the patch, test output, and any model verdict. To try the bundled example, use **Calendar fixture** and ask Tiller to fix adjacent bookings overlapping.
 
-**New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, start time, elapsed tool time, and requested read range when Pi reports them. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
+**New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, tool timing, and requested read range when Pi reports them. Tiller recovers paths in older runs when the saved Pi transcript matches their activity. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
 
 Open **Manage projects** next to the project picker to rename, reorder, or archive projects. If a folder moves, use **Locate project** to keep its chats and runs linked to the new location.
 

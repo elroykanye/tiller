@@ -32,7 +32,8 @@ export function RunActivity({run,font,verbose,onVerbose,onOpenPath}:{
             {tool.failed!==false&&<Text size="1" color={tool.failed?'red':'gray'}>{result}</Text>}
           </Flex>
           {verbose&&<Text as="div" size="1" color="gray">
-            {[tool.model&&('Pi · '+tool.model),tool.started_at_ms&&new Date(tool.started_at_ms).toLocaleTimeString(),
+            {[tool.model&&('Pi · '+tool.model),tool.started_at_ms?'Started '+new Date(tool.started_at_ms).toLocaleTimeString()
+              :tool.finished_at_ms&&'Ended '+new Date(tool.finished_at_ms).toLocaleTimeString(),
               tool.failed===false&&result,tool.duration_ms!=null&&tool.duration_ms+' ms',
               tool.offset!=null&&'From line '+tool.offset,tool.limit!=null&&'Up to '+tool.limit+' lines'].filter(Boolean).join(' · ')}
           </Text>}

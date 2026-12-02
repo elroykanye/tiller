@@ -1096,6 +1096,56 @@ fn record_tool_activity(
     }
 }
 
+fn recover_run_activity(engine: &Engine, runtime: &FsPath, runs: &mut [Run]) {
+    for run in runs.iter_mut().filter(|run| run.tool_activity.is_empty()) {
+        if Uuid::parse_str(&run.id).is_err() {
+            continue;
+        }
+        let legacy: Vec<_> = run
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                let summary = event.strip_prefix("Pi tool: ")?;
+                let (tool, failed) = summary
+                    .strip_suffix(" (failed)")
+                    .map_or((summary, false), |tool| (tool, true));
+                Some((index, tool, failed))
+            })
+            .collect();
+        if legacy.is_empty() {
+            continue;
+        }
+        let folder = runtime.join("runs").join(&run.id);
+        let Some(saved) = engine.saved_tool_activity(&folder, &run.id) else {
+            continue;
+        };
+        if legacy.len() != saved.len()
+            || !legacy
+                .iter()
+                .zip(&saved)
+                .all(|((_, tool, failed), entry)| *tool == entry.tool && *failed == entry.failed)
+        {
+            continue;
+        }
+        for ((index, _, _), entry) in legacy.into_iter().zip(saved) {
+            run.tool_activity.insert(
+                index,
+                RunToolActivity {
+                    tool: entry.tool.into(),
+                    model: entry.model.into(),
+                    path: entry.path,
+                    offset: entry.offset,
+                    limit: entry.limit,
+                    finished_at_ms: entry.timestamp,
+                    failed: Some(entry.failed),
+                    ..RunToolActivity::default()
+                },
+            );
+        }
+    }
+}
+
 async fn start_review(
     app: &App,
     id: &str,
@@ -1938,7 +1988,6 @@ impl Runner {
                     .push("Runner restarted. Resume to continue the task.".into());
             }
         }
-        store(&file, &data)?;
         let claude = env::var_os("WORKBENCH_CLAUDE")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("claude"));
@@ -1953,6 +2002,8 @@ impl Runner {
         } else {
             engine
         };
+        recover_run_activity(&engine, &runtime, &mut data.runs);
+        store(&file, &data)?;
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
         let app = Arc::new(App {
             _lock: lock,

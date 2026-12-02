@@ -11,7 +11,7 @@ export type Message = { speaker: string; text: string; run_id?: string; referenc
 export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
-  started_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
+  started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
 };
 export type Run = { id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };

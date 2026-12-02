@@ -96,6 +96,8 @@ pub struct RunToolActivity {
     pub offset: Option<u64>,
     pub limit: Option<u64>,
     pub started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub failed: Option<bool>,
 }

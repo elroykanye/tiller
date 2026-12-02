@@ -1,6 +1,8 @@
 use serde_json::Value;
 use std::{
-    env,
+    collections::HashMap,
+    env, fs,
+    io::{BufRead, Read},
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -55,6 +57,25 @@ pub enum ToolEvent {
     },
 }
 
+pub struct SavedToolActivity {
+    pub path: Option<String>,
+    pub tool: &'static str,
+    pub model: &'static str,
+    pub offset: Option<u64>,
+    pub limit: Option<u64>,
+    pub timestamp: Option<u64>,
+    pub failed: bool,
+}
+
+fn file_tool(name: &str) -> Option<&'static str> {
+    match name {
+        "read" => Some("read"),
+        "edit" => Some("edit"),
+        "write" => Some("write"),
+        _ => None,
+    }
+}
+
 impl ToolEvent {
     fn parse(value: &Value, root: &Path) -> Option<Self> {
         let event = value["type"].as_str()?;
@@ -62,12 +83,7 @@ impl ToolEvent {
             return None;
         }
         let id = value["toolCallId"].as_str()?.to_owned();
-        let tool = match value["toolName"].as_str()? {
-            "read" => "read",
-            "edit" => "edit",
-            "write" => "write",
-            _ => return None,
-        };
+        let tool = file_tool(value["toolName"].as_str()?)?;
         if event == "tool_execution_end" {
             return Some(Self::Finished {
                 id,
@@ -184,6 +200,31 @@ impl Engine {
 
     pub fn bundled_node(&self) -> Option<&Path> {
         self.pi.as_ref().map(|pi| pi.node.as_path())
+    }
+
+    /// Recover file metadata from a Pi transcript when both session IDs and the checkout match.
+    pub fn saved_tool_activity(&self, dir: &Path, session: &str) -> Option<Vec<SavedToolActivity>> {
+        let suffix = format!("_{session}.jsonl");
+        let mut files = fs::read_dir(&self.sessions)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(&suffix))
+            });
+        let entry = files.next()?;
+        if files.next().is_some() || entry.metadata().ok()?.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        let file = fs::File::open(entry.path()).ok()?;
+        saved_tool_activity(
+            std::io::BufReader::new(file.take(8 * 1024 * 1024)),
+            dir,
+            session,
+        )
     }
 
     fn pi_command(&self) -> Command {
@@ -425,6 +466,80 @@ impl Engine {
     }
 }
 
+fn saved_tool_activity(
+    input: impl BufRead,
+    dir: &Path,
+    session: &str,
+) -> Option<Vec<SavedToolActivity>> {
+    let mut lines = input.lines();
+    let first: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+    if first["type"] != "session"
+        || first["id"] != session
+        || Path::new(first["cwd"].as_str()?) != dir
+    {
+        return None;
+    }
+    let mut pending = HashMap::new();
+    let mut activity = Vec::new();
+    for line in lines {
+        let entry: Value = serde_json::from_str(&line.ok()?).ok()?;
+        if entry["type"] != "message" {
+            continue;
+        }
+        let message = &entry["message"];
+        match message["role"].as_str() {
+            Some("assistant") => {
+                let model = match message["provider"].as_str() {
+                    Some("openai-codex") => "GPT",
+                    Some("claude-code-cli") => "Claude",
+                    _ => continue,
+                };
+                for call in message["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|call| call["type"] == "toolCall")
+                {
+                    let id = call["id"].as_str()?;
+                    let Some(tool) = call["name"].as_str().and_then(file_tool) else {
+                        continue;
+                    };
+                    pending.insert(
+                        id.to_owned(),
+                        SavedToolActivity {
+                            path: call["arguments"]["path"]
+                                .as_str()
+                                .and_then(|path| display_path(dir, path)),
+                            tool,
+                            model,
+                            offset: call["arguments"]["offset"]
+                                .as_u64()
+                                .filter(|offset| *offset > 0),
+                            limit: call["arguments"]["limit"]
+                                .as_u64()
+                                .filter(|limit| *limit > 0),
+                            timestamp: None,
+                            failed: false,
+                        },
+                    );
+                }
+            }
+            Some("toolResult") => {
+                if let Some(mut tool) = pending.remove(message["toolCallId"].as_str()?) {
+                    if message["toolName"] != tool.tool {
+                        return None;
+                    }
+                    tool.timestamp = message["timestamp"].as_u64();
+                    tool.failed = message["isError"] == true;
+                    activity.push(tool);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(activity)
+}
+
 #[derive(Default)]
 struct PiEvents {
     events: Vec<String>,
@@ -497,7 +612,7 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolEvent, parse_pi_response};
+    use super::{ToolEvent, parse_pi_response, saved_tool_activity};
     use std::path::Path;
 
     #[test]
@@ -530,6 +645,24 @@ mod tests {
                 Some(ToolEvent::Started { path: None, .. })
             ));
         }
+    }
+
+    #[test]
+    fn saved_tool_logs_recover_only_matching_session_metadata() {
+        let lines = br#"{"type":"session","id":"one","cwd":"/tmp/tiller-checkout"}
+{"type":"message","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"toolCall","id":"a","name":"read","arguments":{"path":"src/main.rs","offset":4}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"a","toolName":"read","timestamp":1796212800000,"isError":false,"content":[{"type":"text","text":"private file body"}]}}
+"#;
+        let root = Path::new("/tmp/tiller-checkout");
+        let tools = saved_tool_activity(&lines[..], root, "one").unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].path.as_deref(), Some("src/main.rs"));
+        assert_eq!(tools[0].model, "GPT");
+        assert_eq!(tools[0].offset, Some(4));
+        assert_eq!(tools[0].timestamp, Some(1796212800000));
+        assert!(!tools[0].failed);
+        assert!(saved_tool_activity(&lines[..], root, "another").is_none());
+        assert!(saved_tool_activity(&lines[..], Path::new("/tmp/other"), "one").is_none());
     }
 
     #[test]
