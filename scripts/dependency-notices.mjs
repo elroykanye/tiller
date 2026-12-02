@@ -72,9 +72,12 @@ function component(ecosystem, name, version, license, source, directory, explici
 }
 
 function cargoComponents() {
-  const compiler = execFileSync('rustc', ['-vV'], { encoding:'utf8' });
+  const rustc = process.env.RUSTC || 'rustc';
+  const compiler = execFileSync(rustc, ['-vV'], { cwd:repo, encoding:'utf8' });
   const target = compiler.match(/^host: (\S+)$/m)?.[1];
-  if (!target) throw new Error('Could not determine the native Rust target.');
+  const version = compiler.match(/^release: (\S+)$/m)?.[1];
+  const commit = compiler.match(/^commit-hash: ([a-f0-9]+)$/m)?.[1];
+  if (!target || !version) throw new Error('Could not determine the native Rust target and version.');
   const {packages, resolve} = JSON.parse(execFileSync('cargo',
     ['metadata', '--locked', '--format-version', '1', '--filter-platform', target],
     { cwd:repo, encoding:'utf8', maxBuffer:16*1024*1024, stdio:['ignore','pipe','inherit'] }));
@@ -90,9 +93,23 @@ function cargoComponents() {
       if (dependency.dep_kinds.some(kind => kind.kind === null)) pending.push(dependency.pkg);
     }
   }
-  return packages.filter(pkg => pkg.source && reachable.has(pkg.id)).map(pkg =>
+  const dependencies = packages.filter(pkg => pkg.source && reachable.has(pkg.id)).map(pkg =>
     component('cargo',pkg.name,pkg.version,pkg.license,
       `https://crates.io/crates/${pkg.name}/${pkg.version}`,dirname(pkg.manifest_path),pkg.license_file));
+  const sysroot = execFileSync(rustc, ['--print','sysroot'], { cwd:repo, encoding:'utf8' }).trim();
+  const copyright = join(sysroot,'share/doc/rust/COPYRIGHT-library.html');
+  const standardLibrary = {
+    id: `rust-std@${version}`,
+    license: 'MIT OR Apache-2.0 (see standard-library attribution for exceptions)',
+    source: `https://github.com/rust-lang/rust/tree/${commit??version}/library`,
+    references: [],
+  };
+  if (existsSync(copyright)) {
+    standardLibrary.references.push(['COPYRIGHT-library.html',checkedNotice(sysroot,copyright)]);
+  } else {
+    standardLibrary.note = 'This toolchain does not install the Rust standard-library copyright file. The source link identifies the toolchain release.';
+  }
+  return [standardLibrary,...dependencies];
 }
 
 function npmComponents(project, embeddedBrowser, directory=join(repo,project)) {
@@ -139,7 +156,7 @@ process.stdout.write(`\nTiller project license: ${projectLicense}\n`);
 for (const [section, components] of sections) {
   process.stdout.write(`\n## ${section}\n`);
   for (const { id, license, source, references, note } of components.sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
-    process.stdout.write(`\n${id}\nLicense in manifest: ${license??'See notice'}\nSource: ${source}\n`);
+    process.stdout.write(`\n${id}\nLicense: ${license??'See notice'}\nSource: ${source}\n`);
     if (note) process.stdout.write(`Upstream note: ${note}\n`);
     for (const [name, notice] of references) process.stdout.write(`  ${name}: ${notice}\n`);
   }

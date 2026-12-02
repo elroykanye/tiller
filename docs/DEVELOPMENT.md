@@ -36,7 +36,7 @@ For a native accessibility layout check, run the desktop smoke test with `TILLER
 
 ## Build a Linux package
 
-On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. Run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
+On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. With the same Rust toolchain, run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
 
 The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node scripts/dependency-notices.mjs` after building the locked desktop dependencies. The report uses the Rust dependency graph and installed npm lockfile entries. Package assembly reads the Pi inventory directly from the executable’s embedded archive. Known compiler and image optimization packages are excluded from the browser inventory. For upstream notices missing from an archive, `packaging/third-party/index.json` records the exact package version and source. Entries with only a published license declaration are described explicitly.
 

@@ -34,6 +34,7 @@ desktop-file-validate "$launcher"
 notice=$root/usr/share/doc/tiller/copyright
 test -s "$notice"
 grep -Eq '^Tiller project license: [0-9a-f]{64}$' "$notice"
+grep -Eq '^rust-std@[^[:space:]]+$' "$notice"
 for header in 'Rust desktop dependencies' 'Bundled Pi and Node.js dependencies' 'Dependencies for the embedded browser interface'; do
   grep -Fx "## $header" "$notice" >/dev/null
 done
