@@ -1007,12 +1007,21 @@ window.addEventListener('DOMContentLoaded', async () => {
       document.querySelector('button[aria-label="Chats"]').click();
       const originalChat=(await state()).chats.find(chat=>chat.id==='sample-chat');
       (await waitFor(()=>button(originalChat.title),'The image chat was unavailable')).click();
-      const approvedImageButton=await waitFor(()=>[...document.querySelectorAll('[role=log] button')]
-        .find(element=>element.textContent.trim()==='reference.png'),'The chat had no approved image control');
+      await waitFor(()=>!document.querySelector('[role=dialog]'),'A previous dialog covered the approved image control');
+      const approvedImageButton=await waitFor(()=>document.querySelector('[role=log] button[aria-label="Open approved image reference.png"]'),
+        'The chat had no approved image control');
       approvedImageButton.click();
-      await waitFor(()=>document.querySelector('[role=dialog] img[alt="reference.png"]')?.src===imagePreview.image_url,
-        'The approved image dialog did not display the sent snapshot');
-      document.querySelector('button[aria-label="Close approved image"]').click();
+      const closeApproved=await waitFor(()=>document.querySelector('button[aria-label="Close approved image"]'),
+        'The approved image dialog did not open');
+      const dialog=closeApproved.closest('[role=dialog]');
+      const approvedPixels=await waitFor(()=>{
+        if(dialog?.querySelector('[role=alert]'))throw Error(dialog.querySelector('[role=alert]').textContent);
+        return dialog?.querySelector('img[alt="reference.png"]')?.naturalWidth===2&&dialog.querySelector('img');
+      },
+        'The approved image did not decode in WebKit');
+      if(approvedPixels.getAttribute('src')!==imagePreview.image_url)
+        throw Error('The approved image dialog displayed different pixels');
+      closeApproved.click();
       window.ipc.postMessage('TRACE image chat, Plan, and retry verified');
     }
     const pdfPreview=await fetch('/api/projects/sample-project/reference?path=review.pdf');

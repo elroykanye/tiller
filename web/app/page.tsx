@@ -80,7 +80,7 @@ export default function Tiller() {
   const [attachments,setAttachments]=useState<Record<string,ProjectReference[]>>({});
   const [referenceTarget,setReferenceTarget]=useState<ReferenceTarget>();
   const [sentExcerpt,setSentExcerpt]=useState<string>();
-  const [sentImage,setSentImage]=useState<{path:string;url:string}>();
+  const [sentImage,setSentImage]=useState<{path:string;version:string;url?:string;error?:string}>();
   const [contextPreviewId,setContextPreviewId]=useState<string>();
   const [approvalHistoryChat,setApprovalHistoryChat]=useState<string>();
   const [queued,setQueued]=useState<Record<string,ChatInput>>({});
@@ -410,10 +410,14 @@ export default function Tiller() {
   }
 
   async function openSentImage(chatId:string,reference:ReviewedReference){
+    const {path,version}=reference;
+    setSentImage({path,version});
     try{
-      const asset=await request<{image_url:string}>('chats/'+encodeURIComponent(chatId)+'/image-reference?'+new URLSearchParams({version:reference.version}));
-      setSentImage({path:reference.path,url:asset.image_url});
-    }catch(error){showProblem(error);}
+      const asset=await request<{image_url:string}>('chats/'+encodeURIComponent(chatId)+'/image-reference?'+new URLSearchParams({version}));
+      setSentImage(current=>current?.version===version?{path,version,url:asset.image_url}:current);
+    }catch(error){
+      setSentImage(current=>current?.version===version?{path,version,error:(error as Error).message}:current);
+    }
   }
 
   function detachFile(index:number){
@@ -959,7 +963,8 @@ export default function Tiller() {
                             <Box data-user-message="" px="3" py="2" maxWidth="100%">
                               <Text as="div" size="2" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:prefs.font}}>{message.text}</Text>
                             </Box>
-                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" onClick={()=>typeof reference!=='string'&&reference.image?void openSentImage(chat.id,reference):void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
+                            {message.references?.length ? <Flex gap="1" wrap="wrap" justify="end">{message.references.map((reference,index)=><Button key={index} size="1" variant="soft" color="gray" aria-label={typeof reference!=='string'&&reference.image?'Open approved image '+reference.path:undefined}
+                              onClick={()=>typeof reference!=='string'&&reference.image?void openSentImage(chat.id,reference):void readFile(referencePath(reference),undefined,typeof reference==='string'?undefined:reference.start_line??undefined)}><Paperclip size={12}/>{referenceLabel(reference)}</Button>)}</Flex> : null}
                             {message.reference_context&&<Button size="1" variant="ghost" color="gray" onClick={()=>setSentExcerpt(message.reference_context)}>View sent text</Button>}
                             {runLink}
                           </Flex>
@@ -1063,7 +1068,9 @@ export default function Tiller() {
         references={attachments[chat.id]||emptyReferences} onTrimmed={()=>void refresh()} onClose={()=>setContextPreviewId(undefined)}
         onSent={()=>{setDrafts(old=>({...old,[chat.id]:''}));setAttachments(old=>({...old,[chat.id]:[]}));setContextPreviewId(undefined);void refresh();}}/>}
       {sentImage&&<Dialog title="Approved image" subtitle={sentImage.path} onClose={()=>setSentImage(undefined)} maxWidth="740px">
-        <img src={sentImage.url} alt={sentImage.path} style={{display:'block',maxWidth:'100%',maxHeight:'65vh',margin:'auto',objectFit:'contain'}}/>
+        {sentImage.error?<Callout.Root size="1" color="red" role="alert"><Callout.Text>{sentImage.error}</Callout.Text></Callout.Root>:
+          sentImage.url?<img src={sentImage.url} alt={sentImage.path} style={{display:'block',maxWidth:'100%',maxHeight:'65vh',margin:'auto',objectFit:'contain'}}/>:
+          <Text size="2" role="status">Loading approved image…</Text>}
       </Dialog>}
       {sentExcerpt&&<Dialog title="Sent references" onClose={()=>setSentExcerpt(undefined)} maxWidth="620px">
         <pre tabIndex={0} style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'50vh',overflow:'auto'}}>{sentExcerpt}</pre>
