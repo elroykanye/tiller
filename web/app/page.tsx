@@ -35,6 +35,22 @@ import {
   type PaletteEntry, type Preferences, type ProjectReference, type ReviewedReference, type Provider, type DeliveryMode, type Run, type View, type Workspace,
 } from './workspace';
 
+function movePaneFocus(event:KeyboardEvent) {
+  if(event.key!=='F6'||event.defaultPrevented||event.altKey||event.ctrlKey||event.metaKey||event.isComposing)return;
+  const overlays=document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+  if(Array.from(overlays).some(overlay=>overlay.getClientRects().length>0))return;
+  const panes=Array.from(document.querySelectorAll<HTMLElement>('[data-tiller-pane]'))
+    .filter(pane=>pane.getClientRects().length>0&&pane.clientHeight>0&&pane.clientWidth>0);
+  if(!panes.length)return;
+  const focused=document.activeElement?.closest<HTMLElement>('[data-tiller-pane]');
+  const current=focused?panes.indexOf(focused):-1;
+  const direction=event.shiftKey?-1:1;
+  const next=current<0?(event.shiftKey?panes.at(-1):panes[0]):panes[(current+direction+panes.length)%panes.length];
+  event.preventDefault();
+  event.stopPropagation();
+  next?.focus({preventScroll:true});
+}
+
 type Sidebar = 'Chats' | 'Runs' | 'Files';
 type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'workspace-backup' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'run-queue' | 'chat-search' | 'file-search';
 type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
@@ -671,6 +687,11 @@ export default function Tiller() {
       </Flex>);
   }
 
+  useEffect(()=>{
+    window.addEventListener('keydown',movePaneFocus,true);
+    return ()=>window.removeEventListener('keydown',movePaneFocus,true);
+  },[]);
+
   const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
     if(event.defaultPrevented||modal||renameTarget||approval||(event.target instanceof Element&&event.target.closest('.tiller-shell-surface')))return;
     if(event.key==='F2'&&chat&&!preview&&!toolPanel&&!activeEditor){event.preventDefault();setRenameId(chat.id);}
@@ -725,7 +746,7 @@ export default function Tiller() {
   }
 
   const sidebarPanel=prefs.sidebar&&<Panel id="projects" defaultSize={prefs.navWidth+'px'} minSize="140px" maxSize="380px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({navWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
-    <Flex direction="column" style={panel}>
+    <Flex direction="column" style={panel} role="complementary" aria-label={sidebar + ' sidebar'} data-tiller-pane="sidebar" tabIndex={-1}>
       <Flex align="center" justify="between" px="3" height="42px" style={top}><Text size="3" weight="bold">{sidebar}</Text>
         {sidebar==='Chats'&&<Flex gap="1">
           <Glyph size="2" label="Saved replies" onClick={()=>setModal('saved')}><Bookmark size={14}/></Glyph>
@@ -776,7 +797,7 @@ export default function Tiller() {
   </Panel>;
 
   const inspectPanel=run&&prefs.inspector&&<Panel id="inspector" defaultSize={prefs.inspectWidth+'px'} minSize="235px" maxSize="720px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({inspectWidth:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
-    <Flex direction="column" style={panel} aria-label="Run details" role="complementary">
+    <Flex direction="column" style={panel} aria-label="Run details" role="complementary" data-tiller-pane="inspector" tabIndex={-1}>
       <Flex align="center" justify="between" px="2" height="42px" style={top}>
         <Tabs.Root value={inspector} onValueChange={(value)=>setInspector(value as View)} style={{minWidth:0}}>
           <Tabs.List size="2" highContrast style={{overflow:'auto',whiteSpace:'nowrap'}}>
@@ -849,7 +870,7 @@ export default function Tiller() {
   </Panel>;
 
   const consolePanel=prefs.console&&<Panel id="terminal" defaultSize={prefs.consoleHeight+'px'} minSize="85px" maxSize="395px" onResize={(size,_,old)=>{if(old&&Math.round(old.inPixels)!==Math.round(size.inPixels))updatePrefs({consoleHeight:Math.round(size.inPixels)});}} groupResizeBehavior="preserve-pixel-size">
-    <Flex direction="column" style={panel} aria-label="Terminal dock" role="region">
+    <Flex direction="column" style={panel} aria-label="Terminal dock" role="region" data-tiller-pane="terminal" tabIndex={-1}>
       <Flex align="center" justify="between" px="2" height="38px" style={top}>
         <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')}><Tabs.List size="1">
           <Tabs.Trigger value="Terminal" aria-label="Terminal"><Terminal size={14}/> Commands</Tabs.Trigger>
@@ -879,7 +900,8 @@ export default function Tiller() {
   return <Theme appearance={prefs.theme==='light'?'light':'dark'} grayColor="gray" accentColor="gray" data-tiller-tone={prefs.theme} data-tiller-accent={prefs.accent}
     scaling={prefs.density==='dense'?'90%':prefs.density==='compact'?'95%':'100%'} radius="medium" style={{height:'100dvh'}}>
     <Flex direction="column" height="100%" style={{background:'var(--color-background)',overflow:'hidden'}}>
-      <Flex px="3" height="50px" gap="2" justify="between" align="center" style={top}>
+      <Flex px="3" height="50px" gap="2" justify="between" align="center" style={top}
+        role="region" aria-label="Workspace controls" data-tiller-pane="toolbar" tabIndex={-1}>
         <Flex align="center" gap="2" style={{minWidth:0}}>
           <Flex width="22px" height="22px" align="center" justify="center" aria-hidden="true" data-tiller-accent-fill="brand" style={{borderRadius:'var(--radius-2)',flexShrink:0}}><GitBranch size={14}/></Flex>
           <Heading size="3" weight="bold">Tiller</Heading>
@@ -904,7 +926,7 @@ export default function Tiller() {
       </Flex>
 
       <Flex flexGrow="1" minHeight="0">
-        <Flex direction="column" width="54px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views">
+        <Flex direction="column" width="54px" px="1" py="2" gap="2" align="center" style={{background:'var(--color-panel-solid)',borderRight:'1px solid var(--gray-a5)',flexShrink:0}} role="navigation" aria-label="Workspace views" data-tiller-pane="navigation" tabIndex={-1}>
           {([['Chats',MessageSquare],['Runs',Boxes],['Files',Files]] as const).map(([view,Icon])=><Glyph size="3" key={view} label={view} pressed={!toolPanel&&prefs.sidebar&&sidebar===view} indicator onClick={()=>{setToolPanel(false);setSidebar(view);setFilter('');updatePrefs({sidebar:true});}}><Icon size={22}/></Glyph>)}
           <Separator size="2" my="1"/>
           <Glyph size="3" label="Connectors" pressed={toolPanel==='connectors'} indicator onClick={()=>setToolPanel(toolPanel==='connectors'?false:'connectors')}><Cable size={22}/></Glyph>
@@ -917,7 +939,9 @@ export default function Tiller() {
           <Panel id="conversation" minSize="230px">
             <Group orientation="vertical">
               <Panel id="chat" minSize="230px">
-                <Flex direction="column" height="100%" minHeight="0" role="main">
+                <Flex direction="column" height="100%" minHeight="0" role="main" data-tiller-pane="workspace"
+                  tabIndex={-1} aria-keyshortcuts="F6 Shift+F6"
+                  aria-label={toolPanel==='connectors'?'Connectors workspace':toolPanel==='integrations'?'Integrations workspace':activeEditor?'File editor':preview?'File preview workspace':'Chat workspace'}>
                   <Flex align="center" justify="between" height="44px" px="2" style={top}>
                     <WorkspaceTabs kind="chat" label="Open chats" selected={currentChatTab} style={{flex:1,minWidth:0}}
                       tabs={openTabs.map(entry=>({id:entry.id,label:entry.title,title:entry.title,icon:<MessageSquare size={12}/>,closeLabel:'Close '+entry.title}))}
@@ -1071,7 +1095,8 @@ export default function Tiller() {
         </Group>
       </Flex>
 
-      <Flex align="center" height="25px" px="2" gap="2" style={{background:'var(--color-panel-solid)',borderTop:'1px solid var(--gray-a5)',flexShrink:0}}>
+      <Flex align="center" height="25px" px="2" gap="2" role="region" aria-label="Workspace status"
+        data-tiller-pane="status" tabIndex={-1} style={{background:'var(--color-panel-solid)',borderTop:'1px solid var(--gray-a5)',flexShrink:0}}>
         <Text size="1" color="gray"><Circle size={8} fill="currentColor"/> Local</Text><Text size="1" color="gray">{scopedRuns.filter(run=>run.status!=='Queued'&&(running(run)||run.status==='Delivering')).length} active</Text><Flex flexGrow="1"/>
         <Button color="gray" variant="ghost" size="1" onClick={()=>setModal('find')}><Kbd>Ctrl P</Kbd> Files</Button><Button color="gray" variant="ghost" size="1" onClick={()=>setModal('appearance')}>{prefs.density}</Button>
       </Flex>

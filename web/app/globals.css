@@ -48,6 +48,7 @@ body { margin: 0; }
   border-radius: var(--radius-4);
   border-end-end-radius: var(--radius-1);
 }
+[data-tiller-pane]:focus-visible { outline: 2px solid var(--accent-9); outline-offset: -2px; }
 .tiller-tabstrip { scrollbar-width: none; }
 .tiller-tabstrip [role="tab"]:focus-visible { outline-offset: -2px; }
 .tiller-tabstrip::-webkit-scrollbar { display: none; }

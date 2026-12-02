@@ -47,7 +47,36 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
     const rail=document.querySelector('[aria-label="Workspace views"]');
     if(rail.getBoundingClientRect().width<50||rail.querySelector('button').getBoundingClientRect().height<32)throw Error('The navigation targets were too small');
+    const focusPane=(reverse=false)=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+      key:'F6',shiftKey:reverse,bubbles:true,cancelable:true,
+    }));
+    const paneFocused=name=>document.activeElement?.getAttribute('data-tiller-pane')===name;
+    rail.querySelector('button').focus();
+    focusPane();
+    if(!paneFocused('sidebar'))throw Error('F6 did not move from navigation to the sidebar');
+    focusPane();
+    if(!paneFocused('workspace'))throw Error('F6 did not move from the sidebar to the workspace');
+    const terminalToggle=document.querySelector('button[aria-label="Toggle terminal dock"]');
+    terminalToggle.click();
+    await waitFor(()=>document.querySelector('[data-tiller-pane="terminal"]'),'The terminal did not open for pane navigation');
+    document.querySelector('[data-tiller-pane="workspace"]').focus();
+    focusPane();
+    if(!paneFocused('terminal'))throw Error('F6 skipped the open terminal');
+    focusPane(true);
+    if(!paneFocused('workspace'))throw Error('Shift+F6 did not move back from the terminal');
+    terminalToggle.click();
+    await waitFor(()=>!document.querySelector('[data-tiller-pane="terminal"]'),'The terminal stayed open when hidden');
+    document.querySelector('[data-tiller-pane="workspace"]').focus();
+    focusPane();
+    if(!paneFocused('status'))throw Error('F6 did not skip the hidden terminal');
+    focusPane();
+    if(!paneFocused('toolbar'))throw Error('F6 did not wrap to the toolbar');
     (await waitFor(() => document.querySelector('button[aria-label="Add project"]'), 'Add project button')).click();
+    const projectFolder=await waitFor(()=>document.querySelector('[role="dialog"] input#project-folder'),'Project dialog did not open');
+    projectFolder.focus();
+    focusPane();
+    if(document.activeElement!==projectFolder)throw Error('F6 moved focus out of the project dialog');
+    window.ipc.postMessage('TRACE visible pane navigation and modal focus retention verified');
     (await waitFor(() => button('Browse'), 'Native Browse button')).click();
     await waitFor(() => {
       const error=document.querySelector('.rt-CalloutRoot')?.textContent;
@@ -67,6 +96,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(() => heading('repo'), 'Project did not load');
     const registered=await (await fetch('/api/state')).json();
     if(registered.projects.find(project=>project.id==='sample-project')?.check!=='')throw Error('A project could not be added with no verification');
+    terminalToggle.click();
+    pressKey(await waitFor(()=>document.querySelector('[role="tab"][aria-label="Interactive shell"]'),'The embedded shell tab did not open'),'Enter');
+    const shellInput=await waitFor(()=>document.querySelector('.tiller-shell-surface .xterm-helper-textarea'),'The terminal keyboard input was unavailable');
+    shellInput.focus();
+    focusPane(true);
+    if(!paneFocused('workspace'))throw Error('Shift+F6 did not leave the xterm keyboard input');
+    pressKey(document.querySelector('[role="tab"][aria-label="Terminal"]'),'Enter');
+    terminalToggle.click();
     if(window.verifyPlanBuild&&!window.verifySkipChecks){
       const configured=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:window.testProject,check:'node --test'})});
       if(!configured.ok)throw Error('Could not configure verification for the live test build');

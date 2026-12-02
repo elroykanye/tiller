@@ -40,6 +40,8 @@ Chat and task models are separate. A confirmed task can auto-start a linked run.
 
 Each chat’s **…** menu lets you rename it, pin it in history, or archive it. Expand **Archived** in the Chats sidebar to read or restore archived chats. **F2** renames the active chat. **Ctrl+Shift+T** reopens a closed tab. The sidebar search matches titles and message text within the selected project.
 
+Press **F6** to move among the visible workspace panes and **Shift+F6** to go back. Press **Tab** to move through the controls in the focused pane.
+
 Tab into **Open chats** or **Open files**. Use Left or Right to move between tabs, Home or End to jump to either end, and Enter or Space to switch to the focused tab. Delete closes the focused tab. Tiller asks before discarding an unsaved editor draft and returns focus to that tab if you cancel.
 
 The Chats sidebar’s search button can search across projects and open a matching message. The Files sidebar’s search button searches file contents and opens matching lines in source view. Unsent drafts and attached file references are stored by chat in the desktop profile.
