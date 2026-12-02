@@ -31,6 +31,12 @@ fn main() {
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
     fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n\n| Name | Result |\n|---|---|\n| Tiller | Ready |\n\n- [x] Verified\n\n![Local diagram](images/examples/diagram%20test.svg)\n\n[Next document](next.md)\n").unwrap();
     fs::write(project.join("next.md"), "# Second Document\n").unwrap();
+    fs::create_dir(project.join("vendor")).unwrap();
+    fs::write(
+        project.join("vendor/tiller_fixture_dependency.py"),
+        "STATUS = 'prepared'\n",
+    )
+    .unwrap();
     fs::create_dir(project.join("more")).unwrap();
     for index in 0..70 {
         fs::write(project.join(format!("more/file-{index:02}.md")), "A file\n").unwrap();

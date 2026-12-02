@@ -9,8 +9,9 @@ export type VerificationReport={
   revision:string;sandbox_ready:boolean;runtimes:Record<string,string>;presets:Preset[];missing:string[];recognized:boolean;
 };
 
-export function VerificationPreflight({path,revision,command,load,onSelect}:Input&{
+export function VerificationPreflight({path,revision,command,load,onSelect,pins,onPin}:Input&{
   load:(input:Input)=>Promise<VerificationReport>;onSelect?:(value:string)=>void;
+  pins?:Record<string,string>;onPin?:(tool:string,version:string|undefined)=>void;
 }) {
   const key=JSON.stringify([path.trim(),revision?.trim()]);
   const [result,setResult]=useState<{key:string;command:string;report:VerificationReport}>();
@@ -41,8 +42,14 @@ export function VerificationPreflight({path,revision,command,load,onSelect}:Inpu
       {report.sandbox_ready?<Text size="1" color="gray">Test sandbox ready.</Text>:
         <Callout.Root size="1" color="amber"><Callout.Text>The test sandbox could not start. Check Bubblewrap in Connections.</Callout.Text></Callout.Root>}
       {Object.keys(report.runtimes).length>0&&<Flex gap="1" wrap="wrap">
-        {Object.entries(report.runtimes).map(([tool,version])=><Code size="1" key={tool}>{tool} {version}</Code>)}
+        {Object.entries(report.runtimes).map(([tool,version])=>onPin
+          ?<Button size="1" type="button" variant={pins?.[tool]===version?'solid':'soft'} key={tool}
+            aria-label={'Pin '+tool+' version'} aria-pressed={pins?.[tool]===version}
+            onClick={()=>onPin(tool,pins?.[tool]===version?undefined:version)}>{tool} {version}</Button>
+          :<Code size="1" key={tool}>{tool} {version}</Code>)}
       </Flex>}
+      {report.sandbox_ready&&Object.entries(pins??{}).filter(([tool,version])=>report.runtimes[tool]!==version)
+        .map(([tool,version])=><Text key={tool} size="1" color="amber">{tool} is pinned to {version}. Found {report.runtimes[tool]||'no available runtime'}.</Text>)}
       {report.sandbox_ready&&!!command.trim()&&(missing?.length
         ?<Text size="1" color="amber">Missing from the test sandbox · {missing.join(', ')}</Text>
         :<Text size="1" color="gray">{recognized?'The required runtimes are available.':'For a custom command, review its tools and dependencies before running.'}</Text>)}

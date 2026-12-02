@@ -142,6 +142,8 @@ mod tests {
             root: format!("/tmp/{id}"),
             check: String::new(),
             backup_folder: None,
+            verification_setup: String::new(),
+            verification_runtimes: Default::default(),
             routing: Default::default(),
             archived: false,
             run_limit,

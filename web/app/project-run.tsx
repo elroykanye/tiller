@@ -87,7 +87,8 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
             <Choice label="Model reviewer" value={reviewer} items={[[ 'Off','Off' ],[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={setReviewer}/>
           </Flex>
           <Text size="1" color="gray">{project.check?'Tiller runs the project tests before any model review.':'This project has no test command. Model review can inspect the diff.'}</Text>
-          <VerificationPreflight path={project.root} revision={input.base_revision} command={project.check}
+          {project.check&&project.verification_setup&&<Text size="1" color="gray">Dependency setup runs offline before tests.</Text>}
+          <VerificationPreflight path={project.root} revision={input.base_revision} command={project.check} pins={project.verification_runtimes}
             load={input=>request<VerificationReport>('verification/preflight',input)}/>
         </>}
         {error&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{error}</Callout.Text></Callout.Root>}

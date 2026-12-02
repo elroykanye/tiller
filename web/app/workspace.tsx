@@ -4,14 +4,14 @@ import type { Evidence } from './run-evidence';
 import { VerificationPreflight, type VerificationReport } from './verification-preflight';
 
 import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useState } from 'react';
-import { Badge, Box, Button, Callout, Dialog as RadixDialog, Flex, Heading, IconButton, Kbd, ScrollArea, Select, Separator, Slider, Switch, Text, TextField, Tooltip } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Code, Dialog as RadixDialog, Flex, Heading, IconButton, Kbd, ScrollArea, Select, Separator, Slider, Switch, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
 export type DeliveryMode = 'review' | 'automatic';
 export type ProjectRouting = { switch_on_limit:boolean; token_budget?:number };
-export type Project = { id: string; name: string; root: string; check: string; backup_folder?:string; archived?: boolean; run_limit?:number; routing?:ProjectRouting };
+export type Project = { id: string; name: string; root: string; check: string; verification_setup?:string; verification_runtimes?:Record<string,string>; backup_folder?:string; archived?: boolean; run_limit?:number; routing?:ProjectRouting };
 export type TokenContext = {
   model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
   stage?:Mode;
@@ -37,7 +37,7 @@ export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
 };
-export type Run = { routing_tokens?:number; fallback_from?:Provider; id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; queue_order?:number; evidence?:Evidence; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[];reviewed_input?:string;delivery?:DeliveryMode;delivery_files?:Record<string,string>;verified_files?:string[] };
+export type Run = { test_command?:string; verification_plan?:{setup:string;test:string;runtimes?:Record<string,string>}; routing_tokens?:number; fallback_from?:Provider; id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; queue_order?:number; evidence?:Evidence; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[];reviewed_input?:string;delivery?:DeliveryMode;delivery_files?:Record<string,string>;verified_files?:string[] };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
 export type ConnectionStatus = { gpt: boolean; claude: boolean };
 export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };
@@ -170,9 +170,11 @@ export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:
   </Dialog>;
 }
 
-export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSave:(path:string,check:string)=>Promise<void>;onClose:()=>void}) {
+export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSave:(path:string,check:string,setup:string,runtimes:Record<string,string>)=>Promise<void>;onClose:()=>void}) {
   const [path,setPath]=useState(project?.root||'');
   const [check,setCheck]=useState(project?.check||'');
+  const [setup,setSetup]=useState(project?.verification_setup||'');
+  const [runtimes,setRuntimes]=useState(project?.verification_runtimes??{});
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [native,setNative]=useState(false);
@@ -188,7 +190,7 @@ export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSav
   }
   async function save(event:FormEvent) {
     event.preventDefault();setBusy(true);setError('');
-    try {await onSave(path,check);}
+    try {await onSave(path,check,setup,runtimes);}
     catch(failure){setError((failure as Error).message);}
     finally{setBusy(false);}
   }
@@ -204,9 +206,23 @@ export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSav
           <Text as="label" htmlFor="project-verification" size="2">Test command <Text color="gray">(optional)</Text></Text>
           <TextField.Root id="project-verification" mt="1" value={check} onChange={(e)=>setCheck(e.target.value)} placeholder="Example: node --test" maxLength={1024} aria-describedby="project-verification-help"/>
           <Text as="div" id="project-verification-help" size="1" color="gray" mt="1">Tiller runs this after edits in an isolated checkout. Leave it blank to skip verification.</Text>
-          <VerificationPreflight path={path} command={check} onSelect={setCheck}
-            load={input=>request<VerificationReport>('verification/preflight',input)}/>
+          <VerificationPreflight path={path} command={check} onSelect={setCheck} pins={runtimes}
+            onPin={(tool,version)=>setRuntimes(previous=>{
+              const next={...previous};
+              if(version)next[tool]=version;else delete next[tool];
+              return next;
+            })} load={input=>request<VerificationReport>('verification/preflight',input)}/>
+          {!!Object.keys(runtimes).length&&<Flex gap="2" align="center" mt="1" wrap="wrap">
+            <Text size="1" color="gray">Pinned {Object.entries(runtimes).map(([tool,version])=>tool+' '+version).join(', ')}</Text>
+            <Button type="button" size="1" variant="ghost" onClick={()=>setRuntimes({})}>Clear runtime pins</Button>
+          </Flex>}
         </Box>
+        <details open={project?.verification_setup?true:undefined}>
+          <Text asChild size="2"><summary>Dependency setup (optional)</summary></Text>
+          <TextField.Root mt="2" aria-label="Dependency setup command" maxLength={1024} value={setup}
+            onChange={event=>setSetup(event.target.value)} placeholder='Example: mkdir -p "$TILLER_DEPS/bin"'/>
+          <Text as="div" size="1" color="gray" mt="1">Runs before tests in the same offline sandbox. Store generated dependencies in <Code size="1">$TILLER_DEPS</Code>.</Text>
+        </details>
         {error&&<Callout.Root size="1" color="red"><Callout.Text>{error}</Callout.Text></Callout.Root>}
         <Flex justify="end" gap="2"><Button type="button" size="1" color="gray" variant="soft" onClick={onClose}>Cancel</Button><Button size="1" disabled={busy||picking}>{project?'Save project':'Add project'}</Button></Flex>
       </Flex>

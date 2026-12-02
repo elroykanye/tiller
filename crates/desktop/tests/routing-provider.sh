@@ -53,6 +53,14 @@ case "$provider:$prompt" in
     printf '%s\n' '<h1>Fallback built this page</h1>' > routing-fallback.html
     printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai-codex","stopReason":"stop","content":[{"text":"Created routing-fallback.html."}],"usage":{"input":30,"output":5,"cacheRead":0,"cacheWrite":0}}]}'
     ;;
+  claude-code-cli:*ENV-SETUP-FAIL*)
+    printf '%s\n' '<h1>Failed setup fixture</h1>' > environment-failed.html
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"Created environment-failed.html."}]}]}'
+    ;;
+  claude-code-cli:*ENV-SETUP*)
+    printf '%s\n' '<h1>Environment fixture</h1>' > environment-check.html
+    printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"Created environment-check.html."}]}]}'
+    ;;
   claude-code-cli:*ROUTING-BUDGET*)
     printf '%s\n' '<h1>Routing budget fixture</h1>' > routing-budget.html
     printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","provider":"claude-code-cli","stopReason":"stop","content":[{"text":"Created routing-budget.html."}],"usage":{"input":21,"output":4,"cacheRead":0,"cacheWrite":0}}]}'

@@ -133,6 +133,7 @@ export default function Tiller() {
   const linkedBuilds=new Map(scopedRuns.filter((entry)=>entry.source_plan).map((entry)=>[entry.source_plan,entry]));
   const model=chat?(chatModels[chat.id]||chat.model):prefs.model;
   const check=project?project.check:'node --test calendar.test.mjs';
+  const recordedTest=run?.verification_plan?.test??run?.test_command;
   const markdownFile=preview && /\.(md|markdown|mdown|mkd)$/i.test(preview.path);
 
   const updatePrefs=useCallback((next:Partial<Preferences>)=>setPrefs((old)=>({...old,...next})),[]);
@@ -416,8 +417,9 @@ export default function Tiller() {
     catch(error){showProblem(error);}
   }
 
-  async function saveProject(path:string,check:string){
-    const {id}=await request<{id:string}>('projects',{path,check:modal==='project-edit'?check:check.trim()||undefined});
+  async function saveProject(path:string,check:string,setup:string,runtimes:Record<string,string>){
+    const {id}=await request<{id:string}>('projects',{path,check:modal==='project-edit'?check:check.trim()||undefined,verification_setup:modal==='project-edit'?setup:setup.trim()||undefined,
+      verification_runtimes:modal==='project-edit'||Object.keys(runtimes).length?runtimes:undefined});
     await refresh();
     if(id!==projectId)chooseProject(id);
     setModal(undefined);
@@ -606,7 +608,7 @@ export default function Tiller() {
     } catch(error){showProblem(error);}
   }
 
-  async function command(value:string,target=terminalTarget){
+  async function command(value:string,target=terminalTarget,verification=false){
     const key=target?.id||(projectId?'project:'+projectId:'');
     if(!key||!value.trim()||commandBusy)return;
     updatePrefs({console:true});setCommandBusy(true);
@@ -614,7 +616,7 @@ export default function Tiller() {
     setCmd('');
     try {
       const path=target?'runs/'+target.id+'/terminal':'projects/'+projectId+'/terminal';
-      const result=await request<{success:boolean;output:string}>(path,{command:value});
+      const result=await request<{success:boolean;output:string}>(path,verification?{verification:true}:{command:value});
       setTerminal(old=>({...old,[key]:(old[key]+result.output+'\n'+(result.success?'':'Command failed.\n')).slice(-20000)}));
     } catch(error){
       setTerminal(old=>({...old,[key]:(old[key]+(error as Error).message+'\n').slice(-20000)}));
@@ -771,13 +773,16 @@ export default function Tiller() {
         }}/>}
         {inspector==='Checks'&&<Box p="2">
           {run.model_review&&<Text as="div" size="2" color={run.model_review==='Passed'?'green':'amber'} mb="2">Model review · {run.model_review}</Text>}
-          <pre style={code}>{run.checks||(historicalRun?'No recorded check output.':check?'No test output yet.':'No test command configured.')}</pre>{check&&!historicalRun&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');setTerminalScope('Run checkout');void command(check,run);}}><Play size={12}/> Re-run checks</Button>}</Box>}
+          {run.verification_plan?.runtimes&&<Flex gap="1" wrap="wrap" mb="2" aria-label="Pinned verification runtimes">
+            {Object.entries(run.verification_plan.runtimes).map(([tool,version])=><Code size="1" key={tool}>{tool} {version}</Code>)}
+          </Flex>}
+          <pre style={code}>{run.checks||(historicalRun?'No recorded check output.':recordedTest?'No test output yet.':'No test command configured.')}</pre>{recordedTest&&!historicalRun&&<Button size="1" variant="soft" mt="2" disabled={running(run)||commandBusy} onClick={()=>{setDockTab('Terminal');setTerminalScope('Run checkout');void command(recordedTest,run,true);}}><Play size={12}/> Re-run checks</Button>}</Box>}
         {inspector==='Plan'&&<Flex p="3" direction="column" gap="3">
           {inspectorPlan&&<Box>
             <Text as="div" size="1" color="gray">{historicalRun?'Historical plan':run.source_plan?'Approved plan':'Proposed plan'}</Text>
             <FormattedMarkdown text={inspectorPlan} size={prefs.font}/>
           </Box>}
-          {!historicalRun&&<Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{check||'No test command configured.'}</Code></Box>}
+          {!historicalRun&&<Box><Text as="div" size="1" color="gray">Verification</Text><Code size="1">{(recordedTest??check)||'No test command configured.'}</Code></Box>}
           {run.source_plan&&<Button size="1" variant="soft" onClick={()=>{const source=scopedRuns.find(entry=>entry.id===run.source_plan);if(source)openRun(source,'Plan');}}>Open source plan</Button>}
         </Flex>}
         {inspector==='Context'&&<Flex p="3" direction="column" gap="3"><Box><Text as="div" size="1" color="gray">Project</Text><Text size="2">{project?.name||'Calendar fixture'}</Text></Box>

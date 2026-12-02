@@ -90,7 +90,7 @@ pub(super) async fn preflight(
             let versions = output
                 .lines()
                 .filter_map(|line| line.split_once('\t'))
-                .filter(|(tool, _)| matches!(*tool, "node" | "npm" | "python3" | "cargo" | "rustc"))
+                .filter(|(tool, _)| known_runtime(tool))
                 .map(|(tool, version)| (tool.to_owned(), version.chars().take(120).collect()))
                 .collect::<BTreeMap<String, String>>();
             (true, versions)
@@ -110,6 +110,10 @@ pub(super) async fn preflight(
         "missing": missing,
         "recognized": !tools_for(command).is_empty(),
     })))
+}
+
+pub(super) fn known_runtime(tool: &str) -> bool {
+    matches!(tool, "node" | "npm" | "python3" | "cargo" | "rustc")
 }
 
 fn tools_for(command: &str) -> &'static [&'static str] {

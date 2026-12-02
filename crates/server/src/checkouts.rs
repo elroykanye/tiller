@@ -538,6 +538,8 @@ mod tests {
                 root: root.to_str().unwrap().into(),
                 archived: true,
                 backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
                 routing: Default::default(),
                 check: String::new(),
                 run_limit: 1,

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     env, fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
@@ -37,8 +37,8 @@ use std::{
 pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, Message, Project, ProjectReference, ProjectRouting, Run,
-    RunEnd, RunEvidence, RunFailure, RunPhase, RunToolActivity, Workbench, active, add_message,
-    confirmed_goal, load, store,
+    RunEnd, RunEvidence, RunFailure, RunPhase, RunToolActivity, VerificationPlan, Workbench,
+    active, add_message, confirmed_goal, load, store,
 };
 use tiller_integrations::{Integrations, Tool};
 pub use tiller_providers::PiRuntime;
@@ -71,8 +71,38 @@ struct App {
     queue_retry_pending: AtomicBool,
     applying: Mutex<()>,
     checkout_changes: Mutex<()>,
+    checkout_verifications: SyncMutex<HashSet<String>>,
     shells: tiller_terminal::Sessions,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
+}
+
+struct CheckoutVerification<'a> {
+    active: &'a SyncMutex<HashSet<String>>,
+    id: &'a str,
+}
+
+impl Drop for CheckoutVerification<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(self.id);
+    }
+}
+
+fn check_checkout_verification(app: &App, id: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if app
+        .checkout_verifications
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(id)
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Wait for the current verification to finish before restarting the run.",
+        ));
+    }
+    Ok(())
 }
 
 struct RunJob {
@@ -225,11 +255,32 @@ async fn resolve_project_run(
     Ok((root, base_revision))
 }
 
+fn verification_settings(
+    data: &Workbench,
+    project_id: Option<&str>,
+    mode: &str,
+) -> Option<VerificationPlan> {
+    if mode != "Build" {
+        return None;
+    }
+    let project_id = project_id?;
+    let project = data
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)?;
+    Some(VerificationPlan {
+        setup: project.verification_setup.clone(),
+        test: project.check.clone(),
+        runtimes: project.verification_runtimes.clone(),
+    })
+}
+
 async fn prepared_project_prompt(
     project_id: &str,
     root: &FsPath,
     revision: &str,
     input: &ProjectRunInput,
+    verification: Option<&VerificationPlan>,
 ) -> Result<(String, String), (StatusCode, Json<Value>)> {
     let mode = input.mode.as_deref().unwrap_or("Build");
     let paths = if mode == "Build" {
@@ -241,7 +292,7 @@ async fn prepared_project_prompt(
     };
     let prompt = run_inputs::initial_prompt(mode, input.task.trim(), Some(&paths));
     let binding = json!({"project_id":project_id,"folder":root.to_string_lossy(),"base_revision":revision,
-        "model":input.model,"mode":mode,"review_model":input.review_model,"delivery":input.delivery,"prompt":prompt});
+        "model":input.model,"mode":mode,"review_model":input.review_model,"delivery":input.delivery,"verification":verification,"prompt":prompt});
     let version = run_inputs::digest(&binding.to_string());
     Ok((prompt, version))
 }
@@ -254,7 +305,12 @@ async fn preview_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let (root, revision) = resolve_project_run(&app, &id, &input).await?;
-    let (text, version) = prepared_project_prompt(&id, &root, &revision, &input).await?;
+    let verification = {
+        let data = app.data.lock().await;
+        verification_settings(&data, Some(&id), input.mode.as_deref().unwrap_or("Build"))
+    };
+    let (text, version) =
+        prepared_project_prompt(&id, &root, &revision, &input, verification.as_ref()).await?;
     Ok(Json(
         json!({"text":text,"version":version,"base_revision":revision}),
     ))
@@ -270,8 +326,16 @@ async fn create_project_run(
     let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
     let task = input.task.trim();
     let mode = input.mode.as_deref().unwrap_or("Build");
+    let preview_setup = if input.preview_version.is_some() {
+        let data = app.data.lock().await;
+        verification_settings(&data, Some(&id), mode)
+    } else {
+        None
+    };
     let reviewed_input = if let Some(expected) = &input.preview_version {
-        let (prompt, version) = prepared_project_prompt(&id, &root, &base_revision, &input).await?;
+        let (prompt, version) =
+            prepared_project_prompt(&id, &root, &base_revision, &input, preview_setup.as_ref())
+                .await?;
         if expected != &version {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -291,6 +355,13 @@ async fn create_project_run(
         return Err(error(
             StatusCode::CONFLICT,
             "The project folder changed. Reopen the run dialog.",
+        ));
+    }
+    let verification_plan = verification_settings(&data, Some(&id), mode);
+    if input.preview_version.is_some() && preview_setup != verification_plan {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Test settings changed. Refresh the run input preview.",
         ));
     }
     let order = queue_order(&data, Some(&id))?;
@@ -321,6 +392,7 @@ async fn create_project_run(
         mode: mode.into(),
         base_revision: Some(base_revision),
         reviewed_input,
+        verification_plan,
         delivery: (mode == "Build").then(|| input.delivery.unwrap_or_default()),
         model: input.model,
         status: "Queued".into(),
@@ -677,6 +749,7 @@ async fn send(
                 return Err(problem);
             }
         };
+        let verification_plan = verification_settings(&data, project_id.as_deref(), mode);
         let run_id = Uuid::new_v4().to_string();
         data.runs.push(Run {
             id: run_id.clone(),
@@ -696,6 +769,7 @@ async fn send(
             delivery: (project_id.is_some() && mode == "Build")
                 .then(|| input.delivery.unwrap_or_default()),
             project_id,
+            verification_plan,
             patch: String::new(),
             instructions: Vec::new(),
             accepting_input: true,
@@ -1369,6 +1443,7 @@ async fn approve_plan(
         id: run_id.clone(),
         chat_id: source.chat_id.clone(),
         project_id: source.project_id.clone(),
+        verification_plan: verification_settings(&data, source.project_id.as_deref(), "Build"),
         delivery: source
             .project_id
             .as_ref()
@@ -1441,6 +1516,24 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
         None
     };
 
+    let verification_plan = if run.mode != "Build" {
+        None
+    } else if let Some(plan) = run.verification_plan.clone() {
+        Some(plan)
+    } else if let Some(project) = &selected {
+        let plan = VerificationPlan {
+            setup: String::new(),
+            runtimes: Default::default(),
+            test: run
+                .test_command
+                .clone()
+                .unwrap_or_else(|| project.check.clone()),
+        };
+        update_run(app, id, |run| run.verification_plan = Some(plan.clone())).await?;
+        Some(plan)
+    } else {
+        None
+    };
     let fresh = !dir.exists();
     let mut baseline = String::new();
     if let Some(project) = &selected {
@@ -1576,9 +1669,9 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
     if (selected.is_some() && patch.is_empty()) || (selected.is_none() && after == baseline) {
         return Err("Pi returned without changing the run checkout.".into());
     }
-    let skip_verification = selected
+    let skip_verification = verification_plan
         .as_ref()
-        .is_some_and(|project| project.check.trim().is_empty());
+        .is_some_and(|plan| plan.test.trim().is_empty());
     let edited = update_run(app, id, |r| {
         r.after = after;
         r.patch = patch;
@@ -1589,9 +1682,9 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
             r.status = "Checking".into();
             r.evidence.begin(RunPhase::Verification, evidence_now());
             r.checks.clear();
-            r.test_command = Some(selected.as_ref().map_or_else(
+            r.test_command = Some(verification_plan.as_ref().map_or_else(
                 || "node --test calendar.test.mjs".into(),
-                |project| project.check.clone(),
+                |plan| plan.test.clone(),
             ));
         }
     })
@@ -1605,14 +1698,8 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
             answering_model
         ));
     }
-    let verification = if let Some(project) = &selected {
-        project::command(
-            &dir,
-            &project.check,
-            std::time::Duration::from_secs(90),
-            app.engine.bundled_node(),
-        )
-        .await
+    let verification = if let Some(plan) = &verification_plan {
+        project::verification_command(&dir, plan, app.engine.bundled_node()).await
     } else {
         fixture::verify(&dir, app.engine.bundled_node()).await
     };
@@ -1625,7 +1712,7 @@ async fn execute(app: &App, id: &str) -> Result<String, String> {
                 (RunFailure::VerificationSetup, "Verification could not run.")
             };
             update_run(app, id, |run| {
-                run.checks = message.into();
+                run.checks = format!("{message} {problem}");
                 run.evidence.fail(category, evidence_now());
             })
             .await?;
@@ -2032,6 +2119,8 @@ async fn finish_review(app: &App, id: &str, dir: &FsPath, run: &Run) -> Result<S
 struct RegisterProject {
     path: String,
     check: Option<String>,
+    verification_setup: Option<String>,
+    verification_runtimes: Option<BTreeMap<String, String>>,
 }
 
 async fn register_project(
@@ -2041,6 +2130,30 @@ async fn register_project(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let check = input.check.as_deref().map(str::trim);
+    let setup = input.verification_setup.as_deref().map(str::trim);
+    if input
+        .verification_runtimes
+        .as_ref()
+        .is_some_and(|runtimes| {
+            runtimes.iter().any(|(tool, version)| {
+                !verification::known_runtime(tool)
+                    || version.trim().is_empty()
+                    || version.len() > 120
+                    || version.chars().any(char::is_control)
+            })
+        })
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Pin a valid version for a supported test runtime.",
+        ));
+    }
+    if setup.is_some_and(|command| command.len() > 1024) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Use a dependency setup command up to 1,024 characters.",
+        ));
+    }
     if check.is_some_and(|command| command.len() > 1024) {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -2060,6 +2173,7 @@ async fn register_project(
         .to_str()
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?;
     let mut data = app.data.lock().await;
+    let before = data.projects.clone();
     let id = if let Some(existing) = data
         .projects
         .iter_mut()
@@ -2068,6 +2182,12 @@ async fn register_project(
         existing.archived = false;
         if let Some(command) = check {
             existing.check = command.into();
+        }
+        if let Some(command) = setup {
+            existing.verification_setup = command.into();
+        }
+        if let Some(runtimes) = input.verification_runtimes {
+            existing.verification_runtimes = runtimes;
         }
         existing.id.clone()
     } else {
@@ -2083,13 +2203,18 @@ async fn register_project(
             root: root.into(),
             check: check.unwrap_or_default().into(),
             backup_folder: None,
+            verification_setup: setup.unwrap_or_default().into(),
+            verification_runtimes: input.verification_runtimes.unwrap_or_default(),
             routing: Default::default(),
             archived: false,
             run_limit: tiller_core::default_project_run_limit(),
         });
         id
     };
-    save(&app, &data)?;
+    if let Err(problem) = save(&app, &data) {
+        data.projects = before;
+        return Err(problem);
+    }
     Ok(Json(json!({"id":id})))
 }
 
@@ -2788,6 +2913,7 @@ async fn revise_run(
         }
     }
     let mut data = app.data.lock().await;
+    check_checkout_verification(&app, &id)?;
     let order = queue_order(&data, snapshot.project_id.as_deref())?;
     let run = data
         .runs
@@ -2800,6 +2926,13 @@ async fn revise_run(
     run.evidence.begin(RunPhase::Queued, evidence_now());
     run.review_pending = false;
     run.checks.clear();
+    if run.verification_plan.is_none() {
+        run.verification_plan = run.test_command.as_ref().map(|test| VerificationPlan {
+            setup: String::new(),
+            test: test.clone(),
+            runtimes: Default::default(),
+        });
+    }
     run.test_command = None;
     run.model_review = None;
     run.delivery_files.clear();
@@ -3000,6 +3133,10 @@ fn evidence_document(run: &Run, project: Option<&str>) -> Value {
         "tool_activity": run.tool_activity,
         "verification": {
             "command": run.test_command,
+            "environment": run.verification_plan.as_ref().map(|plan| json!({
+                "dependency_setup": !plan.setup.is_empty(),
+                "pinned_runtimes": plan.runtimes,
+            })),
             "output": run.checks,
             "review_model": run.review_model,
             "model_review": run.model_review,
@@ -3308,7 +3445,10 @@ async fn integration_action(
 
 #[derive(Deserialize)]
 struct TerminalInput {
+    #[serde(default)]
     command: String,
+    #[serde(default)]
+    verification: bool,
 }
 
 #[derive(Deserialize)]
@@ -3424,8 +3564,43 @@ async fn terminal(
         ));
     }
     let folder = app.runtime.join("runs").join(&run.id);
+    let plan = run.verification_plan.clone().or_else(|| {
+        run.test_command.clone().map(|test| VerificationPlan {
+            setup: String::new(),
+            test,
+            runtimes: Default::default(),
+        })
+    });
+    let _verification = if input.verification {
+        shell::check_run_shell(&app, &id)?;
+        app.checkout_verifications
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.clone());
+        Some(CheckoutVerification {
+            active: &app.checkout_verifications,
+            id: &id,
+        })
+    } else {
+        None
+    };
     drop(data);
     drop(jobs);
+    if input.verification {
+        let plan = plan
+            .filter(|plan| !plan.test.trim().is_empty())
+            .ok_or_else(|| {
+                error(
+                    StatusCode::CONFLICT,
+                    "This run has no recorded test command.",
+                )
+            })?;
+        let (success, output) =
+            project::verification_command(&folder, &plan, app.engine.bundled_node())
+                .await
+                .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem.to_string()))?;
+        return Ok(Json(json!({"success":success,"output":output})));
+    }
     run_terminal_command(&app, &folder, &input.command).await
 }
 
@@ -3491,6 +3666,7 @@ async fn control(
                 .finish(RunEnd::Cancelled, evidence_now());
         }
         "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
+            check_checkout_verification(&app, &id)?;
             shell::check_run_shell(&app, &id)?;
             if previous.reviewed_input.is_some()
                 && body
@@ -3858,6 +4034,7 @@ impl Runner {
             queue_retry_pending: AtomicBool::new(false),
             applying: Mutex::new(()),
             checkout_changes: Mutex::new(()),
+            checkout_verifications: SyncMutex::new(HashSet::new()),
             shells,
             chat_jobs: Mutex::new(HashMap::new()),
         });
@@ -4051,6 +4228,8 @@ mod queue_restart_tests {
                 root: temp.path().join("missing-project").to_string_lossy().into(),
                 check: String::new(),
                 backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
                 routing: Default::default(),
                 archived: false,
                 run_limit: 1,

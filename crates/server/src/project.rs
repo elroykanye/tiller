@@ -721,6 +721,34 @@ pub async fn command(
     timeout: Duration,
     bundled_node: Option<&Path>,
 ) -> io::Result<(bool, String)> {
+    sandbox_command(
+        dir,
+        &tiller_core::VerificationPlan {
+            test: script.into(),
+            setup: String::new(),
+            runtimes: Default::default(),
+        },
+        timeout,
+        bundled_node,
+    )
+    .await
+}
+
+pub async fn verification_command(
+    dir: &Path,
+    plan: &tiller_core::VerificationPlan,
+    bundled_node: Option<&Path>,
+) -> io::Result<(bool, String)> {
+    let timeout = if plan.setup.is_empty() { 90 } else { 180 };
+    sandbox_command(dir, plan, Duration::from_secs(timeout), bundled_node).await
+}
+
+async fn sandbox_command(
+    dir: &Path,
+    plan: &tiller_core::VerificationPlan,
+    timeout: Duration,
+    bundled_node: Option<&Path>,
+) -> io::Result<(bool, String)> {
     let node = bundled_node
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -772,6 +800,8 @@ pub async fn command(
         sandbox.arg("--ro-bind").arg(node).arg("/run/node");
     }
     const STARTED: &str = "TILLER_SANDBOX_STARTED\n";
+    const RUNTIMES_READY: &str = "TILLER_RUNTIMES_READY\n";
+    const READY: &str = "TILLER_TEST_STARTED\n";
     let output = tokio::time::timeout(
         timeout,
         sandbox
@@ -783,10 +813,43 @@ pub async fn command(
                 "/work",
                 "/usr/bin/sh",
                 "-c",
-                "printf 'TILLER_SANDBOX_STARTED\n'; exec /usr/bin/sh -c \"$1\"",
+                r#"printf 'TILLER_SANDBOX_STARTED\n'
+                test_command=$1
+                setup_command=$2
+                shift 2
+                check_versions() {
+                    while [ "$#" -ge 2 ]; do
+                        case "$1" in node|npm|python3|cargo|rustc) ;; *) return 1 ;; esac
+                        actual=$("$1" --version 2>/dev/null) || actual=unavailable
+                        if [ "$actual" != "$2" ]; then
+                            printf '%s requires %s (found %s).\n' "$1" "$2" "$actual" >&2
+                            return 1
+                        fi
+                        shift 2
+                    done
+                }
+                check_versions "$@" || exit 1
+                printf 'TILLER_RUNTIMES_READY\n'
+                if [ -n "$setup_command" ]; then
+                    export TILLER_DEPS=/tmp/tiller-deps
+                    export PATH="$TILLER_DEPS/bin:$PATH"
+                    export PYTHONPATH="$TILLER_DEPS/python"
+                    export CARGO_HOME="$TILLER_DEPS/cargo"
+                    mkdir -p "$TILLER_DEPS" || exit 1
+                    /usr/bin/sh -c "$setup_command" >&2 || exit 1
+                    check_versions "$@" || exit 1
+                fi
+                printf 'TILLER_TEST_STARTED\n'
+                exec /usr/bin/sh -c "$test_command""#,
                 "tiller-verification",
-                script,
+                plan.test.as_str(),
+                plan.setup.as_str(),
             ])
+            .args(
+                plan.runtimes
+                    .iter()
+                    .flat_map(|(tool, version)| [tool, version]),
+            )
             .output(),
     )
     .await
@@ -797,7 +860,30 @@ pub async fn command(
             "The isolated environment could not start. Check Bubblewrap in Connections.",
         ));
     };
-    let mut text: String = stdout.chars().take(12000).collect();
+    let Some(stdout) = stdout.strip_prefix(RUNTIMES_READY) else {
+        let details: String = String::from_utf8_lossy(&output.stderr)
+            .chars()
+            .take(1000)
+            .collect();
+        return Err(io::Error::other(format!(
+            "Pinned runtime check failed. {details}"
+        )));
+    };
+    let Some(stdout) = stdout.strip_prefix(READY) else {
+        let details: String = String::from_utf8_lossy(&output.stderr)
+            .chars()
+            .take(4000)
+            .collect();
+        return Err(io::Error::other(format!(
+            "Dependency setup failed. {details}"
+        )));
+    };
+    let mut text = if plan.setup.is_empty() {
+        String::new()
+    } else {
+        "Dependency setup completed.\n".into()
+    };
+    text.extend(stdout.chars().take(12000));
     text.extend(String::from_utf8_lossy(&output.stderr).chars().take(6000));
     Ok((output.status.success(), text))
 }

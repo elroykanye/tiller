@@ -65,6 +65,10 @@ pub struct Project {
     pub root: String,
     #[serde(default)]
     pub check: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verification_setup: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verification_runtimes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_folder: Option<String>,
     #[serde(default, skip_serializing_if = "ProjectRouting::is_default")]
@@ -73,6 +77,14 @@ pub struct Project {
     pub archived: bool,
     #[serde(default = "default_project_run_limit")]
     pub run_limit: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationPlan {
+    pub setup: String,
+    pub test: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtimes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -149,6 +161,8 @@ pub struct Run {
     pub checks: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_plan: Option<VerificationPlan>,
     pub before: String,
     pub after: String,
     #[serde(default)]

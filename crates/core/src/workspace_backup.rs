@@ -136,6 +136,8 @@ fn history_usage(sample: Value) -> Option<Value> {
 fn strip_runtime_links(data: &mut Workbench) {
     for project in &mut data.projects {
         project.check.clear();
+        project.verification_setup.clear();
+        project.verification_runtimes.clear();
         project.routing = Default::default();
     }
     for chat in &mut data.chats {
@@ -150,6 +152,7 @@ fn strip_runtime_links(data: &mut Workbench) {
     for run in &mut data.runs {
         run.queue_order = None;
         run.test_command = None;
+        run.verification_plan = None;
         run.reviewed_input = None;
         run.instructions.clear();
         run.accepting_input = false;
@@ -191,7 +194,7 @@ mod tests {
     #[test]
     fn keeps_history_while_stripping_live_runtime_links() {
         let raw = json!({
-            "projects":[{"id":"p","name":"Project","root":"/old/repo","check":"old script"}],
+            "projects":[{"id":"p","name":"Project","root":"/old/repo","check":"old script","verification_setup":"old setup","verification_runtimes":{"node":"v24"}}],
             "chats":[{"id":"c","title":"Chat","project_id":"p","model":"GPT","busy":true,
                 "retry_message":0,"reply_session":"old reply session","messages":[{
                     "speaker":"You","text":"Ship the patch","run_id":"r","request_id":"old request",
@@ -199,7 +202,7 @@ mod tests {
                 }]}],
             "runs":[{"id":"r","goal":"Ship the patch","chat_id":"c","project_id":"p","model":"GPT",
                 "status":"Queued","checks":"Review pending","before":"","after":"","events":[],
-                "queue_order":3,"test_command":"old script","instructions":["old instruction"],"accepting_input":true,
+                "queue_order":3,"test_command":"old script","verification_plan":{"setup":"old setup","test":"old script"},"instructions":["old instruction"],"accepting_input":true,
                 "review_pending":true,"reviewed_input":"old digest","delivery_files":{"file.txt":"old digest"},
                 "context_usage":[{"capture_id":"old capture","context_tokens":42,"model":"fixture","provider":"example","resumed":false},{"model":{"label":"bad"}},null],"patch":"saved patch"}]
         });
@@ -209,6 +212,8 @@ mod tests {
         let migrated = decode(&serde_json::to_vec(&raw).unwrap()).unwrap();
         for state in [decoded, migrated] {
             assert!(state.projects[0].check.is_empty());
+            assert!(state.projects[0].verification_setup.is_empty());
+            assert!(state.projects[0].verification_runtimes.is_empty());
             let chat = &state.chats[0];
             assert!(!chat.busy && chat.retry_message.is_none() && chat.reply_session.is_none());
             let message = &chat.messages[0];
@@ -222,6 +227,7 @@ mod tests {
             assert!(!run.review_pending && !run.accepting_input);
             assert!(run.instructions.is_empty() && run.delivery_files.is_empty());
             assert!(run.test_command.is_none());
+            assert!(run.verification_plan.is_none());
             assert_eq!(run.context_usage.len(), 1);
             assert_eq!(run.context_usage[0]["context_tokens"], 42);
             assert!(run.context_usage[0].get("capture_id").is_none());

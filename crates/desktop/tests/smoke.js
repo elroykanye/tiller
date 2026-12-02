@@ -49,6 +49,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     }, 'Native folder did not populate the project path');
     const check = document.querySelector('input[placeholder*="node --test"]');
     if(!check||check.required)throw Error('Project setup still requires a verification command');
+    if(!document.querySelector('input[aria-label="Dependency setup command"]'))
+      throw Error('Project setup did not offer optional dependency preparation');
     (await waitFor(()=>button('Suggest test commands'),'Project setup did not offer test presets')).click();
     (await waitFor(()=>button('Use Node test runner'),'The committed Node tests were not detected')).click();
     await waitFor(()=>check.value==='node --test','Selecting a preset did not populate the optional command');
@@ -1145,6 +1147,78 @@ window.addEventListener('DOMContentLoaded', async () => {
       const reviewedLimit=await byGoal(reviewedInput.task,'Blocked');
       if(reviewedLimit.fallback_from||!reviewedLimit.events.some(x=>x.includes('Retry with the reviewed model')))
         throw Error('The exact reviewed input was permitted to switch models');
+      const settingsControl=await waitFor(()=>document.querySelector('button[aria-label="Project settings"]'),'Project settings were unavailable for dependency preparation');
+      settingsControl.click();
+      const setupInput=await waitFor(()=>document.querySelector('input[aria-label="Dependency setup command"]'),'Dependency setup command field was unavailable');
+      setupInput.closest('details').querySelector('summary').click();
+      const prepareScript=String.raw`if touch /work/should-stay-private 2>/dev/null; then exit 20; fi; test ! -e "$TILLER_DEPS/bin/tiller-test-tool" && mkdir -p "$TILLER_DEPS/bin" && printf '#!/bin/sh\nprintf prepared\n' > "$TILLER_DEPS/bin/tiller-test-tool" && chmod +x "$TILLER_DEPS/bin/tiller-test-tool" && mkdir -p "$PYTHONPATH" && cp vendor/tiller_fixture_dependency.py "$PYTHONPATH/"`;
+      const verifyScript=String.raw`test "$(tiller-test-tool)" = prepared && test -f environment-check.html && python3 -B -c 'from tiller_fixture_dependency import STATUS; assert STATUS == "prepared"' && printf 'prepared dependency available\n'`;
+      inputValue(document.querySelector('#project-verification'),verifyScript);
+      inputValue(setupInput,prepareScript);
+      button('Suggest test commands').click();
+      const pinPython=await waitFor(()=>document.querySelector('button[aria-label="Pin python3 version"]'),'Python version was unavailable in the actual sandbox');
+      pinPython.click();
+      await waitFor(()=>pinPython.getAttribute('aria-pressed')==='true','Runtime pin was not selected');
+      button('Save project').click();
+      await waitFor(()=>!document.querySelector('[role=dialog]'),'Dependency setup settings did not save');
+      const settingsState=await readState();
+      const stored=settingsState.projects.find(row=>row.id==='sample-project');
+      if(stored.verification_setup!==prepareScript||stored.check!==verifyScript||!stored.verification_runtimes?.python3)throw Error('Project did not save the configured environment');
+      const envStart=await post(projectRunRoute,{task:'ENV-SETUP',model:'Claude',mode:'Build',delivery:'automatic'});
+      if(!envStart.ok)throw Error('Could not start dependency setup fixture');
+      const environment=await byGoal('ENV-SETUP','Completed');
+      if(!environment.verified_files?.includes('environment-check.html')||
+         !environment.checks.includes('Dependency setup completed.')||!environment.checks.includes('prepared dependency available')||
+         environment.verification_plan?.setup!==prepareScript||environment.verification_plan?.runtimes?.python3!==stored.verification_runtimes.python3)
+        throw Error('The isolated setup did not deliver verified output with its recorded environment');
+      const exportedEnvironment=await (await fetch('/api/runs/'+environment.id+'/evidence')).json();
+      if(!exportedEnvironment.verification?.environment?.dependency_setup||
+        exportedEnvironment.verification.environment.pinned_runtimes.python3!==stored.verification_runtimes.python3||
+        JSON.stringify(exportedEnvironment).includes(prepareScript))
+        throw Error('Run evidence omitted the environment or included the raw dependency command');
+      if((await fetch('/api/projects/sample-project/files?path=should-stay-private')).ok)
+        throw Error('Dependency preparation wrote into the working project');
+
+      const watchedInput={task:'ENV-SETUP-FAIL',model:'Claude',mode:'Build',delivery:'automatic'};
+      const priorPreview=await post(projectRunRoute+'/preview',watchedInput);
+      if(!priorPreview.ok)throw Error('Could not preview the recorded verification plan');
+      const watchedVersion=(await priorPreview.json()).version;
+      const changedPlan=await post('/api/projects',{path:window.testProject,check:"printf 'tests must not run'",verification_setup:"echo fixture-setup-failure; exit 17"});
+      if(!changedPlan.ok)throw Error('Could not configure failing setup fixture');
+      const stalePlan=await post(projectRunRoute,{...watchedInput,preview_version:watchedVersion});
+      if(stalePlan.status!==409)throw Error('A changed verification plan used an earlier run approval');
+      const previous=await post('/api/runs/'+environment.id+'/terminal',{verification:true});
+      const previousCheck=await previous.json();
+      if(!previous.ok||!previousCheck.success||!previousCheck.output.includes('prepared dependency available'))
+        throw Error('Rerunning a settled run did not use its original environment');
+      const badSetup=await post(projectRunRoute,{task:'ENV-SETUP-FAIL',model:'Claude',mode:'Build',delivery:'automatic'});
+      if(!badSetup.ok)throw Error('Could not start failing dependency setup fixture');
+      const failure=await byGoal('ENV-SETUP-FAIL','Blocked');
+      if(failure.evidence?.failure!=='verification_setup'||!failure.checks.includes('fixture-setup-failure')||
+         failure.checks.includes('tests must not run')||
+         (await fetch('/api/projects/sample-project/files?path=environment-failed.html')).ok)
+        throw Error('A failing setup did not block tests and file delivery');
+      const mismatch=await post('/api/projects',{path:window.testProject,check:"echo test-phase-must-not-start",verification_setup:"echo setup-phase-must-not-start",
+        verification_runtimes:{python3:'Python 0.0.0'}});
+      if(!mismatch.ok)throw Error('Could not configure a mismatched runtime pin');
+      const pinRun=await post(projectRunRoute,{...watchedInput,task:'ENV-SETUP-FAIL PIN'});
+      if(!pinRun.ok)throw Error('Could not start runtime pin fixture');
+      const rejected=await byGoal('ENV-SETUP-FAIL PIN','Blocked');
+      if(rejected.evidence?.failure!=='verification_setup'||!rejected.checks.includes('Pinned runtime check failed')||
+         rejected.checks.includes('setup-phase-must-not-start')||rejected.checks.includes('test-phase-must-not-start'))
+        throw Error('A mismatched runtime pin allowed setup or verification to run');
+      const shadowScript=String.raw`mkdir -p "$TILLER_DEPS/bin" && printf '#!/bin/sh\nprintf "Python 0.0.0\\n"\n' > "$TILLER_DEPS/bin/python3" && chmod +x "$TILLER_DEPS/bin/python3"`;
+      const shadow=await post('/api/projects',{path:window.testProject,check:"echo test-phase-must-not-start",verification_setup:shadowScript,
+        verification_runtimes:{python3:stored.verification_runtimes.python3}});
+      if(!shadow.ok)throw Error('Could not configure the prepared runtime guard fixture');
+      const shadowedRun=await post(projectRunRoute,{...watchedInput,task:'ENV-SETUP-FAIL SHADOW'});
+      if(!shadowedRun.ok)throw Error('Could not start the prepared runtime guard fixture');
+      const shadowed=await byGoal('ENV-SETUP-FAIL SHADOW','Blocked');
+      if(shadowed.evidence?.failure!=='verification_setup'||!shadowed.checks.includes('found Python 0.0.0')||
+        shadowed.checks.includes('test-phase-must-not-start'))
+        throw Error('Dependency setup changed a pinned runtime without blocking tests');
+      window.ipc.postMessage('TRACE dependency setup, rerun, and failed preparation verified');
+
     }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }
