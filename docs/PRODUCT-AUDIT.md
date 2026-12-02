@@ -11,7 +11,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 1 | Folder-first project setup | Implemented | Select a Git folder in the native picker and start a chat. Test commands are optional. |
 | 2 | Project management | Implemented | Rename, reorder, archive, and restore projects. Locate a moved Git folder in the native picker. Project IDs retain their chats and runs. |
 | 3 | First-run readiness | Implemented | Connections checks Pi, Git, and Bubblewrap in the desktop app and explains how to resolve failures. GPT and Claude use their subscription status and sign-in flows. |
-| 4 | Desktop installation and updates | Partial | Provide signed Linux downloads, an installed launcher, an upgrade path, and rollback instructions. The current installation builds from source. |
+| 4 | Desktop installation and updates | Partial | Ubuntu packages provide the app menu launcher and support upgrades and rollbacks. The amd64 package started Tiller and bundled Pi in a fresh profile. Public signed downloads still need a verified release. |
 | 5 | Clear chat roles and composer | Implemented | User messages sit in tinted right-aligned bubbles. Enter sends, Shift+Enter adds a line, and composition input is respected. |
 | 6 | Chat tabs and recovery | Implemented | Open multiple chats and reopen the last closed tab. Project and tab selection persist. |
 | 7 | Chat organization | Implemented | Rename, pin, archive, and restore. Archived chats have a labeled, counted section and remain readable. |
@@ -40,7 +40,7 @@ Tiller already runs real work through Pi and can hand a build from GPT to Claude
 | 30 | Integration activation | Partial | GitHub works through the existing CLI session. Other provider screens and OAuth routes exist. Ship registered clients, verify live read-only data for each, and retain credentials in the OS keyring. |
 | 31 | Portable connectors and write approvals | Implemented | Add stdio and Streamable HTTP MCP servers in Connectors, start browser OAuth, and choose tools per project. GPT and Claude can request enabled tools in project chats and builds. Every connector call requires approval for its exact inputs. |
 | 32 | Keyboard and accessibility | Partial | Radix controls, several shortcuts, and keyboard-focusable panes exist. Add a full keyboard pass, screen-reader testing, zoom testing, and clear focus movement in complex panes. |
-| 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. Add reproducible artifacts, dependency notices, a project license, and contributor and security policies. |
+| 33 | Project release hygiene | Partial | GitHub Actions checks Rust, TypeScript, the file guard, and the native app. The packaging workflow checks repeatable archive assembly and signs package provenance. Verify independent builds and add dependency notices, a project license, and contributor and security policies. |
 | 34 | Direct project runs and model review | Implemented | Start a task from the project using **New run**. Tiller creates the linked chat and can hand the finished diff to a read-only reviewer even when the project has no test command. |
 | 35 | Completed-run handoff and follow-up | Implemented | Project builds wait for verified delivery before completing. The chat shows the destination, file links, Apply, and revision controls. Linked chat can inspect finished runs. Changed HTML files offer a separate static browser check for the checkout or working copy. |
 

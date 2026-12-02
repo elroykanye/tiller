@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tiller
+Comment=Local desktop workspace for Pi
+Exec=/usr/bin/tiller
+TryExec=/usr/bin/tiller
+Icon=applications-development
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true

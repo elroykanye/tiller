@@ -1,0 +1,81 @@
+#!/bin/sh
+set -eu
+
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+binary=$(realpath "${1:-$repo/target/release/tiller}")
+output=$(realpath -m "${2:-$repo/dist}")
+umask 022
+export LC_ALL=C TZ=UTC
+
+case "$(dpkg --print-architecture)" in
+  amd64) architecture=amd64; machine='Advanced Micro Devices X86-64' ;;
+  arm64) architecture=arm64; machine='AArch64' ;;
+  *) printf '%s\n' 'Tiller packages support amd64 and arm64.' >&2; exit 1 ;;
+esac
+elf_machine=$(readelf -h "$binary" | awk -F: '/Machine:/{sub(/^[[:space:]]+/, "", $2); print $2}')
+if [ "$machine" != "$elf_machine" ]; then
+  printf '%s\n' 'The binary does not match this package architecture.' >&2
+  exit 1
+fi
+
+reported=$("$binary" --version)
+version=${reported#Tiller }
+if ! printf '%s\n' "$reported" | grep -Eq '^Tiller (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+  printf '%s\n' 'The Tiller binary must report a stable major.minor.patch version.' >&2
+  exit 1
+fi
+if [ -n "${TILLER_RELEASE_TAG:-}" ] && [ "$TILLER_RELEASE_TAG" != "v$version" ]; then
+  printf '%s\n' 'The release tag must match the binary version.' >&2
+  exit 1
+fi
+
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}
+export SOURCE_DATE_EPOCH
+case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) exit 1 ;; esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+stage=$work/debian/tiller
+install -D -m 0755 "$binary" "$stage/usr/bin/tiller"
+install -D -m 0644 "$repo/packaging/tiller.desktop" "$stage/usr/share/applications/io.github.elroykanye.tiller.desktop"
+mkdir -p "$stage/DEBIAN"
+cat > "$work/debian/control" <<'CONTROL'
+Source: tiller
+Section: devel
+Priority: optional
+Maintainer: Tiller contributors <68631069+elroykanye@users.noreply.github.com>
+
+Package: tiller
+Architecture: any
+Description: Local desktop workspace for Pi
+CONTROL
+
+dependency_output=$(cd "$work" && dpkg-shlibdeps -O -e debian/tiller/usr/bin/tiller)
+shared_dependencies=${dependency_output#shlibs:Depends=}
+if [ "$shared_dependencies" = "$dependency_output" ] || [ -z "$shared_dependencies" ]; then
+  printf '%s\n' 'Could not determine shared library dependencies.' >&2
+  exit 1
+fi
+size=$(du --apparent-size -sk "$stage/usr" | awk '{ print $1 }')
+cat > "$stage/DEBIAN/control" <<CONTROL
+Package: tiller
+Version: $version
+Architecture: $architecture
+Section: devel
+Priority: optional
+Maintainer: Tiller contributors <68631069+elroykanye@users.noreply.github.com>
+Installed-Size: $size
+Depends: $shared_dependencies, bubblewrap, ca-certificates, git, libstdc++6, util-linux
+Recommends: poppler-utils
+Homepage: https://github.com/elroykanye/tiller
+Description: Local desktop workspace for Pi
+ Tiller includes its desktop interface, Pi, and Node.js.
+CONTROL
+(cd "$stage" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+
+mkdir -p "$output"
+package=$output/tiller_${version}_${architecture}.deb
+dpkg-deb --root-owner-group --threads-max=1 -Zxz -z3 --build "$stage" "$work/package.deb"
+mv "$work/package.deb" "$package"
+printf '%s\n' "$package"

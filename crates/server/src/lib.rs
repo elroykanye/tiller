@@ -4210,6 +4210,20 @@ impl Runner {
         }
         let claude = env::var_os("WORKBENCH_CLAUDE")
             .map(PathBuf::from)
+            .or_else(|| {
+                let executable = |path: &FsPath| {
+                    path.metadata()
+                        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+                };
+                if env::var_os("PATH").is_some_and(|path| {
+                    env::split_paths(&path).any(|folder| executable(&folder.join("claude")))
+                }) {
+                    return None;
+                }
+                env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join(".local/bin/claude"))
+                    .filter(|path| path.is_absolute() && executable(path))
+            })
             .unwrap_or_else(|| PathBuf::from("claude"));
         let claude_bridge = env::var_os("WORKBENCH_CLAUDE_BRIDGE")
             .map(PathBuf::from)

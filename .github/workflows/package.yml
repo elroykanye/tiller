@@ -1,0 +1,98 @@
+name: Linux packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      TILLER_BUILD_ID: ${{ github.sha }}
+      TILLER_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            crates/desktop/pi/package-lock.json
+      - name: Install package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils desktop-file-utils dpkg-dev libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xauth x11-utils
+      - name: Build Tiller
+        run: |
+          npm ci --prefix web
+          cargo build --locked --release -p tiller-desktop
+      - name: Build and test the Debian package
+        env:
+          TILLER_DEB_SMOKE: 1
+          GSETTINGS_BACKEND: memory
+          LIBGL_ALWAYS_SOFTWARE: 1
+          WEBKIT_DISABLE_COMPOSITING_MODE: 1
+        run: |
+          scripts/package-deb
+          scripts/package-deb target/release/tiller "${RUNNER_TEMP}/repack"
+          for package in dist/*.deb; do
+            cmp "$package" "${RUNNER_TEMP}/repack/$(basename "$package")"
+            xvfb-run -a dbus-run-session -- scripts/check-deb "$package"
+          done
+      - name: Sign package provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiller-${{ matrix.architecture }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      attestations: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tiller-*
+          path: dist
+          merge-multiple: true
+      - name: Verify provenance and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          test "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 2
+          for package in dist/*.deb; do
+            gh attestation verify "$package" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/package.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" --deny-self-hosted-runners
+          done
+          gh release create "$RELEASE_TAG" dist/*.deb --verify-tag --draft --generate-notes

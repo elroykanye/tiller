@@ -6,6 +6,7 @@ use std::{
 };
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=TILLER_BUILD_ID");
     bundle_pi();
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
     for path in [

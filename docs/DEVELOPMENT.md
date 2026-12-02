@@ -32,6 +32,12 @@ For routine use, open **Connections**. ChatGPT uses Pi’s OAuth flow. Claude us
 
 Pi and Claude Code own their credentials. Subscription authorization can open the system browser when a provider needs it. For standalone HTTP use, install Pi and set a Claude bridge path separately.
 
+## Build a Linux package
+
+On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. Run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
+
+The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.1.0` must match the binary's stable version. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
+
 ## OAuth setup for distributors
 
 Register these applications once for a Tiller distribution. The desktop app keeps provider credentials in memory and refreshes them during the current session. Keep confidential application secrets outside source control and the executable. For local development, the launcher reads environment variables from the private `runtime/local.env`.

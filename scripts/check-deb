@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+
+package=$(realpath "${1:?Usage: scripts/check-deb path/to/tiller.deb}")
+version=$(dpkg-deb --field "$package" Version)
+test "$(dpkg-deb --field "$package" Package)" = tiller
+test "$(dpkg-deb --field "$package" Architecture)" = "$(dpkg --print-architecture)"
+
+work=$(mktemp -d)
+app_pid=
+cleanup() {
+  if [ -n "$app_pid" ]; then
+    kill "$app_pid" 2>/dev/null || :
+    wait "$app_pid" 2>/dev/null || :
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+root=$work/root
+admindir=$root/var/lib/dpkg
+launcher=$root/usr/share/applications/io.github.elroykanye.tiller.desktop
+mkdir -p "$admindir"
+install_package() {
+  dpkg --root="$root" --force-not-root --log="$work/dpkg.log" --unpack "$1"
+}
+check_version() {
+  test "$(dpkg-query --admindir="$admindir" -W -f='${Version}' tiller)" = "$1"
+}
+
+install_package "$package"
+check_version "$version"
+desktop-file-validate "$launcher"
+test "$(env -u DISPLAY -u WAYLAND_DISPLAY "$root/usr/bin/tiller" --version)" = "Tiller $version"
+(cd "$root" && md5sum --check "$admindir/info/tiller.md5sums")
+
+export XDG_DATA_HOME="$root/home/tiller-test/.local/share"
+if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
+  export HOME="$root/home/tiller-test" XDG_CONFIG_HOME="$root/home/tiller-test/.config"
+  export XDG_CACHE_HOME="$root/home/tiller-test/.cache"
+  unset WORKBENCH_RUNTIME
+  mkdir -p "$HOME"
+  executable=$(sed -n 's/^Exec=//p' "$launcher")
+  "$root$executable" > "$work/application.log" 2>&1 &
+  app_pid=$!
+  ready=0
+  for attempt in $(seq 1 30); do
+    if xwininfo -name Tiller >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    kill -0 "$app_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if [ "$ready" -ne 1 ]; then
+    cat "$work/application.log" >&2
+    exit 1
+  fi
+  pi_cli=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/pi-coding-agent/dist/bundle/cli.js')
+  node=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/node-linux-*/bin/node')
+  pi_version=$("$node" "$pi_cli" --version)
+  test -n "$pi_version"
+  printf 'Packaged desktop started with Pi %s\n' "$pi_version"
+  kill "$app_pid"
+  wait "$app_pid" 2>/dev/null || :
+  app_pid=
+fi
+
+# Change only the Debian version to exercise the upgrade with the same executable.
+dpkg-deb --raw-extract "$package" "$work/upgrade"
+sed -i "s/^Version: .*/Version: $version+packagingtest/" "$work/upgrade/DEBIAN/control"
+dpkg-deb --root-owner-group -Zgzip --build "$work/upgrade" "$work/upgrade.deb"
+mkdir -p "$XDG_DATA_HOME/tiller"
+printf '%s\n' 'workspace data survives packaging' > "$work/workspace"
+cp "$work/workspace" "$XDG_DATA_HOME/tiller/workspace"
+install_package "$work/upgrade.deb"
+check_version "$version+packagingtest"
+cmp "$work/workspace" "$XDG_DATA_HOME/tiller/workspace"
+install_package "$package"
+check_version "$version"
+cmp "$work/workspace" "$XDG_DATA_HOME/tiller/workspace"
+printf '%s\n' 'Package installation, upgrade, and rollback checks passed.'

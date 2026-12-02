@@ -27,6 +27,10 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("Tiller {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     gtk::init()?;
     let result = show_window();
     if let Err(error) = &result {
