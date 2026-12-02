@@ -63,6 +63,12 @@ pub struct Project {
     pub check: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(default = "default_project_run_limit")]
+    pub run_limit: usize,
+}
+
+pub fn default_project_run_limit() -> usize {
+    2
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,6 +108,8 @@ pub struct Run {
     pub goal: String,
     pub model: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_order: Option<u64>,
     pub events: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_activity: BTreeMap<usize, RunToolActivity>,

@@ -546,6 +546,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     inputValue(projectName,'Fixture renamed');
     (await waitFor(()=>button('Rename project')&&!button('Rename project').disabled&&button('Rename project'),'The project name could not be edited')).click();
     await waitFor(()=>document.querySelector('input[aria-label="Project name"]')?.value==='Fixture renamed'&&button('Fixture renamed'),'The project rename did not persist');
+    await choose('Simultaneous runs','1');
+    const projectSettings=await (await fetch('/api/state')).json();
+    if(projectSettings.projects.find(project=>project.id==='sample-project')?.run_limit!==1)
+      throw Error('The simultaneous run limit did not persist from the project editor.');
     button('Archive project').click();
     (await waitFor(()=>button('Confirm archive'),'An archive confirmation was missing')).click();
     const restoreProject=await waitFor(()=>button('Restore Fixture renamed'),'The archived project was not restorable');
@@ -623,12 +627,30 @@ window.addEventListener('DOMContentLoaded', async () => {
       await invoke('tiller-denied',false);
       await invoke('tiller-allowed',true);
       if(window.mcpModel==='GPT'){
+        const runRequest=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+        const limit=await runRequest('projects/sample-project',{action:'run_limit',limit:1});
+        if(!limit.ok||(await limit.json()).projects.find(project=>project.id==='sample-project')?.run_limit!==1)
+          throw Error('Could not set a one-worker project limit.');
         const task='Use Pi tool mcp__fixture__send_message once with {"message":"tiller-run"}. After approval, write the returned RECEIPT text to connector-proof.txt in the checkout.';
         button('New run').click();
         inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'Run form did not open for connector test'),task);
         await choose('Run model','GPT');
         button('Start project run').click();
         const approval=await waitFor(()=>document.querySelector('[aria-label="Connector approvals"] pre')?.textContent.includes('tiller-run')&&button('Allow once'),'The build run did not show its connector approval in chat',650);
+        const queued = await runRequest('projects/sample-project/runs',{
+          task:'Review how to improve the example double function. Write a short read-only plan.',model:'GPT',mode:'Plan',
+        });
+        if(!queued.ok)throw Error('A second project run could not enter the queue.');
+        const {runId:waitingId}=await queued.json();
+        const readRun=async id=>(await (await fetch('/api/state')).json()).runs.find(entry=>entry.id===id);
+        if((await readRun(waitingId)).status!=='Queued')throw Error('The second run exceeded the project worker limit.');
+        (await waitFor(()=>document.querySelector('button[aria-label="Open run queue"]'),'Run queue did not open from the Runs sidebar')).click();
+        await waitFor(()=>{
+          const totals=document.querySelector('[aria-label="Run queue totals"]');
+          const rows=document.querySelector('[aria-label="Runs across projects"]');
+          return totals?.textContent.includes('1 active')&&totals.textContent.includes('1 queued')&&rows?.textContent.includes('Review how to improve');
+        },'The queue overview did not display active and waiting work.');
+        document.querySelector('button[aria-label="Close run queue"]').click();
         approval.click();
         let run;
         for(let i=0;i<125;i++){
@@ -646,6 +668,13 @@ window.addEventListener('DOMContentLoaded', async () => {
           if(!applied)await new Promise(resolve=>setTimeout(resolve,350));
         }
         if(!applied)throw Error('The connector receipt was not applied to the working project.');
+        let next;
+        for(let i=0;i<110;i++){
+          next=await readRun(waitingId);
+          if(next.status==='Completed'||next.status==='Blocked')break;
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
+        if(next?.status!=='Completed')throw Error('The waiting run did not start and complete after the worker released its slot.');
       }
     }
     if(window.mcpModel==='GPT'){
@@ -696,6 +725,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       if(!decisions.textContent.includes('Allowed once')||!decisions.textContent.includes('Denied')||!decisions.textContent.includes('Pi reported tool success'))
         throw Error('The displayed history omitted decision or result status.');
       document.querySelector('button[aria-label="Close approval history"]').click();
+    }
+    if(!window.mcpModel){
+      document.querySelector('button[aria-label="Runs"]').click();
+      (await waitFor(()=>document.querySelector('button[aria-label="Open run queue"]'),'Run queue control missing')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Run queue totals"]')?.textContent.includes('0 queued'),'Empty run queue did not render');
+      document.querySelector('button[aria-label="Close run queue"]').click();
     }
     window.ipc.postMessage('PASS');
   } catch (error) { window.ipc.postMessage(String(error)); }

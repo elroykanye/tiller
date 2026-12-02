@@ -1,6 +1,7 @@
 mod connectors;
 mod fixture;
 mod project;
+mod run_queue;
 
 use axum::{
     Json, Router,
@@ -18,7 +19,10 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex as SyncMutex},
+    sync::{
+        Arc, Mutex as SyncMutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tiller_core::{
@@ -49,9 +53,15 @@ struct App {
     connector_update: Mutex<()>,
     connector_sign_in: Mutex<HashMap<String, Value>>,
     auth: Mutex<HashMap<String, Value>>,
-    jobs: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    jobs: Mutex<HashMap<String, RunJob>>,
+    queue_retry_pending: AtomicBool,
     applying: Mutex<()>,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
+}
+
+struct RunJob {
+    abort: tokio::task::AbortHandle,
+    project: Option<String>,
 }
 
 struct ChatJob {
@@ -199,6 +209,7 @@ async fn create_project_run(
             "The project folder changed. Reopen the run dialog.",
         ));
     }
+    let order = queue_order(&data, Some(&id))?;
     let chat_id = Uuid::new_v4().to_string();
     let run_id = Uuid::new_v4().to_string();
     let mut chat = new_chat(chat_id.clone(), Some(id.clone()));
@@ -214,7 +225,7 @@ async fn create_project_run(
     add_message(
         &mut chat,
         "Tiller",
-        format!("Started a {} run from the project.", input.model),
+        format!("Queued a {} run for the project.", input.model),
         Some(run_id.clone()),
     );
     data.chats.push(chat);
@@ -228,6 +239,7 @@ async fn create_project_run(
         delivery: (mode == "Build").then(|| input.delivery.unwrap_or_default()),
         model: input.model,
         status: "Queued".into(),
+        queue_order: Some(order),
         review_model: input.review_model.filter(|_| mode == "Build"),
         events: vec!["Task started directly from the project.".into()],
         accepting_input: true,
@@ -239,7 +251,7 @@ async fn create_project_run(
         return Err(error);
     }
     drop(data);
-    launch(app, &run_id).await;
+    schedule(app).await;
     Ok(Json(json!({"runId":run_id,"chatId":chat_id})))
 }
 
@@ -536,6 +548,13 @@ async fn send(
             return Ok(Json(json!({"runId":existing})));
         }
         let project_id = data.chats[chat].project_id.clone();
+        let order = match queue_order(&data, project_id.as_deref()) {
+            Ok(order) => order,
+            Err(problem) => {
+                data.chats[chat] = previous;
+                return Err(problem);
+            }
+        };
         let run_id = Uuid::new_v4().to_string();
         data.runs.push(Run {
             id: run_id.clone(),
@@ -543,6 +562,7 @@ async fn send(
             goal: goal.into(),
             model: input.run_model.clone(),
             status: "Queued".into(),
+            queue_order: Some(order),
             events: vec!["Task confirmed in the parent chat.".into()],
             checks: String::new(),
             before: String::new(),
@@ -563,7 +583,7 @@ async fn send(
         add_message(
             &mut data.chats[chat],
             "Tiller",
-            format!("Started a {} run for this task.", input.run_model),
+            format!("Queued a {} run for this task.", input.run_model),
             Some(run_id.clone()),
         );
         if let Err(error) = save(&app, &data) {
@@ -573,7 +593,7 @@ async fn send(
         }
         drop(data);
         drop(jobs);
-        launch(app, &run_id).await;
+        schedule(app).await;
         return Ok(Json(json!({"runId":run_id})));
     }
 
@@ -1018,47 +1038,104 @@ mod chat_reference_tests {
     }
 }
 
-async fn launch(app: Arc<App>, id: &str) {
-    let id = id.to_string();
-    let task_app = Arc::clone(&app);
-    let mut jobs = app.jobs.lock().await;
-    let task_id = id.clone();
-    let job = tokio::spawn(async move {
-        let result = execute(&task_app, &task_id).await;
-        let result = match result {
-            Ok(summary) => prepare_delivery(&task_app, &task_id, summary).await,
-            Err(problem) => Err(problem),
-        };
-        let mut jobs = task_app.jobs.lock().await;
-        let mut data = task_app.data.lock().await;
-        if let Some(index) = data.runs.iter().position(|run| {
-            run.id == task_id && (active(&run.status) || run.status == "Delivering")
-        }) {
-            let run = &mut data.runs[index];
-            let text = match result {
-                Ok((status, summary)) => {
-                    run.status = status.into();
-                    run.review_pending = false;
-                    summary
-                }
-                Err(problem) => {
-                    run.status = "Blocked".into();
-                    problem
-                }
-            };
-            run.accepting_input = false;
-            let chat_id = run.chat_id.clone();
-            run.events.push(text.clone());
-            if let Some(chat) = data.chats.iter_mut().find(|c| c.id == chat_id) {
-                add_message(chat, "Tiller", text, Some(task_id.clone()));
-            }
-            if let Err(e) = store(&task_app.file, &data) {
-                eprintln!("Could not save result: {}", e.kind());
+fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let mut jobs = app.jobs.lock().await;
+        let mut data = app.data.lock().await;
+        let chosen = run_queue::dispatchable(
+            &data,
+            jobs.iter()
+                .map(|(id, job)| (id.as_str(), job.project.as_deref())),
+        );
+        if chosen.is_empty() {
+            return;
+        }
+        let mut admitted = Vec::new();
+        for id in chosen {
+            if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
+                run.status = "Running".into();
+                admitted.push((id, run.project_id.clone()));
             }
         }
-        jobs.remove(&task_id);
-    });
-    jobs.insert(id, job.abort_handle());
+        if let Err(problem) = store(&app.file, &data) {
+            for (id, _) in &admitted {
+                if let Some(run) = data.runs.iter_mut().find(|run| &run.id == id) {
+                    run.status = "Queued".into();
+                }
+            }
+            if !app.queue_retry_pending.swap(true, Ordering::Relaxed) {
+                eprintln!("Could not admit queued runs, retrying: {}", problem.kind());
+                let pending = Arc::downgrade(&app);
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    if let Some(app) = pending.upgrade() {
+                        app.queue_retry_pending.store(false, Ordering::Relaxed);
+                        schedule(app).await;
+                    }
+                });
+            }
+            return;
+        }
+        for (id, project) in admitted {
+            let launch_app = Arc::clone(&app);
+            let worker_id = id.clone();
+            let worker = tokio::spawn(async move {
+                let summary = execute(&launch_app, &worker_id).await?;
+                prepare_delivery(&launch_app, &worker_id, summary).await
+            });
+            jobs.insert(
+                id.clone(),
+                RunJob {
+                    abort: worker.abort_handle(),
+                    project,
+                },
+            );
+            let task_app = Arc::clone(&app);
+            tokio::spawn(async move {
+                let result = worker
+                    .await
+                    .unwrap_or_else(|_| Err("The run worker stopped unexpectedly.".into()));
+                finish_job(&task_app, &id, result).await;
+                schedule(task_app).await;
+            });
+        }
+    })
+}
+
+async fn finish_job(app: &App, id: &str, result: Result<(&'static str, String), String>) {
+    let mut jobs = app.jobs.lock().await;
+    let mut data = app.data.lock().await;
+    if let Some(run) = data
+        .runs
+        .iter_mut()
+        .find(|run| run.id == id && run_queue::working(&run.status))
+    {
+        let text = match result {
+            Ok((status, summary)) => {
+                run.status = status.into();
+                run.review_pending = false;
+                summary
+            }
+            Err(problem) => {
+                run.status = "Blocked".into();
+                problem
+            }
+        };
+        run.accepting_input = false;
+        run.events.push(text.clone());
+        let chat_id = run.chat_id.clone();
+        if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
+            add_message(chat, "Tiller", text, Some(id.to_owned()));
+        }
+        if let Err(problem) = store(&app.file, &data) {
+            eprintln!("Could not save result: {}", problem.kind());
+        }
+    }
+    jobs.remove(id);
+}
+
+fn queue_order(data: &Workbench, project: Option<&str>) -> Result<u64, (StatusCode, Json<Value>)> {
+    run_queue::order(data, project).map_err(|message| error(StatusCode::CONFLICT, message))
 }
 
 #[derive(Deserialize)]
@@ -1118,6 +1195,7 @@ async fn approve_plan(
                 "Restore the parent chat before starting a build.",
             )
         })?;
+    let order = queue_order(&data, source.project_id.as_deref())?;
     let run_id = Uuid::new_v4().to_string();
     let run = Run {
         id: run_id.clone(),
@@ -1132,6 +1210,7 @@ async fn approve_plan(
         model: input.model,
         mode: "Build".into(),
         status: "Queued".into(),
+        queue_order: Some(order),
         review_model: input.review_model,
         plan: plan.into(),
         source_plan: Some(id),
@@ -1145,7 +1224,7 @@ async fn approve_plan(
     add_message(
         &mut data.chats[chat],
         "Tiller",
-        "Approved the plan and started the linked build.",
+        "Approved the plan and queued the linked build.",
         Some(run_id.clone()),
     );
     if let Err(error) = save(&app, &data) {
@@ -1154,7 +1233,7 @@ async fn approve_plan(
         return Err(error);
     }
     drop(data);
-    launch(app, &run_id).await;
+    schedule(app).await;
     Ok(Json(json!({"runId":run_id})))
 }
 
@@ -1163,7 +1242,7 @@ async fn update_run(app: &App, id: &str, apply: impl FnOnce(&mut Run)) -> Result
     let run = data
         .runs
         .iter_mut()
-        .find(|r| r.id == id && (active(&r.status) || r.status == "Delivering"))
+        .find(|r| r.id == id && run_queue::working(&r.status))
         .ok_or("Run is no longer active.")?;
     apply(run);
     let snapshot = run.clone();
@@ -1733,6 +1812,7 @@ async fn register_project(
             root: root.into(),
             check: check.unwrap_or_default().into(),
             archived: false,
+            run_limit: tiller_core::default_project_run_limit(),
         });
         id
     };
@@ -1747,6 +1827,7 @@ enum ProjectAction {
     Relocate { path: String },
     Archive { archived: bool },
     Move { direction: ProjectDirection },
+    RunLimit { limit: usize },
 }
 
 #[derive(Deserialize)]
@@ -1818,7 +1899,29 @@ async fn manage_project(
             }
             data.projects[index].root = root;
         }
-        ProjectAction::Archive { archived } => data.projects[index].archived = archived,
+        ProjectAction::Archive { archived } => {
+            if archived
+                && data.runs.iter().any(|run| {
+                    run.project_id.as_deref() == Some(&id)
+                        && (active(&run.status) || run.status == "Delivering")
+                })
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Pause or finish queued and active runs before archiving this project.",
+                ));
+            }
+            data.projects[index].archived = archived;
+        }
+        ProjectAction::RunLimit { limit } => {
+            if !(1..=run_queue::MAX_WORKERS).contains(&limit) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose between 1 and 4 simultaneous runs.",
+                ));
+            }
+            data.projects[index].run_limit = limit;
+        }
         ProjectAction::Move { direction } => {
             let neighbor = match direction {
                 ProjectDirection::Up => (0..index)
@@ -1837,7 +1940,11 @@ async fn manage_project(
         data.projects = before;
         return Err(problem);
     }
-    Ok(Json(json!({"projects":data.projects})))
+    let projects = data.projects.clone();
+    drop(data);
+    drop(_apply);
+    schedule(app).await;
+    Ok(Json(json!({"projects":projects})))
 }
 
 #[derive(Deserialize)]
@@ -2007,7 +2114,7 @@ async fn prepare_delivery(
         let Some(run) = data
             .runs
             .iter_mut()
-            .find(|run| run.id == id && active(&run.status))
+            .find(|run| run.id == id && matches!(run.status.as_str(), "Running" | "Checking"))
         else {
             return Ok(("Completed", summary));
         };
@@ -2300,6 +2407,7 @@ async fn revise_run(
         }
     }
     let mut data = app.data.lock().await;
+    let order = queue_order(&data, snapshot.project_id.as_deref())?;
     let run = data
         .runs
         .iter_mut()
@@ -2307,6 +2415,7 @@ async fn revise_run(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
     run.model = input.model;
     run.status = "Queued".into();
+    run.queue_order = Some(order);
     run.review_pending = false;
     run.checks.clear();
     run.test_command = None;
@@ -2331,7 +2440,7 @@ async fn revise_run(
     }
     drop(data);
     drop(applying);
-    launch(app, &id).await;
+    schedule(app).await;
     Ok(Json(json!({"status":"Queued"})))
 }
 
@@ -2708,6 +2817,7 @@ async fn terminal_location(
     Json(target): Json<TerminalTarget>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let jobs = app.jobs.lock().await;
     let data = app.data.lock().await;
     let cwd = if let Some(id) = target.run_id {
         let run = data
@@ -2720,10 +2830,10 @@ async fn terminal_location(
                     "Run checkout not found for this project.",
                 )
             })?;
-        if active(&run.status) || run.status == "Delivering" {
+        if jobs.contains_key(&run.id) || active(&run.status) || run.status == "Delivering" {
             return Err(error(
                 StatusCode::CONFLICT,
-                "Pause the run before opening a terminal in its checkout.",
+                "Pause the run and wait for its worker to finish before opening the checkout terminal.",
             ));
         }
         app.runtime.join("runs").join(&run.id)
@@ -2768,20 +2878,22 @@ async fn terminal(
     Json(input): Json<TerminalInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let jobs = app.jobs.lock().await;
     let data = app.data.lock().await;
     let run = data
         .runs
         .iter()
         .find(|run| run.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
-    if active(&run.status) || run.status == "Delivering" {
+    if jobs.contains_key(&run.id) || active(&run.status) || run.status == "Delivering" {
         return Err(error(
             StatusCode::CONFLICT,
-            "Pause the run before opening its shell.",
+            "Pause the run and wait for its worker to finish before opening its shell.",
         ));
     }
     let folder = app.runtime.join("runs").join(&run.id);
     drop(data);
+    drop(jobs);
     run_terminal_command(&app, &folder, &input.command).await
 }
 
@@ -2814,36 +2926,36 @@ async fn control(
     Json(body): Json<RunAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let mut jobs = app.jobs.lock().await;
+    let jobs = app.jobs.lock().await;
     let mut data = app.data.lock().await;
-    let run = data
+    let index = data
         .runs
-        .iter_mut()
-        .find(|r| r.id == id)
+        .iter()
+        .position(|run| run.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
-    let mut resume = false;
+    let previous = data.runs[index].clone();
     match body.action.as_str() {
-        "pause" if active(&run.status) => {
-            run.status = "Paused".into();
-            if let Some(j) = jobs.remove(&id) {
-                j.abort();
-            }
+        "pause" if active(&previous.status) => {
+            data.runs[index].status = "Paused".into();
         }
-        "cancel" if active(&run.status) || matches!(run.status.as_str(), "Paused" | "Blocked") => {
-            run.status = "Cancelled".into();
-            if let Some(j) = jobs.remove(&id) {
-                j.abort();
-            }
+        "cancel"
+            if active(&previous.status)
+                || matches!(previous.status.as_str(), "Paused" | "Blocked") =>
+        {
+            data.runs[index].status = "Cancelled".into();
         }
-        "resume" if matches!(run.status.as_str(), "Paused" | "Blocked") => {
-            if let Some(m) = body.model.filter(|m| model(m)) {
-                if m != run.model && !run.review_pending {
+        "resume" if matches!(previous.status.as_str(), "Paused" | "Blocked") => {
+            let order = queue_order(&data, previous.project_id.as_deref())?;
+            let run = &mut data.runs[index];
+            if let Some(model) = body.model.filter(|candidate| model(candidate)) {
+                if model != run.model && !run.review_pending {
                     run.review_model = None;
                 }
-                run.model = m;
+                run.model = model;
             }
             run.status = "Queued".into();
-            resume = true;
+            run.queue_order = Some(order);
+            run.accepting_input = true;
         }
         _ => {
             return Err(error(
@@ -2852,25 +2964,44 @@ async fn control(
             ));
         }
     }
-    let status = run.status.clone();
-    let parent = run.chat_id.clone();
-    run.events.push(format!("{status} from Tiller."));
-    if status == "Cancelled"
-        && let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == parent)
-    {
+    let status = data.runs[index].status.clone();
+    if status != "Queued" {
+        data.runs[index].accepting_input = false;
+    }
+    data.runs[index]
+        .events
+        .push(format!("{status} from Tiller."));
+    let parent = (status == "Cancelled")
+        .then(|| {
+            data.chats
+                .iter()
+                .position(|chat| chat.id == previous.chat_id)
+        })
+        .flatten();
+    if let Some(chat) = parent {
         add_message(
-            chat,
+            &mut data.chats[chat],
             "Tiller",
             "Cancelled the linked run.",
             Some(id.clone()),
         );
     }
-    save(&app, &data)?;
+    if let Err(problem) = save(&app, &data) {
+        data.runs[index] = previous;
+        if let Some(chat) = parent {
+            data.chats[chat].messages.pop();
+        }
+        return Err(problem);
+    }
+    if status != "Queued"
+        && let Some(job) = jobs.get(&id)
+    {
+        // The worker keeps its slot until its task has actually returned.
+        job.abort.abort();
+    }
     drop(data);
     drop(jobs);
-    if resume {
-        launch(app, &id).await;
-    }
+    schedule(app).await;
     Ok(Json(json!({"status":status})))
 }
 
@@ -3038,6 +3169,7 @@ async fn connect(
 /// Exposes the same routes to desktop and HTTP hosts.
 pub struct Runner {
     routes: Router,
+    app: Arc<App>,
 }
 
 impl Runner {
@@ -3085,6 +3217,9 @@ impl Runner {
             chat.busy = false;
         }
         for run in &mut data.runs {
+            if run.status == "Queued" && run.queue_order.is_some() {
+                continue;
+            }
             if active(&run.status) || run.status == "Delivering" {
                 if run.delivery_files.is_empty() {
                     run.status = "Paused".into();
@@ -3132,6 +3267,7 @@ impl Runner {
             connector_sign_in: Mutex::new(HashMap::new()),
             auth: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
+            queue_retry_pending: AtomicBool::new(false),
             applying: Mutex::new(()),
             chat_jobs: Mutex::new(HashMap::new()),
         });
@@ -3190,11 +3326,167 @@ impl Runner {
             .route("/api/readiness", get(readiness))
             .route("/api/connect/{provider}", get(connect_get).post(connect))
             .layer(DefaultBodyLimit::max(16 * 1024))
-            .with_state(app);
-        Ok(Self { routes })
+            .with_state(Arc::clone(&app));
+        Ok(Self { routes, app })
+    }
+
+    /// Resume admission of persisted waiting runs from the host’s Tokio runtime.
+    pub async fn start_queued(&self) {
+        schedule(Arc::clone(&self.app)).await;
     }
 
     pub fn router(&self) -> Router {
         self.routes.clone()
+    }
+}
+
+#[cfg(test)]
+mod queue_restart_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_worker_cannot_update_a_run_while_it_waits_for_readmission() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let data = Workbench {
+            runs: vec![Run {
+                id: "waiting".into(),
+                status: "Queued".into(),
+                queue_order: Some(2),
+                delivery: Some(DeliveryMode::Automatic),
+                ..Run::default()
+            }],
+            ..Workbench::default()
+        };
+        store(&file, &data).unwrap();
+        let runner = Runner::open(temp.path(), "http://127.0.0.1:8790".into()).unwrap();
+        assert!(
+            update_run(&runner.app, "waiting", |run| run.status = "Running".into())
+                .await
+                .is_err()
+        );
+        prepare_delivery(&runner.app, "waiting", "worker stopped".into())
+            .await
+            .unwrap();
+        assert_eq!(load(&file).unwrap().runs[0].status, "Queued");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_waiting_run_frees_queue_capacity_without_dispatching_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let data = Workbench {
+            runs: (1..=run_queue::MAX_QUEUED as u64)
+                .map(|order| Run {
+                    id: format!("waiting-{order}"),
+                    status: "Queued".into(),
+                    queue_order: Some(order),
+                    ..Run::default()
+                })
+                .collect(),
+            ..Workbench::default()
+        };
+        store(&file, &data).unwrap();
+        let origin = "http://127.0.0.1:8790";
+        let runner = Runner::open(temp.path(), origin.into()).unwrap();
+        let occupied = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert(
+            "running-fixture".into(),
+            RunJob {
+                abort: occupied.abort_handle(),
+                project: None,
+            },
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        let Json(response) = control(
+            State(Arc::clone(&runner.app)),
+            Path("waiting-1".into()),
+            headers,
+            Json(RunAction {
+                action: "cancel".into(),
+                model: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["status"], "Cancelled");
+        let saved = load(&file).unwrap();
+        assert_eq!(saved.runs[0].status, "Cancelled");
+        assert_eq!(saved.runs[1].status, "Queued");
+        assert_eq!(
+            run_queue::order(&saved, None).unwrap(),
+            run_queue::MAX_QUEUED as u64 + 1
+        );
+        occupied.abort();
+        let _ = occupied.await;
+    }
+
+    #[tokio::test]
+    async fn a_restored_waiting_run_is_admitted_when_the_host_starts_the_queue() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let data = Workbench {
+            projects: vec![Project {
+                id: "offline".into(),
+                name: "Offline fixture".into(),
+                root: temp.path().join("missing-project").to_string_lossy().into(),
+                check: String::new(),
+                archived: false,
+                run_limit: 1,
+            }],
+            runs: vec![Run {
+                id: "waiting".into(),
+                project_id: Some("offline".into()),
+                status: "Queued".into(),
+                queue_order: Some(1),
+                ..Run::default()
+            }],
+            ..Workbench::default()
+        };
+        store(&file, &data).unwrap();
+        let runner = Runner::open(temp.path(), "http://127.0.0.1:8790".into()).unwrap();
+        assert_eq!(runner.app.data.lock().await.runs[0].status, "Queued");
+        runner.start_queued().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if runner.app.data.lock().await.runs[0].status == "Blocked" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("admitted worker should finish when its fixture checkout is unavailable");
+        assert_eq!(load(&file).unwrap().runs[0].status, "Blocked");
+    }
+
+    #[test]
+    fn restart_preserves_waiting_runs_but_pauses_admitted_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let data = Workbench {
+            runs: [
+                ("waiting", "Queued", Some(2)),
+                ("legacy", "Queued", None),
+                ("admitted", "Running", Some(1)),
+            ]
+            .into_iter()
+            .map(|(id, status, queue_order)| Run {
+                id: id.into(),
+                status: status.into(),
+                queue_order,
+                ..Run::default()
+            })
+            .collect(),
+            ..Workbench::default()
+        };
+        store(&file, &data).unwrap();
+        let _runner = Runner::open(temp.path(), "http://127.0.0.1:8790".into()).unwrap();
+        let restored = load(&file).unwrap();
+        assert_eq!(restored.runs[0].status, "Queued");
+        assert_eq!(restored.runs[0].queue_order, Some(2));
+        assert_eq!(restored.runs[1].status, "Paused");
+        assert_eq!(restored.runs[2].status, "Paused");
     }
 }

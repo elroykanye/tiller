@@ -8,6 +8,7 @@ import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationsHub } from './integrations';
 import { Connectors, ConnectorApprovals, ConnectorHistory } from './connectors';
 import { FileTree } from './file-tree';
+import { RunQueue } from './run-queue';
 import { ReferencePreview, type ReferenceTarget } from './reference-preview';
 import { FileEditor, type EditorFile, type EditorTab } from './file-editor';
 import { ChatActions, RenameChat, type ChatAction } from './chat-actions';
@@ -26,7 +27,7 @@ import {
 } from './workspace';
 
 type Sidebar = 'Chats' | 'Runs' | 'Files';
-type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'chat-search' | 'file-search';
+type Modal = 'appearance' | 'connections' | 'project-new' | 'project-edit' | 'project-manager' | 'commands' | 'find' | 'reference' | 'saved' | 'project-run' | 'run-queue' | 'chat-search' | 'file-search';
 type ChatInput = {text:string;chat_model:Provider;run_model:Provider;auto:boolean;manual:boolean;references:ProjectReference[];mode:Mode;review_model?:Provider;request_id?:string;delivery?:DeliveryMode};
 
 const imageFile=/\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
@@ -634,6 +635,7 @@ export default function Tiller() {
     {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
     {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
     ...(project?[{label:'Open project terminal',hint:project.name,action:()=>void openTerminal(null)}]:[]),
+    {label:'Open run queue',hint:'All projects',action:()=>setModal('run-queue')},
     {label:'Show runs',hint:'Workspace',action:()=>{setSidebar('Runs');updatePrefs({sidebar:true});}},
     {label:'Show project files',hint:'Workspace',action:()=>{setSidebar('Files');updatePrefs({sidebar:true});}},
     ...activeChats.toReversed().map((entry)=>({label:entry.title,hint:'Chat · '+entry.model,action:()=>openChat(entry)})),
@@ -661,7 +663,10 @@ export default function Tiller() {
           <Glyph size="2" label="Saved replies" onClick={()=>setModal('saved')}><Bookmark size={14}/></Glyph>
           <Glyph size="2" label="New chat" onClick={()=>void newChat()}><Plus size={15}/></Glyph>
         </Flex>}
-        {sidebar==='Runs'&&project&&<Glyph size="2" label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
+        {sidebar==='Runs'&&<Flex gap="1">
+          <Glyph size="2" label="Open run queue" onClick={()=>setModal('run-queue')}><Activity size={15}/></Glyph>
+          {project&&<Glyph size="2" label="New project run" onClick={()=>setModal('project-run')}><Plus size={15}/></Glyph>}
+        </Flex>}
         {sidebar==='Chats'&&<Glyph size="2" label="Search chats across projects" onClick={()=>setModal('chat-search')}><Search size={14}/></Glyph>}
         {sidebar==='Files'&&project&&<Glyph size="2" label="Search in files" onClick={()=>setModal('file-search')}><Search size={14}/></Glyph>}
       </Flex>
@@ -970,7 +975,7 @@ export default function Tiller() {
       </Flex>
 
       <Flex align="center" height="25px" px="2" gap="2" style={{background:'var(--color-panel-solid)',borderTop:'1px solid var(--gray-a5)',flexShrink:0}}>
-        <Text size="1" color="gray"><Circle size={8} fill="currentColor"/> Local</Text><Text size="1" color="gray">{scopedRuns.filter(running).length} active</Text><Flex flexGrow="1"/>
+        <Text size="1" color="gray"><Circle size={8} fill="currentColor"/> Local</Text><Text size="1" color="gray">{scopedRuns.filter(run=>run.status!=='Queued'&&(running(run)||run.status==='Delivering')).length} active</Text><Flex flexGrow="1"/>
         <Button color="gray" variant="ghost" size="1" onClick={()=>setModal('find')}><Kbd>Ctrl P</Kbd> Files</Button><Button color="gray" variant="ghost" size="1" onClick={()=>setModal('appearance')}>{prefs.density}</Button>
       </Flex>
       {modal==='appearance'&&<Appearance prefs={prefs} update={(next)=>{
@@ -985,6 +990,12 @@ export default function Tiller() {
       {discardEditor&&<Dialog title="Discard edits" subtitle={'Close '+discardEditor.path+' and discard its unsaved changes?'} onClose={()=>setDiscardEditor(undefined)}>
         <Flex justify="end" gap="2"><Button color="gray" variant="soft" onClick={()=>setDiscardEditor(undefined)}>Keep editing</Button><Button color="red" onClick={()=>closeEditor(discardEditor,true)}>Discard changes</Button></Flex>
       </Dialog>}
+      {modal==='run-queue'&&<RunQueue workspace={state} onClose={()=>setModal(undefined)} onOpen={entry=>{
+        const parent=state.chats.find(chat=>chat.id===entry.chat_id);
+        if(parent)openChat(parent);
+        else chooseProject(entry.project_id||'');
+        openRun(entry);setSidebar('Runs');setModal(undefined);
+      }}/>}
       {modal==='connections'&&<Connections status={status} login={login} onConnect={(provider)=>void connect(provider)} onRefresh={()=>void refreshConnections()} onClose={()=>setModal(undefined)}/>}
       {(modal==='project-new'||modal==='project-edit')&&<ProjectSettings project={modal==='project-edit'?project:undefined} onSave={saveProject} onClose={()=>setModal(undefined)}/>}
       {modal==='project-manager'&&<ProjectManager projects={state.projects} active={projectId} onClose={()=>setModal(undefined)} onUpdate={projects=>{

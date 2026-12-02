@@ -38,7 +38,7 @@ Pi and Claude Code own their credentials. Subscription authorization can open th
 
 ## Work on a project
 
-Choose **Add project** and select a Git folder with **Browse**. You can also add a test command such as `node --test`. To assign work directly, click **New run** in the project, describe the task, and choose a model and mode. Tiller creates a linked chat and copies committed HEAD into an independent checkout under `runtime/runs/`. Open the run to see progress, the patch, test output, and any model verdict. To try the bundled example, use **Calendar fixture** and ask Tiller to fix adjacent bookings overlapping.
+Choose **Add project** and select a Git folder with **Browse**. You can also add a test command such as `node --test`. To assign work directly, click **New run** in the project, describe the task, and choose a model and mode. Tiller creates a linked chat and copies committed HEAD into an independent checkout under `runtime/runs/`. Open the run to see progress, the patch, test output, and any model verdict. **Run queue** shows active, queued, and paused runs across projects. Set **Simultaneous runs** in **Manage projects**. The workspace admits up to four workers and holds up to 64 queued runs. New projects default to two workers. Waiting runs retain their place on restart, while interrupted workers pause for review. To try the bundled example, use **Calendar fixture** and ask Tiller to fix adjacent bookings overlapping.
 
 **New run** shows the current branch and commit, lists working-folder edits, and lets you choose a branch, tag, or commit. The **Run** inspector shows which files Pi read, edited, or wrote. Enable **Verbose** for the model, tool timing, and requested read range when Pi reports them. Tiller recovers paths in older runs when the saved Pi transcript matches their activity. Use **Changes** on a completed build to review files individually and apply selected patches to the working folder.
 
@@ -101,7 +101,7 @@ Register these applications once for a Tiller distribution. The desktop app keep
 
 ## HTTP API
 
-The optional standalone server binds to `127.0.0.1:8791`. The Next.js development server proxies `/api/*` to it. Mutations accept the configured browser `Origin` and JSON.
+Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to admit persisted waiting runs. The optional standalone server binds to `127.0.0.1:8791`. The Next.js development server proxies `/api/*` to it. Mutations accept the configured browser `Origin` and JSON.
 
 | Method and path | Request |
 | --- | --- |

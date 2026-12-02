@@ -3,9 +3,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Callout, Flex, ScrollArea, Separator, Text, TextField } from '@radix-ui/themes';
 import { ArrowDown, ArrowUp, FolderOpen } from 'lucide-react';
-import { Dialog, Glyph, request, type Project } from './workspace';
+import { Choice, Dialog, Glyph, request, type Project } from './workspace';
 
-type ProjectAction={action:'rename';name:string}|{action:'relocate';path:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'};
+type ProjectAction={action:'rename';name:string}|{action:'relocate';path:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'}|{action:'run_limit';limit:number};
 
 export function ProjectManager({projects,active,onUpdate,onClose}:{
   projects:Project[];active:string;onUpdate:(projects:Project[])=>void;onClose:()=>void;
@@ -88,6 +88,12 @@ function ProjectEditor({project,busy,update,report}:{
       <TextField.Root size="1" value={path} aria-label="Project folder" onChange={event=>setPath(event.target.value)} style={{flex:1}}/>
       {location.protocol==='tiller:'&&<Button size="1" variant="soft" disabled={browsing} onClick={()=>void browse()}><FolderOpen size={13}/> Browse</Button>}
       <Button size="1" variant="soft" disabled={busy||!path.trim()||path.trim()===project.root} onClick={()=>void update({action:'relocate',path})}>Locate project</Button>
+    </Flex>
+    <Flex gap="2" align="center">
+      <Text size="2">Simultaneous runs</Text>
+      <Choice size="1" label="Simultaneous runs" value={String(project.run_limit??2)}
+        items={['1','2','3','4'].map(value=>[value,value])}
+        onChange={value=>void update({action:'run_limit',limit:Number(value)})}/>
     </Flex>
     {missing&&<Text size="1" color="amber">Tiller could not read the Git folder. Browse to its current location.</Text>}
     <Flex align="center" gap="2">

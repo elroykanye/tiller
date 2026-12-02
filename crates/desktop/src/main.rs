@@ -60,6 +60,7 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     let _webview: WebView =
         webview(&mut context, &runtime, runner.router()).build_gtk(&container)?;
     window.show_all();
+    runtime.block_on(runner.start_queued());
     gtk::main();
     Ok(())
 }
