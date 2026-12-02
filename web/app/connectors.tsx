@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
-import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField } from '@radix-ui/themes';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
 import { ArrowLeft, Cable, LogIn, Plus, RefreshCw } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
@@ -272,6 +272,7 @@ export function ConnectorApprovals({chat,busy,runs}:{chat:string;busy:boolean;ru
   const [approvals,setApprovals]=useState<Approval[]>([]);
   const [working,setWorking]=useState('');
   const [error,setError]=useState('');
+  const decisionRevision=useRef(0);
   const scope=runs.join(',');
   useEffect(()=>{
     if(!busy&&!scope)return;
@@ -280,11 +281,12 @@ export function ConnectorApprovals({chat,busy,runs}:{chat:string;busy:boolean;ru
     const refresh=async()=>{
       if(fetching)return;
       fetching=true;
+      const revision=decisionRevision.current;
       try {
         const result=await request<{approvals:Approval[]}>('connectors/approvals');
-        if(active)setApprovals(result.approvals);
+        if(active&&revision===decisionRevision.current)setApprovals(result.approvals);
       } catch(failure) {
-        if(active)setError((failure as Error).message);
+        if(active&&revision===decisionRevision.current)setError((failure as Error).message);
       } finally {fetching=false;}
     };
     void refresh();
@@ -296,19 +298,24 @@ export function ConnectorApprovals({chat,busy,runs}:{chat:string;busy:boolean;ru
     setWorking(entry.id);setError('');
     try {
       await request('connectors/approvals/'+encodeURIComponent(entry.id),{nonce:entry.request.nonce,allow});
+      decisionRevision.current++;
       setApprovals(previous=>previous.filter(item=>item.request.nonce!==entry.request.nonce));
     } catch(failure){setError((failure as Error).message);}
     finally {setWorking('');}
   }
   const visible=approvals.filter(item=>item.kind==='chat'?busy&&item.owner===chat:runs.includes(item.owner));
-  if(!visible.length&&!error)return null;
-  return <Box px="3" py="2" style={{maxHeight:'33%',overflow:'auto'}} aria-label="Connector approvals">
-    {visible.map(entry=><Card key={entry.request.nonce} mb="2"><Flex direction="column" gap="2">
-      <Heading size="2">Approve connector action</Heading>
-      <Text size="1" style={{overflowWrap:'anywhere'}}>{entry.request.tool}</Text>
-      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:110,overflow:'auto',margin:0}}>{JSON.stringify(entry.request.input,null,2)}</pre>
-      <Flex gap="2"><Button size="1" disabled={!!working} onClick={()=>void decide(entry,true)}>Allow once</Button><Button size="1" disabled={!!working} color="gray" variant="soft" onClick={()=>void decide(entry,false)}>Deny</Button></Flex>
-    </Flex></Card>)}
-    {error&&<Text size="1" color="red" role="alert">{error}</Text>}
-  </Box>;
+  return <>
+    <VisuallyHidden role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions" data-connector-approval-status>
+      {visible.map(entry=><span key={entry.request.nonce}>A connector action is waiting for approval. </span>)}
+    </VisuallyHidden>
+    {(visible.length>0||error)&&<Box px="3" py="2" style={{maxHeight:'33%',overflow:'auto'}} aria-label="Connector approvals">
+      {visible.map(entry=><Card key={entry.request.nonce} mb="2"><Flex direction="column" gap="2">
+        <Heading size="2">Approve connector action</Heading>
+        <Text size="1" style={{overflowWrap:'anywhere'}}>{entry.request.tool}</Text>
+        <pre role="region" aria-label="Connector action inputs" tabIndex={0} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:110,overflow:'auto',margin:0}}>{JSON.stringify(entry.request.input,null,2)}</pre>
+        <Flex gap="2"><Button size="1" disabled={!!working} onClick={()=>void decide(entry,true)}>Allow once</Button><Button size="1" disabled={!!working} color="gray" variant="soft" onClick={()=>void decide(entry,false)}>Deny</Button></Flex>
+      </Flex></Card>)}
+      {error&&<Text size="1" color="red" role="alert">{error}</Text>}
+    </Box>}
+  </>;
 }

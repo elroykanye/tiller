@@ -815,16 +815,78 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     if(!configured)throw Error('The project tool allowance was not saved.');
     button('Back to chat').click();
+    document.querySelector('button[aria-label="Chats"]').click();
+    const chatButton=await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Project chat not available for MCP test');
+    chatButton.click();
+    const statusSelector='[role="status"][aria-live="polite"][data-connector-approval-status]';
+    const approvalStatus=await waitFor(()=>document.querySelector(statusSelector),
+      'The active project chat has no persistent connector approval announcement');
+    if(approvalStatus.textContent)throw Error('A connector approval was announced in an idle chat');
     if(window.mcpModel){
-      document.querySelector('button[aria-label="Chats"]').click();
-      const chatButton=await waitFor(()=>button('Workspace review')||button('Message layout fixture'),'Project chat not available for MCP test');
-      chatButton.click();
       const invoke=async (message,allow)=>{
+        const status=document.querySelector(statusSelector);
+        const composer=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The chat composer is missing');
+        composer.focus();
         const turn=await fetch('/api/chats/sample-chat/messages',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({text:'Use the Pi tool mcp__fixture__send_message with {"message":"'+message+'"}. Call it exactly once, then quote its reply or say it was blocked. This is a test of a disposable local connector.',chat_model:window.mcpModel,run_model:window.mcpModel,auto:false,manual:false})});
         if(!turn.ok)throw Error('Connector chat turn was rejected.');
-        const approval=await waitFor(()=>document.querySelector('[aria-label="Connector approvals"] pre')?.textContent.includes(message)&&button(allow?'Allow once':'Deny'),'Model did not request approval for '+message,650);
-        approval.click();
+        const pendingInputs=()=>document.querySelector('[aria-label="Connector approvals"] pre');
+        await waitFor(()=>pendingInputs()?.textContent.includes(message),'Model did not request approval for '+message,650);
+        if(!status?.textContent.includes('waiting for approval')||!status.isConnected)
+          throw Error('The pending action did not update the existing live region');
+        if(document.activeElement!==composer)throw Error('The pending approval moved focus');
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        const inputs=document.querySelector('[aria-label="Connector approvals"] pre[aria-label="Connector action inputs"]');
+        inputs?.focus();
+        if(!inputs||document.activeElement!==inputs||inputs.tabIndex!==0)throw Error('The connector inputs have no keyboard scroll target');
+        if(allow){
+          button('Allow once').click();
+          await waitFor(()=>!status.textContent,'The announcement did not clear after approval');
+        }else{
+          const snapshot=await (await originalFetch('/api/connectors/approvals')).json();
+          const pending=snapshot.approvals.find(entry=>entry.request.input.message===message);
+          const initialAnnouncement=status.firstChild;
+          let replaceRequest=true;
+          let releaseStale;
+          let sendDenial;
+          const responseFor=approvals=>new Response(JSON.stringify({approvals}),{headers:{'content-type':'application/json'}});
+          window.fetch=(input,init)=>{
+            if(input!=='/api/connectors/approvals')return originalFetch(input,init);
+            if(replaceRequest)return Promise.resolve(responseFor([{
+              ...pending,request:{...pending.request,nonce:'replacement-fixture',input:{message:'replacement-fixture'}},
+            }]));
+            return Promise.resolve(responseFor([pending]));
+          };
+          try{
+            await waitFor(()=>pendingInputs()?.textContent.includes('replacement-fixture'),'The replacement approval did not arrive');
+            if(status.firstChild===initialAnnouncement)throw Error('A new approval with the same count did not refresh the live region');
+            replaceRequest=false;
+            await waitFor(()=>pendingInputs()?.textContent.includes(message),'The real approval did not return');
+            window.fetch=(input,init)=>{
+              if(input==='/api/connectors/approvals'){
+                if(!releaseStale)return new Promise(resolve=>{releaseStale=()=>resolve(responseFor([pending]));});
+                return Promise.resolve(responseFor([]));
+              }
+              if(input==='/api/connectors/approvals/'+encodeURIComponent(pending.id)){
+                // Hold the fixture's denial until the UI has handled the delayed read. This keeps
+                // the chat busy so an idle-state transition cannot hide a resurfacing card.
+                sendDenial=()=>originalFetch(input,init);
+                return Promise.resolve(new Response('{}',{headers:{'content-type':'application/json'}}));
+              }
+              return originalFetch(input,init);
+            };
+            await waitFor(()=>releaseStale,'No approval poll overlapped the decision');
+            button('Deny').click();
+            await waitFor(()=>!status.textContent,'The announcement did not clear after denial');
+            releaseStale();
+            await new Promise(resolve=>setTimeout(resolve,200));
+            if(status.textContent||pendingInputs())throw Error('A stale poll brought back the decided approval');
+          }finally{
+            window.fetch=originalFetch;
+            releaseStale?.();
+            if(sendDenial&&!(await sendDenial()).ok)throw Error('The fixture denial could not be saved');
+          }
+        }
         let reply;
         for(let i=0;i<210&&!reply;i++){
           const chat=(await (await fetch('/api/state')).json()).chats.find(entry=>entry.id==='sample-chat');
@@ -835,6 +897,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       };
       await invoke('tiller-denied',false);
       await invoke('tiller-allowed',true);
+      window.ipc.postMessage('TRACE connector approval focus, replacement and delayed poll verified');
       if(window.mcpModel==='GPT'){
         const runRequest=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
         const limit=await runRequest('projects/sample-project',{action:'run_limit',limit:1});
