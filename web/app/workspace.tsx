@@ -1,6 +1,7 @@
 'use client';
 
 import type { Evidence } from './run-evidence';
+import { VerificationPreflight, type VerificationReport } from './verification-preflight';
 
 import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import { Badge, Box, Button, Callout, Dialog as RadixDialog, Flex, Heading, IconButton, Kbd, ScrollArea, Select, Separator, Slider, Switch, Text, TextField, Tooltip } from '@radix-ui/themes';
@@ -203,6 +204,8 @@ export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSav
           <Text as="label" htmlFor="project-verification" size="2">Test command <Text color="gray">(optional)</Text></Text>
           <TextField.Root id="project-verification" mt="1" value={check} onChange={(e)=>setCheck(e.target.value)} placeholder="Example: node --test" maxLength={1024} aria-describedby="project-verification-help"/>
           <Text as="div" id="project-verification-help" size="1" color="gray" mt="1">Tiller runs this after edits in an isolated checkout. Leave it blank to skip verification.</Text>
+          <VerificationPreflight path={path} command={check} onSelect={setCheck}
+            load={input=>request<VerificationReport>('verification/preflight',input)}/>
         </Box>
         {error&&<Callout.Root size="1" color="red"><Callout.Text>{error}</Callout.Text></Callout.Root>}
         <Flex justify="end" gap="2"><Button type="button" size="1" color="gray" variant="soft" onClick={onClose}>Cancel</Button><Button size="1" disabled={busy||picking}>{project?'Save project':'Add project'}</Button></Flex>

@@ -56,6 +56,8 @@ The file browser renders Markdown, including tables, code fences, task lists, an
 
 Choose **Edit file** on a UTF-8 file in the working project to open a CodeMirror tab with syntax highlighting, line numbers, and text selection. Use **Save** or **Ctrl+S** to write the file. You can switch to another file or chat while keeping the draft in the open tab. If the file changes on disk, Tiller keeps your draft and asks before reloading it.
 
+Use **Suggest test commands** in project settings to find presets from committed Node, npm, Python, or Cargo files. You can still leave the command blank. In **New run**, **Check test setup** shows the selected commit and tool versions available in the test sandbox. The preflight inspects committed files and runs only fixed tool-version probes. Project scripts execute during verification. [Node test discovery](https://nodejs.org/docs/latest-v24.x/api/test.html#running-tests-from-the-command-line)
+
 Tiller gives Pi scoped file tools for the run's checkout. Plan and Review modes use read-only tools. Verification and the terminal dock's **Commands** tab use a read-only Bubblewrap sandbox with a temporary home and no network. The sandbox exposes the system runtime and a Node executable when available. The Commands tab retains output in the current UI session.
 
 Chat and task models are separate. A confirmed task can auto-start a linked run. Send an instruction from the run inspector to steer the next model turn. Pause the run to resume with another model. A build can hand off to a read-only review model when tests pass or when the project has no test command. Tiller reports the review verdict and the automated test result separately. Switch back to the chat with **Parent chat**. **Ctrl+K** opens commands and **Ctrl+P** opens files. Appearance settings include density, font size, color, panel placement, and layouts.
@@ -134,6 +136,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/state` | Projects, chats, runs, and retained evidence |
 | `POST /api/workspace/changes` | Send the previous response’s `cursor` and optional `wait_ms` up to 12,000. Returns a current cursor with a full `snapshot` or ordered `changes`. Omit the cursor to request a snapshot. |
 | `POST /api/projects` | Local Git `path` and optional isolated `check` command |
+| `POST /api/verification/preflight` | Local Git `path`, optional `revision`, and optional `command`. Returns the resolved commit, sandbox and runtime readiness, and matching presets. |
 | `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, `move` with `direction`, or `routing` with a `routing` object containing `switch_on_limit` and optional `token_budget` |
 | `POST /api/projects/{id}/runs` | `task`, `model`, optional `mode`, `review_model`, and `base_revision`. Creates a linked chat. |
 | `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |

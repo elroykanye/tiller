@@ -49,6 +49,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     }, 'Native folder did not populate the project path');
     const check = document.querySelector('input[placeholder*="node --test"]');
     if(!check||check.required)throw Error('Project setup still requires a verification command');
+    (await waitFor(()=>button('Suggest test commands'),'Project setup did not offer test presets')).click();
+    (await waitFor(()=>button('Use Node test runner'),'The committed Node tests were not detected')).click();
+    await waitFor(()=>check.value==='node --test','Selecting a preset did not populate the optional command');
+    inputValue(check,'');
     button('Add project').click();
     const files = await waitFor(() => document.querySelector('button[aria-label="Files"]'), 'Files button');
     await waitFor(() => heading('repo'), 'Project did not load');
@@ -895,6 +899,17 @@ window.addEventListener('DOMContentLoaded', async () => {
       await choose('Run model','GPT');
       await choose('Model reviewer','Claude');
     }
+    const baseField=document.querySelector('#run-base');
+    inputValue(baseField,'missing-verification-revision');
+    (await waitFor(()=>button('Check test setup'),'New run did not offer a test preflight')).click();
+    await waitFor(()=>[...document.querySelectorAll('[role=alert]')].some(item=>item.textContent.includes('Enter a branch, tag, or commit')),
+      'Preflight accepted an invalid Git revision');
+    inputValue(baseField,'');
+    (await waitFor(()=>button('Check test setup'),'Test setup could not be retried')).click();
+    const testSetup=await waitFor(()=>document.querySelector('[aria-label="Test setup"]'),'Test setup did not show the selected commit');
+    if(!testSetup.textContent.includes(revision)||!testSetup.textContent.includes('Test sandbox ready')||
+      (!window.verifyRouting&&!/node v[0-9]/.test(testSetup.textContent)))
+      throw Error('Preflight did not identify the selected commit or available runtimes');
     (await waitFor(() => button('Preview run input'), 'The run dialog offered no input preview')).click();
     const runPreview = await waitFor(() => document.querySelector('[aria-label="Prepared run input"]'), 'No run input preview was displayed');
     if (!runPreview.textContent.includes('input-preview.html') || !runPreview.textContent.includes('README.md') ||

@@ -8,6 +8,7 @@ mod routing;
 mod run_inputs;
 mod run_queue;
 mod shell;
+mod verification;
 mod workspace_backup;
 mod workspace_sync;
 
@@ -3921,6 +3922,7 @@ impl Runner {
                 "/api/runs/{id}/changes",
                 get(run_changes).post(apply_run_changes),
             )
+            .route("/api/verification/preflight", post(verification::preflight))
             .route("/api/projects", post(register_project))
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))

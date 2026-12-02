@@ -5,6 +5,7 @@ import { Button, Callout, Code, Flex, Text, TextArea, TextField } from '@radix-u
 import { Play } from 'lucide-react';
 import { Choice, Dialog, ProviderPicker, deliveryChoices, request, type DeliveryMode, type Mode, type Project, type Provider } from './workspace';
 import { PreparedRunText } from './run-prepared-inputs';
+import { VerificationPreflight, type VerificationReport } from './verification-preflight';
 
 export type ProjectRunInput={task:string;model:Provider;mode:Mode;review_model?:Provider;base_revision?:string;delivery?:DeliveryMode;preview_version?:string};
 type GitContext={revision:string;branch:string;dirty_count:number;dirty:string[];branches:string[]};
@@ -86,6 +87,8 @@ export function ProjectRunDialog({project,model:initial,review,delivery:initialD
             <Choice label="Model reviewer" value={reviewer} items={[[ 'Off','Off' ],[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={setReviewer}/>
           </Flex>
           <Text size="1" color="gray">{project.check?'Tiller runs the project tests before any model review.':'This project has no test command. Model review can inspect the diff.'}</Text>
+          <VerificationPreflight path={project.root} revision={input.base_revision} command={project.check}
+            load={input=>request<VerificationReport>('verification/preflight',input)}/>
         </>}
         {error&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{error}</Callout.Text></Callout.Root>}
         {reviewing&&<Flex direction="column" gap="2">

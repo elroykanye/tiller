@@ -1,7 +1,7 @@
 #!/bin/sh
 # Disposable Pi JSON transport fixture for the native routing test.
 case "$1:$2" in
-  *:--version) exec "${0%/*}/routing-node" "$@" ;;
+  --version:|*:--version) exec "${0%/*}/routing-node" "$@" ;;
   */mcp-manage.mjs:*) exec "${0%/*}/routing-node" "$@" ;;
   */connect.mjs:*) printf '%s\n' '{"connected":true}'; exit 0 ;;
 esac

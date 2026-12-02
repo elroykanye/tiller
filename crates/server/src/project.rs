@@ -182,6 +182,21 @@ pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, 
     Ok(normalize_paths(&paths))
 }
 
+pub async fn committed_package(dir: &Path, revision: &str) -> Option<serde_json::Value> {
+    let path = format!("{revision}:package.json");
+    let size = git(dir, &["cat-file", "-s", &path])
+        .await
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if size > 128_000 {
+        return None;
+    }
+    let text = git(dir, &["cat-file", "blob", &path]).await.ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 fn normalize_paths(paths: &str) -> Vec<String> {
     let mut result: Vec<String> = paths
         .split('\0')
@@ -756,21 +771,33 @@ pub async fn command(
     if let Some(node) = node {
         sandbox.arg("--ro-bind").arg(node).arg("/run/node");
     }
+    const STARTED: &str = "TILLER_SANDBOX_STARTED\n";
     let output = tokio::time::timeout(
         timeout,
         sandbox
             .arg("--ro-bind")
             .arg(dir)
             .arg("/work")
-            .args(["--chdir", "/work", "/usr/bin/sh", "-c", script])
+            .args([
+                "--chdir",
+                "/work",
+                "/usr/bin/sh",
+                "-c",
+                "printf 'TILLER_SANDBOX_STARTED\n'; exec /usr/bin/sh -c \"$1\"",
+                "tiller-verification",
+                script,
+            ])
             .output(),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Isolated command timed out"))??;
-    let mut text: String = String::from_utf8_lossy(&output.stdout)
-        .chars()
-        .take(12000)
-        .collect();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(stdout) = stdout.strip_prefix(STARTED) else {
+        return Err(io::Error::other(
+            "The isolated environment could not start. Check Bubblewrap in Connections.",
+        ));
+    };
+    let mut text: String = stdout.chars().take(12000).collect();
     text.extend(String::from_utf8_lossy(&output.stderr).chars().take(6000));
     Ok((output.status.success(), text))
 }
