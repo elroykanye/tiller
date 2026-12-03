@@ -38,6 +38,7 @@ trap 'exit 1' HUP INT TERM
 stage=$work/debian/tiller
 install -D -m 0755 "$binary" "$stage/usr/bin/tiller"
 install -D -m 0644 "$repo/packaging/tiller.desktop" "$stage/usr/share/applications/io.github.elroykanye.tiller.desktop"
+install -D -m 0644 "$repo/packaging/tiller.svg" "$stage/usr/share/icons/hicolor/scalable/apps/io.github.elroykanye.tiller.svg"
 docs=$stage/usr/share/doc/tiller
 mkdir -p "$stage/DEBIAN" "$docs" "$work/pi"
 "$binary" --print-pi-archive > "$work/pi.tar.gz"

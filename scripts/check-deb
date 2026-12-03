@@ -31,6 +31,12 @@ check_version() {
 install_package "$package"
 check_version "$version"
 desktop-file-validate "$launcher"
+icon_name=$(sed -n 's/^Icon=//p' "$launcher")
+if [ "$icon_name" != "io.github.elroykanye.tiller" ] ||
+  [ ! -s "$root/usr/share/icons/hicolor/scalable/apps/$icon_name.svg" ]; then
+  printf '%s\n' 'The installed launcher is missing its Tiller icon.' >&2
+  exit 1
+fi
 notice=$root/usr/share/doc/tiller/copyright
 test -s "$notice"
 grep -Eq '^Tiller project license: [0-9a-f]{64}$' "$notice"
@@ -63,6 +69,7 @@ if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
     cat "$work/application.log" >&2
     exit 1
   fi
+  xprop -name Tiller _NET_WM_ICON | grep -F 'Icon (' >/dev/null
   pi_cli=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/pi-coding-agent/dist/bundle/cli.js')
   node=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/node-linux-*/bin/node')
   pi_version=$("$node" "$pi_cli" --version)

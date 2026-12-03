@@ -93,6 +93,11 @@ jobs:
           for package in dist/*.deb; do
             gh attestation verify "$package" --repo "$GH_REPO" \
               --signer-workflow "$GH_REPO/.github/workflows/package.yml" \
-              --source-ref "refs/tags/$RELEASE_TAG" --deny-self-hosted-runners
+              --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners
           done
-          gh release create "$RELEASE_TAG" dist/*.deb --verify-tag --draft --generate-notes
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "The release already exists. Verified packages are available in the workflow artifacts."
+          else
+            gh release create "$RELEASE_TAG" dist/*.deb --verify-tag --draft --generate-notes
+          fi

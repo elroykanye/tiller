@@ -42,6 +42,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     gtk::init()?;
+    let icon = include_bytes!("../../../packaging/tiller.svg");
+    if let Ok(icon) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(icon)) {
+        gtk::Window::set_default_icon(&icon);
+    }
     let result = show_window();
     if let Err(error) = &result {
         let dialog = gtk::MessageDialog::new(
