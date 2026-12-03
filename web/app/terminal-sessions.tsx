@@ -39,16 +39,34 @@ export function TerminalSessions({ project, run, nativeApp, dark, font, selectio
     if (!nativeApp) return () => { mounted.current = false; };
     const controller = new AbortController();
     let fetching = false;
+    let initial = true;
     async function refresh() {
       if (fetching || mutation.current) return;
       fetching = true;
       const observed = revision.current;
       try {
-        const { tabs: result } = await shellRequest<{ tabs: Tab[] }>({ action: 'list', project_id: projectId }, controller.signal);
-        if (!controller.signal.aborted && observed === revision.current) setTabs(result);
+        const list = { action: 'list', project_id: projectId };
+        let { tabs: result } = await shellRequest<{ tabs: Tab[] }>(list, controller.signal);
+        if (controller.signal.aborted || observed !== revision.current) return;
+        if (initial && projectId && !project?.archived && result.length === 0) {
+          const { id } = await shellRequest<{ id: string }>({
+            action: 'start', target: { project_id: projectId }, size: { cols: 80, rows: 24 },
+          }, controller.signal);
+          if (controller.signal.aborted || observed !== revision.current) return;
+          ({ tabs: result } = await shellRequest<{ tabs: Tab[] }>(list, controller.signal));
+          if (controller.signal.aborted || observed !== revision.current) return;
+          selection.current.set(scope, id);
+          setSelected(id);
+        }
+        if (initial) {
+          const resume = result.find(tab => tab.id === selection.current.get(scope)) ?? result[0];
+          if (resume?.active) setFocusSession(resume.id);
+        }
+        setTabs(result);
       } catch (error) {
         if (!controller.signal.aborted && observed === revision.current) setProblem((error as Error).message);
       } finally {
+        initial = false;
         if (!controller.signal.aborted) setLoading(false);
         fetching = false;
       }
@@ -60,7 +78,7 @@ export function TerminalSessions({ project, run, nativeApp, dark, font, selectio
       window.clearInterval(timer);
       mounted.current = false;
     };
-  }, [nativeApp, projectId]);
+  }, [nativeApp, projectId, project?.archived, scope, selection]);
 
   function choose(id: string) {
     setSelected(id);
@@ -122,7 +140,7 @@ export function TerminalSessions({ project, run, nativeApp, dark, font, selectio
       <WorkspaceTabs kind="terminal" label="Terminal sessions" selected={current?.id} style={{flex:1,minWidth:0}}
         tabs={tabs.map(tab => ({id:tab.id, title:tab.cwd, label:sessionName(tab), icon:<Terminal size={13}/>,
           closeLabel:`Close ${sessionName(tab)}`, closeDisabled:working}))} onActivate={choose} onClose={close}/>
-      {project && <Button ref={newButton} size="2" variant="soft" disabled={!nativeApp || working} onClick={() => start()}>
+      {project && <Button ref={newButton} size="2" variant="soft" disabled={!nativeApp || loading || working || project.archived} onClick={() => start()}>
         <Plus size={15}/> New terminal
       </Button>}
       {run && <DropdownMenu.Root>

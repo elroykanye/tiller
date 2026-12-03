@@ -42,10 +42,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     gtk::init()?;
-    let icon = include_bytes!("../../../packaging/tiller.svg");
-    if let Ok(icon) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(icon)) {
-        gtk::Window::set_default_icon(&icon);
-    }
     let result = show_window();
     if let Err(error) = &result {
         let dialog = gtk::MessageDialog::new(
@@ -69,6 +65,10 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     gtk::glib::set_application_name("Tiller");
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    let icon = include_bytes!("../../../packaging/tiller.svg");
+    if let Ok(icon) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(icon)) {
+        window.set_icon(Some(&icon));
+    }
     window.set_title("Tiller");
     window.set_default_size(1360, 860);
     window.set_position(gtk::WindowPosition::Center);

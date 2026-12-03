@@ -56,20 +56,23 @@ if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
   executable=$(sed -n 's/^Exec=//p' "$launcher")
   "$root$executable" > "$work/application.log" 2>&1 &
   app_pid=$!
-  ready=0
+  window=
   for attempt in $(seq 1 30); do
-    if xwininfo -name Tiller >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
+    for candidate in $(xwininfo -root -tree | awk '/"Tiller"/ {print $1}'); do
+      if xwininfo -id "$candidate" | grep -F 'Map State: IsViewable' >/dev/null; then
+        window=$candidate
+        break
+      fi
+    done
+    [ -z "$window" ] || break
     kill -0 "$app_pid" 2>/dev/null || break
     sleep 1
   done
-  if [ "$ready" -ne 1 ]; then
+  if [ -z "$window" ]; then
     cat "$work/application.log" >&2
     exit 1
   fi
-  xprop -name Tiller _NET_WM_ICON | grep -F 'Icon (' >/dev/null
+  xprop -id "$window" _NET_WM_ICON | grep -F 'Icon (128 x 128)' >/dev/null
   pi_cli=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/pi-coding-agent/dist/bundle/cli.js')
   node=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/node-linux-*/bin/node')
   pi_version=$("$node" "$pi_cli" --version)

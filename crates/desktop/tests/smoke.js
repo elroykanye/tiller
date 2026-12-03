@@ -133,8 +133,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     const registered=await (await fetch('/api/state')).json();
     if(registered.projects.find(project=>project.id==='sample-project')?.check!=='')throw Error('A project could not be added with no verification');
     terminalToggle.click();
-    pressKey(await waitFor(()=>document.querySelector('[role="tab"][aria-label="Interactive shell"]'),'The embedded shell tab did not open'),'Enter');
-    await waitFor(()=>button('New terminal'),'The terminal dock did not offer a new session');
+    await waitFor(()=>document.querySelector('[role="tab"][aria-label="Interactive shell"][aria-selected="true"]'),
+      'Opening the terminal dock did not select the interactive shell');
+    await waitFor(()=>document.querySelector('[aria-label="Interactive shell session"] .xterm-helper-textarea')
+      &&document.querySelector('[aria-label="Terminal working folder"]')?.textContent.trim()===window.testProject,
+      'Opening the terminal dock did not start an interactive shell in the working project');
+    await waitFor(()=>document.activeElement?.classList.contains('xterm-helper-textarea'),
+      'Opening the terminal did not focus its input');
+    document.querySelector('[aria-label="Terminal sessions"] button[aria-label^="Close "]').click();
+    await waitFor(()=>!document.querySelector('[aria-label="Terminal sessions"] [role="tab"]'),'The initial terminal did not close');
     terminalToggle.click();
     if(window.verifyPlanBuild&&!window.verifySkipChecks){
       const configured=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:window.testProject,check:'node --test'})});
@@ -1380,7 +1387,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         return await waitFor(()=>activeShell()?.querySelector('textarea')&&shellText().includes('$ ')&&activeSession(),
           'The new terminal did not attach to its shell');
       };
-      const firstTab=await newTerminal();
+      const firstTab=await waitFor(()=>activeShell()?.querySelector('textarea')&&shellText().includes('$ ')&&activeSession(),
+        'Opening the dock did not reconnect to its initial terminal');
       const firstName=firstTab.textContent.trim();
       const workingFolder=()=>document.querySelector('[aria-label="Terminal working folder"]')?.textContent.trim();
       if(workingFolder()!==window.testProject)throw Error('The working folder was not shown for the new terminal');
@@ -1411,14 +1419,14 @@ window.addEventListener('DOMContentLoaded', async () => {
       const dock=document.querySelector('[aria-label="Terminal dock"]');
       dock.style.maxWidth='230px';
       try{
-        const commands=document.querySelector('[role="tab"][aria-label="Commands"]');
+        const commands=Array.from(dock.querySelectorAll('[role="tab"]')).find(tab=>tab.textContent.trim()==='Read-only commands');
         const interactive=document.querySelector('[role="tab"][aria-label="Interactive shell"]');
         pressKey(commands,'Enter');
         await waitFor(()=>commands.getAttribute('aria-selected')==='true','Could not switch the narrow dock to Commands');
         const bounds=dock.getBoundingClientRect(), close=closeDock().getBoundingClientRect();
         if(close.left<bounds.left||close.right>bounds.right+1)throw Error('The terminal close button was outside a narrow dock');
-        pressKey(interactive,'Enter');
-        await waitFor(()=>interactive.getAttribute('aria-selected')==='true','Could not switch the narrow dock back to the shell');
+        terminalToggle.click();
+        await waitFor(()=>interactive.getAttribute('aria-selected')==='true','The terminal toolbar did not return from read-only commands to the interactive shell');
       }finally{dock.style.maxWidth='';}
       closeDock().click();
       await waitFor(()=>!document.querySelector('[aria-label="Terminal dock"]'),'Terminal dock did not hide');
@@ -1444,8 +1452,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       };
       const originalProject=document.querySelector('[aria-label="Active project"]').textContent.trim();
       await pickProject('terminal-fixture');
-      await waitFor(()=>sessionStrip()&&!activeSession(),'Switching projects exposed another project’s terminal');
-      const otherTab=await newTerminal();
+      const otherTab=await waitFor(()=>activeSession()&&workingFolder()===window.testTerminalProject&&shellText().includes('$ ')&&activeSession(),
+        'Switching projects did not open a shell in the new project');
+      if(otherTab.id===firstTab.id||otherTab.id===secondTab.id||shellText().includes('session-only'))
+        throw Error('Switching projects exposed another project’s terminal');
       if(workingFolder()!==window.testTerminalProject)throw Error('New terminal used the previous project after switching');
       sessionStrip().querySelector('button[aria-label="Close '+otherTab.textContent.trim()+'"]').click();
       await waitFor(()=>!activeSession(),'Closing the other project terminal did not remove its tab');

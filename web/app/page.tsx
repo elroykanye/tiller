@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Avatar, Badge, Box, Button, Callout, Code, DropdownMenu, Flex, Grid, Heading, IconButton, Kbd, ScrollArea, Separator, Switch, Tabs, Text, TextArea, TextField, Theme, VisuallyHidden } from '@radix-ui/themes';
-import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelBottom, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
+import { Activity, AlertCircle, Archive, ArrowLeft, ArrowUp, Bookmark, Boxes, Cable, ChevronDown, ChevronRight, Circle, Command as CommandIcon, Files, GitBranch, GitFork, HardDrive, History, MessageSquare, PanelLeft, PanelRight, Paperclip, Pause, Pin, Play, Plug, Plus, Search, Settings2, Terminal, Trash2, X } from 'lucide-react';
 import { Group, Panel, Separator as PanelSeparator, usePanelRef } from 'react-resizable-panels';
 import { FormattedMarkdown, PreviewImage } from './markdown';
 import { IntegrationRecordPreview, IntegrationsHub } from './integrations';
@@ -736,17 +736,42 @@ export default function Tiller() {
     return ()=>window.removeEventListener('keydown',movePaneFocus,true);
   },[]);
 
+  function openTerminalDock(){
+    setDockTab('Shell');
+    updatePrefs({console:true});
+    requestAnimationFrame(()=>{
+      const dock=document.querySelector<HTMLElement>('[data-tiller-pane="terminal"]');
+      (dock?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')??dock)?.focus({preventScroll:true});
+    });
+  }
+
+  function toggleTerminalDock(){
+    if(prefs.console&&dockTab==='Shell')updatePrefs({console:false});
+    else openTerminalDock();
+  }
+
   const chatShortcut=useEffectEvent((event:KeyboardEvent)=>{
-    if(event.defaultPrevented||modal||renameTarget||approval||(event.target instanceof Element&&event.target.closest('.tiller-shell-surface')))return;
+    if(event.defaultPrevented||modal||renameTarget||approval)return;
+    if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.code==='Backquote'&&!event.isComposing){
+      event.preventDefault();
+      toggleTerminalDock();
+      return;
+    }
+    if(event.target instanceof Element&&event.target.closest('.tiller-shell-surface'))return;
     if(event.key==='F2'&&chat&&!preview&&!toolPanel&&!activeEditor){event.preventDefault();setRenameId(chat.id);}
     else if(event.shiftKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='t'&&lastClosed){
       event.preventDefault();reopenChat();
     }
   });
   useEffect(()=>{
-    function handle(event:KeyboardEvent){chatShortcut(event);}
+    function handle(event:KeyboardEvent){if(event.code!=='Backquote')chatShortcut(event);}
+    function handleTerminal(event:KeyboardEvent){if(event.code==='Backquote')chatShortcut(event);}
     window.addEventListener('keydown',handle);
-    return ()=>window.removeEventListener('keydown',handle);
+    window.addEventListener('keydown',handleTerminal,true);
+    return ()=>{
+      window.removeEventListener('keydown',handle);
+      window.removeEventListener('keydown',handleTerminal,true);
+    };
   },[]);
 
   const commands:PaletteEntry[]=[
@@ -766,8 +791,8 @@ export default function Tiller() {
     {label:'Open integrations',hint:'GitHub, Slack, Jira and more',action:()=>setToolPanel('integrations')},
     {label:'Toggle sidebar',hint:'Layout',action:()=>updatePrefs({sidebar:!prefs.sidebar})},
     {label:'Toggle inspector',hint:'Layout',action:()=>updatePrefs({inspector:!prefs.inspector})},
-    {label:'Toggle terminal dock',hint:'Layout',action:()=>updatePrefs({console:!prefs.console})},
-    ...(project?[{label:'Open project terminal',hint:project.name,action:()=>{setDockTab('Shell');updatePrefs({console:true});}},
+    {label:'Toggle terminal dock',hint:'Ctrl+`',action:toggleTerminalDock},
+    ...(project?[{label:'Open project terminal',hint:project.name,action:openTerminalDock},
       {label:'Open project in system terminal',hint:project.name,action:()=>void openSystemTerminal()}]:[]),
     {label:'Open run queue',hint:'All projects',action:()=>setModal('run-queue')},
     {label:'Show runs',hint:'Workspace',action:()=>{setSidebar('Runs');updatePrefs({sidebar:true});}},
@@ -920,7 +945,7 @@ export default function Tiller() {
         <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')} style={{flex:1,minWidth:0}}>
           <Tabs.List size="2" className="tiller-tabstrip" style={{overflow:'auto'}}>
           <Tabs.Trigger value="Shell" aria-label="Interactive shell"><Terminal size={15}/> Terminal</Tabs.Trigger>
-          <Tabs.Trigger value="Terminal" aria-label="Commands">Commands</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+          <Tabs.Trigger value="Terminal">Read-only commands</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
         </Tabs.List></Tabs.Root>
         {dockTab==='Terminal'&&<Flex gap="2" align="center" minWidth="0" overflowX="auto" className="tiller-tabstrip">
             {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}
@@ -931,7 +956,8 @@ export default function Tiller() {
       {dockTab==='Shell'?<TerminalSessions key={projectId} project={project} run={run} nativeApp={nativeApp} dark={prefs.theme!=='light'}
         font={prefs.font} selection={terminalSelection} onSystemTerminal={runId=>void openSystemTerminal(runId)}/>:commandKey?<><ScrollArea style={{flex:1,minHeight:0}}><Box p="2">
         <Text as="div" size="1" color="gray">{terminalTarget?'Run checkout':project?.root} · Read-only commands</Text>
-        <pre style={code}>{dockTab==='Output'?run?.checks||'No check output yet.':terminal[commandKey]||'Run a command here or open an interactive terminal.'}</pre>
+        <pre style={code}>{dockTab==='Output'?run?.checks||'No check output yet.':terminal[commandKey]||'No command output yet.'}</pre>
+        {dockTab==='Terminal'&&<Button type="button" size="1" variant="soft" mt="2" onClick={openTerminalDock}><Terminal size={13}/> Open interactive terminal</Button>}
       </Box></ScrollArea>
       {dockTab==='Terminal'&&<Box p="2"><form onSubmit={event=>{event.preventDefault();void command(cmd);}}><Flex gap="2">
         <TextField.Root style={{flex:1}} size="1" variant="soft" aria-label="Shell command" autoComplete="off"
@@ -963,7 +989,7 @@ export default function Tiller() {
         <Button variant="soft" color="gray" size="2" onClick={()=>setModal('commands')}><Search size={14}/> Find a command <Kbd>Ctrl K</Kbd></Button>
         <Flex align="center" gap="1">
           <Glyph size="2" label="Toggle sidebar" pressed={prefs.sidebar} onClick={()=>updatePrefs({sidebar:!prefs.sidebar})}><PanelLeft size={15}/></Glyph>
-          <Glyph size="2" label="Toggle terminal dock" pressed={prefs.console} onClick={()=>updatePrefs({console:!prefs.console})}><PanelBottom size={15}/></Glyph>
+          <Glyph size="2" label="Toggle terminal dock" pressed={prefs.console} onClick={toggleTerminalDock}><Terminal size={15}/></Glyph>
           <Glyph size="2" label="Toggle inspector" pressed={prefs.inspector} onClick={()=>updatePrefs({inspector:!prefs.inspector})}><PanelRight size={15}/></Glyph>
           <Separator orientation="vertical" mx="1"/>
           <Button color="gray" variant="ghost" size="2" onClick={()=>{setModal('connections');void refreshConnections();}}><Plug size={13}/> Connections</Button>
