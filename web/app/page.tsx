@@ -945,7 +945,7 @@ export default function Tiller() {
         <Tabs.Root value={dockTab} onValueChange={(tab)=>setDockTab(tab as 'Terminal'|'Shell'|'Output')} style={{flex:1,minWidth:0}}>
           <Tabs.List size="2" className="tiller-tabstrip" style={{overflow:'auto'}}>
           <Tabs.Trigger value="Shell" aria-label="Interactive shell"><Terminal size={15}/> Terminal</Tabs.Trigger>
-          <Tabs.Trigger value="Terminal">Read-only commands</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
+          <Tabs.Trigger value="Terminal" aria-label="Read-only commands">Read-only commands</Tabs.Trigger><Tabs.Trigger value="Output">Output</Tabs.Trigger>
         </Tabs.List></Tabs.Root>
         {dockTab==='Terminal'&&<Flex gap="2" align="center" minWidth="0" overflowX="auto" className="tiller-tabstrip">
             {project&&run&&<Choice label="Terminal folder" value={terminalScope} items={[[ 'Project','Working project' ],[ 'Run checkout','Run checkout' ]]} onChange={setTerminalScope}/>}

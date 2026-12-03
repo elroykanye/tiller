@@ -1419,7 +1419,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       const dock=document.querySelector('[aria-label="Terminal dock"]');
       dock.style.maxWidth='230px';
       try{
-        const commands=Array.from(dock.querySelectorAll('[role="tab"]')).find(tab=>tab.textContent.trim()==='Read-only commands');
+        const commands=dock.querySelector('[role="tab"][aria-label="Read-only commands"]');
         const interactive=document.querySelector('[role="tab"][aria-label="Interactive shell"]');
         pressKey(commands,'Enter');
         await waitFor(()=>commands.getAttribute('aria-selected')==='true','Could not switch the narrow dock to Commands');
