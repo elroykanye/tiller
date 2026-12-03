@@ -1,0 +1,62 @@
+#!/bin/bash
+set -euo pipefail
+
+tag=$1
+packages=$2
+version=${tag#v}
+repo=${GH_REPO:?}
+attempt=${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}
+release_api="repos/$repo/releases/tags/$tag"
+asset_api="repos/$repo/releases/assets"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+release=$(gh api "$release_api")
+jq -e '.draft == false and .prerelease == false and .immutable != true' <<<"$release" >/dev/null
+test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "${GITHUB_SHA:?}"
+
+asset() {
+  jq -er --arg name "$1" --arg field "$2" \
+    '.assets[] | select(.name == $name and .state == "uploaded") | .[$field]' <<<"$release"
+}
+
+uploads=()
+for arch in amd64 arm64; do
+  name="tiller_${version}_$arch"
+  asset "$name.deb" id >/dev/null
+  staged="$work/$name-$attempt.deb"
+  cp "$packages/$name.deb" "$staged"
+  uploads+=("$staged")
+done
+gh release upload "$tag" "${uploads[@]}"
+release=$(gh api "$release_api")
+
+for arch in amd64 arm64; do
+  name="tiller_${version}_$arch"
+  digest=$(sha256sum "$packages/$name.deb" | cut -d ' ' -f 1)
+  test "$(asset "$name-$attempt.deb" digest)" = "sha256:$digest"
+done
+
+test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+previous=()
+for arch in amd64 arm64; do
+  name="tiller_${version}_$arch"
+  old=$(asset "$name.deb" id)
+  replacement=$(asset "$name-$attempt.deb" id)
+  gh api --method PATCH "$asset_api/$old" -f name="$name-previous-$attempt.deb" --jq .name
+  if ! gh api --method PATCH "$asset_api/$replacement" -f name="$name.deb" --jq .name; then
+    gh api --method PATCH "$asset_api/$old" -f name="$name.deb" --jq .name
+    exit 1
+  fi
+  previous+=("$old")
+done
+
+release=$(gh api "$release_api")
+for arch in amd64 arm64; do
+  name="tiller_${version}_$arch.deb"
+  digest=$(sha256sum "$packages/$name" | cut -d ' ' -f 1)
+  test "$(asset "$name" digest)" = "sha256:$digest"
+done
+for old in "${previous[@]}"; do
+  gh api --method DELETE "$asset_api/$old"
+done

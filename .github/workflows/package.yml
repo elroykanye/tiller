@@ -2,6 +2,11 @@ name: Linux packages
 
 on:
   workflow_dispatch:
+    inputs:
+      refresh_existing:
+        description: Replace the packages on an existing public release
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -74,20 +79,25 @@ jobs:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
+    concurrency:
+      group: linux-release-${{ github.ref_name }}
+      cancel-in-progress: false
     permissions:
       attestations: read
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: tiller-*
           path: dist
           merge-multiple: true
-      - name: Verify provenance and draft release
+      - name: Verify provenance and prepare release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          REFRESH_EXISTING: ${{ inputs.refresh_existing }}
         run: |
           test "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 2
           for package in dist/*.deb; do
@@ -96,7 +106,9 @@ jobs:
               --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$GITHUB_SHA" \
               --deny-self-hosted-runners
           done
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if [ "$REFRESH_EXISTING" = true ]; then
+            scripts/refresh-release-assets "$RELEASE_TAG" dist
+          elif gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "The release already exists. Verified packages are available in the workflow artifacts."
           else
             gh release create "$RELEASE_TAG" dist/*.deb --verify-tag --draft --generate-notes

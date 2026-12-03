@@ -1,14 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <title>Tiller</title>
-  <defs>
-    <linearGradient id="fern" x2="1" y2="1">
-      <stop stop-color="#587d68"/>
-      <stop offset="1" stop-color="#2d4a3b"/>
-    </linearGradient>
-  </defs>
-  <rect x="7" y="7" width="114" height="114" rx="27" fill="url(#fern)" stroke="#253e32" stroke-width="2"/>
-  <path d="M39 41h50M64 41v46" fill="none" stroke="#f5f5f0" stroke-width="10" stroke-linecap="round"/>
-  <circle cx="39" cy="41" r="10" fill="#f5f5f0"/>
-  <circle cx="89" cy="41" r="10" fill="#f5f5f0"/>
-  <circle cx="64" cy="87" r="11" fill="#d9e9dd"/>
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#345646"/>
+  <path fill="#f5f5f0" d="M25 48 83 31c9-3 16-2 22 1l-4 14c-4-2-9-2-14-1l-14 4v44l-17 7V54l-27 8z"/>
 </svg>
