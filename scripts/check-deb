@@ -33,7 +33,8 @@ check_version "$version"
 desktop-file-validate "$launcher"
 icon_name=$(sed -n 's/^Icon=//p' "$launcher")
 if [ "$icon_name" != "io.github.elroykanye.tiller" ] ||
-  [ ! -s "$root/usr/share/icons/hicolor/scalable/apps/$icon_name.svg" ]; then
+  [ ! -s "$root/usr/share/icons/hicolor/scalable/apps/$icon_name.svg" ] ||
+  [ ! -s "$root/usr/share/icons/hicolor/128x128/apps/$icon_name.png" ]; then
   printf '%s\n' 'The installed launcher is missing its Tiller icon.' >&2
   exit 1
 fi
@@ -72,7 +73,18 @@ if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
     cat "$work/application.log" >&2
     exit 1
   fi
-  xprop -id "$window" _NET_WM_ICON | grep -F 'Icon (128 x 128)' >/dev/null
+  for attempt in $(seq 1 5); do
+    window_icon=$(xprop -id "$window" _NET_WM_ICON)
+    if printf '%s\n' "$window_icon" | grep -F 'Icon (128 x 128)' >/dev/null; then
+      break
+    fi
+    if [ "$attempt" -eq 5 ]; then
+      printf 'The Tiller window did not expose its icon: %s\n' "$window_icon" >&2
+      cat "$work/application.log" >&2
+      exit 1
+    fi
+    sleep 1
+  done
   pi_cli=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/pi-coding-agent/dist/bundle/cli.js')
   node=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/node-linux-*/bin/node')
   pi_version=$("$node" "$pi_cli" --version)

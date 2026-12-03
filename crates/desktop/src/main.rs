@@ -65,7 +65,7 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     gtk::glib::set_application_name("Tiller");
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    let icon = include_bytes!("../../../packaging/tiller.svg");
+    let icon = include_bytes!("../../../packaging/tiller.png");
     if let Ok(icon) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(icon)) {
         window.set_icon(Some(&icon));
     }
