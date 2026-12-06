@@ -1,8 +1,8 @@
 // The sidebar's view of a team comes from the engine contract (lib/teams-api.ts) through one adapter, so swapping the mock
 // for the real snapshot is mechanical.
 import { describe, expect, it } from 'vitest';
-import type { Snapshot } from '../../lib/teams-api';
-import { changesFromSnapshot, conversationsFromSnapshot, workspaceFromSnapshot, formatTokens } from './teams-adapter';
+import type { Snapshot, SoloConversation, SoloTask } from '../../lib/teams-api';
+import { changesFromSnapshot, conversationsFromSnapshot, soloChanges, soloConversations, workspaceFromSnapshot, formatTokens } from './teams-adapter';
 import { mockSnapshot } from './teams-mock';
 
 const team = () => structuredClone(mockSnapshot.teams[0]);
@@ -162,7 +162,8 @@ describe('solo tasks', () => {
       solo('f', 'Paused'), solo('g', 'Blocked'), solo('h', 'Cancelled'),
     ] }, { project: 'p1', sample: false });
     expect(ws.tasks.map((t) => [t.id, t.state])).toEqual([
-      ['a', 'queued'], ['b', 'running'], ['c', 'running'], ['d', 'review'], ['e', 'done'], ['f', 'paused'], ['g', 'blocked'], ['h', 'stopped'],
+      // A pending review is the engine's own independent review, so d keeps its status state, never Ready to review (#6).
+      ['a', 'queued'], ['b', 'running'], ['c', 'running'], ['d', 'done'], ['e', 'done'], ['f', 'paused'], ['g', 'blocked'], ['h', 'stopped'],
     ]);
     expect(ws.tasks[1]).toMatchObject({ title: 'Task b', project: 'p1', lane: null, note: 'Solo · Running' });
   });
@@ -229,5 +230,37 @@ describe('each task sees only its own part of a shared lane session', () => {
     expect(changes.b.files.map((f) => f.path)).toEqual(['b.txt']);
     expect(changes.c.files.map((f) => f.path)).toEqual(['c.txt']);
     expect(changes.d?.files ?? []).toEqual([]);
+  });
+});
+
+describe('a solo task has its own conversation and changes (audit #6)', () => {
+  // Audit (4a4824d) #6: "Start two solo tasks, open each, send a follow-up, inspect its changes and reopen it after
+  // restart. Verify the correct run and chat IDs throughout."
+  const solo = (id: string, extra: Partial<SoloTask> = {}): SoloTask => ({ id, chatId: `chat-${id}`, title: `Task ${id}`, status: 'Running', reviewPending: false, ...extra });
+  const read = (id: string, text: string, file: string): SoloConversation => ({
+    runId: id, chatId: `chat-${id}`, status: 'Running', reviewPending: false, review: null, model: 'GPT',
+    patch: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,1 @@\n-old\n+${text}\n`,
+    messages: [{ speaker: 'You', text: `Do ${id}`, runId: id }, { speaker: 'GPT', text, runId: id }],
+  });
+  const snapshot = (...s: SoloTask[]) => ({ cursor: 1, teams: [], templates: [], soloTasks: s }) as Snapshot;
+
+  it('shows each solo run only its own messages', () => {
+    const conv = soloConversations(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
+    expect(conv.a.entries.map((e) => [e.kind, (e as { text: string }).text])).toEqual([['you', 'Do a'], ['say', 'did a']]);
+    expect(conv.b.entries.map((e) => (e as { text: string }).text)).toEqual(['Do b', 'did b']);
+    expect(conv.a.running).toBe(true);
+  });
+
+  it('shows each solo run only the files in its own patch', () => {
+    const changes = soloChanges(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
+    expect(changes.a.files.map((f) => [f.path, f.added, f.removed])).toEqual([['a.txt', 1, 1]]);
+    expect(changes.b.files.map((f) => f.path)).toEqual(['b.txt']);
+  });
+
+  it('says what the automatic review is and whether it passed, and never offers a team review', () => {
+    const tasks = (s: SoloTask) => workspaceFromSnapshot(snapshot(s), { project: 'p', sample: false }).tasks[0];
+    expect(tasks(solo('a', { status: 'Checking', reviewPending: true }))).toMatchObject({ state: 'running', note: 'Solo · Checking · independent review running' });
+    expect(tasks(solo('a', { status: 'Completed', review: 'Passed' }))).toMatchObject({ state: 'done', note: 'Solo · Completed · independent review passed' });
+    expect(tasks(solo('a', { status: 'Blocked', review: 'Failed' }))).toMatchObject({ state: 'blocked', note: 'Solo · Blocked · independent review failed' });
   });
 });

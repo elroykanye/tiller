@@ -2,7 +2,7 @@
 // to the engine (send, steer, queue, stop, review, answers). Read with a fake client, never a live server.
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import type { CommandRequest, EditAnswer, NativeConversation, SessionInput, Snapshot } from '../../lib/teams-api';
+import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, SessionInput, Snapshot, SoloConversation } from '../../lib/teams-api';
 import { useLiveTeams } from './live-teams';
 import { mockSnapshot } from './teams-mock';
 import type { TeamsClient } from './teams-client';
@@ -307,5 +307,64 @@ describe('a session read that throws (Manager on 493929f)', () => {
     c.session.mockImplementation(async (_p: string, s: string) => sessions[s]);
     await act(async () => { result.current.retry(); });
     await waitFor(() => expect(result.current.conversations.icon?.readError ?? null).toBeNull());
+  });
+});
+
+describe('solo tasks in the live source (audit #6)', () => {
+  const soloSnap = { ...mockSnapshot, soloTasks: [
+    { id: 'r1', chatId: 'c1', title: 'First', status: 'Running', reviewPending: false },
+    { id: 'r2', chatId: 'c2', title: 'Second', status: 'Completed', reviewPending: false },
+  ] };
+  const reads: Record<string, SoloConversation> = Object.fromEntries(['r1', 'r2'].map((id, i) => [id, {
+    runId: id, chatId: `c${i + 1}`, status: 'Running', reviewPending: false, review: null, model: i ? 'Claude' : 'GPT',
+    patch: `diff --git a/f${i}.txt b/f${i}.txt\n--- a/f${i}.txt\n+++ b/f${i}.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n`,
+    messages: [{ speaker: 'You', text: `ask ${id}`, runId: id }],
+  }]));
+  const soloFake = () => {
+    const c = fake(soloSnap);
+    return Object.assign(c, {
+      soloConversation: vi.fn(async (_p: string, run: string) => reads[run]),
+      sendChat: vi.fn(async (_chat: string, _body: ChatMessage) => ({})),
+      cancelRun: vi.fn(async (_run: string) => ({})),
+    });
+  };
+
+  it('reads each solo run by its own id into its own conversation and changes', async () => {
+    const c = soloFake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    expect(c.soloConversation).toHaveBeenCalledWith('pi-workbench', 'r1');
+    expect(c.soloConversation).toHaveBeenCalledWith('pi-workbench', 'r2');
+    expect(result.current.conversations.r1.entries.map((e) => (e as { text: string }).text)).toEqual(['ask r1']);
+    expect(result.current.changes.r2.files.map((f) => f.path)).toEqual(['f1.txt']);
+  });
+
+  it('sends a follow-up to the solo run own chat with its model and a request id', async () => {
+    const c = soloFake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(() => result.current.routes.onSend!('r2', 'and the tests'));
+    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ text: 'and the tests', chat_model: 'Claude', run_model: 'Claude', mode: 'Build' }));
+    expect(c.sendChat.mock.calls[0][1].request_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(c.input).not.toHaveBeenCalled();
+  });
+
+  it('stops a solo task by cancelling its own run, not a lane session', async () => {
+    const c = soloFake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1).toBeDefined());
+    await act(() => result.current.routes.onStop!('r1'));
+    expect(c.cancelRun).toHaveBeenCalledWith('r1');
+    expect(c.stop).not.toHaveBeenCalled();
+  });
+
+  it('keeps a solo run last read and says so when its read fails', async () => {
+    const c = soloFake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1).toBeDefined());
+    c.soloConversation.mockImplementation(async (_p: string, run: string) => { if (run === 'r1') throw new Error('run gone'); return reads[run]; });
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.conversations.r1.readError).toBe('run gone'));
+    expect(result.current.conversations.r1.entries.map((e) => (e as { text: string }).text)).toEqual(['ask r1']);
   });
 });

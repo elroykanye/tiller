@@ -683,6 +683,40 @@ async fn preview_project_run(
     ))
 }
 
+/// One solo run's own conversation and patch (audit 4a4824d #6): the messages of the chat the run was started in, and
+/// the run's patch. An unknown run, or one from another project, is a 404, never an empty conversation.
+async fn project_run_conversation(
+    State(app): State<Arc<App>>,
+    Path((project, run)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let data = app.data.lock().await;
+    let run = data
+        .runs
+        .iter()
+        .find(|r| r.id == run && r.project_id.as_deref() == Some(project.as_str()))
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found in this project."))?;
+    let chat = data
+        .chats
+        .iter()
+        .find(|c| c.id == run.chat_id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "The run's chat is gone."))?;
+    let messages: Vec<Value> = chat
+        .messages
+        .iter()
+        .map(|m| json!({"speaker": m.speaker, "text": m.text, "runId": m.run_id}))
+        .collect();
+    let review = run
+        .review_receipt
+        .as_ref()
+        .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
+    Ok(Json(json!({
+        "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
+        "review": review, "patch": run.patch, "model": chat.model, "messages": messages,
+    })))
+}
+
 async fn create_project_run(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -6567,6 +6601,10 @@ impl Runner {
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/runs/preview", post(preview_project_run))
+            .route(
+                "/api/projects/{id}/runs/{run}/conversation",
+                get(project_run_conversation),
+            )
             .route("/api/projects/{id}/files", get(browse))
             .route(
                 "/api/projects/{id}/reference",

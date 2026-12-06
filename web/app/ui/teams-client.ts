@@ -1,6 +1,6 @@
 // The engine routes the Calm UI calls (docs/TEAMS-API.md at 22eac8a). One injectable fetch, so tests never reach a
 // live server. Paths are relative: the dev server rewrites /api to the local runner, the desktop build serves it.
-import type { CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot } from '../../lib/teams-api';
+import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot, SoloConversation } from '../../lib/teams-api';
 
 export interface TeamsClient {
   snapshot(project: string): Promise<Snapshot>;
@@ -13,6 +13,12 @@ export interface TeamsClient {
   models?(): Promise<PiModels>;
   /** A solo task: a project run outside any team (engine request 6), on one subscription. */
   startRun?(projectId: string, task: string, model: 'GPT' | 'Claude'): Promise<{ runId: string; chatId: string }>;
+  /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
+  soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
+  /** A follow-up to a chat, such as a solo run's own chat. */
+  sendChat?(chatId: string, message: ChatMessage): Promise<unknown>;
+  /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
+  cancelRun?(runId: string): Promise<unknown>;
 }
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
@@ -42,5 +48,8 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
     models: () => call('/api/settings/pi/models'),
     startRun: (p, task, model) => call(`/api/projects/${e(p)}/runs`, { task, model }),
+    soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
+    sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
+    cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
   };
 }

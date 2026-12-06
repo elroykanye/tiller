@@ -45,3 +45,19 @@ describe('the teams client', () => {
     expect(newRequestId()).not.toBe(a);
   });
 });
+
+describe('solo run routes (audit #6)', () => {
+  it('reads a solo run conversation by project and run id, and posts a follow-up to its chat', async () => {
+    const calls: [string, RequestInit | undefined][] = [];
+    const client = createTeamsClient(async (url, init) => { calls.push([String(url), init]); return new Response('{}', { status: 200 }); });
+    await client.soloConversation!('p 1', 'r/2');
+    await client.sendChat!('c1', { text: 'more', chat_model: 'GPT', run_model: 'GPT', mode: 'Build', auto: true, manual: false, request_id: 'a'.repeat(32) });
+    expect(calls[0][0]).toBe('/api/projects/p%201/runs/r%2F2/conversation');
+    expect(calls[0][1]?.method).toBeUndefined();
+    expect(calls[1][0]).toBe('/api/chats/c1/messages');
+    expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ text: 'more', request_id: 'a'.repeat(32) });
+    await client.cancelRun!('r1');
+    expect(calls[2][0]).toBe('/api/runs/r1');
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ action: 'cancel' });
+  });
+});
