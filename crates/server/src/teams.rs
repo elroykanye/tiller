@@ -54,6 +54,41 @@ fn local_docker() -> Command {
         .kill_on_drop(true);
     cli
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct JiraCreateOptions {
+    site: String,
+    project_key: String,
+    issue_type_id: Option<String>,
+    #[serde(default)]
+    start_at: u32,
+}
+impl JiraCreateOptions {
+    async fn load(&self, app: &App) -> Result<Value, String> {
+        app.integrations
+            .jira_create_options(
+                &self.site,
+                &self.project_key,
+                self.issue_type_id.as_deref(),
+                self.start_at,
+            )
+            .await
+    }
+}
+pub(super) async fn jira_create_options(
+    State(app): State<Arc<App>>,
+    Path(pid): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<JiraCreateOptions>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    access(&app, &pid).await?;
+    input
+        .load(&app)
+        .await
+        .map(Json)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, e))
+}
 pub(super) async fn docker_images(
     State(app): State<Arc<App>>,
     Path(project): Path<String>,
@@ -441,6 +476,7 @@ async fn bind(
         "team_status",
         "team_message",
         "team_draft_outbound",
+        "team_jira_options",
     ];
     if lane.is_none() {
         tools.extend(["team_plan", "team_decide", "team_action", "team_pull"])
@@ -1021,7 +1057,7 @@ fn check_outbound_rules(rules: &Value, action: &str) -> Result<(), String> {
     let category = match action {
         "slack_post" | "slack_react" | "gmail_send" | "gmail_draft" => "msg",
         "jira_comment" => "msg",
-        "jira_attach" => "ticket",
+        "jira_create" | "jira_attach" => "ticket",
         "confluence_create" | "confluence_update" => "product",
         _ => return Err("Unsupported team connector action".into()),
     };
@@ -1461,6 +1497,11 @@ pub(super) async fn native(
                 args,
             )
             .await
+        }
+        "team_jira_options" => {
+            let input: JiraCreateOptions =
+                serde_json::from_value(args.clone()).map_err(|_| "Invalid Jira options request")?;
+            input.load(app).await
         }
         "team_draft_outbound" => {
             let message = serde_json::from_value(args["message"].clone())
@@ -2285,6 +2326,7 @@ mod outbound_policy_tests {
             ("gmail_draft", "msg"),
             ("jira_comment", "msg"),
             ("jira_attach", "ticket"),
+            ("jira_create", "ticket"),
             ("confluence_update", "product"),
             ("confluence_create", "product"),
         ] {

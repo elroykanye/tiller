@@ -101,7 +101,8 @@ export function installMail(pi,lease){
   register('verdict_show','Inspect the verification verdict for a ticket at the project’s current commit.',{ticket:txt},['ticket']);
   register('cluster_inventory','Inspect configured Kubernetes resources in this project.',{resource:txt},['resource']);
   register('team_pull','Manager: check an exact settled task checkpoint, push its branch, open a draft PR or merge. For a new operation provide taskId and input with entryId, ticket and action. Check also takes target; push/open/merge take branch (repository, branch, head, target, target_head); open also needs title/body and merge needs number. Include tried and recommendation for writes. To continue or inspect a saved action provide only id.',{id:txt,taskId:txt,input:fields,tried:txt,recommendation:txt});
-  register('team_draft_outbound','Draft a Slack, Gmail, Jira or Confluence action for exact-content operator review.',{message:fields,tried:txt,recommendation:txt},['message','tried','recommendation']);
+  register('team_jira_options','List issue types available for creation in a connected Jira Cloud project; pass issueTypeId for its required fields.',{site:txt,projectKey:txt,issueTypeId:txt,startAt:{type:'integer',minimum:0}},['site','projectKey']);
+  register('team_draft_outbound','Draft a Slack, Gmail, Jira or Confluence action for exact-content operator review. To create a Jira issue set action to jira_create, target to the site, subject to the summary, text to the description, and jira to {projectKey,issueTypeId,fields}.',{message:fields,tried:txt,recommendation:txt},['message','tried','recommendation']);
   register('draft_outbound','Prepare an external message in the project outbox for exact-content approval.',{message:fields},['message']);
   register('external_reply','Send an authorized local channel reply as the manager.',{to:txt,kind:txt,ticket:txt,text:txt},['to','kind','ticket','text']);
   register('external_worker','Update the manager’s local worker roster.',{name:txt,assignment:txt,deadline:txt,checkpoint:txt},['name','assignment','deadline','checkpoint']);
@@ -295,7 +296,7 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['team_status','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    if(external && !['team_status','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);

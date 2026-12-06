@@ -164,7 +164,8 @@ export interface OutboundDraft {
   team: { projectId: Id; teamId: Id; laneId: Id | null; taskId: Id | null };
   proposal: { entry: Id; request: Id; tried: string; recommendation: string } | null;
   message: {
-    action: 'slack_post' | 'slack_react' | 'gmail_send' | 'gmail_draft' | 'jira_attach' | 'jira_comment' | 'confluence_create' | 'confluence_update';
+    action: 'slack_post' | 'slack_react' | 'gmail_send' | 'gmail_draft' | 'jira_create' | 'jira_attach' | 'jira_comment' | 'confluence_create' | 'confluence_update';
+    jira?: { projectKey: string; issueTypeId: string; fields?: Record<string, unknown> };
     target: string; text: string; thread: string; subject: string; files?: { path: string; inline?: boolean }[];
   };
   files: { path: string; filename: string; size: number; sha256: string; inline: boolean }[];
@@ -195,3 +196,9 @@ export interface TeamPullAction {
   status: 'awaiting_approval' | 'denied' | 'ready' | 'dispatching' | 'confirmed' | 'needs_reconciliation' | 'expired';
   result?: Record<string, unknown>;
 }
+
+export interface JiraCreateOptionsRequest { site: string; projectKey: string; issueTypeId?: string; startAt?: number }
+export type JiraCreateOptionsPage = { site: string; projectKey: string; startAt: number; nextStartAt: number | null; total: number } & (
+  | { issueTypeId: null; issueTypes: {id:string; name:string; subtask:boolean | null}[] }
+  | { issueTypeId: string; fields: {fieldId:string; name:string; required:boolean; hasDefaultValue:boolean; schema:unknown; allowedValues:unknown}[] }
+);

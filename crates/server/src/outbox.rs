@@ -244,10 +244,7 @@ pub(super) async fn propose_with_context(
         return Err("Outbound drafts require a local desktop.".into());
     }
     message.validate()?;
-    if [&message.text, &message.target, &message.subject]
-        .iter()
-        .any(|s| tiller_channel::private(s))
-    {
+    if tiller_channel::private(&serde_json::to_string(&message).map_err(|e| e.to_string())?) {
         return Err("Remove credentials before drafting.".into());
     }
     let project = project(app, chat).await?;

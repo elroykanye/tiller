@@ -8,7 +8,7 @@ pub mod npm_registry;
 mod outbound;
 pub mod public_page;
 pub use jira::Transition as JiraTransition;
-pub use outbound::{Outbound, OutboundFile};
+pub use outbound::{FileRequest, JiraCreate, Outbound, OutboundFile};
 mod keyring;
 mod oauth;
 

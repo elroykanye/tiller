@@ -6376,6 +6376,7 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/teams",get(teams::snapshot))
                 .route("/api/v1/projects/{pid}/teams/events",get(teams::events))
                 .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))
+                .route("/api/v1/projects/{pid}/teams/jira-create-options",post(teams::jira_create_options))
                 .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",post(team_pulls::handle))
                 .route("/api/v1/command-center", get(native_sessions::overview))
                 .route(
