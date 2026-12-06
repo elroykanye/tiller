@@ -89,8 +89,17 @@ fn managed_chat_uses_explicit_source_worktree_and_evidence_roots() {
     );
 }
 
+#[test]
+fn team_planning_assignment_edit_and_operator_review_use_native_pi_sessions() {
+    run_managed_chat_fixture(
+        "team_planning_assignment_edit_and_operator_review_use_native_pi_sessions",
+        ManagedFixture::Team,
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    Team,
     Coding,
     Sustained,
     Assignment,
@@ -180,6 +189,21 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario == ManagedFixture::Team {
+                    let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
+                        .any(|c|c["function"]["name"]==name);
+                    let assignment = messages.iter().any(|m|m["role"]=="user"
+                        && m["content"].to_string().contains("Work on the approved team task"));
+                    let tool = if assignment && !invoked("write") {
+                        Some(("write",json!({"path":"hello-world.html","content":PAGE})))
+                    } else if assignment && !invoked("team_finish") {
+                        let task=fs::read_to_string(dossier.join("approved-task")).unwrap();
+                        Some(("team_finish",json!({"taskId":task,"outcome":"ready_for_review","summary":"Wrote hello-world.html for operator review."})))
+                    } else if !assignment && !invoked("team_plan") {
+                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":null}]})))
+                    } else {None};
+                    return fixture_completion(messages.len(),tool,"Submitted.");
+                }
                 if scenario == ManagedFixture::Roots {
                     let (tool, answer) = roots_fixture_response(&dossier, messages);
                     return fixture_completion(messages.len(),tool,answer);
@@ -297,6 +321,11 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::Team {
+        team_delivery_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::Roots {
         project_roots_fixture(&router,root).await;
         server.abort();
@@ -1005,6 +1034,89 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(tools.len(),2);
     assert!(tools.iter().all(|row|row["error"]==true),"{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("team-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let url = format!("/api/v1/projects/{}/teams", project["id"].as_str().unwrap());
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"goal","text":"Build a hello world page"});
+    spec["jobs"] = json!([]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    let lane = &mut spec["lanes"][0];
+    lane["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    lane["mode"] = json!("allow_edits");
+    lane["environment"] = json!("project");
+    let receipt=request(router,&commands,Some(json!({"requestId":"new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team = receipt["teamId"].as_str().unwrap();
+    async fn wait_for(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            let board = request(router, url, None).await;
+            let team = &board["teams"][0];
+            if predicate(team) {
+                return team.clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Timed out waiting for team: {team}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let plan = wait_for(router, &url, |t| t["state"] == "awaiting_approval").await;
+    assert!(plan["lanes"][0]["session"].is_null());
+    assert!(!folder.join("hello-world.html").exists());
+    let task = plan["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
+    fs::write(root.join("approved-task"), task).unwrap();
+    request(router,&commands,Some(json!({"requestId":"approve","teamId":team,"revision":plan["revision"],"command":{"kind":"approve_plan","planRevision":plan["plan"]["revision"]}}))).await;
+    let ready = wait_for(router, &url, |t| {
+        t["tasks"][0]["state"] == "ready_for_review"
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+        PAGE
+    );
+    assert_eq!(ready["tasks"][0]["changes"]["files"], 1);
+    assert_eq!(
+        ready["tasks"][0]["checkpoint"]["sessionId"],
+        ready["lanes"][0]["session"]["id"]
+    );
+    assert_eq!(
+        ready["tasks"][0]["checkpoint"]["model"]["provider"],
+        "claude-code-cli"
+    );
+    // The final usage receipt can advance the board revision after settlement.
+    // A refresh may retry this review only while the displayed Pi entry is current.
+    let entry = &ready["tasks"][0]["checkpoint"]["entryId"];
+    let mut revision = ready["revision"].clone();
+    for _ in 0..5 {
+        let (status, body) = call(router,&commands,Some(json!({"requestId":"review","teamId":team,"revision":revision,"command":{"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}}))).await;
+        if status.is_success() {
+            break;
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let latest = request(router, &url, None).await;
+        assert_eq!(
+            &latest["teams"][0]["tasks"][0]["checkpoint"]["entryId"],
+            entry
+        );
+        revision = latest["teams"][0]["revision"].clone();
+    }
+    let finished = wait_for(router, &url, |t| t["tasks"][0]["state"] == "complete").await;
+    assert_eq!(finished["tasks"][0]["reviews"][0]["accepted"], true);
 }
 
 fn fixture_completion(
