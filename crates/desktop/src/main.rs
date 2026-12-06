@@ -72,10 +72,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn show_window() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = Runtime::new()?;
+    let runtime = std::rc::Rc::new(Runtime::new()?);
     let state_dir = runtime_path()?;
-    let router = runtime.block_on(tiller_desktop::service::attach(&state_dir))?;
-    let mut context = WebContext::new(Some(state_dir.join("webview")));
     gtk::glib::set_application_name("Tiller");
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     let icon = include_bytes!("../../../packaging/tiller.png");
@@ -88,11 +86,53 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     window.connect_destroy(|_| gtk::main_quit());
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     window.add(&container);
-    let _webview: WebView = webview(&mut context, &runtime, router).build_gtk(&container)?;
+    // The window opens at once and says so while the local service starts; a fresh profile can take a minute.
+    let starting = gtk::Label::new(Some("Starting Tiller…"));
+    starting.set_vexpand(true);
+    container.add(&starting);
     window.show_all();
 
+    let (sender, attached) = std::sync::mpsc::channel();
+    let profile = state_dir.clone();
+    runtime.spawn(async move {
+        let _ = sender.send(tiller_desktop::service::attach(&profile).await);
+    });
+    // The web context must outlive the view built from it; both live until the main loop ends.
+    let shown: std::rc::Rc<std::cell::RefCell<Option<(WebView, WebContext)>>> = Default::default();
+    let failure: std::rc::Rc<std::cell::RefCell<Option<Box<dyn std::error::Error>>>> = Default::default();
+    {
+        let (shown, failure, runtime, window) = (shown.clone(), failure.clone(), runtime.clone(), window.clone());
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            let result = match attached.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(io::Error::other("The Tiller service stopped while starting.").into()),
+                Ok(Err(e)) => Err(e.into()),
+                Ok(Ok(router)) => {
+                    let mut context = WebContext::new(Some(state_dir.join("webview")));
+                    webview(&mut context, &runtime, router).build_gtk(&container).map(|view| (view, context)).map_err(Into::into)
+                }
+            };
+            match result {
+                Ok(view) => {
+                    container.remove(&starting);
+                    *shown.borrow_mut() = Some(view);
+                    container.show_all();
+                }
+                Err(error) => {
+                    *failure.borrow_mut() = Some(error);
+                    window.close();
+                }
+            }
+            gtk::glib::ControlFlow::Break
+        });
+    }
+
     gtk::main();
-    Ok(())
+    drop(shown.borrow_mut().take());
+    match failure.borrow_mut().take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
