@@ -201,6 +201,10 @@ pub(super) async fn snapshot(
         }
     }
     board["pendingEdits"] = json!(pending);
+    board["pendingOutbound"] = json!(
+        outbox::team_pending(app.as_ref(), &project)
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    );
     let data = app.data.lock().await;
     board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":r.goal,"status":r.status,"reviewPending":r.review_pending})).collect::<Vec<_>>());
     Ok(Json(board))
@@ -429,7 +433,15 @@ async fn bind(
         project: project.id.clone(),
         lane: lane_id.map(str::to_owned),
     };
-    let mut tools = vec!["read", "ls", "grep", "find", "team_status", "team_message"];
+    let mut tools = vec![
+        "read",
+        "ls",
+        "grep",
+        "find",
+        "team_status",
+        "team_message",
+        "team_draft_outbound",
+    ];
     if lane.is_none() {
         tools.extend(["team_plan", "team_decide", "team_action"])
     } else {
@@ -985,6 +997,85 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
     Ok((binding, team))
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DraftOrigin {
+    pub project_id: String,
+    pub team_id: String,
+    pub lane_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+fn check_outbound_rules(rules: &Value, action: &str) -> Result<(), String> {
+    let category = match action {
+        "slack_post" | "slack_react" | "gmail_send" | "gmail_draft" => "msg",
+        "jira_comment" | "jira_attach" => "ticket",
+        "confluence_create" | "confluence_update" => "product",
+        _ => return Err("Unsupported team connector action".into()),
+    };
+    if rules["live"] != "ask" || !matches!(rules[category].as_str(), Some("ask" | "manager")) {
+        return Err(format!(
+            "The team’s live-write or {category} rule forbids this action"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn outbound_origin(
+    app: &App,
+    session: &str,
+    action: &str,
+    original_task: Option<&str>,
+) -> Result<Option<DraftOrigin>, String> {
+    let registry = app.engine.native_registry();
+    let Ok(dir) = registry.directory(session) else {
+        return Ok(None);
+    };
+    if !dir
+        .join("team-binding.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(None);
+    }
+    let (binding, team) = member(app, session)?;
+    if team["state"] != "active" {
+        return Err("The team must be active to propose an external action".into());
+    }
+    check_outbound_rules(&team["rules"], action)?;
+    let lane = team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|l| l["id"].as_str() == binding.lane.as_deref());
+    if lane.is_some_and(|l| {
+        matches!(
+            l["state"].as_str(),
+            Some("stopped" | "paused" | "pausing" | "interrupted")
+        )
+    }) {
+        return Err("This lane is on hold".into());
+    }
+    if let Some(task) = original_task
+        && !team["tasks"].as_array().into_iter().flatten().any(|t| {
+            t["id"] == task
+                && t["laneId"].as_str() == binding.lane.as_deref()
+                && t["state"] != "stopped"
+                && t["handoverRequested"] != true
+        })
+    {
+        return Err("The task was stopped or reassigned. Request a fresh draft.".into());
+    }
+    Ok(Some(DraftOrigin {
+        project_id: binding.project,
+        team_id: binding.team,
+        lane_id: binding.lane,
+        task_id: original_task
+            .map(str::to_owned)
+            .or_else(|| lane.and_then(|l| l["taskId"].as_str().map(str::to_owned))),
+    }))
+}
+
 pub(super) fn effect(
     app: &App,
     session: &str,
@@ -1347,6 +1438,12 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_draft_outbound" => {
+            let message = serde_json::from_value(args["message"].clone())
+                .map_err(|_| "Invalid outbound draft")?;
+            let context = outbox::DraftRequest::new(entry, request_id, args)?;
+            outbox::propose_with_context(app, session, message, Some(context)).await
+        }
         "team_usage" => {
             let history = reg.entries(session).map_err(|e| e.to_string())?;
             let Some(turn) = history
@@ -2148,5 +2245,35 @@ mod model_reload_tests {
         assert!(marker.is_file());
         assert!(!directory.join(format!("stop-{epoch}")).exists());
         assert!(!directory.join(format!("release-{epoch}")).exists());
+    }
+}
+
+#[cfg(test)]
+mod outbound_policy_tests {
+    use super::*;
+
+    #[test]
+    fn every_connector_write_requires_both_live_approval_and_its_action_rule() {
+        for (action, rule) in [
+            ("slack_post", "msg"),
+            ("slack_react", "msg"),
+            ("gmail_send", "msg"),
+            ("gmail_draft", "msg"),
+            ("jira_comment", "ticket"),
+            ("jira_attach", "ticket"),
+            ("confluence_update", "product"),
+            ("confluence_create", "product"),
+        ] {
+            let mut rules = json!({"live":"ask", "msg":"ask", "ticket":"manager", "product":"ask"});
+            assert!(check_outbound_rules(&rules, action).is_ok());
+            rules[rule] = json!("never");
+            assert!(check_outbound_rules(&rules, action).is_err());
+            rules[rule] = json!("ask");
+            for authority in ["never", "manager"] {
+                rules["live"] = json!(authority);
+                assert!(check_outbound_rules(&rules, action).is_err());
+            }
+        }
+        assert!(check_outbound_rules(&json!({"live":"ask"}), "unknown").is_err());
     }
 }

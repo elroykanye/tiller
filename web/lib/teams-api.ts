@@ -95,7 +95,7 @@ export interface CommandRequest { requestId: Id; teamId: Id | null; revision: nu
 export interface Receipt { requestId: Id; teamId: Id; revision: number; cursor: number }
 export type EventKind = 'team' | 'plan' | 'lane' | 'task' | 'session' | 'budget' | 'inbox' | 'channel' | 'template' | 'deleted';
 export interface TeamEvent { seq: number; teamId: Id; revision: number; kind: EventKind; entityId: Id; at: string }
-export interface Snapshot { cursor: number; teams: Team[]; templates: Template[]; pendingEdits?: EditPrompt[]; soloTasks?: SoloTask[]; archivedTasks?: ArchivedTask[] }
+export interface Snapshot { cursor: number; teams: Team[]; templates: Template[]; pendingEdits?: EditPrompt[]; pendingOutbound?: OutboundDraft[]; soloTasks?: SoloTask[]; archivedTasks?: ArchivedTask[] }
 export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean }
 
 /** Added/removed sum verified edits during this assignment. Files are distinct paths. */
@@ -143,3 +143,15 @@ export interface NativeConversation {
 }
 
 export interface LocalDockerImage { id: string; repository: string; tag: string }
+
+export interface OutboundDraft {
+  id: Id; sessionId: Id; projectId: Id; atMs: number;
+  team: { projectId: Id; teamId: Id; laneId: Id | null; taskId: Id | null };
+  proposal: { entry: Id; request: Id; tried: string; recommendation: string } | null;
+  message: {
+    action: 'slack_post' | 'slack_react' | 'gmail_send' | 'gmail_draft' | 'jira_attach' | 'jira_comment' | 'confluence_create' | 'confluence_update';
+    target: string; text: string; thread: string; subject: string; files?: { path: string; inline?: boolean }[];
+  };
+  files: { path: string; filename: string; size: number; sha256: string; inline: boolean }[];
+  before: Record<string, unknown> | null;
+}
