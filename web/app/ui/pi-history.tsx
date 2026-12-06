@@ -5,10 +5,11 @@ import { request } from '../../lib/runner';
 import { MessageMarkdown } from './message-markdown';
 
 type Row = { id: string; parent?: string | null; kind: string; role?: string; label?: string | null; when?: string; text?: string; model?: string };
-type Tree = { rows: Row[]; count: number; truncated: boolean; leaf?: string | null; compaction?: { summary: string; tokens_before?: number; retained_count: number; retained: { id: string; speaker?: string; role: string; text?: string }[] } | null };
+type Tree = { rows: Row[]; count: number; truncated: boolean; leaf?: string | null; compaction?: { summary: string; tokens_before?: number; retained_count: number; retained_offset: number; retained: { id: string; speaker?: string; role: string; text?: string }[] } | null };
 export function PiHistory({ chat, project, onFork }: { chat: string; project?: string; onFork: (session: string) => void }) {
   const [tree, setTree] = useState<Tree | null>(null);
   const [round, setRound] = useState(0);
+  const [retainedOffset, setRetainedOffset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -16,11 +17,11 @@ export function PiHistory({ chat, project, onFork }: { chat: string; project?: s
   useEffect(() => {
     let active = true;
     setTree(null); setError(null);
-    void request<Tree>(`chats/${encodeURIComponent(chat)}/context/history`, { action: 'tree' })
+    void request<Tree>(`chats/${encodeURIComponent(chat)}/context/history`, { action: 'tree', retained_offset: retainedOffset })
       .then((value) => { if (active) setTree(value); })
       .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { active = false; };
-  }, [chat, round]);
+  }, [chat, round, retainedOffset]);
   const act = async (body: object, fork = false) => {
     if (busy) return;
     setBusy(true); setError(null);
@@ -46,6 +47,8 @@ export function PiHistory({ chat, project, onFork }: { chat: string; project?: s
     {tree && <><p className="c-meta">{tree.count} entries{tree.truncated ? ' · Showing the most recent 240' : ''}</p>
       {tree.compaction && <details><summary>Latest compaction · {tree.compaction.retained_count} retained messages</summary>
         <MessageMarkdown text={tree.compaction.summary} project={project} />
+        <div className="c-crow"><button className="c-btn" type="button" disabled={retainedOffset === 0 || busy} onClick={() => setRetainedOffset((value) => Math.max(0, value - 24))}>Previous retained messages</button>
+          <button className="c-btn" type="button" disabled={retainedOffset + 24 >= tree.compaction.retained_count || busy} onClick={() => setRetainedOffset((value) => value + 24)}>Next retained messages</button></div>
         {tree.compaction.retained.map((entry) => <article key={entry.id}><b>{entry.speaker ?? entry.role}</b>{entry.text && <MessageMarkdown text={entry.text} project={project} />}</article>)}
       </details>}
       <ol>{tree.rows.map((entry) => <li key={entry.id}>
