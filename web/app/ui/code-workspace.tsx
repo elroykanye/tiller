@@ -20,22 +20,27 @@ export function CodeWorkspace(props: Props) {
 function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
+  const [limited, setLimited] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    let live = true;
-    setPaths([]);
-    setTabs([]);
-    setActive(null);
-    setError(null);
-    void request<{ paths: string[] }>(`projects/${project}/files`)
-      .then((result) => { if (live) setPaths(result.paths); })
-      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
-    return () => { live = false; };
-  }, [project]);
+    const query = filter.trim();
+    setPaths([]); setLimited(false); setError(null);
+    if (!query) { setSearching(false); return; }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void request<{ paths: string[]; limited: boolean }>(`projects/${encodeURIComponent(project)}/find-files?${new URLSearchParams({ query })}`, undefined, undefined, controller.signal)
+        .then((result) => { if (!controller.signal.aborted) { setPaths(result.paths); setLimited(result.limited); } })
+        .catch((problem: unknown) => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem)); })
+        .finally(() => { if (!controller.signal.aborted) setSearching(false); });
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [project, filter]);
 
   useEffect(() => {
     if (!initialPath) return;
@@ -59,10 +64,11 @@ function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
       <input className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
     </div>
     {error && <p role="alert" className="c-meta">{error}</p>}
-    {filter && paths.length === 4000 && <p className="c-meta">The current quick-open index may be incomplete. Browse folders to see all files.</p>}
+    {searching && <p className="c-meta">Searching file names…</p>}
+    {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
     <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before renaming. Save or discard any changes first.' : null} /></details>
     {filter && <ul className="c-palette-list" aria-label="Matching files">
-      {paths.filter((path) => path.toLowerCase().includes(filter.toLowerCase())).slice(0, 50).map((path) => <li key={path}>
+      {paths.map((path) => <li key={path}>
         <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>
       </li>)}
     </ul>}

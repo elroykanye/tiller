@@ -5263,6 +5263,26 @@ async fn browse(
     }
 }
 
+#[derive(Deserialize)]
+struct FileNameSearch { query: String }
+
+async fn find_project_files(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(input): Query<FileNameSearch>,
+) -> ResultJson {
+    let query = input.query.trim().to_owned();
+    if query.is_empty() || query.len() > 256 {
+        return Err(error(StatusCode::BAD_REQUEST, "Enter a file name up to 256 bytes."));
+    }
+    let root = active_working_folder(&app, &id, "").await?;
+    tokio::task::spawn_blocking(move || project::find_files(&root, &query))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not search project files."))?
+        .map(Json)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
 async fn browse_tree(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -6562,6 +6582,7 @@ impl Runner {
             )
             .route("/api/settings/pi/models", get(get_pi_models))
             .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
+            .route("/api/projects/{id}/find-files", get(find_project_files))
             .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
@@ -6953,7 +6974,16 @@ mod file_tree_route_tests {
         stream.write_all(b"GET /api/projects/tree-project/tree?path=src HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
+        let mut search = tokio::net::TcpStream::connect(address).await.unwrap();
+        search.write_all(b"GET /api/projects/tree-project/find-files?query=main HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut search_response = Vec::new();
+        search.read_to_end(&mut search_response).await.unwrap();
         server.abort();
+        let search_response = String::from_utf8(search_response).unwrap();
+        let (search_headers, search_body) = search_response.split_once("\r\n\r\n").unwrap();
+        assert!(search_headers.starts_with("HTTP/1.1 200"), "{search_headers}");
+        let search_value: serde_json::Value = serde_json::from_str(search_body).unwrap();
+        assert_eq!(search_value["paths"], serde_json::json!(["src/main.txt"]));
         let response = String::from_utf8(response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");

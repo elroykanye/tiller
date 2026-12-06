@@ -561,6 +561,29 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     Ok(entries)
 }
 
+/// Search file names without relying on the legacy 4,000-file quick-open index.
+pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> {
+    let needle = query.to_lowercase();
+    let mut folders = vec![String::new()];
+    let mut paths = Vec::new();
+    let mut visited = 0usize;
+    let mut limited = false;
+    while let Some(folder) = folders.pop() {
+        for entry in tree(dir, &folder)? {
+            visited += 1;
+            if visited > 100_000 { limited = true; break; }
+            if entry.kind == "directory" { folders.push(entry.path); }
+            else if entry.path.to_lowercase().contains(&needle) {
+                if paths.len() == 200 { limited = true; break; }
+                paths.push(entry.path);
+            }
+        }
+        if limited { break; }
+    }
+    paths.sort();
+    Ok(serde_json::json!({"paths": paths, "limited": limited}))
+}
+
 fn tree_parent<'a>(
     dir: &Path,
     requested: &'a str,
@@ -1631,6 +1654,9 @@ mod tests {
         assert!(entries.iter().any(|entry| entry.path == "nested" && entry.kind == "directory"));
         assert!(!entries.iter().any(|entry| entry.path == ".env" || entry.path == "outside"));
         assert_eq!(super::tree(root.path(), "nested").unwrap()[0].path, "nested/inside.txt");
+        let result = super::find_files(root.path(), "file-4106").unwrap();
+        assert_eq!(result["paths"], serde_json::json!(["file-4106.txt"]));
+        assert_eq!(result["limited"], false);
         assert!(super::tree(root.path(), "../outside").is_err());
         assert!(super::tree(root.path(), "outside").is_err());
     }
