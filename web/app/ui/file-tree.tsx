@@ -44,39 +44,40 @@ function FolderContents({ project, folder, onOpen, onSelect }: { project: string
 export function FileTree({ project, onOpen, beforeRename }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null }) {
   const [round, setRound] = useState(0);
   const [selected, setSelected] = useState<Entry | null>(null);
-  const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | null>(null);
+  const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | 'delete' | null>(null);
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { setSelected(null); setAction(null); setPath(''); setError(null); }, [project]);
-  const begin = (kind: 'create_file' | 'create_directory' | 'rename') => {
+  const begin = (kind: 'create_file' | 'create_directory' | 'rename' | 'delete') => {
     setError(null); setAction(kind);
-    setPath(kind === 'rename' ? selected?.path ?? '' : selected?.kind === 'directory' ? `${selected.path}/` : '');
+    setPath(kind === 'rename' || kind === 'delete' ? selected?.path ?? '' : selected?.kind === 'directory' ? `${selected.path}/` : '');
   };
   const submit = async () => {
     if (!action || !path.trim() || busy) return;
-    if (action === 'rename' && selected && beforeRename) {
+    if ((action === 'rename' || action === 'delete') && selected && beforeRename) {
       const problem = beforeRename(selected.path);
       if (problem) { setError(problem); return; }
     }
     const body = action === 'rename' ? { action, source: selected?.path, destination: path } : { action, path };
     setBusy(true); setError(null);
     try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); if (action === 'delete') setRound((value) => value + 1); }
     finally { setBusy(false); }
   };
-  const label = action === 'create_file' ? 'File path' : action === 'create_directory' ? 'Folder path' : 'New path';
+  const label = action === 'create_file' ? 'File path' : action === 'create_directory' ? 'Folder path' : action === 'delete' ? 'Confirm deletion' : 'New path';
   return <section className="c-file-tree" aria-label="File tree">
     <div className="c-crow" style={{ flexWrap: 'wrap' }}>
       <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh files</button>
       <button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
       <button className="c-btn" type="button" onClick={() => begin('create_directory')}>New folder</button>
       <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('rename')}>Rename</button>
+      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('delete')}>Delete</button>
     </div>
     {selected && <p className="c-meta">Selected: {selected.path}</p>}
     {action && <div role="group" aria-label={label}>
-      <label>{label} <input className="c-field" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : 'Rename item'}</button>
+      {action === 'delete' ? <p>Permanently delete {path}{selected?.kind === 'directory' ? ' and everything inside it' : ''}?</p> : <label>{label} <input className="c-field" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>}
+      <button className="c-btn" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : action === 'delete' ? 'Delete permanently' : 'Rename item'}</button>
       <button className="c-btn" type="button" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
     </div>}
     {error && <p role="alert" className="c-meta">{error}</p>}

@@ -5302,6 +5302,7 @@ async fn browse_tree(
 enum TreeAction {
     CreateFile { path: String },
     CreateDirectory { path: String },
+    Delete { path: String },
     Rename { source: String, destination: String },
 }
 
@@ -5314,7 +5315,7 @@ async fn mutate_tree(
     origin(&app, &headers)?;
     let _guard = app.applying.lock().await;
     let path = match &action {
-        TreeAction::CreateFile { path } | TreeAction::CreateDirectory { path } => path,
+        TreeAction::CreateFile { path } | TreeAction::CreateDirectory { path } | TreeAction::Delete { path } => path,
         TreeAction::Rename {
             source,
             destination,
@@ -5327,6 +5328,7 @@ async fn mutate_tree(
     tokio::task::spawn_blocking(move || match action {
         TreeAction::CreateFile { path } => project::tree_create(&root, &path, false),
         TreeAction::CreateDirectory { path } => project::tree_create(&root, &path, true),
+        TreeAction::Delete { path } => project::tree_delete(&root, &path),
         TreeAction::Rename {
             source,
             destination,
@@ -6939,6 +6941,9 @@ mod file_tree_route_tests {
         assert!(post(address, "http://127.0.0.1", rename).await.starts_with("HTTP/1.1 400"));
         assert_eq!(fs::read_to_string(project.path().join("existing.txt")).unwrap(), "keep");
         assert!(project.path().join("new.txt").exists());
+        let delete = r#"{"action":"delete","path":"new.txt"}"#;
+        assert!(post(address, "http://127.0.0.1", delete).await.starts_with("HTTP/1.1 200"));
+        assert!(!project.path().join("new.txt").exists());
         server.abort();
     }
 

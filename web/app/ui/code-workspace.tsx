@@ -81,7 +81,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
     {searching && <p className="c-meta">Searching file names…</p>}
     {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
     {filter && incomplete && <p className="c-meta">Some folders could not be searched. Browse the tree to inspect them.</p>}
-    <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before renaming. Save or discard any changes first.' : null} /></details>
+    <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} /></details>
     {filter && <ul className="c-palette-list" aria-label="Matching files">
       {paths.map((path) => <li key={path}>
         <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>

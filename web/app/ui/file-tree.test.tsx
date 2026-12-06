@@ -43,3 +43,15 @@ it('blocks renaming an item when an open editor needs to be closed', async () =>
   expect(screen.getByRole('alert')).toHaveTextContent('Close the editor first.');
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it('requires confirmation before deleting a selected folder', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: [{ path: 'docs', kind: 'directory' }] })
+    .mockResolvedValueOnce({ entries: [] }).mockResolvedValueOnce({}).mockResolvedValueOnce({ entries: [] });
+  render(<FileTree project="p" onOpen={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'docs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect(screen.getByText('Permanently delete docs and everything inside it?')).toBeInTheDocument();
+  expect(request).not.toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' });
+  fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' }));
+});

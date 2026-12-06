@@ -609,7 +609,7 @@ fn tree_parent<'a>(
         folder,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
     )
     .map_err(|_| "The parent folder could not be opened.")?;
     Ok((
@@ -656,6 +656,40 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
         .and_then(|_| fsync(&to))
         .map_err(|_| "The item was renamed, but its folders could not be synced.")?;
     Ok(())
+}
+
+/// Delete a project item without following symlinks. Errors may leave a partial deletion.
+pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, Dir, FileType, OFlags, Mode, ResolveFlags, fsync, openat2, statat, unlinkat};
+    fn remove(parent: &rustix::fd::OwnedFd, name: &std::ffi::OsStr, depth: usize, count: &mut usize) -> Result<(), String> {
+        *count += 1;
+        if depth > 128 || *count > 100_000 { return Err("Deletion stopped at the safety limit; some items may already have been removed.".into()); }
+        let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The item could not be read; some items may already have been removed.")?;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            let folder = openat2(parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)
+                .map_err(|_| "The folder could not be opened; some items may already have been removed.")?;
+            let iterator = Dir::read_from(&folder).map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+            for entry in iterator {
+                let entry = entry.map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+                let bytes = entry.file_name().to_bytes();
+                if bytes == b"." || bytes == b".." { continue; }
+                use std::os::unix::ffi::OsStrExt;
+                remove(&folder, std::ffi::OsStr::from_bytes(bytes), depth + 1, count)?;
+            }
+            unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|_| "The folder could not be removed; some items may already have been removed.")?;
+        } else {
+            unlinkat(parent, name, AtFlags::empty()).map_err(|_| "The item could not be removed; some items may already have been removed.")?;
+        }
+        Ok(())
+    }
+    let (parent, name) = tree_parent(dir, path)?;
+    // Only regular files and folders can be chosen in the tree.
+    let kind = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The selected item is unavailable.")?;
+    if !matches!(FileType::from_raw_mode(kind.st_mode), FileType::RegularFile | FileType::Directory) {
+        return Err("Choose a regular file or folder.".into());
+    }
+    remove(&parent, name, 0, &mut 0)?;
+    fsync(&parent).map_err(|_| "The item was deleted, but the folder could not be synced.".to_owned())
 }
 
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
@@ -1614,6 +1648,21 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn tree_delete_removes_nested_items_without_following_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("keep"), "safe").unwrap();
+        fs::create_dir_all(root.path().join("folder/nested")).unwrap();
+        fs::write(root.path().join("folder/nested/file"), "x").unwrap();
+        symlink(other.path(), root.path().join("folder/link")).unwrap();
+        super::tree_delete(root.path(), "folder").unwrap();
+        assert!(!root.path().join("folder").exists());
+        assert_eq!(fs::read_to_string(other.path().join("keep")).unwrap(), "safe");
+        assert!(super::tree_delete(root.path(), "../keep").is_err());
+    }
 
     #[test]
     fn tree_creates_and_renames_without_overwriting_or_escaping() {
