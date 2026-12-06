@@ -1,0 +1,33 @@
+#!/bin/sh
+# Native desktop smoke on a private X display, a private D-Bus session and a throwaway HOME, so it never opens a window
+# on the desktop you are using. The bus has no service directories: on a stock session bus, GVfs and GNOME Online
+# Accounts volume monitors start when the folder chooser opens, and their calls stall GTK long enough for Browse to
+# time out ("Native folder did not populate the project path"). Usage: XVFB=/path/to/Xvfb scripts/check-native-smoke
+set -eu
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo"
+xvfb=${XVFB:-$(command -v Xvfb || true)}
+[ -x "$xvfb" ] || { echo "Set XVFB to an Xvfb binary." >&2; exit 2; }
+display=${SMOKE_DISPLAY:-:97}
+scratch=$(mktemp -d)
+cat > "$scratch/bus.conf" <<'CONF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>
+CONF
+"$xvfb" "$display" -screen 0 1920x1080x24 -nolisten tcp >"$scratch/xvfb.log" 2>&1 &
+xpid=$!
+trap 'kill "$xpid" 2>/dev/null || true; rm -rf "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+sleep 1
+kill -0 "$xpid" || { cat "$scratch/xvfb.log" >&2; exit 1; }
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+  HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_DATA_HOME="$scratch/home/.local/share" XDG_CACHE_HOME="$scratch/home/.cache" \
+  DISPLAY="$display" GDK_BACKEND=x11 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 \
+  TILLER_NATIVE_SMOKE=1 TILLER_VERIFY_ROUTING="${TILLER_VERIFY_ROUTING:-1}" \
+  dbus-run-session --config-file="$scratch/bus.conf" -- cargo test --locked -p tiller-desktop --test native-smoke "$@"
