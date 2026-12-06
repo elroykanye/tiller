@@ -1,0 +1,137 @@
+// The lane panel (prototype: lanePanel, bindLanePanel). Each change submits edit_lane; controls submit lane commands.
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { Team } from '../../lib/teams-api';
+import { mockSnapshot } from './teams-mock';
+import { LanePanel, deadlineAt, type LanePanelProps } from './lane-panel';
+
+const team = (): Team => structuredClone(mockSnapshot.teams[0]);
+const models = [{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-sonnet' }, { provider: 'anthropic', id: 'claude-opus' }];
+const NOW = Date.parse('2026-12-06T15:30:00+01:00');
+
+function setup(over: Partial<LanePanelProps> = {}) {
+  const props: LanePanelProps = { team: team(), laneId: 'ln-data', dispatch: vi.fn(), onClose: vi.fn(), onMessage: vi.fn(), models, now: NOW, ...over };
+  render(<LanePanel {...props} />);
+  return props;
+}
+
+describe('LanePanel', () => {
+  it('shows the lane’s current values', () => {
+    setup();
+    expect(screen.getByRole('heading').textContent).toBe('Lane · Data');
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Data');
+    expect((screen.getByLabelText('What it owns') as HTMLTextAreaElement).value).toBe('storage and migrations');
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('anthropic/claude-sonnet');
+    expect((screen.getByLabelText('Where it runs') as HTMLSelectElement).value).toBe('worktree');
+    expect((screen.getByLabelText('Permissions') as HTMLSelectElement).value).toBe('ask_edits');
+    expect((screen.getByLabelText('Deadline today') as HTMLInputElement).value).toBe('17:00');
+    expect(screen.getByRole('checkbox', { name: 'Status line required at the deadline' }).getAttribute('aria-checked')).toBe('true');
+    expect((screen.getByLabelText('Daily token cap') as HTMLSelectElement).value).toBe('400000');
+    expect(screen.getByText('41k / 400k')).toBeTruthy();
+  });
+
+  it('each change submits edit_lane with only that field', async () => {
+    const p = setup();
+    await userEvent.selectOptions(screen.getByLabelText('Model'), 'openai/gpt-5-codex');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { model: { provider: 'openai', id: 'gpt-5-codex' } } });
+    await userEvent.selectOptions(screen.getByLabelText('Model'), 'opposite');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { model: { strategy: 'opposite_vendor' } } });
+    await userEvent.selectOptions(screen.getByLabelText('Permissions'), 'allow_edits');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { mode: 'allow_edits' } });
+    await userEvent.selectOptions(screen.getByLabelText('Daily token cap'), '800000');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { dailyTokens: 800000 } });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Status line required at the deadline' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { showStatus: false } });
+    const scope = screen.getByLabelText('What it owns');
+    await userEvent.clear(scope);
+    await userEvent.type(scope, 'migrations only');
+    scope.blur();
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { scope: 'migrations only' } });
+  });
+
+  it('a name must be unique and not Manager; a refused name is put back', async () => {
+    const p = setup();
+    const name = screen.getByLabelText('Name') as HTMLInputElement;
+    await userEvent.clear(name);
+    await userEvent.type(name, 'platform');
+    await userEvent.tab();
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Pick another name: “platform” is already taken.');
+    expect(name.value).toBe('Data');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Storage{Enter}');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { name: 'Storage' } });
+  });
+
+  it('the deadline is stored as today’s time in the team time zone; clearing it clears the deadline', async () => {
+    expect(deadlineAt('16:30', 'Africa/Lagos', NOW)).toBe('2026-12-06T16:30:00+01:00');
+    expect(deadlineAt('09:05', 'UTC', NOW)).toBe('2026-12-06T09:05:00+00:00');
+    expect(deadlineAt('25:00', 'UTC', NOW)).toBeNull();
+    const p = setup();
+    const dl = screen.getByLabelText('Deadline today');
+    await userEvent.clear(dl);
+    dl.blur();
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { deadline: null } });
+    await userEvent.type(dl, '16:30');
+    dl.blur();
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { deadline: '2026-12-06T16:30:00+01:00' } });
+  });
+
+  it('a Docker lane picks a local image by its full ID, and says when none are available', async () => {
+    const p = setup({ dockerImages: [{ id: 'sha256:abc', repository: 'node', tag: '22' }] });
+    await userEvent.selectOptions(screen.getByLabelText('Where it runs'), 'docker');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { environment: 'docker' } });
+  });
+  it('shows the image picker for a Docker lane', async () => {
+    const t = team(); t.lanes[1].environment = 'docker'; t.lanes[1].dockerImage = null;
+    const p = setup({ team: t, dockerImages: [{ id: 'sha256:abc', repository: 'node', tag: '22' }] });
+    await userEvent.selectOptions(screen.getByLabelText('Docker image'), 'sha256:abc');
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { dockerImage: 'sha256:abc' } });
+  });
+  it('with no local images it says so', () => {
+    const t = team(); t.lanes[1].environment = 'docker';
+    setup({ team: t, dockerImages: [] });
+    expect(screen.getByText('No local Docker images found.')).toBeTruthy();
+  });
+
+  it('controls: pause, message, hand over, stop now after confirmation, remove when quiet', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'pause_lane', laneId: 'ln-data' });
+    await userEvent.click(screen.getByRole('button', { name: 'Message' }));
+    expect(p.onMessage).toHaveBeenLastCalledWith('ln-data');
+    await userEvent.click(screen.getByRole('button', { name: 'Hand over' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'handover_lane', laneId: 'ln-data' });
+    await userEvent.click(screen.getByRole('button', { name: 'Stop now' }));
+    const sheet = screen.getByRole('dialog', { name: 'Stop Data now?' });
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Stop now' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'stop_lane', laneId: 'ln-data' });
+    await userEvent.click(screen.getByRole('button', { name: 'Remove lane' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'remove_lane', laneId: 'ln-data' });
+  });
+  it('a busy lane cannot be removed and says why; a paused lane offers Resume', async () => {
+    const t = team(); t.lanes[0].state = 'paused';
+    const p = setup({ team: t, laneId: 'ln-platform' });
+    const remove = screen.getByRole('button', { name: 'Remove lane · stop its task first' });
+    expect(remove.getAttribute('aria-disabled')).toBe('true');
+    await userEvent.click(remove);
+    expect(p.dispatch).not.toHaveBeenCalledWith({ kind: 'remove_lane', laneId: 'ln-platform' });
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-platform' });
+  });
+  it('lists earlier conversations and closes', async () => {
+    const t = team();
+    t.lanes[1].previousSessions = [{ id: 's-old', model: { provider: 'anthropic', id: 'claude-sonnet' }, cwd: '/work/old', status: 'stopped', entryId: null, lastError: null }];
+    const onOpenSession = vi.fn();
+    const p = setup({ team: t, onOpenSession });
+    await userEvent.click(screen.getByRole('button', { name: /\/work\/old/ }));
+    expect(onOpenSession).toHaveBeenLastCalledWith('s-old');
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(p.onClose).toHaveBeenCalled();
+  });
+  it('renders nothing for a lane that is gone', () => {
+    const { container } = render(<LanePanel team={team()} laneId="nope" dispatch={vi.fn()} onClose={vi.fn()} onMessage={vi.fn()} models={models} />);
+    expect(container.innerHTML).toBe('');
+  });
+});

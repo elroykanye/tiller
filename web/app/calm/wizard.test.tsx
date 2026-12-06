@@ -1,0 +1,173 @@
+// The New team wizard and Team settings sheet (prototype: newTeam, saveTeam, authTable, deleteTeam).
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { Command, Team, Template } from '../../lib/teams-api';
+import { mockSnapshot } from './teams-mock';
+import { TeamWizard, type TeamWizardProps } from './wizard';
+
+const team = (): Team => structuredClone(mockSnapshot.teams[0]);
+const models = [{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-sonnet' }, { provider: 'anthropic', id: 'claude-haiku' }];
+const five: Template = { id: 'tpl-5', name: 'My lanes', spec: {
+  name: 'My lanes', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship it' },
+  jobs: ['hourly'], rules: { ...team().rules, cmd: 'manager' },
+  limits: { slots: 2, dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'UTC' },
+  lanes: ['Platform', 'Data', 'Frontend', 'Ivo', 'Test'].map((name) => ({ name, model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'worktree' as const, mode: 'ask_edits' as const, dailyTokens: 400_000, deadline: null, showStatus: false })),
+} };
+
+function setup(over: Partial<TeamWizardProps> = {}) {
+  const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos', ...over };
+  render(<TeamWizard {...props} />);
+  return props;
+}
+const sent = (p: TeamWizardProps): Command[] => (p.dispatch as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
+const next = () => userEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+describe('New team', () => {
+  it('walks the five steps and creates exactly the team shown', async () => {
+    const p = setup();
+    expect(screen.getByRole('heading', { name: 'New team' })).toBeTruthy();
+    const steps = within(screen.getByRole('navigation', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent);
+    expect(steps).toEqual(['1Start from', '2Manager', '3Lanes', '4Who decides', '5Limits']);
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next();
+    const nm = screen.getByLabelText('Team name');
+    await userEvent.clear(nm); await userEvent.type(nm, 'Sprint 51');
+    await userEvent.selectOptions(screen.getByLabelText('Manager model'), 'anthropic/claude-sonnet');
+    await userEvent.click(screen.getByRole('radio', { name: 'A goal in words' }));
+    await userEvent.type(screen.getByLabelText('Goal'), 'Ship the restore fix');
+    await userEvent.click(screen.getByRole('checkbox', { name: /Morning summary/ }));
+    await next();
+    expect(screen.getByText('No lanes yet. The manager can plan, but nothing runs until you add one.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    await userEvent.selectOptions(screen.getByLabelText('Runs in'), 'docker');
+    await next();
+    const cmd = screen.getByRole('radiogroup', { name: 'Allow a command the lane’s rules don’t cover' });
+    await userEvent.click(within(cmd).getByRole('radio', { name: 'Manager' }));
+    const live = screen.getByRole('radiogroup', { name: 'Write to a shared store or live infrastructure' });
+    expect((within(live).getByRole('radio', { name: 'Manager' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Enforced by Tiller, not by the manager’s prompt/)).toBeTruthy();
+    await next();
+    await userEvent.click(screen.getByRole('radio', { name: '2' }));
+    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
+    expect(screen.getByText('Manager + 1 lane · 5 kinds of action ask you · 2 at once')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)).toEqual([{ kind: 'create', spec: {
+      name: 'Sprint 51', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship the restore fix' },
+      jobs: ['hourly', 'idle', 'handover', 'morning'], rules: { ...team().rules, cmd: 'manager' },
+      limits: { slots: 2, dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
+      lanes: [{ name: 'Lane 1', model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'docker', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false }],
+    } }]);
+    expect(p.onClose).toHaveBeenCalled();
+  });
+
+  it('a template fills the lanes; a saved template can start in one click', async () => {
+    const p = setup();
+    const tpl = screen.getByRole('radio', { name: /My lanes/ });
+    expect(within(tpl).getAllByText(/Manager|Platform|Data|Frontend|Ivo|Test/).map((x) => x.textContent)).toEqual(['Manager', 'Platform', 'Data', 'Frontend', 'Ivo', 'Test']);
+    await userEvent.click(within(tpl).getByRole('button', { name: 'Start now' }));
+    expect(sent(p)).toEqual([{ kind: 'create', spec: five.spec }]);
+  });
+
+  it('lane names must be unique and not Manager; the sheet returns to Lanes and sends nothing', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    const names = screen.getAllByLabelText('Lane name');
+    await userEvent.clear(names[1]); await userEvent.type(names[1], 'platform');
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Lane names must be unique: “platform” is used twice, or is reserved.');
+    expect(screen.getByRole('heading', { name: 'Lanes' })).toBeTruthy();
+    const again = screen.getAllByLabelText('Lane name');
+    await userEvent.clear(again[1]); await userEvent.type(again[1], 'Manager');
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Lane names must be unique: “Manager” is used twice, or is reserved.');
+  });
+
+  it('with no models it cannot create and says why', async () => {
+    const p = setup({ models: [] });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Pick a manager model. No models are available until a provider is signed in.');
+  });
+
+  it('moving to a smaller model needs the exact smaller model for each provider in use', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Move lanes to a smaller model, and say so' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Pick the smaller model for openai, anthropic.');
+    await userEvent.selectOptions(screen.getByLabelText('Smaller model for openai'), 'openai/gpt-5-codex');
+    await userEvent.selectOptions(screen.getByLabelText('Smaller model for anthropic'), 'anthropic/claude-haiku');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    const spec = (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
+    expect(spec.limits.exhaustion).toBe('smaller');
+    expect(spec.limits.smallerModels).toEqual({ openai: { provider: 'openai', id: 'gpt-5-codex' }, anthropic: { provider: 'anthropic', id: 'claude-haiku' } });
+  });
+
+  it('every new team asks you to approve its first plan', async () => {
+    setup();
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    const row = screen.getByRole('checkbox', { name: /The manager proposes a plan first/ });
+    expect(row.getAttribute('aria-checked')).toBe('true');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+  });
+});
+
+describe('Team settings', () => {
+  it('opens on Manager, and saves only what changed', async () => {
+    const t = team();
+    const p = setup({ mode: 'edit', team: t });
+    expect(screen.getByRole('heading', { name: 'Team settings · Elivo sprint' })).toBeTruthy();
+    expect(within(screen.getByRole('navigation', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent))
+      .toEqual(['1Manager', '2Lanes', '3Who decides', '4Limits']);
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    const scopes = screen.getAllByLabelText('What it owns');
+    await userEvent.clear(scopes[1]); await userEvent.type(scopes[1], 'migrations');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Data' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await userEvent.click(screen.getByRole('radio', { name: '4' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([
+      { kind: 'configure', changes: { limits: { ...t.limits, slots: 4 } } },
+      { kind: 'remove_lane', laneId: 'ln-data' },
+      { kind: 'add_lane', spec: { name: 'Lane 1', model: { strategy: 'opposite_vendor' }, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false } },
+    ]);
+  });
+
+  it('editing a lane sends edit_lane with only the changed fields', async () => {
+    const p = setup({ mode: 'edit', team: team() });
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    await userEvent.selectOptions(screen.getAllByLabelText('Permissions')[0], 'allow_edits');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([{ kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } }]);
+  });
+
+  it('refuses to remove a lane that still works or asks', async () => {
+    const p = setup({ mode: 'edit', team: team() });
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Platform' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Stop those lanes first: Platform still has a running task or an open question. Finish, move or answer it, then remove the lane.');
+  });
+
+  it('saves as a template and deletes the team after confirmation', async () => {
+    const p = setup({ mode: 'edit', team: team() });
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a template' }));
+    expect(sent(p)).toEqual([{ kind: 'save_template', name: 'Elivo sprint' }]);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete team' }));
+    const sheet = screen.getByRole('dialog', { name: 'Delete Elivo sprint?' });
+    expect(within(sheet).getByText(/The manager and its 4 lane sessions end, and 1 running task is stopped/)).toBeTruthy();
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Delete team' }));
+    expect(sent(p).at(-1)).toEqual({ kind: 'delete_team' });
+  });
+});

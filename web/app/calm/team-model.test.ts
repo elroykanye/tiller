@@ -1,0 +1,117 @@
+// The team screens' derived values, read only from the engine contract (lib/teams-api.ts).
+import { describe, expect, it } from 'vitest';
+import type { Lane, Team } from '../../lib/teams-api';
+import { mockSnapshot } from './teams-mock';
+import {
+  askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, letterAuthor, modelLabel, needsYouCount,
+  openInbox, parseMention, ruleTag, slotsText, sourceLabel, teamManagerState,
+} from './team-model';
+
+const team = (): Team => structuredClone(mockSnapshot.teams[0]);
+const lane = (t: Team, id: string): Lane => t.lanes.find((l) => l.id === id)!;
+
+describe('lane display state', () => {
+  it('maps the engine states to the prototype labels', () => {
+    const t = team();
+    expect(laneDisplayState(lane(t, 'ln-platform'), t)).toBe('waiting');
+    expect(laneDisplayState(lane(t, 'ln-data'), t)).toBe('idle');
+    expect(laneDisplayState(lane(t, 'ln-review'), t)).toBe('running');
+    lane(t, 'ln-review').state = 'paused';
+    expect(laneDisplayState(lane(t, 'ln-review'), t)).toBe('paused');
+    lane(t, 'ln-review').state = 'pausing';
+    expect(laneDisplayState(lane(t, 'ln-review'), t)).toBe('pausing');
+    lane(t, 'ln-review').state = 'interrupted';
+    expect(laneDisplayState(lane(t, 'ln-review'), t)).toBe('interrupted');
+  });
+  it('a running lane with an open inbox item waits on you; a paused one stays paused', () => {
+    const t = team();
+    lane(t, 'ln-data').state = 'running';
+    t.inbox.push({ ...t.inbox[0], id: 'x', laneId: 'ln-data' });
+    expect(laneDisplayState(lane(t, 'ln-data'), t)).toBe('waiting');
+    lane(t, 'ln-data').state = 'paused';
+    expect(laneDisplayState(lane(t, 'ln-data'), t)).toBe('paused');
+  });
+});
+
+describe('labels', () => {
+  it('names models, environments and sources from the contract, never a made-up name', () => {
+    expect(modelLabel({ provider: 'openai', id: 'gpt-5-codex' })).toBe('gpt-5-codex');
+    expect(modelLabel({ strategy: 'opposite_vendor' })).toBe('Opposite vendor');
+    expect(envLabel({ environment: 'worktree', dockerImage: null })).toBe('Git worktree');
+    expect(envLabel({ environment: 'project', dockerImage: null })).toBe('This folder');
+    expect(envLabel({ environment: 'docker', dockerImage: 'sha256:abc' })).toBe('Docker');
+    expect(sourceLabel({ kind: 'jira', query: 'x' })).toBe('reads Jira');
+    expect(sourceLabel({ kind: 'goal', text: 'x' })).toBe('works from your goal');
+    expect(sourceLabel({ kind: 'picked', taskIds: [] })).toBe('your picked tasks');
+  });
+  it('budget text uses raw tokens, flags an estimate, and never invents a cap', () => {
+    expect(budgetText({ day: 'd', used: 182_000, limit: 400_000, estimated: false })).toBe('182k / 400k');
+    expect(budgetText({ day: 'd', used: 439_000, limit: 2_000_000, estimated: true }, 'today')).toBe('~439k / 2M today');
+    expect(budgetText({ day: 'd', used: 5_000, limit: 0, estimated: false })).toBe('5k used · no daily cap');
+  });
+  it('slots come from capacity, else from limits and lanes holding a task or mail slot', () => {
+    const t = team();
+    expect(slotsText(t)).toBe('3 of 3 slots');
+    t.capacity = { occupied: 1, limit: 4 };
+    expect(slotsText(t)).toBe('1 of 4 slots');
+  });
+  it('counts the rules that ask you', () => {
+    expect(askCount(team())).toBe(6);
+  });
+});
+
+describe('inbox', () => {
+  it('names the asking lane, or the manager, and the rule', () => {
+    const t = team();
+    expect(inboxWho(t, t.inbox[0])).toBe('Frontend');
+    expect(inboxWho(t, { ...t.inbox[0], laneId: null })).toBe('Manager');
+    expect(inboxWho(t, { ...t.inbox[0], laneId: 'gone' })).toBe('a removed lane');
+    expect(ruleTag(t, t.inbox[0])).toBe('rule: Ask me');
+    expect(ruleTag(t, { ...t.inbox[0], kind: 'plan' })).toBe('plan first');
+    expect(ruleTag(t, { ...t.inbox[0], kind: 'budget' })).toBe('budget');
+  });
+  it('needs-you counts open items once, the same way as the frame', () => {
+    const t = team();
+    expect(openInbox(t).length).toBe(2);
+    t.inbox[0].status = 'answered';
+    expect(needsYouCount(t)).toBe(1);
+  });
+  it('a card shows Needs you while its task has an open item', () => {
+    const t = team();
+    expect(cardState(t, t.tasks.find((x) => x.id === 'cal')!)).toBe('needs');
+    expect(cardState(t, t.tasks.find((x) => x.id === 'icon')!)).toBe('review');
+    expect(cardState(t, t.tasks.find((x) => x.id === 'png')!)).toBe('done');
+  });
+});
+
+describe('manager column', () => {
+  it('is waiting while a plan awaits approval, paused when the team is', () => {
+    const t = team();
+    expect(teamManagerState(t)).toBe('running');
+    t.state = 'awaiting_approval';
+    expect(teamManagerState(t)).toBe('waiting');
+    t.state = 'paused';
+    expect(teamManagerState(t)).toBe('paused');
+    t.state = 'planning';
+    expect(teamManagerState(t)).toBe('planning');
+  });
+});
+
+describe('channel', () => {
+  it('resolves authors to names', () => {
+    const t = team();
+    expect(letterAuthor(t, 'human')).toBe('You');
+    expect(letterAuthor(t, 'service')).toBe('Tiller');
+    expect(letterAuthor(t, 'ln-platform')).toBe('Platform');
+    expect(letterAuthor(t, 's-manager')).toBe('Manager');
+  });
+  it('an @mention selects a lane by its longest matching name; unknown names are refused', () => {
+    const t = team();
+    expect(parseMention(t, 'hello all')).toEqual({ to: 'team', text: 'hello all' });
+    expect(parseMention(t, '@Platform run the tests')).toEqual({ to: 'ln-platform', text: 'run the tests' });
+    expect(parseMention(t, '@manager status?')).toEqual({ to: 'team', text: 'status?' });
+    expect(parseMention(t, '@Nobody hi')).toEqual({ error: 'There is no lane called “Nobody”. Lanes: Platform, Data, Frontend, Review.' });
+    t.lanes.push({ ...lane(t, 'ln-data'), id: 'ln-data2', name: 'Data Two' });
+    expect(parseMention(t, '@Data Two go')).toEqual({ to: 'ln-data2', text: 'go' });
+  });
+});

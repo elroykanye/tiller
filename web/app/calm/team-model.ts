@@ -1,0 +1,169 @@
+// Derived values for the team screens (board, lane panel, wizard, channel), read only from the engine contract
+// (lib/teams-api.ts). Copy and rules follow the approved prototype (tasks/active/_HARNESS/tiller-redesign/prototype.html).
+// Nothing here makes up a number: an unknown stays unknown and the screen says so.
+import type {
+  Authority, Budget, Command, InboxItem, Job, Lane, LaneSpec, ModelChoice, Rule, Rules, Source, Task, Team,
+} from '../../lib/teams-api';
+import { formatTokens } from './teams-adapter';
+import type { TaskState } from './sample';
+
+export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
+export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'stopped';
+
+export const STATE_LABEL: Record<LaneShown, string> = {
+  waiting: 'waiting on you', running: 'running', idle: 'idle', queued: 'queued', paused: 'paused', pausing: 'pausing',
+  stopped: 'stopped', interrupted: 'interrupted',
+};
+export const MANAGER_LABEL: Record<ManagerShown, string> = {
+  paused: 'paused', waiting: 'waiting on you', running: 'working', planning: 'planning', stopped: 'stopped',
+};
+/** The drawn symbol (DESIGN.md, Shapes) that goes with each lane state; always paired with its word. */
+export const LANE_SYMBOL: Record<LaneShown | ManagerShown, TaskState> = {
+  running: 'running', waiting: 'needs', queued: 'queued', paused: 'paused', pausing: 'paused', stopped: 'stopped',
+  interrupted: 'stopped', idle: 'done', planning: 'queued',
+};
+export const CARD_LABEL: Record<TaskState, string> = {
+  needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
+  backlog: 'Backlog', blocked: 'Blocked', paused: 'Paused',
+};
+
+export const MODES: { id: LaneSpec['mode']; label: string }[] = [
+  { id: 'ask_edits', label: 'Ask before edits' }, { id: 'allow_edits', label: 'Allow edits' },
+  { id: 'plan_first', label: 'Plan first' }, { id: 'allow_all', label: 'Allow everything' },
+];
+export const ENVS: { id: LaneSpec['environment']; label: string }[] = [
+  { id: 'worktree', label: 'Git worktree' }, { id: 'docker', label: 'Docker' }, { id: 'project', label: 'This folder' },
+];
+export const WHO: Record<Authority, string> = { manager: 'Manager', ask: 'Ask me', never: 'Never' };
+export const JOBS: { id: Job; label: string; detail: string }[] = [
+  { id: 'hourly', label: 'Check every lane each hour', detail: 'posts one status line per lane in the channel' },
+  { id: 'idle', label: 'Give an idle lane its next task', detail: 'lanes never sit idle while there is work' },
+  { id: 'morning', label: 'Morning summary for you at 08:00', detail: 'what landed, what is blocked, what needs you' },
+  { id: 'handover', label: 'Write a handover before a stop or compaction', detail: 'what is done, what is open, the next step' },
+];
+/** The Who-decides table. `lock` lists the authorities Tiller refuses for that rule, in code as well as on screen. */
+export const AUTH: { k: Rule; label: string; detail: string; lock?: Authority[] }[] = [
+  { k: 'routine', label: 'Answer a lane’s routine question', detail: 'which file, which test, how to name a branch' },
+  { k: 'next', label: 'Give a lane its next task', detail: 'from the team’s work source' },
+  { k: 'move', label: 'Move tasks between lanes', detail: '' },
+  { k: 'cmd', label: 'Allow a command the lane’s rules don’t cover', detail: 'for example npm install ics' },
+  { k: 'pr', label: 'Push a branch and open a pull request', detail: '' },
+  { k: 'merge', label: 'Merge a pull request', detail: 'after tests pass and the review agent signs off' },
+  { k: 'live', label: 'Write to a shared store or live infrastructure', detail: 'databases, Kubernetes, Redis, Keycloak', lock: ['manager'] },
+  { k: 'msg', label: 'Message a person', detail: 'Slack, email, a Jira comment', lock: ['manager'] },
+  { k: 'product', label: 'Make a product decision', detail: 'anything that changes what a customer sees' },
+  { k: 'ticket', label: 'Create a ticket', detail: '' },
+  { k: 'secret', label: 'Read a credentials file', detail: 'never, for any agent', lock: ['manager', 'ask'] },
+];
+export const AUTH_DEFAULT: Rules = {
+  routine: 'manager', next: 'manager', move: 'manager', cmd: 'ask', pr: 'manager', merge: 'ask', live: 'ask', msg: 'ask',
+  product: 'ask', ticket: 'ask', secret: 'never',
+};
+
+/** Returns the new rules, or null when Tiller refuses that authority for the rule. */
+export function setAuth(rules: Rules, k: Rule, v: Authority): Rules | null {
+  const row = AUTH.find((r) => r.k === k);
+  if (!row || row.lock?.includes(v)) return null;
+  return { ...rules, [k]: v };
+}
+
+export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i.status === 'pending');
+export const needsYouCount = (team: Team): number => openInbox(team).length;
+export const askCount = (team: Team): number => Object.values(team.rules).filter((v) => v === 'ask').length;
+
+export function laneDisplayState(lane: Lane, team: Team): LaneShown {
+  switch (lane.state) {
+    case 'paused': case 'pausing': case 'stopped': case 'interrupted': case 'queued': return lane.state;
+    case 'needs_you': return 'waiting';
+    default:
+      if (openInbox(team).some((i) => i.laneId === lane.id)) return 'waiting';
+      return lane.state === 'running' ? 'running' : 'idle';
+  }
+}
+
+export function teamManagerState(team: Team): ManagerShown {
+  if (team.state === 'paused') return 'paused';
+  if (team.state === 'stopped') return 'stopped';
+  if (team.state === 'awaiting_approval' || openInbox(team).some((i) => i.kind === 'plan')) return 'waiting';
+  if (team.state === 'planning') return 'planning';
+  return 'running';
+}
+
+export const modelLabel = (m: ModelChoice): string => ('strategy' in m ? 'Opposite vendor' : m.id);
+export const envLabel = (l: Pick<LaneSpec, 'environment' | 'dockerImage'>): string =>
+  ENVS.find((e) => e.id === l.environment)?.label ?? l.environment;
+export const modeLabel = (m: LaneSpec['mode']): string => MODES.find((x) => x.id === m)?.label ?? m;
+export function sourceLabel(s: Source): string {
+  return s.kind === 'jira' ? 'reads Jira' : s.kind === 'goal' ? 'works from your goal' : 'your picked tasks';
+}
+
+export function budgetText(b: Budget, label?: string): string {
+  const used = `${b.estimated ? '~' : ''}${formatTokens(b.used)}`;
+  if (!(b.limit > 0)) return `${used} used · no daily cap`;
+  return `${used} / ${formatTokens(b.limit)}${label ? ` ${label}` : ''}`;
+}
+/** Ten steps of the prototype's budget scale; null when there is no cap to measure against. */
+export function budgetSteps(b: Budget): boolean[] | null {
+  if (!(b.limit > 0)) return null;
+  const pct = Math.round((b.used / b.limit) * 100);
+  return Array.from({ length: 10 }, (_, k) => (k + 1) * 10 <= pct + 5);
+}
+export const budgetHot = (b: Budget): boolean => b.limit > 0 && b.used / b.limit > 0.8;
+
+/** Running-at-once (TEAMS-API.md): the engine's capacity, else lanes that hold a task or a mail slot. */
+export function slotsText(team: Team): string {
+  const occupied = team.capacity?.occupied ?? team.lanes.filter((l) => l.taskId || l.mailSlot).length;
+  const limit = team.capacity?.limit ?? team.limits.slots;
+  return `${occupied} of ${limit} slots`;
+}
+
+export function laneName(team: Team, laneId: string | null): string {
+  if (!laneId) return 'Manager';
+  return team.lanes.find((l) => l.id === laneId)?.name ?? team.removedLanes?.find((l) => l.id === laneId)?.name ?? 'a removed lane';
+}
+export const inboxWho = (team: Team, item: InboxItem): string => laneName(team, item.laneId);
+export function ruleTag(team: Team, item: InboxItem): string {
+  if (item.kind === 'plan') return 'plan first';
+  if (item.kind === 'budget') return 'budget';
+  return `rule: ${WHO[team.rules[item.kind]]}`;
+}
+
+const TASK_STATE: Record<Task['state'], TaskState> = {
+  backlog: 'backlog', queued: 'queued', running: 'running', blocked: 'blocked', ready_for_review: 'review', complete: 'done', stopped: 'stopped',
+};
+export function cardState(team: Team, task: Task): TaskState {
+  if (openInbox(team).some((i) => i.taskId === task.id)) return 'needs';
+  return TASK_STATE[task.state];
+}
+
+export function letterAuthor(team: Team, from: string): string {
+  if (from === 'human') return 'You';
+  if (from === 'service') return 'Tiller';
+  const lane = team.lanes.find((l) => l.id === from) ?? team.removedLanes?.find((l) => l.id === from);
+  return lane ? lane.name : 'Manager';
+}
+export const letterTarget = (team: Team, to: string): string | null => (to === 'team' ? null : letterAuthor(team, to));
+
+/** The channel's @mention: the longest lane name that matches selects that lane; @manager or no mention goes to the team. */
+export function parseMention(team: Team, raw: string): { to: string; text: string } | { error: string } {
+  const v = raw.trim();
+  if (!v.startsWith('@')) return { to: 'team', text: v };
+  const low = v.slice(1).toLowerCase();
+  const lane = [...team.lanes].sort((a, b) => b.name.length - a.name.length)
+    .find((l) => low.startsWith(l.name.toLowerCase()) && /^(\s|$)/.test(low.slice(l.name.length)));
+  if (lane) return { to: lane.id, text: v.slice(1 + lane.name.length).trim() };
+  if (/^manager(\s|$)/.test(low)) return { to: 'team', text: v.slice(8).trim() };
+  const name = v.slice(1).split(/\s/)[0];
+  return { error: `There is no lane called “${name}”. Lanes: ${team.lanes.map((l) => l.name).join(', ') || 'none yet'}.` };
+}
+
+/** A lane can be removed only when nothing runs on it and nothing it asked is open (TEAMS-API.md, Lane inspector). */
+export function removable(team: Team, lane: Lane): boolean {
+  return !lane.taskId && !lane.mailSlot && !openInbox(team).some((i) => i.laneId === lane.id)
+    && !team.tasks.some((t) => t.laneId === lane.id && t.state === 'running');
+}
+export function removeBlockedReason(team: Team, lane: Lane): string {
+  return team.tasks.some((t) => t.laneId === lane.id && t.state === 'running') || lane.taskId ? 'stop its task first' : 'answer what it asks first';
+}
+
+export type Dispatch = (command: Command) => void;
