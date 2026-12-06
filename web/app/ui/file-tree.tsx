@@ -41,5 +41,9 @@ function FolderContents({ project, folder, onOpen }: { project: string; folder: 
   </ul>;
 }
 export function FileTree({ project, onOpen }: { project: string; onOpen: (path: string) => void }) {
-  return <section className="c-file-tree" aria-label="File tree"><FolderContents key={project} project={project} folder="" onOpen={onOpen} /></section>;
+  const [round, setRound] = useState(0);
+  return <section className="c-file-tree" aria-label="File tree">
+    <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh files</button>
+    <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} />
+  </section>;
 }
