@@ -564,15 +564,21 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
 /// Search file names without relying on the legacy 4,000-file quick-open index.
 pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> {
     let needle = query.to_lowercase();
-    let mut folders = vec![String::new()];
+    let mut folders = std::collections::VecDeque::from([String::new()]);
     let mut paths = Vec::new();
     let mut visited = 0usize;
     let mut limited = false;
-    while let Some(folder) = folders.pop() {
-        for entry in tree(dir, &folder)? {
+    let mut incomplete = false;
+    while let Some(folder) = folders.pop_front() {
+        let entries = match tree(dir, &folder) {
+            Ok(entries) => entries,
+            Err(error) if folder.is_empty() => return Err(error),
+            Err(_) => { incomplete = true; continue; }
+        };
+        for entry in entries {
             visited += 1;
             if visited > 100_000 { limited = true; break; }
-            if entry.kind == "directory" { folders.push(entry.path); }
+            if entry.kind == "directory" { folders.push_back(entry.path); }
             else if entry.path.to_lowercase().contains(&needle) {
                 if paths.len() == 200 { limited = true; break; }
                 paths.push(entry.path);
@@ -581,7 +587,7 @@ pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> 
         if limited { break; }
     }
     paths.sort();
-    Ok(serde_json::json!({"paths": paths, "limited": limited}))
+    Ok(serde_json::json!({"paths": paths, "limited": limited, "incomplete": incomplete}))
 }
 
 fn tree_parent<'a>(
@@ -1657,6 +1663,13 @@ mod tests {
         let result = super::find_files(root.path(), "file-4106").unwrap();
         assert_eq!(result["paths"], serde_json::json!(["file-4106.txt"]));
         assert_eq!(result["limited"], false);
+        assert_eq!(result["incomplete"], false);
+        fs::create_dir(root.path().join("broken")).unwrap();
+        use std::os::unix::ffi::OsStringExt;
+        fs::write(root.path().join("broken").join(std::ffi::OsString::from_vec(vec![0xff])), "x").unwrap();
+        let partial = super::find_files(root.path(), "file-4106").unwrap();
+        assert_eq!(partial["paths"], serde_json::json!(["file-4106.txt"]));
+        assert_eq!(partial["incomplete"], true);
         assert!(super::tree(root.path(), "../outside").is_err());
         assert!(super::tree(root.path(), "outside").is_err());
     }

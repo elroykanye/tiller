@@ -22,6 +22,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
   const [limited, setLimited] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
   const [searching, setSearching] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -42,13 +43,13 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
 
   useEffect(() => {
     const query = filter.trim();
-    setPaths([]); setLimited(false); setError(null);
+    setPaths([]); setLimited(false); setIncomplete(false); setError(null);
     if (!query) { setSearching(false); return; }
     const controller = new AbortController();
     setSearching(true);
     const timer = window.setTimeout(() => {
-      void request<{ paths: string[]; limited: boolean }>(`projects/${encodeURIComponent(project)}/find-files?${new URLSearchParams({ query })}`, undefined, undefined, controller.signal)
-        .then((result) => { if (!controller.signal.aborted) { setPaths(result.paths); setLimited(result.limited); } })
+      void request<{ paths: string[]; limited: boolean; incomplete?: boolean }>(`projects/${encodeURIComponent(project)}/find-files?${new URLSearchParams({ query })}`, undefined, undefined, controller.signal)
+        .then((result) => { if (!controller.signal.aborted) { setPaths(result.paths); setLimited(result.limited); setIncomplete(Boolean(result.incomplete)); } })
         .catch((problem: unknown) => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem)); })
         .finally(() => { if (!controller.signal.aborted) setSearching(false); });
     }, 200);
@@ -79,6 +80,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
     {error && <p role="alert" className="c-meta">{error}</p>}
     {searching && <p className="c-meta">Searching file names…</p>}
     {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
+    {filter && incomplete && <p className="c-meta">Some folders could not be searched. Browse the tree to inspect them.</p>}
     <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before renaming. Save or discard any changes first.' : null} /></details>
     {filter && <ul className="c-palette-list" aria-label="Matching files">
       {paths.map((path) => <li key={path}>
