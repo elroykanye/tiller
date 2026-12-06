@@ -87,3 +87,20 @@ For an operator merge, request the check with `for_merge: true` so the team’s 
 The manager’s `team_pull` tool uses the same checkpoint checks as the operator. With **Ask me**, the inbox includes `pullInput` with the exact repository, refs and commits, plus the title and body for an open request or the PR number for a merge. The usual `answer` command approves or denies it. Approval sends the saved action ID back to the manager. With **Manager**, the operation can proceed directly. Inspect `team.pullActions` for its receipt. An operation interrupted during dispatch stays marked `dispatching`; inspect the remote repository to reconcile it. The engine never automatically resends a claimed operation.
 
 An operator can reconsider a denied or expired pull proposal with `reopen_pull` and its action ID. Tiller checks the original task checkpoint and current policy again. With Ask me, it creates a new decision and keeps the old answer visible. With Manager authority, it notifies the manager to continue the saved action. An operation already sent to GitHub is ineligible for this command.
+
+## 0.2 acceptance handoff
+
+The engine and Calm frame have separate branches. Run the desktop checks on their combined revision in a disposable project. The following checks still require execution. A successful library compile covers Rust type checking only.
+
+| Contract | What to verify in the combined app |
+| --- | --- |
+| C1–C2 | Start New team from the board, the keyboard command menu and the empty board. Select the five-lane template. Compare its persisted manager and lane names with the wizard preview after reopening. |
+| C3–C4 | Create teams with a written goal, picked tasks and a Jira query. Confirm the manager receives the selected source. Change a lane’s name, scope, model, environment and edit mode. Inspect its next Pi session and revisit its earlier conversation. |
+| C5 | Set a manager action to each authority in turn. Inspect the Ask decision and its resulting receipt. Revoke a rule while a decision waits. Try a forbidden operation from native Pi and confirm that the tool returns the denial. Exercise connector and publication effects on test accounts only when authorized separately. |
+| C6–C7 | Set a one-lane limit and a daily budget. Wait for a real manager plan. Before approval, check the project and the lane sessions. Approve, then inspect the lane’s first assignment and resulting file. The offline desktop scenario is named `team_planning_assignment_edit_and_operator_review_use_native_pi_sessions`. |
+| C8–C10 | Pause, resume, message and hand over a working lane. Move a task through both the menu and drag interaction. Inspect the receiving lane’s checkpoint. Stop one provider while a lane on the other provider continues. Remove the idle lane and confirm its old messages still identify it. |
+| C11–C12 | Ask for an exact command and check the lane, prior attempt, recommendation and target directory in the inbox. Deny one request and allow another. Send a direct team message and inspect the linked reply in each participating conversation. |
+| C13–C15 | Give two lanes work with one available slot, then release the slot and watch the queued lane start. Observe reported tokens and budget handoff. Leave a task unassigned, then check its assignment and channel notice. Set a deadline and inspect the manager’s overdue reminder. |
+| C16–C17 | Inspect the prototype’s sample label and architecture page. In the connected desktop board, confirm that absent provider usage or disconnected resources appear unavailable. Verify that the frame reads the registered project’s teams endpoint before treating it as a live demo. |
+
+The offline fixture substitutes a loopback provider for upstream model calls and uses native Pi for the session and tool lifecycle. Subscription readiness, remote service delivery and GUI interactions require separate evidence. Packaging derives its version from the desktop binary and checks it against the release tag.
