@@ -1435,7 +1435,7 @@ pub(super) async fn native(
                 .ok_or("Pi history does not contain the complete checkpoint branch")?;
             handover_page(&evidence, args)
         }
-        "team_status" => Ok(team.clone()),
+        "team_status" => team_status(&team, binding.lane.as_deref(), args),
         "team_plan" if binding.lane.is_none() => {
             let key = plan_key(&team);
             if active_delivery.is_none_or(|event| {
@@ -1464,6 +1464,46 @@ pub(super) async fn native(
         }
         _ => Err("This team capability is unavailable for this session".into()),
     }
+}
+
+fn team_status(team: &Value, lane: Option<&str>, args: &Value) -> Result<Value, String> {
+    let section = args["section"].as_str().unwrap_or("overview");
+    if section == "overview" {
+        let own = team["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|l| l["id"].as_str() == lane);
+        return Ok(
+            json!({"id":team["id"],"name":team["name"],"state":team["state"],"revision":team["revision"],"managerId":team["manager"]["id"],
+            "rules":team["rules"],"budget":team["budget"],"capacity":{"occupied":tiller_teams::occupied_slots(team),"limit":team["limits"]["slots"]},
+            "planApproved":team["plan"]["approved"]==true,"lane":own.map(|l|json!({"id":l["id"],"name":l["name"],"scope":l["scope"],"mode":l["mode"],"taskId":l["taskId"]})),
+            "laneCount":team["lanes"].as_array().map(Vec::len),"taskCount":team["tasks"].as_array().map(Vec::len),
+            "pendingDecisions":team["inbox"].as_array().into_iter().flatten().filter(|i|i["status"]=="pending").count()}),
+        );
+    }
+    if !matches!(section, "tasks" | "lanes" | "inbox" | "channel") {
+        return Err("Unknown team section".into());
+    }
+    let rows = team[section].as_array().ok_or("Missing team section")?;
+    if let Some(id) = args["id"].as_str() {
+        return rows
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .ok_or_else(|| "Team item not found".into());
+    }
+    let offset =
+        usize::try_from(args["offset"].as_u64().unwrap_or(0)).map_err(|_| "Invalid offset")?;
+    let rows_page:Vec<_>=rows.iter().skip(offset).take(12).map(|row|{
+        let field=match section{"lanes"=>"name","channel"=>"text",_=>"title"};
+        let preview=row[field].as_str().unwrap_or_default().chars().take(240).collect::<String>();
+        json!({"id":row["id"],"preview":preview,"state":row["state"],"status":row["status"],"laneId":row["laneId"],"from":row["from"],"to":row["to"]})
+    }).collect();
+    let next = offset.saturating_add(rows_page.len());
+    Ok(
+        json!({"section":section,"items":rows_page,"total":rows.len(),"nextOffset":(next<rows.len()).then_some(next)}),
+    )
 }
 
 async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), String> {

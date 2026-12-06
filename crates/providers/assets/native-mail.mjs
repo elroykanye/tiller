@@ -8,6 +8,7 @@ export const reviewHeader='Independent review requested. Inspect the project and
 export function service(lease,session,entry,operation,args,request,signal) {
   return new Promise((resolve,reject)=>{
     const socket=createConnection(join(lease.dir,'..','service.sock'));
+    socket.setEncoding('utf8');
     let buffer='';
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
     signal?.addEventListener('abort',cancel,{once:true});
@@ -60,7 +61,7 @@ export function installMail(pi,lease){
   register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","ready_for_review","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
   register("team_decide","Request an operator decision under an Ask me team rule. To approve a lane command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
   register("team_handover","Inspect verified edits from the previous lane on your current task. List edits, then request a patch by entryId. Use nextOffset for the next page.",{taskId:txt,entryId:txt,offset:{type:"integer",minimum:0}},["taskId"]);
-  register("team_status","Read the current team board.",{});
+  register("team_status","Read team status. The default returns counts and your lane. Page through lanes, tasks, inbox, or channel; request an item by ID for details.",{section:{type:"string",enum:["overview","lanes","tasks","inbox","channel"]},id:txt,offset:{type:"integer",minimum:0}});
   register("team_plan","Propose tasks for human approval. Use lane IDs from the board.",{text:txt,tasks:{type:"array",items:{type:"object",properties:{title:txt,laneId:{type:["string","null"]},sourceRef:{type:["string","null"]}},required:["title","laneId","sourceRef"],additionalProperties:false}}},["text","tasks"]);
   const fields={type:'object',additionalProperties:true};
   register('ask_user','Ask the human for a decision and put it in the Decisions queue.',{questions:{type:'array',items:fields}},['questions']);
