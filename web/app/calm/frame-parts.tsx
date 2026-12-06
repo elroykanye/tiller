@@ -20,3 +20,18 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="c-kbd">{children}</kbd>;
 }
 
+
+/** A segmented choice (radiogroup), e.g. Light / Dark or the sidebar grouping. */
+export function Segmented<T extends string>({ label, options, value, onChange }: {
+  label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
+}) {
+  return (
+    <div className="c-seg" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className="c-seg-opt" onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}

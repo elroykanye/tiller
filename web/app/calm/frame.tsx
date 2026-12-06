@@ -6,8 +6,9 @@ import {
   Activity, BarChart3, Bell, CalendarClock, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History,
   Kanban, ListChecks, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X, KeyRound, Mail } from 'lucide-react';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
-import { Kbd, StateSymbol, TillerMark } from './frame-parts';
+import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
+import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
 import type { Conversation, PermissionMode } from './conversation';
@@ -40,8 +41,6 @@ export const PANELS = [
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
-export const SETTINGS_SECTIONS = ['Models', 'Appearance', 'Connectors', 'MCP servers', 'GitHub watches', 'Harness'] as const;
-type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 const STATE_WORD: Record<TaskState, string> = {
   needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
@@ -90,19 +89,6 @@ function Dialog({ label, onClose, children, wide }: { label: string; onClose: ()
   );
 }
 
-function Segmented<T extends string>({ label, options, value, onChange }: {
-  label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
-}) {
-  return (
-    <div className="c-seg" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className="c-seg-opt" onClick={() => onChange(o.value)}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
 type Done = void | Promise<void>;
@@ -369,23 +355,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       {overlay === 'settings' && (
         <Dialog label="Settings" onClose={() => setOverlay(null)} wide>
-          <div className="c-settings">
-            <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
-              {SETTINGS_SECTIONS.map((s) => (
-                <button key={s} type="button" role="tab" aria-selected={settingsSection === s} onClick={() => setSettingsSection(s)}>{s}</button>
-              ))}
-            </div>
-            <div className="c-settings-body" role="tabpanel" aria-label={settingsSection}>
-              {settingsSection === 'Appearance' ? (
-                <div className="c-field-row">
-                  <span className="c-label">Theme</span>
-                  <Segmented label="Theme" value={theme} onChange={chooseTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
-                </div>
-              ) : (
-                <p className="c-meta">{settingsSection} settings are on the current page until they move here.</p>
-              )}
-            </div>
-          </div>
+          <CalmSettings theme={theme} onTheme={chooseTheme} initial={settingsSection} onClose={() => setOverlay(null)} />
         </Dialog>
       )}
     </div>
