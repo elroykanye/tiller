@@ -81,8 +81,35 @@ const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
 };
 
 window.addEventListener('DOMContentLoaded', async () => {
+  // The desktop opens on Calm. With no project it offers Add project, which opens the classic project dialog; with one
+  // it shows that project. Either way the checks below continue in the classic workspace at /classic.
+  if (location.pathname === '/' || location.pathname === '/index.html') {
+    try {
+      await waitFor(() => document.querySelector('button[aria-label="Settings (Ctrl ,)"]'), 'Calm did not open as the main screen');
+      const add = [...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Add project');
+      if (add) {
+        if (!document.querySelector('main h1')?.textContent.includes('No project yet')) throw Error('Calm did not show its empty state');
+        if (![...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Open the full workspace'))
+          throw Error('Calm empty state does not offer the full workspace');
+        window.ipc.postMessage('TRACE Calm opens as the main screen with Add project and the full workspace');
+        add.click();
+      } else {
+        window.ipc.postMessage('TRACE Calm opens as the main screen on the saved project');
+        location.assign('/classic');
+      }
+    } catch (error) { window.ipc.postMessage(String(error)); }
+    return;
+  }
   try {
     await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
+    // Calm's Add project link arrives with the project dialog open (/classic?add=project); close it so the checks below
+    // start from the plain workspace, as before.
+    if (new URLSearchParams(location.search).get('add') === 'project') {
+      const dialog = await waitFor(() => document.querySelector('[role="dialog"] input#project-folder')?.closest('[role="dialog"]'), 'Calm Add project did not open the project dialog');
+      window.ipc.postMessage('TRACE Calm Add project opened the classic project dialog');
+      pressKey(dialog, 'Escape');
+      await waitFor(() => !document.querySelector('[role="dialog"] input#project-folder'), 'The project dialog did not close');
+    }
     const picker=document.querySelector('[aria-label="Choose how you work"]');
     if(picker){
       const developer=[...picker.querySelectorAll('button')].find(b=>b.textContent.trim()==='Developer');
