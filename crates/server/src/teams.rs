@@ -390,9 +390,7 @@ async fn bind(
     if lane.is_none() {
         tools.extend(["team_plan", "team_decide", "team_action"])
     } else {
-        if environment == "docker" {
-            tools.push("bash");
-        }
+        tools.push("bash");
         tools.extend(["team_finish", "team_decide", "continue_lane"]);
         if lane.is_some_and(|l| l["mode"] != "plan_first") {
             tools.extend(["edit", "write"]);
@@ -489,10 +487,10 @@ pub(super) fn start(app: &Arc<App>) {
                 if let Ok(store) = Store::open(&app.runtime.join("teams")) {
                     let project_ids = store.project_ids().unwrap_or_default();
                     for p in projects.into_iter().filter(|p| project_ids.contains(&p.id)) {
-                        let Ok(board) = store.snapshot(&p.id) else {
+                        let Ok(teams) = store.active_teams(&p.id) else {
                             continue;
                         };
-                        for t in board["teams"].as_array().into_iter().flatten() {
+                        for t in &teams {
                             let Some(id) = t["id"].as_str() else { continue };
                             if retry
                                 .get(id)
@@ -823,16 +821,9 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
     )
     .map_err(|_| "Invalid team binding")?;
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
-    let snap = store
-        .snapshot(&binding.project)
+    let team = store
+        .team(&binding.project, &binding.team)
         .map_err(|e| format!("{e:?}"))?;
-    let team = snap["teams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == binding.team)
-        .ok_or("Team unavailable")?
-        .clone();
     if binding.lane.as_deref().unwrap_or(&binding.team) != session {
         return Err("Wrong session binding".into());
     }
@@ -913,9 +904,12 @@ pub(super) fn effect(
         {
             return Err("The team assignment is paused or stale".into());
         }
-        if tool == "bash" && binding.environment.as_deref() == Some("docker") {
-            if input["image"] != lane["dockerImage"]
-                || input["image"].as_str() != binding.docker_image.as_deref()
+        if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
+            return Ok(Some(json!({"allowed":true,"command_roots":[]})));
+        }
+        if tool == "bash" {
+            if input["image"].as_str() != binding.docker_image.as_deref()
+                || (lane["environment"] == "docker" && input["image"] != lane["dockerImage"])
             {
                 return Err(
                     "The active Docker image changed. Reopen this lane before running commands"
@@ -930,7 +924,7 @@ pub(super) fn effect(
                         .filter(|s| {
                             !s.trim().is_empty() && s.len() <= 8000 && !tiller_channel::private(s)
                         })
-                        .ok_or("Invalid Docker command")?;
+                        .ok_or("Invalid lane command")?;
                     let tool_id = format!("{:x}", Sha256::digest(format!("{session}/{request}")));
                     record(
                         app,
@@ -1562,16 +1556,10 @@ pub(super) async fn settled(
         return Ok(());
     };
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
-    let snap = store
-        .snapshot(&binding.project)
-        .map_err(|e| format!("{e:?}"))?;
-    let Some(t) = snap["teams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == binding.team)
-    else {
-        return Ok(());
+    let t = match store.team(&binding.project, &binding.team) {
+        Ok(t) => t,
+        Err(Error::Missing(_)) => return Ok(()),
+        Err(e) => return Err(format!("{e:?}")),
     };
     let Some(task) = t["tasks"]
         .as_array()

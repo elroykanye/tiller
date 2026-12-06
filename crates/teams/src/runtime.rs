@@ -311,10 +311,9 @@ pub(crate) fn apply(
                 json!({"command":command,"cwd":lane["session"]["cwd"],"image":lane["dockerImage"]});
             if lane["session"]["id"] != session_id
                 || lane["state"] != "running"
-                || lane["environment"] != "docker"
                 || !task_id.is_string()
             {
-                return Err(forbidden("This lane has no running Docker task"));
+                return Err(forbidden("This lane has no running task"));
             }
             let task = find(team, "tasks", task_id.as_str().unwrap())?;
             if task["claim"] != claim || team["state"] != "active" || team["rules"]["cmd"] != "ask"
@@ -379,12 +378,8 @@ pub(crate) fn apply(
                         .as_deref()
                         .ok_or_else(|| conflict("A command needs an assigned lane"))?,
                 )?;
-                if action != Action::Cmd
-                    || lane["environment"] != "docker"
-                    || !task.is_string()
-                    || !text(&command, 8000)
-                {
-                    return Err(conflict("Choose a running Docker lane command"));
+                if action != Action::Cmd || !task.is_string() || !text(&command, 8000) {
+                    return Err(conflict("Choose a running lane command"));
                 }
                 json!({"command":command,"cwd":lane["session"]["cwd"],"image":lane["dockerImage"]})
             } else {
@@ -392,9 +387,11 @@ pub(crate) fn apply(
             };
             let proposed = if let Some(cmd) = approved_command["command"].as_str() {
                 format!(
-                    "{proposed}\nCommand: {cmd}\nWorking directory: {}\nDocker image: {}",
+                    "{proposed}\nCommand: {cmd}\nWorking directory: {}\nExecution environment: {}",
                     approved_command["cwd"].as_str().unwrap_or_default(),
-                    approved_command["image"].as_str().unwrap_or_default()
+                    approved_command["image"]
+                        .as_str()
+                        .unwrap_or("local project sandbox")
                 )
             } else {
                 proposed

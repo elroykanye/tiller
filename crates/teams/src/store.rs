@@ -70,6 +70,15 @@ fn create(spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
     v.as_object_mut().unwrap().extend(json!({"id":id(),"projectId":project,"revision":0,"state":"planning","manager":null,"budget":total,"lanes":lanes,"plan":null,"tasks":[],"inbox":[],"channel":[]}).as_object().unwrap().clone());
     Ok(v)
 }
+fn rows(c: &Connection, sql: &str, project: &str) -> Result<Vec<Value>> {
+    let mut stmt = c.prepare(sql)?;
+    let mut values = vec![];
+    for row in stmt.query_map([project], |r| r.get::<_, String>(0))? {
+        values.push(serde_json::from_str(&row?)?)
+    }
+    Ok(values)
+}
+
 impl Store {
     pub fn open(private_root: &Path) -> Result<Self> {
         fs::create_dir_all(private_root).map_err(|e| Error::Storage(e.to_string()))?;
@@ -96,17 +105,29 @@ impl Store {
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub fn team(&self, project: &str, team: &str) -> Result<Value> {
+        let c = self.connection()?;
+        let data: Option<String> = c
+            .query_row(
+                "SELECT data FROM teams WHERE project=? AND id=?",
+                params![project, team],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(&data.ok_or_else(|| {
+            Error::Missing("Team unavailable".into())
+        })?)?)
+    }
+    pub fn active_teams(&self, project: &str) -> Result<Vec<Value>> {
+        rows(
+            &self.connection()?,
+            "SELECT data FROM teams WHERE project=? ORDER BY rowid",
+            project,
+        )
+    }
     pub fn snapshot(&self, project: &str) -> Result<Value> {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
-        fn rows(c: &Connection, sql: &str, project: &str) -> Result<Vec<Value>> {
-            let mut stmt = c.prepare(sql)?;
-            let mut values = vec![];
-            for row in stmt.query_map([project], |r| r.get::<_, String>(0))? {
-                values.push(serde_json::from_str(&row?)?)
-            }
-            Ok(values)
-        }
         let teams = rows(
             &tx,
             "SELECT data FROM teams WHERE project=? ORDER BY rowid",

@@ -147,7 +147,7 @@ export default function nativeOwner(pi) {
     let grant;
     if (!['read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
-        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:dockerImage && event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
+        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:teamBinding && event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
         grant=authorization.root;
         if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)

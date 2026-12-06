@@ -53,3 +53,5 @@ The lane editor can request `GET /api/v1/projects/{project}/docker-images`. Show
 Pi and subscription sign-in run on the host. A Docker lane owns a Git branch and worktree for persistent file edits. Each shell command receives a filtered snapshot in a disposable container using the selected image, without a host workspace mount, network access, or account credentials. Command output goes back to Pi. To keep an edit, the lane uses Pi’s file tools in the worktree.
 
 The team’s command rule applies at dispatch. With Ask, the lane uses `team_decide` with the exact command. The decision card includes the working folder, image ID and command. Approval can be consumed once by the same task and lane. The inspector can link `consumedEntryId` to the Pi entry. Local Docker and subscription runs still require runtime acceptance when tests resume.
+
+Folder and worktree lanes use Tiller’s local project command sandbox. Their command prompts follow the same Ask, Manager and Never rules. A null image in an approved command identifies the local sandbox. The grant remains bound to the displayed command, task, lane and working directory.

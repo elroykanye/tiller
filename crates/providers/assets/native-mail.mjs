@@ -58,7 +58,7 @@ export function installMail(pi,lease){
   register("team_message","Post to the internal team channel. Address a session ID or team.",{to:txt,text:txt},["to","text"]);
   register("team_action","Assign a backlog task, move a task, or pause a lane under the operator’s rules.",{operation:{type:"string",enum:["assign","move","pause"]},laneId:txt,taskId:txt,tried:txt,recommendation:txt},["operation","laneId"]);
   register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","ready_for_review","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
-  register("team_decide","Request an operator decision under an Ask me team rule. To approve a Docker command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
+  register("team_decide","Request an operator decision under an Ask me team rule. To approve a lane command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
   register("team_status","Read the current team board.",{});
   register("team_plan","Propose tasks for human approval. Use lane IDs from the board.",{text:txt,tasks:{type:"array",items:{type:"object",properties:{title:txt,laneId:{type:["string","null"]},sourceRef:{type:["string","null"]}},required:["title","laneId","sourceRef"],additionalProperties:false}}},["text","tasks"]);
   const fields={type:'object',additionalProperties:true};
