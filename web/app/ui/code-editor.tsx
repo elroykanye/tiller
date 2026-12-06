@@ -12,7 +12,7 @@ import { MessageMarkdown } from './message-markdown';
 type EditorFile = { text: string; version: string; line_ending: string };
 
 /** Edits a project file using the server's optimistic-concurrency version. */
-export function CodeEditor({ project, path, onDirtyChange, onSelection }: { project: string; path: string; onDirtyChange?: (dirty: boolean) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void }) {
+export function CodeEditor({ project, path, onDirtyChange, onSelection, initialLine }: { project: string; path: string; onDirtyChange?: (dirty: boolean) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void; initialLine?: number | null }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const version = useRef('');
@@ -94,6 +94,15 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
       .catch((failure: unknown) => { if (active) setError(failure instanceof Error ? failure.message : String(failure)); });
     return () => { active = false; generation.current += 1; view.current?.destroy(); view.current = null; };
   }, [project, path]);
+
+  useEffect(() => {
+    if (!loaded || !view.current || !Number.isInteger(initialLine) || !initialLine || initialLine < 1) return;
+    const number = Math.min(initialLine, view.current.state.doc.lines);
+    const position = view.current.state.doc.line(number).from;
+    setPreview(false);
+    view.current.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) });
+    view.current.focus();
+  }, [initialLine, loaded]);
 
   useEffect(() => { if (!preview) view.current?.requestMeasure(); }, [preview]);
 

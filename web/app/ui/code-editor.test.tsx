@@ -27,7 +27,7 @@ import { CodeWorkspace } from './code-workspace';
 it('keeps an unsaved buffer when switching tabs and confirms before discarding it', async () => {
   vi.mocked(request).mockReset();
   vi.mocked(request).mockImplementation(async (path) => {
-    if (path.endsWith('/files')) return { paths: ['a.txt', 'b.txt'] } as never;
+    if (path.includes('/find-files?')) return { paths: ['b.txt'], limited: false } as never;
     return { text: path.includes('a.txt') ? 'alpha' : 'beta', version: 'v1', line_ending: '\n' } as never;
   });
   render(<CodeWorkspace project="p" initialPath="a.txt" />);
@@ -100,4 +100,11 @@ it('opens Markdown rendered with project images and can switch to editing', asyn
   expect(screen.getByText('Hello', { selector: 'strong' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Edit Markdown' }));
   expect(screen.getByRole('textbox', { name: 'Editing docs/readme.md' })).toBeVisible();
+});
+
+it('opens an editor at the requested search result line', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ text: 'one\ntwo\nthree', version: 'v1', line_ending: '\n' });
+  render(<CodeEditor project="p" path="a.txt" initialLine={2} />);
+  const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
+  await waitFor(() => expect(EditorView.findFromDOM(editor)?.state.selection.main.head).toBe(4));
 });
