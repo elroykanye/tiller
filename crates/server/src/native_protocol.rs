@@ -668,7 +668,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"){return Err("This writer has read-only access".into());}
         return super::teams::native(app,source,&call.entry,op,args,&call.request,active_delivery).await;
     }
-    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),&session.cwd)? {
+    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {
         if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
         return Ok(result);
     }

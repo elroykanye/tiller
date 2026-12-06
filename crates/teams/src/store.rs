@@ -213,6 +213,11 @@ impl Store {
                     "Request ID was already used for another command".into(),
                 ));
             }
+            if runtime && input.command["kind"] == "use_command" {
+                return Err(Error::Forbidden(
+                    "This one-time command authorization was already consumed".into(),
+                ));
+            }
             return Ok(serde_json::from_str(&receipt)?);
         }
         let cmd = &input.command;

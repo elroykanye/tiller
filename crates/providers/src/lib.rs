@@ -516,6 +516,7 @@ impl Engine {
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
             ("native-shell.mjs", include_str!("../assets/native-shell.mjs")),
             ("project_mounts.py", PROJECT_MOUNTS),
+            ("docker_lane.py",include_str!("../assets/docker_lane.py")),
             ("local_git.py", include_str!("../assets/local_git.py")),
             ("connect.mjs", include_str!("../assets/connect.mjs")),
             (

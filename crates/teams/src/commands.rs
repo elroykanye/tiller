@@ -23,6 +23,7 @@ const LANE_OPTIONS: &[&str] = &[
     "model",
     "scope",
     "environment",
+    "dockerImage",
     "mode",
     "dailyTokens",
     "deadline",
@@ -212,7 +213,7 @@ pub(crate) fn apply(
             match kind {
                 "edit_lane" => {
                     if has_work(l)
-                        && ["environment", "mode", "model", "scope"]
+                        && ["environment", "dockerImage", "mode", "model", "scope"]
                             .iter()
                             .any(|k| c["changes"].get(k).is_some())
                     {
@@ -229,7 +230,9 @@ pub(crate) fn apply(
                             "This Pi session is bound to its working directory. Create a lane in the new environment and move the task.",
                         ));
                     }
-                    if c["changes"].get("mode").is_some() {
+                    if c["changes"].get("mode").is_some()
+                        || c["changes"].get("dockerImage").is_some()
+                    {
                         l["rebind"] = json!(true);
                     }
                     patch(l, &c["changes"], LANE_OPTIONS)?;

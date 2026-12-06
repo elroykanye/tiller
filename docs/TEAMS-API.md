@@ -45,3 +45,11 @@ Types are additive so the existing mock can still be used while HP connects each
 If a manager receives the planning request and exits without submitting a proposal, the team channel records the failure. Send `retry_plan` to issue a fresh planning request. The server rejects proposals from superseded turns. Pausing a team during planning and resuming it returns it to planning.
 
 An addressed lane message reserves a slot at Pi’s delivery gate. For running-at-once, count lanes with a task ID or a mailSlot. The reservation lasts until native settlement or loss of that writer’s lease. Manager notifications do not consume a lane slot.
+
+## Docker lanes
+
+The lane editor can request `GET /api/v1/projects/{project}/docker-images`. Show the local image tag and store its full image ID in `LaneSpec.dockerImage`. Docker must be available through the local Unix socket. An unavailable daemon or image returns a diagnostic. Images require a POSIX shell and tar, and must have no declared persistent volumes.
+
+Pi and subscription sign-in run on the host. A Docker lane owns a Git branch and worktree for persistent file edits. Each shell command receives a filtered snapshot in a disposable container using the selected image, without a host workspace mount, network access, or account credentials. Command output goes back to Pi. To keep an edit, the lane uses Pi’s file tools in the worktree.
+
+The team’s command rule applies at dispatch. With Ask, the lane uses `team_decide` with the exact command. The decision card includes the working folder, image ID and command. Approval can be consumed once by the same task and lane. The inspector can link `consumedEntryId` to the Pi entry. Local Docker and subscription runs still require runtime acceptance when tests resume.

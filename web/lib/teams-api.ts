@@ -19,6 +19,7 @@ export interface LaneSpec {
   model: ModelChoice;
   scope: string;
   environment: 'worktree' | 'docker' | 'project';
+  dockerImage?: string | null;
   mode: 'ask_edits' | 'allow_edits' | 'plan_first' | 'allow_all';
   dailyTokens: number;
   deadline: string | null;
@@ -53,6 +54,8 @@ export interface Task {
 }
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
+  approvedCommand?: { command: string; cwd: string; image: string } | null;
+  consumedEntryId?: Id | null;
   at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
   status: 'pending' | 'answered' | 'expired'; answer: string | null;
 }
@@ -108,3 +111,5 @@ export interface NativeEntry {
 export interface NativeConversation {
   version: 1; session: Id; revision: string; entries?: NativeEntry[];
 }
+
+export interface LocalDockerImage { id: string; repository: string; tag: string }

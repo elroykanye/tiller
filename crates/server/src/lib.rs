@@ -6363,6 +6363,7 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/mail",get(native_sessions::inbox))
                 .route("/api/v1/projects/{pid}/sessions/{id}/stop",post(native_sessions::stop_owner))
                 .route("/api/v1/reviews",get(native_sessions::review_history))
+                .route("/api/v1/projects/{pid}/docker-images",get(teams::docker_images))
                 .route("/api/v1/projects/{pid}/teams",get(teams::snapshot))
                 .route("/api/v1/projects/{pid}/teams/events",get(teams::events))
                 .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))

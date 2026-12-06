@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+import tarfile
 
 root, *arguments = sys.argv[1:]
 fingerprint_only = arguments == ["--tiller-fingerprint"]
@@ -14,7 +15,9 @@ extra_roots = os.environ.pop("TILLER_COMMAND_ROOTS", "[]")
 command_cache = os.environ.pop("TILLER_COMMAND_CACHE", None)
 npm_downloads = os.environ.pop("TILLER_NPM_DOWNLOADS", None)
 local_git = os.environ.pop("TILLER_LOCAL_GIT", None)
-split = 0 if fingerprint_only else arguments.index("--tiller-project")
+archive = tarfile.open(fileobj=sys.stdout.buffer, mode="w|") if arguments == ["--tiller-archive"] else None
+archive_size = 0
+split = 0 if fingerprint_only or archive else arguments.index("--tiller-project")
 digest = hashlib.sha256()
 mounts = []
 private = os.environ.pop("TILLER_PRIVATE_ROOT", None)
@@ -44,7 +47,7 @@ def mount_id(fd):
     raise ValueError("Could not verify the project mount boundary.")
 
 def visit(directory, parent, filesystem):
-    global opened
+    global opened, archive_size
     with os.scandir(directory) as entries:
         for entry in sorted(entries,key=lambda e:os.fsencode(e.name)):
             if private_name(entry.name):
@@ -63,7 +66,13 @@ def visit(directory, parent, filesystem):
                         digest.update(b"D" + os.fsencode(target) + b"\0")
                     child = os.open(".", directory_flags, dir_fd=fd)
                     try:
-                        mounts.extend(["--dir", target])
+                        if archive:
+                            record = tarfile.TarInfo(target.removeprefix("/work/"))
+                            record.type = tarfile.DIRTYPE
+                            record.mode = 0o755
+                            archive.addfile(record)
+                        else:
+                            mounts.extend(["--dir", target])
                         visit(child, target, filesystem)
                     finally:
                         os.close(child)
@@ -71,6 +80,16 @@ def visit(directory, parent, filesystem):
                     if opened >= 50000:
                         raise ValueError("This command scope exceeds 50,000 project files.")
                     opened += 1
+                    if archive:
+                        archive_size += item.st_size
+                        if archive_size > 256 * 1024 * 1024:
+                            raise ValueError("Docker input exceeds 256 MiB of eligible project files.")
+                        record = tarfile.TarInfo(target.removeprefix("/work/"))
+                        record.size = item.st_size
+                        record.mode = 0o755 if item.st_mode & 0o111 else 0o644
+                        with open("/proc/self/fd/"+str(fd), "rb") as source:
+                            archive.addfile(record, source)
+                        continue
                     if fingerprint_only or expected:
                         header = b"F" + os.fsencode(target) + b"\0" + str(item.st_mode & 0o111).encode() + b"\0"
                         digest.update(header)
@@ -307,6 +326,9 @@ try:
             repositories.append((root, os.dup(rootfd), "/work"))
     finally:
         os.close(rootfd)
+    if archive:
+        archive.close()
+        sys.exit(0)
     if fingerprint_only:
         print(digest.hexdigest())
         sys.exit(0)

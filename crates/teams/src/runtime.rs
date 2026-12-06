@@ -44,7 +44,16 @@ pub enum RuntimeEvent {
         summary: String,
         entry_id: String,
     },
+    UseCommand {
+        lane_id: String,
+        session_id: String,
+        claim: String,
+        entry_id: String,
+        command: String,
+    },
     Ask {
+        #[serde(default)]
+        command: Option<String>,
         lane_id: Option<String>,
         session_id: String,
         action: Action,
@@ -289,7 +298,49 @@ pub(crate) fn apply(
             task["report"] = json!({"outcome":outcome,"summary":summary,"entryId":entry_id});
             Ok(("task", task_id))
         }
+        RuntimeEvent::UseCommand {
+            lane_id,
+            session_id,
+            claim,
+            entry_id,
+            command,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            let task_id = lane["taskId"].clone();
+            let expected =
+                json!({"command":command,"cwd":lane["session"]["cwd"],"image":lane["dockerImage"]});
+            if lane["session"]["id"] != session_id
+                || lane["state"] != "running"
+                || lane["environment"] != "docker"
+                || !task_id.is_string()
+            {
+                return Err(forbidden("This lane has no running Docker task"));
+            }
+            let task = find(team, "tasks", task_id.as_str().unwrap())?;
+            if task["claim"] != claim || team["state"] != "active" || team["rules"]["cmd"] != "ask"
+            {
+                return Err(conflict("The task or command authority changed"));
+            }
+            let item = team["inbox"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|i| {
+                    i["taskId"] == task_id
+                        && i["laneId"] == lane_id
+                        && i["kind"] == "cmd"
+                        && i["approvedCommand"] == expected
+                        && i["answer"] == "allow"
+                        && i["consumedEntryId"].is_null()
+                })
+                .ok_or_else(|| {
+                    forbidden("Request approval with team_decide for this exact command first")
+                })?;
+            item["consumedEntryId"] = json!(entry_id);
+            Ok(("inbox", item["id"].as_str().unwrap().into()))
+        }
         RuntimeEvent::Ask {
+            command,
             lane_id,
             session_id,
             action,
@@ -320,8 +371,36 @@ pub(crate) fn apply(
                 }
                 Value::Null
             };
+            let approved_command = if let Some(command) = command {
+                let lane = find(
+                    team,
+                    "lanes",
+                    lane_id
+                        .as_deref()
+                        .ok_or_else(|| conflict("A command needs an assigned lane"))?,
+                )?;
+                if action != Action::Cmd
+                    || lane["environment"] != "docker"
+                    || !task.is_string()
+                    || !text(&command, 8000)
+                {
+                    return Err(conflict("Choose a running Docker lane command"));
+                }
+                json!({"command":command,"cwd":lane["session"]["cwd"],"image":lane["dockerImage"]})
+            } else {
+                Value::Null
+            };
+            let proposed = if let Some(cmd) = approved_command["command"].as_str() {
+                format!(
+                    "{proposed}\nCommand: {cmd}\nWorking directory: {}\nDocker image: {}",
+                    approved_command["cwd"].as_str().unwrap_or_default(),
+                    approved_command["image"].as_str().unwrap_or_default()
+                )
+            } else {
+                proposed
+            };
             let key = id();
-            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"at":at,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"approvedCommand":approved_command,"at":at,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
             Ok(("inbox", key))
         }
         RuntimeEvent::SessionReady {

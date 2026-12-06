@@ -79,6 +79,8 @@ pub struct LaneSpec {
     pub model: ModelChoice,
     pub scope: String,
     pub environment: Environment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_image: Option<String>,
     pub mode: Mode,
     pub daily_tokens: u64,
     pub deadline: Option<String>,
@@ -111,6 +113,20 @@ impl LaneSpec {
     pub fn validate(&self) -> Result<(), String> {
         if !text(&self.name, 96) || self.scope.len() > 4000 || self.daily_tokens == 0 {
             return Err("Invalid lane name, scope or token limit".into());
+        }
+        if self.environment == Environment::Docker
+            && !self
+                .docker_image
+                .as_deref()
+                .and_then(|s| s.strip_prefix("sha256:"))
+                .is_some_and(|id| {
+                    id.len() == 64
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+        {
+            return Err("Choose a local Docker image by its sha256 image ID".into());
         }
         if self
             .deadline

@@ -1,6 +1,7 @@
 //! Local desktop adapter. Model-originated actions use the authenticated native protocol.
 use super::*;
 use tiller_teams::{Error, Request, Store};
+use tokio::process::Command;
 
 fn failure(e: Error) -> (StatusCode, Json<Value>) {
     let (code, message) = match e {
@@ -43,6 +44,52 @@ where
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Team worker interrupted"))?
         .map(Json)
         .map_err(failure)
+}
+fn local_docker() -> Command {
+    let mut cli = Command::new("/usr/bin/docker");
+    cli.args(["--host", "unix:///var/run/docker.sock"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/nonexistent")
+        .kill_on_drop(true);
+    cli
+}
+pub(super) async fn docker_images(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+) -> ResultJson {
+    access(&app, &project).await?;
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        local_docker()
+            .args(["image", "ls", "--no-trunc", "--format", "{{json .}}"])
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Local Docker daemon timed out",
+        )
+    })?
+    .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Docker CLI is unavailable"))?;
+    if !out.status.success() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot reach the local Docker daemon",
+        ));
+    }
+    let mut images = Vec::new();
+    for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let v: Value = serde_json::from_slice(line).map_err(|_| {
+            error(
+                StatusCode::BAD_GATEWAY,
+                "Invalid image metadata from Docker",
+            )
+        })?;
+        images.push(json!({"id":v["ID"],"repository":v["Repository"],"tag":v["Tag"]}));
+    }
+    Ok(Json(json!({"images":images})))
 }
 pub(super) async fn snapshot(
     State(app): State<Arc<App>>,
@@ -154,6 +201,10 @@ pub(super) async fn command(
 
 #[derive(serde::Serialize, Deserialize)]
 struct Binding {
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    docker_image: Option<String>,
     project: String,
     team: String,
     lane: Option<String>,
@@ -253,6 +304,40 @@ async fn bind(
     let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
+    let environment = lane
+        .and_then(|l| l["environment"].as_str())
+        .unwrap_or("project");
+    let docker_image = lane
+        .filter(|_| environment == "docker")
+        .and_then(|l| l["dockerImage"].as_str());
+    if environment == "docker" {
+        let image = docker_image.ok_or("Choose a local Docker image")?;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            local_docker()
+                .args([
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}} {{len .Config.Volumes}}",
+                    image,
+                ])
+                .output(),
+        )
+        .await
+        .map_err(|_| "Local Docker daemon timed out")?
+        .map_err(|_| "Docker CLI unavailable at /usr/bin/docker")?;
+        if !result.status.success() {
+            return Err(
+                "Image unavailable from the local Docker daemon. Select an installed image.".into(),
+            );
+        }
+        if String::from_utf8_lossy(&result.stdout).trim() != format!("{image} 0") {
+            return Err(
+                "Select a matching Docker image without declared persistent volumes".into(),
+            );
+        }
+    }
     let existing = registry.get(id);
     let mut checkout = None;
     let root = if let Ok(session) = existing {
@@ -263,7 +348,7 @@ async fn bind(
             .unwrap_or("project")
         {
             "project" => PathBuf::from(&project.root),
-            "worktree" => {
+            "worktree" | "docker" => {
                 let tree = project::lane_worktree(
                     FsPath::new(&project.root),
                     &app.runtime,
@@ -275,7 +360,7 @@ async fn bind(
                 path
             }
             _ => {
-                return Err("Docker runner is unavailable; this lane has not been launched".into());
+                return Err("Unknown lane environment".into());
             }
         }
     };
@@ -295,6 +380,8 @@ async fn bind(
     }
     let dir = registry.directory(id).map_err(|e| e.to_string())?;
     let binding = Binding {
+        environment: Some(environment.into()),
+        docker_image: docker_image.map(str::to_owned),
         team: team_id.into(),
         project: project.id.clone(),
         lane: lane.map(|_| id.to_owned()),
@@ -303,9 +390,15 @@ async fn bind(
     if lane.is_none() {
         tools.extend(["team_plan", "team_decide", "team_action"])
     } else {
+        if environment == "docker" {
+            tools.push("bash");
+        }
         tools.extend(["team_finish", "team_decide", "continue_lane"]);
         if lane.is_some_and(|l| l["mode"] != "plan_first") {
-            tools.extend(["edit", "write", "git_inspect"])
+            tools.extend(["edit", "write"]);
+            if environment != "docker" {
+                tools.push("git_inspect");
+            }
         }
     }
     for (name, contents) in [
@@ -764,6 +857,9 @@ pub(super) fn effect(
     tool: &str,
     active: Option<&Value>,
     path: Option<&str>,
+    input: &Value,
+    entry: &str,
+    request: &str,
     cwd: &FsPath,
 ) -> Result<Option<Value>, String> {
     let registry = app.engine.native_registry();
@@ -816,6 +912,43 @@ pub(super) fn effect(
             })
         {
             return Err("The team assignment is paused or stale".into());
+        }
+        if tool == "bash" && binding.environment.as_deref() == Some("docker") {
+            if input["image"] != lane["dockerImage"]
+                || input["image"].as_str() != binding.docker_image.as_deref()
+            {
+                return Err(
+                    "The active Docker image changed. Reopen this lane before running commands"
+                        .into(),
+                );
+            }
+            match team["rules"]["cmd"].as_str() {
+                Some("manager") => {}
+                Some("ask") => {
+                    let command = input["command"]
+                        .as_str()
+                        .filter(|s| {
+                            !s.trim().is_empty() && s.len() <= 8000 && !tiller_channel::private(s)
+                        })
+                        .ok_or("Invalid Docker command")?;
+                    let tool_id = format!("{:x}", Sha256::digest(format!("{session}/{request}")));
+                    record(
+                        app,
+                        &binding.project,
+                        &binding.team,
+                        &format!("cmd-{tool_id}"),
+                        tiller_teams::RuntimeEvent::UseCommand {
+                            lane_id: lane_id.clone(),
+                            claim: task["claim"].as_str().unwrap().into(),
+                            session_id: session.into(),
+                            entry_id: entry.into(),
+                            command: command.into(),
+                        },
+                    )?;
+                }
+                _ => return Err("The team command rule prohibits this command".into()),
+            }
+            return Ok(Some(json!({"allowed":true})));
         }
         if matches!(tool, "edit" | "write") {
             if !path.is_some_and(|p| FsPath::new(p).starts_with(cwd))
@@ -1137,6 +1270,7 @@ pub(super) async fn native(
                     session_id: session.into(),
                     action: serde_json::from_value(args["action"].clone())
                         .map_err(|_| "Unknown rule")?,
+                    command: args["command"].as_str().map(str::to_owned),
                     proposed: field("proposed")?,
                     tried: field("tried")?,
                     recommendation: field("recommendation")?,
