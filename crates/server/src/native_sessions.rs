@@ -108,25 +108,75 @@ pub(super) enum SessionInput {
 }
 
 pub(super) async fn input(
-    State(app): State<Arc<App>>, Path((pid,id)): Path<(String,String)>,
-    headers: HeaderMap, Json(input): Json<SessionInput>,
+    State(app): State<Arc<App>>,
+    Path((pid, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<SessionInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    registry_for(&app,&pid,&id).await?;
+    registry_for(&app, &pid, &id).await?;
     let live = match input {
-        SessionInput::Send {text,request_id} => {
-            let model = app.data.lock().await.chats.iter().find(|c| c.id==id)
-                .ok_or_else(||error(StatusCode::NOT_FOUND,"Chat not found"))?.model.clone();
-            return super::send(State(app),Path(id),headers,Json(Input {
-                text,chat_model:model.clone(),run_model:model,auto:false,manual:false,mode:None,
-                review_model:None,references:Vec::new(),request_id:Some(request_id),
-                resume_live_input:false,delivery:None,context_version:None,
-            })).await;
+        SessionInput::Send { text, request_id } => {
+            let model = app
+                .data
+                .lock()
+                .await
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found"))?
+                .model
+                .clone();
+            return super::send(
+                State(app),
+                Path(id),
+                headers,
+                Json(Input {
+                    text,
+                    chat_model: model.clone(),
+                    run_model: model,
+                    auto: false,
+                    manual: false,
+                    mode: None,
+                    review_model: None,
+                    references: Vec::new(),
+                    request_id: Some(request_id),
+                    resume_live_input: false,
+                    delivery: None,
+                    context_version: None,
+                }),
+            )
+            .await;
         }
-        SessionInput::Steer {text,request_id} => pi_runtime::ChatLiveInput::Steer{text, request_id:Some(request_id)},
-        SessionInput::FollowUp {text,request_id} => pi_runtime::ChatLiveInput::FollowUp{text, request_id:Some(request_id)},
+        SessionInput::Steer { text, request_id } => pi_runtime::ChatLiveInput::Steer {
+            text,
+            request_id: Some(request_id),
+        },
+        SessionInput::FollowUp { text, request_id } => pi_runtime::ChatLiveInput::FollowUp {
+            text,
+            request_id: Some(request_id),
+        },
     };
-    pi_runtime::chat_input(State(app),Path(id),headers,Json(live)).await
+    pi_runtime::chat_input(State(app), Path(id), headers, Json(live)).await
+}
+
+fn conversation_context(registry: &Registry, id: &str, owner: Option<&Value>) -> io::Result<Option<Value>> {
+    if let Some(owner) = owner {
+        return Ok(owner["context"].as_object().map(|context| json!({
+            "source": "live", "tokens": context.get("tokens"), "window": context.get("window"),
+            "percent": context.get("percent"), "model": owner["model"], "at": owner["updated_ms"]
+        })));
+    }
+    let file = match fs::File::open(registry.directory(id)?.join("context-usage.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let sample: Value = serde_json::from_reader(file)?;
+    Ok(Some(json!({
+        "source": "last_settled", "tokens": sample["tokens"], "window": sample["window"],
+        "percent": sample["percent"], "model": sample["model"], "at": sample["at"]
+    })))
 }
 
 pub(super) async fn inspect(
@@ -138,21 +188,13 @@ pub(super) async fn inspect(
     let result=tokio::task::spawn_blocking(move||{
         let revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
-        let state=match owner.as_ref() {
+        let state = match owner.as_ref() {
             None => "idle",
-            Some(o) if o["epoch"].is_null() => "starting",
-            Some(o) if o["busy"]==true => "working",
+            Some(owner) if owner["epoch"].is_null() => "starting",
+            Some(owner) if owner["busy"] == true => "working",
             Some(_) => "idle",
         };
-        let context=if let Some(o)=owner.as_ref() {
-            o["context"].as_object().map(|c|json!({"tokens":c.get("tokens"),"window":c.get("window"),"percent":c.get("percent"),"model":o["model"],"at":o["updated_ms"],"source":"live"}))
-        } else {
-            match fs::File::open(registry.directory(&id)?.join("context-usage.json")) {
-                Ok(f)=>{let mut c:Value=serde_json::from_reader(f)?;c["source"]=json!("last_settled");Some(c)},
-                Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
-                Err(e)=>return Err(e),
-            }
-        };
+        let context = conversation_context(&registry, &id, owner.as_ref())?;
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
