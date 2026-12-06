@@ -34,6 +34,7 @@ async function teamsWalk() {
     return reply.json();
   };
   const first = await teams();
+  if (window.verifyTeamsLive) return teamsLive(teams);
   trace(`C17 (desktop side, docs/TEAMS-API.md) Calm reads the registered project's teams endpoint (cursor ${first.cursor}, ${first.teams.length} teams, ${first.templates.length} templates)`);
 
   // C16: a live project is not labelled as sample data.
@@ -181,5 +182,118 @@ async function teamsWalk() {
   await frame('c9-team-stopped');
   trace(`C9 Stop every lane, after its confirmation: "${beforeStop}" became "${afterStop}"`);
 
+  window.ipc.postMessage('PASS');
+}
+
+// TILLER_VERIFY_TEAMS_LIVE: the same window with the signed-in subscriptions. The manager plans a small goal for real; the
+// walk approves the plan, writes in the channel and records what the board shows. Every lane is stopped at the end.
+async function teamsLive(teams) {
+  const minutes = n => n * 600;
+  const board = await walkWait(() => { const b = walkButton('Board: manager and lanes'); return b && !b.disabled && b; }, 'Calm did not read the engine for the project');
+  board.click();
+  await walkClick('New team');
+  const wizard = await walkWait(() => document.querySelector('[role="dialog"][aria-label="New team"]'), 'New team did not open the wizard');
+  [...wizard.querySelectorAll('[aria-label="Start from"] [role="radio"]')].find(r => r.textContent.includes('Just the manager')).click();
+  await walkClick('Next', wizard);
+  walkSet(await walkWait(() => wizard.querySelector('#wz-name'), 'No team name field'), 'Live team');
+  const waited = Date.now();
+  const model = await walkWait(() => wizard.querySelector('select[aria-label="Manager model"]'), 'The signed-in models did not arrive within 90 seconds', 900);
+  trace(`Models arrived ${Math.round((Date.now() - waited) / 1000)} s after the Manager step opened: ${[...model.options].map(o => o.textContent).join(', ')}`);
+  await walkClick('A goal in words', wizard);
+  walkSet(await walkWait(() => wizard.querySelector('textarea[aria-label="Goal"]'), 'No goal field'),
+    'Create hello.txt containing the word hello, and notes.txt containing the word notes. One file per lane, nothing else.');
+  await frame('live-c3-manager');
+  await walkClick('Next', wizard);
+  for (let i = 1; i <= 2; i++) {
+    await walkClick('Add lane', wizard);
+    await walkWait(() => wizard.querySelectorAll('input[aria-label="Lane name"]').length === i, 'Add lane did not add a lane');
+  }
+  const names = wizard.querySelectorAll('input[aria-label="Lane name"]');
+  walkSet(names[0], 'Builder');
+  walkSet(names[1], 'Writer');
+  await walkClick('Next', wizard);
+  await walkClick('Next', wizard);
+  (await walkWait(() => [...wizard.querySelectorAll('[aria-label="Lanes running at once"] [role="radio"]')].find(r => r.textContent.trim() === '1'), 'No running-at-once choice')).click();
+  await walkClick('Create team', wizard);
+  const made = await walkWait(async () => {
+    const found = (await teams()).teams.find(t => t.name === 'Live team');
+    if (found) return { team: found };
+    const alert = document.querySelector('[role="dialog"] [role="alert"], [role="status"]');
+    return alert && alert.textContent.trim() && { alert: alert.textContent.trim() };
+  }, 'The live team did not reach the engine');
+  if (made.alert) { await frame('live-create-refused'); throw Error('Create team refused: ' + made.alert); }
+  const team = made.team;
+  const now = async () => (await teams()).teams.find(t => t.id === team.id);
+  trace(`C3 live: Live team created with manager ${JSON.stringify(team.managerModel)} (picker offered ${model ? model.options.length : 0} models), goal source, lanes ${team.lanes.map(l => l.name + ' ' + JSON.stringify(l.model)).join(' and ')}`);
+
+  // C7: the manager proposes a plan and no lane starts before approval.
+  let runningEarly = false;
+  const planned = await walkWait(async () => {
+    const t = await now();
+    if (t.lanes.some(l => l.state === 'running')) runningEarly = true;
+    return t.plan && !t.plan.approved && t;
+  }, 'The manager proposed no plan within 6 minutes', minutes(6)).catch(async (failure) => {
+    const t = await now();
+    await frame('live-c7-no-plan');
+    const brief = { state: t.state, manager: t.manager, plan: t.plan, error: t.error ?? t.problem ?? null, channel: (t.channel ?? []).slice(-5), lanes: t.lanes.map(l => ({ name: l.name, state: l.state, error: l.error ?? null })) };
+    trace('No plan. Team: ' + JSON.stringify(brief).slice(0, 1500) + ' Status line: ' + (document.querySelector('[role="status"]')?.textContent || 'none'));
+    throw failure;
+  });
+  await walkWait(() => document.querySelector('article[aria-label="Approve the plan?"]'), 'The board did not show the plan card');
+  await frame('live-c7-plan');
+  if (runningEarly) throw Error('A lane ran before the plan was approved');
+  trace(`C7 live: plan revision ${planned.plan.revision} proposed in state ${planned.state}; no lane ran before approval; tasks ${planned.tasks.map(t => t.title + ' -> ' + (planned.lanes.find(l => l.id === t.laneId)?.name ?? 'unassigned')).join('; ')}`);
+  await walkClick('Approve plan');
+  await walkWait(async () => (await now()).plan?.approved, 'Approve plan did not reach the engine').catch(async (failure) => {
+    const t = await now();
+    await frame('live-c7-approve-refused');
+    trace('Approve refused. Team state ' + t.state + ', plan ' + JSON.stringify({ revision: t.plan?.revision, approved: t.plan?.approved, keys: Object.keys(t.plan ?? {}) })
+      + ', Approve buttons ' + [...document.querySelectorAll('button')].filter(b => b.textContent.trim() === 'Approve plan').length
+      + ', alerts ' + [...document.querySelectorAll('[role="alert"],[role="status"]')].map(e => e.textContent.trim()).filter(Boolean).join(' | '));
+    throw failure;
+  });
+  trace(`C7 live: Approve plan reached the engine; team state ${(await now()).state}`);
+
+  // C12: write to the manager, then to a lane with @Name.
+  const input = await walkWait(() => document.querySelector('input[aria-label="Message the team"]'), 'No channel composer');
+  trace('C12 composer placeholder: ' + input.placeholder);
+  walkSet(input, 'Status in one short sentence, please.');
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  const sent = await walkWait(async () => (await now()).channel.find(m => m.from === 'human' && m.text.includes('Status in one short sentence')), 'The channel message did not reach the engine');
+  walkSet(input, '@Writer reply with the single word ok.');
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  const direct = await walkWait(async () => (await now()).channel.find(m => m.from === 'human' && m.text.includes('single word ok')), 'The @Writer message did not reach the engine');
+  const writer = team.lanes.find(l => l.name === 'Writer');
+  if (direct.to !== writer.id) throw Error('@Writer went to ' + direct.to);
+  trace(`C12 live: the manager message reached the channel (to ${sent.to}); @Writer went to the Writer lane only`);
+
+  // C13, C11, C12 replies: watch the board for up to six minutes and record what it shows.
+  const seen = { queuedWhileRunning: false, budgetMoved: false, needs: 0, replies: new Set(), states: new Set() };
+  const start = (await now()).budget?.used ?? 0;
+  let last = null;
+  for (let i = 0; i < 72; i++) {
+    const t = await now();
+    last = t;
+    t.lanes.forEach(l => seen.states.add(l.name + ' ' + l.state));
+    if (t.lanes.some(l => l.state === 'running') && t.lanes.some(l => l.state === 'queued')) seen.queuedWhileRunning = true;
+    if ((t.budget?.used ?? 0) > start) seen.budgetMoved = true;
+    seen.needs = Math.max(seen.needs, document.querySelectorAll('article.c-inb').length);
+    t.channel.filter(m => m.from !== 'human' && m.at >= sent.at).forEach(m => seen.replies.add(m.from + ': ' + m.text.slice(0, 80)));
+    if (seen.queuedWhileRunning && i % 6 === 0) await frame('live-c13-queued');
+    if (t.tasks.length && t.tasks.every(task => ['complete', 'ready_for_review', 'stopped'].includes(task.state)) && seen.replies.size) break;
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  await frame('live-board-after-run');
+  trace(`C13 live: one running while another queued: ${seen.queuedWhileRunning}; budget moved: ${seen.budgetMoved} (${start} -> ${last.budget?.used}); lane states seen: ${[...seen.states].join(', ')}`);
+  trace(`C11 live: most Needs-you cards on the board at once: ${seen.needs}`);
+  trace(`C12 live: replies in the channel after the message: ${[...seen.replies].join(' | ') || 'none'}`);
+  trace(`Tasks at the end: ${last.tasks.map(t => t.title + ' ' + t.state).join('; ')}`);
+
+  // Stop every lane so nothing keeps spending.
+  await walkClick('Stop');
+  (await walkWait(() => [...document.querySelectorAll('[role="menu"] button, [role="menuitem"]')].find(b => b.textContent.includes('Stop every lane')), 'No Stop every lane')).click();
+  (await walkWait(() => [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find(b => b.textContent.trim() === 'Stop every lane'), 'No stop confirmation')).click();
+  await walkWait(async () => (await now()).lanes.every(l => ['stopped', 'pausing'].includes(l.state)), 'Stop every lane did not stop the live team', minutes(2));
+  trace('Live team stopped: ' + (await now()).lanes.map(l => l.name + ' ' + l.state).join(', '));
   window.ipc.postMessage('PASS');
 }
