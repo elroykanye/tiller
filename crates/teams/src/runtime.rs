@@ -102,6 +102,7 @@ pub enum RuntimeEvent {
     },
     MailStarted {
         lane_id: String,
+        session_id: String,
         key: String,
         epoch: String,
     },
@@ -272,9 +273,22 @@ pub(crate) fn apply(
             if !text(&body, 8000) || !text(&entry_id, 128) {
                 return Err(Error::Invalid("Invalid team message".into()));
             }
-            if to != "team" && team["manager"]["id"] != to {
-                find(team, "lanes", &to)?;
+            let lanes = team["lanes"].as_array().unwrap();
+            if team["manager"]["id"] != session_id
+                && !lanes.iter().any(|l| l["session"]["id"] == session_id)
+            {
+                return Err(forbidden("Sender is no longer active on this team"));
             }
+            let to = if to == "team" || team["manager"]["id"] == to {
+                to
+            } else {
+                lanes
+                    .iter()
+                    .find(|l| l["id"] == to || l["session"]["id"] == to)
+                    .and_then(|l| l["id"].as_str())
+                    .ok_or_else(|| conflict("Recipient is no longer active on this team"))?
+                    .to_owned()
+            };
             let key = note(team, &session_id, &to, &body, at, None);
             team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"] =
                 json!(entry_id);
@@ -462,6 +476,9 @@ pub(crate) fn apply(
             }
             let slot = if let Some(key) = lane_id.as_ref() {
                 let lane = find(team, "lanes", key)?;
+                if lane["nextSessionId"].is_string() && lane["nextSessionId"] != session_id {
+                    return Err(conflict("Lane environment changed during setup"));
+                }
                 lane["rebind"] = json!(false);
                 &mut lane["session"]
             } else {
@@ -699,6 +716,7 @@ pub(crate) fn apply(
         }
         RuntimeEvent::MailStarted {
             lane_id,
+            session_id,
             key,
             epoch,
         } => {
@@ -708,7 +726,7 @@ pub(crate) fn apply(
                 .iter()
                 .find(|l| l["id"] == lane_id)
                 .ok_or_else(|| conflict("Lane is unavailable"))?;
-            if !mail_slot_available(team, lane) {
+            if lane["session"]["id"] != session_id || !mail_slot_available(team, lane) {
                 return Err(conflict("Lane mail is waiting for capacity"));
             }
             let lane = find(team, "lanes", &lane_id)?;

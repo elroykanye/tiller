@@ -44,6 +44,7 @@ export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
   status: string; handover: string | null;
+  previousSessions?: Session[];
   queueReason?: 'slot_limit';
   mailSlot?: {key: string; epoch: string} | null;
 }
@@ -70,7 +71,7 @@ export interface Team {
   managerModel: Model; manager: Session | null; source: Source; jobs: Job[];
   rules: Rules; limits: Limits; budget: Budget; lanes: Lane[];
   capacity?: { occupied: number; limit: number };
-  removedLanes?: { id: Id; name: string; session: Session | null; removedAt: string }[];
+  removedLanes?: { id: Id; name: string; session: Session | null; previousSessions?: Session[]; removedAt: string }[];
   plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
 }

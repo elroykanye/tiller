@@ -121,11 +121,12 @@ fn rebase_budgets(conn: &Connection, project: &str, team: &mut Value, ms: i64) -
     };
     set(&mut team["budget"], overall);
     for lane in team["lanes"].as_array_mut().unwrap() {
-        let usage = lane["session"]["id"]
-            .as_str()
-            .and_then(|id| totals.get(id))
-            .copied()
-            .unwrap_or_default();
+        let usage = std::iter::once(&lane["session"])
+            .chain(lane["previousSessions"].as_array().into_iter().flatten())
+            .filter_map(|session| totals.get(session["id"].as_str()?))
+            .fold((0u64, false), |acc, value| {
+                (acc.0.saturating_add(value.0), acc.1 || value.1)
+            });
         set(&mut lane["budget"], usage);
     }
     Ok(())

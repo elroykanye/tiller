@@ -132,6 +132,7 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
     )
     .unwrap();
     let wake = RuntimeEvent::MailStarted {
+        session_id: "session-2".into(),
         lane_id: lanes[1].clone(),
         key: "team-letter-a".into(),
         epoch: "writer-a".into(),
@@ -404,4 +405,84 @@ fn two_teams_can_record_the_same_day_boundary_and_replay_after_restart() {
             receipt
         );
     }
+}
+
+#[test]
+fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    spec["lanes"][0]["environment"] = json!("project");
+    let created = command(
+        &store,
+        "create",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", team).unwrap()["lanes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let binding = |session: &str, cwd: &str| RuntimeEvent::SessionReady {
+        lane_id: Some(lane.clone()),
+        session_id: session.into(),
+        model: Model {
+            provider: "test".into(),
+            id: "fixture".into(),
+        },
+        cwd: cwd.into(),
+    };
+    let clock = 1_800_000_000_000;
+    let bound = store
+        .record(
+            "project",
+            team,
+            "bind",
+            binding("original", "/project"),
+            clock,
+        )
+        .unwrap();
+    command(
+        &store,
+        "change",
+        Some(team),
+        bound["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"environment":"worktree"}}),
+    )
+    .unwrap();
+    let restored = Store::open(dir.path())
+        .unwrap()
+        .team("project", team)
+        .unwrap();
+    let rotated = &restored["lanes"][0];
+    assert_eq!(rotated["id"], lane);
+    assert_eq!(rotated["previousSessions"][0]["id"], "original");
+    assert!(rotated["session"].is_null());
+    assert!(matches!(
+        store.record(
+            "project",
+            team,
+            "late",
+            binding("original", "/project"),
+            clock
+        ),
+        Err(Error::Conflict(_))
+    ));
+    let replacement = rotated["nextSessionId"].as_str().unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "new-binding",
+            binding(replacement, "/worktree"),
+            clock,
+        )
+        .unwrap();
+    assert_eq!(
+        store.team("project", team).unwrap()["lanes"][0]["session"]["id"],
+        replacement
+    );
 }

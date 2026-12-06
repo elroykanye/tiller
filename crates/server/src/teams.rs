@@ -126,6 +126,23 @@ pub(super) async fn snapshot(
         }
         let mut sessions = Vec::new();
         for lane in team["lanes"].as_array_mut().unwrap() {
+            for previous in lane["previousSessions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = previous["id"].as_str() {
+                    let dir = registry.directory(id).map_err(|_| {
+                        error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Could not locate the prior lane session",
+                        )
+                    })?;
+                    if let Ok(project_id) = fs::read_to_string(dir.join("project-id")) {
+                        previous["projectId"] = json!(project_id);
+                    }
+                }
+            }
             if let Some(id) = lane["session"]["id"].as_str().map(str::to_owned) {
                 let project_id = registry
                     .directory(&id)
@@ -322,7 +339,11 @@ async fn bind(
 ) -> Result<(), String> {
     use tiller_teams::RuntimeEvent;
     let team_id = team["id"].as_str().ok_or("Missing team ID")?;
-    let id = lane.and_then(|l| l["id"].as_str()).unwrap_or(team_id);
+    let lane_id = lane.and_then(|l| l["id"].as_str());
+    let id = lane
+        .and_then(|l| l["nextSessionId"].as_str())
+        .or(lane_id)
+        .unwrap_or(team_id);
     let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
@@ -406,7 +427,7 @@ async fn bind(
         docker_image: docker_image.map(str::to_owned),
         team: team_id.into(),
         project: project.id.clone(),
-        lane: lane.map(|_| id.to_owned()),
+        lane: lane_id.map(str::to_owned),
     };
     let mut tools = vec!["read", "ls", "grep", "find", "team_status", "team_message"];
     if lane.is_none() {
@@ -624,18 +645,44 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 )
             };
             let Some(target) = recipient else { continue };
-            if target == source
-                || (Some(target) != manager
-                    && !team["lanes"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|l| l["session"]["id"] == target))
-            {
+            let lane = team["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|l| l["id"] == target || l["session"]["id"] == target);
+            let Some(target) = lane
+                .and_then(|l| l["session"]["id"].as_str())
+                .or_else(|| manager.filter(|id| *id == target))
+            else {
+                continue;
+            };
+            if target == source {
                 continue;
             }
             let id = item["id"].as_str().ok_or("Missing team message ID")?;
             let key = format!("team-{kind}-{id}");
+            // Mail addressed to a stable lane follows it only if a prior Pi session
+            // did not already acknowledge this envelope.
+            if let Some(l) = lane {
+                let mut acknowledged = false;
+                for old in l["previousSessions"].as_array().into_iter().flatten() {
+                    let dir = registry
+                        .directory(old["id"].as_str().ok_or("Missing prior session ID")?)
+                        .map_err(|e| e.to_string())?;
+                    if dir
+                        .join("mail")
+                        .join(format!("{key}.received"))
+                        .try_exists()
+                        .map_err(|e| e.to_string())?
+                    {
+                        acknowledged = true;
+                        break;
+                    }
+                }
+                if acknowledged {
+                    continue;
+                }
+            }
             let file = registry
                 .directory(target)
                 .map_err(|e| e.to_string())?
@@ -657,11 +704,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                     )
                     .map_err(|e| e.to_string())?;
             }
-            if let Some(l) = team["lanes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|l| l["id"] == target)
+            if let Some(l) = lane
                 && l["mailSlot"]["key"] != key
                 && !tiller_teams::mail_slot_available(team, l)
             {
@@ -739,12 +782,13 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             continue;
         };
         let lane = l["id"].as_str().unwrap();
+        let session = l["session"]["id"].as_str().ok_or("Missing mail session")?;
         let reg = app.engine.native_registry();
-        match reg.owner(lane).map_err(|e| e.to_string())? {
+        match reg.owner(session).map_err(|e| e.to_string())? {
             Some(owner) if owner["epoch"] == epoch => {
                 if l["stopRequested"] == "immediate" && Uuid::parse_str(epoch).is_ok() {
                     continuity::atomic(
-                        &reg.directory(lane)
+                        &reg.directory(session)
                             .map_err(|e| e.to_string())?
                             .join(format!("stop-{epoch}")),
                         b"stop",
@@ -893,9 +937,6 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
     let team = store
         .team(&binding.project, &binding.team)
         .map_err(|e| format!("{e:?}"))?;
-    if binding.lane.as_deref().unwrap_or(&binding.team) != session {
-        return Err("Wrong session binding".into());
-    }
     if let Some(lane) = binding.lane.as_ref() {
         if !team["lanes"]
             .as_array()
@@ -905,7 +946,7 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
         {
             return Err("This lane is no longer registered with the team".into());
         }
-    } else if team["manager"]["id"] != session {
+    } else if binding.team != session || team["manager"]["id"] != session {
         return Err("This manager is no longer registered with the team".into());
     }
     Ok((binding, team))
@@ -1161,6 +1202,7 @@ pub(super) fn board_gate(
         return Ok(json!({"allowed":false,"waiting_for_slot":true}));
     }
     let event = tiller_teams::RuntimeEvent::MailStarted {
+        session_id: session.into(),
         lane_id: lane,
         key: key.into(),
         epoch: epoch.into(),
@@ -1464,6 +1506,7 @@ pub(super) async fn native(
             let key = format!("chat-{entry}");
             let digest = format!("{:x}", Sha256::digest(format!("{session}/{epoch}/{key}")));
             let event = tiller_teams::RuntimeEvent::MailStarted {
+                session_id: session.into(),
                 lane_id: id.into(),
                 key: key.clone(),
                 epoch: epoch.into(),
@@ -1487,7 +1530,7 @@ pub(super) async fn native(
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|l| l["id"] == session)
+                .find(|l| l["session"]["id"] == session)
             else {
                 return Ok(json!({"continue":false}));
             };
@@ -1633,14 +1676,16 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
     let active = team["state"] == "active" && team["plan"]["approved"] == true;
     for l in team["lanes"].as_array().unwrap() {
         let lane = l["id"].as_str().unwrap();
+        let session = l["session"]["id"].as_str();
         if active
             && l["session"].is_null()
             && l["state"] == "idle"
-            && team["channel"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|letter| letter["to"] == lane && letter["from"] != "service")
+            && (l["nextSessionId"].is_string()
+                || team["channel"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|letter| letter["to"] == lane && letter["from"] != "service"))
         {
             bind(app, p, team, Some(l)).await?;
             return Ok(());
@@ -1668,7 +1713,8 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                 || expected.is_err()
                 || l["rebind"] == true
             {
-                if !l["session"].is_null() && reg.owner(lane).map_err(|e| e.to_string())?.is_some()
+                if let Some(session) = session
+                    && reg.owner(session).map_err(|e| e.to_string())?.is_some()
                 {
                     continue;
                 }
@@ -1714,14 +1760,15 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             .ok_or("Missing assigned task")?;
         let claim = task["claim"].as_str().ok_or("Missing task authority")?;
         let key = format!("peer:{claim}");
-        let dir = reg.directory(lane).map_err(|e| e.to_string())?;
+        let session = session.ok_or("Assigned lane has no Pi session")?;
+        let dir = reg.directory(session).map_err(|e| e.to_string())?;
         let mail = dir.join("mail").join(format!("{key}.json"));
         let receipt = mail.with_extension("received");
-        let writer = reg.owner(lane).map_err(|e| e.to_string())?;
+        let writer = reg.owner(session).map_err(|e| e.to_string())?;
         let received = receipt.try_exists().map_err(|e| e.to_string())?;
         let stopping = l["stopRequested"].is_string();
         if writer.is_none()
-            && !app.native_wakes.lock().await.contains(lane)
+            && !app.native_wakes.lock().await.contains(session)
             && (received || stopping || l["state"] == "pausing")
         {
             let entry = if received {
@@ -1759,7 +1806,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                     .and_then(|s| Uuid::parse_str(s).ok())
                 {
                     continuity::atomic(
-                        &reg.directory(lane)
+                        &reg.directory(session)
                             .map_err(|e| e.to_string())?
                             .join(format!("stop-{epoch}")),
                         b"stop",
@@ -1786,10 +1833,18 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             "source_permission":"review","source_mode":"review","expires_at":evidence_now()+86400000,
             "authority":{"root":root,"origin":origin,"scope":"reviewed_edits"}});
         if !mail.try_exists().map_err(|e| e.to_string())? {
-            reg.enqueue_with(lane, &key, team_id, Some(origin), &summary, delivery, false)
-                .map_err(|e| e.to_string())?;
+            reg.enqueue_with(
+                session,
+                &key,
+                team_id,
+                Some(origin),
+                &summary,
+                delivery,
+                false,
+            )
+            .map_err(|e| e.to_string())?;
         }
-        native_sessions::wake_addressed(app, lane).await;
+        native_sessions::wake_addressed(app, session).await;
     }
     Ok(())
 }

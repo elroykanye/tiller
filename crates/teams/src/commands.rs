@@ -104,8 +104,7 @@ fn remove_lane(team: &mut Value, lane_id: &str, at: &str) -> Result<()> {
             "Move or finish the current task before removing the lane",
         ));
     }
-    let archived =
-        json!({"id":lane_id,"name":lane["name"],"session":lane["session"],"removedAt":at});
+    let archived = json!({"id":lane_id,"name":lane["name"],"session":lane["session"],"previousSessions":lane["previousSessions"].as_array().cloned().unwrap_or_default(),"removedAt":at});
     team.as_object_mut()
         .unwrap()
         .entry("removedLanes")
@@ -291,14 +290,22 @@ pub(crate) fn apply(
                             "Hand over or finish the current task before changing its execution settings",
                         ));
                     }
-                    if !l["session"].is_null()
-                        && c["changes"]
-                            .get("environment")
-                            .is_some_and(|e| e != &l["environment"])
+                    if c["changes"]
+                        .get("environment")
+                        .is_some_and(|e| e != &l["environment"])
                     {
-                        return Err(conflict(
-                            "This Pi session is bound to its working directory. Create a lane in the new environment and move the task.",
-                        ));
+                        if !l["session"].is_null() {
+                            let previous = l["session"].take();
+                            l.as_object_mut()
+                                .unwrap()
+                                .entry("previousSessions")
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                                .unwrap()
+                                .push(previous);
+                        }
+                        l["nextSessionId"] = json!(id());
+                        l["rebind"] = json!(true);
                     }
                     if c["changes"].get("mode").is_some()
                         || c["changes"].get("dockerImage").is_some()

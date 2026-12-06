@@ -67,3 +67,5 @@ After an assignment settles, its checkpoint identifies the source Pi session, cl
 Changing a team's time zone recalculates the current local day's token count from timestamped Pi usage receipts. Changing a limit applies to the next dispatch and provider request. The service preserves an operator pause. Resuming a team leaves any individually exhausted lanes paused.
 
 The Pi writer checks the team budget before each provider request. A chat turn in an idle lane also reserves a slot, including when started from the terminal. An in-flight provider request may still return billable usage after a limit changes. The manager and lane counts use the usage Pi reports.
+
+Changing an idle lane’s environment keeps its lane ID, task assignments and token budget. The next Pi session opens in the new working directory. Use the lane ID to address team messages and the session ID to open a conversation. The lane inspector can list earlier conversations from `previousSessions`. Each retains its original working directory and Pi history. A running assignment or occupied message slot must finish or hand over before the environment can change.
