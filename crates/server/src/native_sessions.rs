@@ -99,6 +99,36 @@ pub(super) fn live_input_receipts(
     }).collect()
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum SessionInput {
+    Send { text: String, request_id: String },
+    Steer { text: String, request_id: String },
+    FollowUp { text: String, request_id: String },
+}
+
+pub(super) async fn input(
+    State(app): State<Arc<App>>, Path((pid,id)): Path<(String,String)>,
+    headers: HeaderMap, Json(input): Json<SessionInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    registry_for(&app,&pid,&id).await?;
+    let live = match input {
+        SessionInput::Send {text,request_id} => {
+            let model = app.data.lock().await.chats.iter().find(|c| c.id==id)
+                .ok_or_else(||error(StatusCode::NOT_FOUND,"Chat not found"))?.model.clone();
+            return super::send(State(app),Path(id),headers,Json(Input {
+                text,chat_model:model.clone(),run_model:model,auto:false,manual:false,mode:None,
+                review_model:None,references:Vec::new(),request_id:Some(request_id),
+                resume_live_input:false,delivery:None,context_version:None,
+            })).await;
+        }
+        SessionInput::Steer {text,request_id} => pi_runtime::ChatLiveInput::Steer{text, request_id:Some(request_id)},
+        SessionInput::FollowUp {text,request_id} => pi_runtime::ChatLiveInput::FollowUp{text, request_id:Some(request_id)},
+    };
+    pi_runtime::chat_input(State(app),Path(id),headers,Json(live)).await
+}
+
 pub(super) async fn inspect(
     State(app): State<Arc<App>>,
     Path((pid, id)): Path<(String, String)>,
@@ -108,10 +138,25 @@ pub(super) async fn inspect(
     let result=tokio::task::spawn_blocking(move||{
         let revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
+        let state=match owner.as_ref() {
+            None => "idle",
+            Some(o) if o["epoch"].is_null() => "starting",
+            Some(o) if o["busy"]==true => "working",
+            Some(_) => "idle",
+        };
+        let context=if let Some(o)=owner.as_ref() {
+            o["context"].as_object().map(|c|json!({"tokens":c.get("tokens"),"window":c.get("window"),"percent":c.get("percent"),"model":o["model"],"at":o["updated_ms"],"source":"live"}))
+        } else {
+            match fs::File::open(registry.directory(&id)?.join("context-usage.json")) {
+                Ok(f)=>{let mut c:Value=serde_json::from_reader(f)?;c["source"]=json!("last_settled");Some(c)},
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
+                Err(e)=>return Err(e),
+            }
+        };
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
-            return Ok(json!({"version":1,"session":id,"revision":revision,"owner":owner,"held":held,"approvals":approvals}));
+            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals}));
         }
         let entries=registry.entries(&id)?;
         let live_inputs=live_input_receipts(&entries,&id,owner.as_ref()).into_iter()
@@ -154,7 +199,7 @@ pub(super) async fn inspect(
             let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
             Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"]}))
         }).collect::<Vec<_>>();
-        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
+        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
     Ok(Json(result))
 }

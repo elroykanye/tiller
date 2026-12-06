@@ -112,8 +112,34 @@ export interface NativeEntry {
   tool: string | null; error: boolean | null; calls: { name: string; path: string | null }[];
   verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
 }
+export interface NativeContext {
+  source: 'live' | 'last_settled'; tokens: number | null; window: number | null;
+  percent: number | null; model: string | null; at: number | null;
+}
+export interface NativeOwner {
+  surface: string; epoch?: Id; busy?: boolean; pid?: number; heartbeat_ms?: number;
+  model?: string; permission?: string; edit_mode?: string; task?: string | null;
+  tool?: string | null; active_tools?: { id: Id; name: string }[]; active_tool_count?: number;
+}
+export interface NativeEditApproval {
+  id: Id; session: Id; entry: Id; epoch: Id; call: Id; tool: string;
+  path: string; patch: string; requested_ms: number; input: Record<string, unknown>;
+}
+export interface HeldMessage {
+  key: Id; source: Id; target: Id; text: string; origin_entry?: Id | null;
+  delivery?: Record<string, unknown>;
+}
+export interface NativeLiveInput {
+  id: Id; text: string; epoch: Id; action: 'steer' | 'follow_up'; status: 'queued' | 'interrupted';
+}
+export type SessionInput = { action: 'send' | 'steer' | 'follow_up'; request_id: Id; text: string };
+export interface SessionInputResult { accepted: boolean; request_id?: Id; status?: 'queued' | 'consumed' | 'interrupted' }
+export interface SessionStop { epoch: Id }
 export interface NativeConversation {
-  version: 1; session: Id; revision: string; entries?: NativeEntry[];
+  version: 1; session: Id; revision: string; state: 'idle' | 'starting' | 'working';
+  owner: NativeOwner | null; context: NativeContext | null; approvals: NativeEditApproval[]; held: HeldMessage[];
+  entries?: NativeEntry[]; unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
+  live_inputs?: NativeLiveInput[];
 }
 
 export interface LocalDockerImage { id: string; repository: string; tag: string }

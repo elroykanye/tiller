@@ -134,6 +134,8 @@ export default function nativeOwner(pi) {
   pi.on('agent_settled',(_,ctx)=>{
     const metadata=JSON.parse(readFileSync(join(lease.dir,'session.json'),'utf8'));
     const usage=sessionUsage(ctx.sessionManager.getEntries(),metadata.origin?.entry);
+    const context=ctx.getContextUsage();
+    lease.saveContext({tokens:context?.tokens??null,window:context?.contextWindow??ctx.model?.contextWindow??null,percent:context?.percent??null,model:ctx.model?.id??null,at:Date.now()});
     if(usage)lease.saveUsage({...usage,model:ctx.model?.id,at:Date.now()});
     activeTools.clear();
     lease.setActivity({task:null,tool:null,active_tools:[],active_tool_count:0});lease.setBusy(false);});

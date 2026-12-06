@@ -69,3 +69,11 @@ Changing a team's time zone recalculates the current local day's token count fro
 The Pi writer checks the team budget before each provider request. A chat turn in an idle lane also reserves a slot, including when started from the terminal. An in-flight provider request may still return billable usage after a limit changes. The manager and lane counts use the usage Pi reports.
 
 Changing an idle lane’s environment keeps its lane ID, task assignments and token budget. The next Pi session opens in the new working directory. Use the lane ID to address team messages and the session ID to open a conversation. The lane inspector can list earlier conversations from `previousSessions`. Each retains its original working directory and Pi history. A running assignment or occupied message slot must finish or hand over before the environment can change.
+
+### Conversation controls requested by HP
+
+| Request | API and rendering |
+| --- | --- |
+| 8. Tools and approvals | The conversation supplies `unresolved` tool calls on the current branch, `owner.active_tools` from the live writer, `approvals` for edit review, `held` mail, and `live_inputs` receipts. Command decisions use the team inbox. A revision poll omits unchanged history, unresolved calls and input receipts. Retain those fields until replaced. |
+| 9. Send, steer, queue and stop | POST `/api/v1/projects/{pid}/sessions/{id}/input` with a `SessionInput`. Use a stable 32-character lowercase hex request ID per submission. Send starts a desktop turn. Steer and follow_up address the current desktop turn and return a conflict if it cannot accept the instruction. Esc posts the observed writer epoch to `/stop` under the same session URL. A successful stop request is acknowledged before Pi settles. Poll the conversation for state and lease ownership. |
+| 10. Context usage | Read `context.tokens`, `window`, `percent` and `model`. A live measurement comes from Pi's context API. After the writer exits, the last settled sample carries its timestamp and source. Display unknown values as unavailable. |

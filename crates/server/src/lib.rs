@@ -6361,6 +6361,7 @@ impl Runner {
         if private_connector_host {
             routes = routes
                 .route("/api/v1/projects/{pid}/mail",get(native_sessions::inbox))
+                .route("/api/v1/projects/{pid}/sessions/{id}/input",post(native_sessions::input))
                 .route("/api/v1/projects/{pid}/sessions/{id}/stop",post(native_sessions::stop_owner))
                 .route("/api/v1/reviews",get(native_sessions::review_history))
                 .route("/api/v1/projects/{pid}/docker-images",get(teams::docker_images))

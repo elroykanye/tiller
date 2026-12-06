@@ -121,5 +121,5 @@ export function installNativeWriter(Manager, dir, surface) {
       this.flushed=true;
     } else {persist.call(this,entry);}
   };
-  return {epoch,dir,saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  return {epoch,dir,saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
 }
