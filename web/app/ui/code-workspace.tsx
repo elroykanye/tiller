@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { CodeEditor } from './code-editor';
+import { FileTree } from './file-tree';
 
 type Tab = { path: string; dirty: boolean };
 
@@ -58,6 +59,8 @@ function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
       <input className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
     </div>
     {error && <p role="alert" className="c-meta">{error}</p>}
+    {filter && paths.length === 4000 && <p className="c-meta">The current quick-open index may be incomplete. Browse folders to see all files.</p>}
+    <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} /></details>
     {filter && <ul className="c-palette-list" aria-label="Matching files">
       {paths.filter((path) => path.toLowerCase().includes(filter.toLowerCase())).slice(0, 50).map((path) => <li key={path}>
         <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>

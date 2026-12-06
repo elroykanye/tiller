@@ -499,6 +499,68 @@ pub async fn files(dir: &Path) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct TreeEntry {
+    pub path: String,
+    pub kind: &'static str,
+}
+
+pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, openat2, statat};
+
+    let unavailable = || "This project folder could not be read.".to_owned();
+    if !folder.is_empty() && !safe_name(Path::new(folder)) {
+        return Err(unavailable());
+    }
+    let root = open_project_root(dir).map_err(|_| unavailable())?;
+    let directory = if folder.is_empty() {
+        root
+    } else {
+        openat2(
+            &root,
+            folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(|_| unavailable())?
+    };
+    let mut entries = Vec::new();
+    let iterator = Dir::read_from(&directory).map_err(|_| unavailable())?;
+    for entry in iterator {
+        let entry = entry.map_err(|_| unavailable())?;
+        let name = entry.file_name().to_str().map_err(|_| {
+            "This folder contains a filename that cannot be displayed as UTF-8.".to_owned()
+        })?;
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        let path = Path::new(folder).join(name);
+        if !safe_name(&path) {
+            continue;
+        }
+        let metadata = match statat(&directory, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(metadata) => metadata,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(_) => return Err(unavailable()),
+        };
+        let kind = match FileType::from_raw_mode(metadata.st_mode) {
+            FileType::Directory => "directory",
+            FileType::RegularFile => "file",
+            _ => continue,
+        };
+        if let Some(path) = path.to_str() {
+            entries.push(TreeEntry { path: path.to_owned(), kind });
+        }
+    }
+    entries.sort_by(|left, right| {
+        (left.kind != "directory")
+            .cmp(&(right.kind != "directory"))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    Ok(entries)
+}
+
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
     let bytes = read_file(dir, requested, 128_000, "Select a text file under 128 KB.")?;
     String::from_utf8(bytes).map_err(|_| "This file could not be opened as text.".into())
@@ -1455,6 +1517,35 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn tree_lists_large_directories_and_refuses_escape() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("nested/inside.txt"), "ok").unwrap();
+        fs::write(root.path().join(".env"), "private").unwrap();
+        symlink(external.path(), root.path().join("outside")).unwrap();
+        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "x").unwrap(); }
+        let entries = super::tree(root.path(), "").unwrap();
+        assert_eq!(entries.iter().filter(|entry| entry.kind == "file").count(), 4107);
+        assert!(entries.iter().any(|entry| entry.path == "nested" && entry.kind == "directory"));
+        assert!(!entries.iter().any(|entry| entry.path == ".env" || entry.path == "outside"));
+        assert_eq!(super::tree(root.path(), "nested").unwrap()[0].path, "nested/inside.txt");
+        assert!(super::tree(root.path(), "../outside").is_err());
+        assert!(super::tree(root.path(), "outside").is_err());
+    }
+
+    #[test]
+    fn tree_reports_names_that_are_not_valid_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = tempfile::tempdir().unwrap();
+        let name = std::ffi::OsString::from_vec(vec![0xff]);
+        fs::write(root.path().join(name), "x").unwrap();
+        let error = super::tree(root.path(), "").unwrap_err();
+        assert!(error.contains("UTF-8"));
+    }
 
     #[tokio::test]
     async fn optional_agent_worktree_uses_committed_head_and_removes_unpublished_checkouts(){

@@ -1,0 +1,24 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { FileTree } from './file-tree';
+vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
+import { request } from '../../lib/runner';
+it('opens a folder lazily and selects a file', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: [{ path: 'src', kind: 'directory' }] })
+    .mockResolvedValueOnce({ entries: [{ path: 'src/main.ts', kind: 'file' }] });
+  const open = vi.fn();
+  render(<FileTree project="p" onOpen={open} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'src' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'main.ts' }));
+  expect(open).toHaveBeenCalledWith('src/main.ts');
+  expect(request).toHaveBeenCalledWith('projects/p/tree?path=src');
+});
+
+it('makes every entry accessible in a large folder', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: Array.from({ length: 150 }, (_, i) => ({ path: `file-${i}.txt`, kind: 'file' })) });
+  render(<FileTree project="p" onOpen={() => {}} />);
+  expect(await screen.findByRole('button', { name: 'Show more (50 remaining)' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'file-149.txt' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show more (50 remaining)' }));
+  expect(screen.getByRole('button', { name: 'file-149.txt' })).toBeInTheDocument();
+});

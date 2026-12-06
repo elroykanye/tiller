@@ -97,6 +97,8 @@ body { margin: 0; }
 .c-group-label { display: flex; justify-content: space-between; margin: 0 0 4px; padding: 0 10px; font: 400 11px/1.6 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
 .c-task { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border-radius: 8px; text-align: left; color: var(--ink-2); }
 .c-task:hover { background: var(--raised); }
+.c-file-tree .c-task { flex-direction: row; align-items: center; gap: 4px; padding: 4px 6px; }
+.c-file-tree .c-palette-list .c-palette-list { padding-inline-start: 16px; }
 .c-task[aria-current='true'] { background: var(--row-selected); color: var(--ink); box-shadow: var(--shadow-row); }
 .c-task-title { display: flex; align-items: center; font-weight: 600; font-size: 13px; color: var(--ink); }
 .c-task-note { display: flex; gap: 8px; font-size: 11.5px; color: var(--ink-3); padding-left: 15px; }

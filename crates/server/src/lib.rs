@@ -5263,6 +5263,20 @@ async fn browse(
     }
 }
 
+async fn browse_tree(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<Browse>,
+) -> ResultJson {
+    let root = project_folder(&app, &id, query.run_id.as_deref()).await?;
+    let folder = query.path.unwrap_or_default();
+    let entries = tokio::task::spawn_blocking(move || project::tree(&root, &folder))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read the project folder."))?
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    Ok(Json(json!({"entries":entries})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditorInput {
@@ -6501,6 +6515,7 @@ impl Runner {
                 get(get_harness_settings).post(set_harness_settings),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
+            .route("/api/projects/{id}/tree", get(browse_tree))
             .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
@@ -6817,5 +6832,52 @@ mod evidence_export_tests {
         assert_eq!(artifact["verification"]["command"], "node --test");
         assert_eq!(artifact["changes"]["patch"], "+example");
         assert!(!artifact.to_string().contains("private model context"));
+    }
+}
+
+#[cfg(test)]
+mod file_tree_route_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn tree_route_lists_the_requested_project_folder() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("src")).unwrap();
+        fs::write(project.path().join("src/main.txt"), "hello").unwrap();
+        let workspace = Workbench {
+            projects: vec![Project {
+                id: "tree-project".into(),
+                name: "Tree fixture".into(),
+                root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(),
+                version_reservations: Vec::new(),
+                check: String::new(),
+                backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
+                routing: Default::default(),
+                archived: false,
+                run_limit: 1,
+            }],
+            ..Workbench::default()
+        };
+        store(&runtime.path().join("state.json"), &workspace).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /api/projects/tree-project/tree?path=src HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        server.abort();
+        let response = String::from_utf8(response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["entries"][0]["path"], "src/main.txt");
+        assert_eq!(value["entries"][0]["kind"], "file");
     }
 }
