@@ -23,7 +23,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
   if (error) return <div><p role="alert" className="c-meta">{error}</p><button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Retry folder</button></div>;
   if (!entries) return <p className="c-meta">Reading folder…</p>;
   if (!entries.length) return <p className="c-meta">Empty folder.</p>;
-  return <ul className="c-palette-list" aria-label={folder ? `Files in ${folder}` : 'Project files'}>
+  return <ul className="c-palette-list" style={{ marginBlock: 0 }} aria-label={folder ? `Files in ${folder}` : 'Project files'}>
     {entries.slice(0, shown).map((entry) => {
       const name = entry.path.split('/').at(-1) ?? entry.path;
       const open = expanded.includes(entry.path);
