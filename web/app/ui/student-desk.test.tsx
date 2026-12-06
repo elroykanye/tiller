@@ -32,3 +32,15 @@ it('shows saved answers and explanations in study history', async () => {
   expect(await screen.findByText('Your answer: blue')).toBeInTheDocument();
   expect(screen.getByText('Source explanation: The sky is blue.')).toBeInTheDocument();
 });
+
+it('checks a quiz answer instead of asking for a self-assessment', async () => {
+  const card = { id: 'card', question: 'The sky is ____', expected: 'blue', explanation: 'The sky is blue.' };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: { title: 'Quiz', cards: [card] }, attempt: 'attempt', grades: [] })
+    .mockResolvedValueOnce({ deck: { title: 'Quiz', cards: [card] }, attempt: 'attempt', grades: [{ cardId: 'card', assessment: 'review', answer: 'green', reviewDate: '2027-01-01' }] });
+  render(<StudentDesk project="p" />);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Answer The sky is ____' }), { target: { value: 'green' } });
+  expect(screen.queryByRole('button', { name: 'Got it' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Check answer' }));
+  expect(await screen.findByText('The sky is blue.')).toBeInTheDocument();
+  await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'grade', attempt: 'attempt', card: 'card', assessment: 'review', answer: 'green' }));
+});
