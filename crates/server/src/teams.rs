@@ -63,6 +63,19 @@ pub(super) async fn snapshot(
                     .ok()
                     .and_then(|dir| fs::read_to_string(dir.join("project-id")).ok())
                     .unwrap_or_else(|| project.clone());
+                if let Some(owner) = registry.owner(&id).map_err(|_| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not inspect the lane writer",
+                    )
+                })? {
+                    if owner["busy"] == true {
+                        lane["session"]["status"] = json!("working");
+                        if let Some(label) = owner["task"].as_str().filter(|s| !s.is_empty()) {
+                            lane["status"] = json!(label.chars().take(160).collect::<String>());
+                        }
+                    }
+                }
                 lane["session"]["projectId"] = json!(project_id);
                 sessions.push((id, project_id, Some(lane["id"].clone())));
             }
@@ -70,6 +83,25 @@ pub(super) async fn snapshot(
         if let Some(id) = team["manager"]["id"].as_str().map(str::to_owned) {
             team["manager"]["projectId"] = json!(project);
             sessions.push((id, project.clone(), None));
+        }
+        let progress: HashMap<String, Value> = team["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| {
+                Some((
+                    l["taskId"].as_str()?.to_string(),
+                    l["status"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|v| json!(v))?,
+                ))
+            })
+            .collect();
+        for task in team["tasks"].as_array_mut().unwrap() {
+            if let Some(line) = task["id"].as_str().and_then(|id| progress.get(id)) {
+                task["progress"] = line.clone();
+            }
         }
         for (id, project_id, lane) in sessions {
             for edit in native_sessions::pending(&registry, &id).map_err(|_| {
@@ -107,6 +139,12 @@ pub(super) async fn command(
     Json(request): Json<Request>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    if tiller_channel::private(&request.command.to_string()) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Remove protected content before submitting to the team",
+        ));
+    }
     let id = project.clone();
     read(&app, &project, move |store| {
         store.execute(&id, &request, evidence_now() as i64)
@@ -226,8 +264,12 @@ async fn bind(
         {
             "project" => PathBuf::from(&project.root),
             "worktree" => {
-                let tree =
-                    project::agent_worktree(FsPath::new(&project.root), &app.runtime).await?;
+                let tree = project::lane_worktree(
+                    FsPath::new(&project.root),
+                    &app.runtime,
+                    Uuid::parse_str(id).map_err(|_| "Invalid lane ID")?,
+                )
+                .await?;
                 let path = tree.path.clone();
                 checkout = Some(tree);
                 path
@@ -476,6 +518,13 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
     Ok(())
 }
 
+fn plan_key(t: &Value) -> String {
+    match t["planGeneration"].as_u64().unwrap_or(0) {
+        0 => "team-plan".into(),
+        n => format!("team-plan-{n}"),
+    }
+}
+
 async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Value, String> {
     let source: tiller_teams::Source =
         serde_json::from_value(t["source"].clone()).map_err(|_| "Invalid work source")?;
@@ -589,9 +638,17 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         }
         let registry = app.engine.native_registry();
         let dir = registry.directory(team).map_err(|e| e.to_string())?;
-        if dir.join("mail/team-plan.json").exists() {
-            if !dir.join("mail/team-plan.received").exists() {
+        let key = plan_key(t);
+        let mail = dir.join("mail").join(format!("{key}.json"));
+        if mail.exists() {
+            if !mail.with_extension("received").exists() {
                 native_sessions::wake_addressed(app, team).await;
+            } else if registry.owner(team).map_err(|e| e.to_string())?.is_none()
+                && !app.native_wakes.lock().await.contains(team)
+            {
+                return Err(format!(
+                    "Manager received {key} and exited without proposing a plan. Open the manager conversation or request a fresh plan."
+                ));
             }
             return Ok(());
         }
@@ -607,7 +664,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             json!({"source":source,"lanes":lanes})
         );
         registry
-            .enqueue(team, "team-plan", "service", None, &prompt)
+            .enqueue(team, &key, "service", None, &prompt)
             .map_err(|e| e.to_string())?;
         native_sessions::wake_addressed(app, team).await;
     } else {
@@ -731,6 +788,56 @@ pub(super) fn effect(
 
 /// Called only for unattended native writers. A human-owned terminal selects
 /// its own narrower edit mode. The tool gate always rechecks the live claim.
+pub(super) fn launch_failed(app: &App, session: &str, reason: &str) -> Result<(), String> {
+    let dir = app
+        .engine
+        .native_registry()
+        .directory(session)
+        .map_err(|e| e.to_string())?;
+    if !dir
+        .join("team-binding.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let (binding, t) = member(app, session)?;
+    if let Some(lane) = &binding.lane
+        && let Some(task) = t["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|task| task["laneId"] == *lane && task["claim"].is_string())
+    {
+        let claim = task["claim"].as_str().unwrap();
+        record(
+            app,
+            &binding.project,
+            &binding.team,
+            &format!("launch-failed-{claim}"),
+            tiller_teams::RuntimeEvent::ClaimInterrupted {
+                lane_id: lane.clone(),
+                task_id: task["id"].as_str().unwrap().into(),
+                claim: claim.into(),
+                detail: reason.into(),
+                received_entry: None,
+            },
+        )?;
+    } else {
+        record(
+            app,
+            &binding.project,
+            &binding.team,
+            &format!("launch-error-{session}-{}", t["revision"]),
+            tiller_teams::RuntimeEvent::LaunchFailure {
+                lane_id: binding.lane,
+                reason: reason.into(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), String> {
     let dir = app
         .engine
@@ -749,7 +856,7 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
         return Ok((false, false));
     }
     let Some(id) = b.lane else {
-        return Ok((true, false));
+        return Ok((team["manager"]["lastError"].is_null(), false));
     };
     let lane = team["lanes"]
         .as_array()
@@ -955,6 +1062,12 @@ pub(super) async fn native(
         ),
         "team_status" => Ok(team.clone()),
         "team_plan" if binding.lane.is_none() => {
+            let key = plan_key(&team);
+            if active_delivery.is_none_or(|event| {
+                event["details"]["key"] != key || event["details"]["source"] != "service"
+            }) {
+                return Err("A plan must answer the current planning request".into());
+            }
             let tasks = serde_json::from_value(args["tasks"].clone())
                 .map_err(|_| "Invalid proposed tasks")?;
             let body = args["text"].as_str().ok_or("Missing plan")?;

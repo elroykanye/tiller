@@ -59,6 +59,16 @@ impl Drop for PendingWorktree {
 
 /// Create a private detached checkout of the committed tree. Never modify the source worktree.
 pub(super) async fn agent_worktree(root: &Path, runtime: &Path) -> Result<PendingWorktree,String> {
+    create_worktree(root,runtime,None).await
+}
+
+/// A stable, collision-resistant branch for the lane. Git refuses to overwrite
+/// a branch that was created by another session or retained after an interruption.
+pub(super) async fn lane_worktree(root:&Path,runtime:&Path,lane:uuid::Uuid)->Result<PendingWorktree,String>{
+    let branch=format!("tiller/lane-{lane}");
+    create_worktree(root,runtime,Some(&branch)).await
+}
+async fn create_worktree(root:&Path,runtime:&Path,branch:Option<&str>)->Result<PendingWorktree,String>{
     // The private profile is deliberately inaccessible to project tools. Keep the
     // checkout beside the profile, outside both it and the user's working tree.
     let parent=runtime.parent().filter(|path|!path.starts_with(root)).or_else(||root.parent())
@@ -66,7 +76,10 @@ pub(super) async fn agent_worktree(root: &Path, runtime: &Path) -> Result<Pendin
     let staging=tempfile::Builder::new().prefix("tiller-worktree-").tempdir_in(parent)
         .map_err(|e|format!("Cannot create the isolated worktree: {e}"))?;
     let destination=staging.path().to_str().ok_or("The worktree path must be UTF-8.")?;
-    git(root,&["-c","core.fsmonitor=false","worktree","add","--detach",destination,"HEAD"]).await?;
+    let mut args=vec!["-c","core.fsmonitor=false","worktree","add"];
+    if let Some(branch)=branch{args.extend(["-b",branch]);}else{args.push("--detach");}
+    args.extend([destination,"HEAD"]);
+    git(root,&args).await?;
     Ok(PendingWorktree{path:staging.keep(),root:root.into(),published:false})
 }
 

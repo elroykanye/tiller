@@ -76,6 +76,13 @@ pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value
     }
     Ok(before)
 }
+fn reset_plan(team: &mut Value) {
+    team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
+    team["state"] = json!("planning");
+    if team["manager"].is_object() {
+        team["manager"]["lastError"] = Value::Null;
+    }
+}
 fn has_work(l: &Value) -> bool {
     !l["taskId"].is_null() || matches!(l["state"].as_str(), Some("running" | "pausing"))
 }
@@ -132,8 +139,32 @@ pub(crate) fn apply(
             field(c, "name", 128)?;
             Ok(("template", id()))
         }
+        "retry_plan" => {
+            if !matches!(
+                team["state"].as_str(),
+                Some("planning" | "awaiting_approval")
+            ) {
+                return Err(conflict("Only an unapproved plan can be requested again"));
+            }
+            reset_plan(team);
+            Ok(("plan", tid))
+        }
         "configure" => {
+            let changes_source = c["changes"]
+                .get("source")
+                .is_some_and(|v| v != &team["source"]);
+            if changes_source
+                && !matches!(
+                    team["state"].as_str(),
+                    Some("planning" | "awaiting_approval")
+                )
+            {
+                return Err(conflict("Changing the source requires a new team plan"));
+            }
             patch(team, &c["changes"], OPTIONS)?;
+            if changes_source {
+                reset_plan(team);
+            }
             let cfg = spec(team)?;
             team["budget"]["limit"] = json!(cfg.limits.daily_tokens);
             Ok(("team", tid))
@@ -384,6 +415,7 @@ pub(crate) fn apply(
             let intent = item["command"].clone();
             let before = item["before"].clone();
             let rule = item["kind"].clone();
+            let task_id = item["taskId"].as_str().map(str::to_owned);
             let lane = item["laneId"].as_str().map(str::to_owned);
             if !intent.is_null() && choice == "allow" {
                 if team["state"] != "active"
@@ -395,6 +427,29 @@ pub(crate) fn apply(
                     ));
                 }
                 apply(team, &intent, ms, at)?;
+            }
+            if intent.is_null()
+                && let Some(id) = task_id
+            {
+                let pending = team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["id"] != key && i["taskId"] == id && i["status"] == "pending");
+                let task = find(team, "tasks", &id)?;
+                if task["waitingForDecision"] == true && !pending {
+                    task["waitingForDecision"] = json!(false);
+                    task["state"] = json!(if choice == "allow" {
+                        "queued"
+                    } else {
+                        "blocked"
+                    });
+                    task["progress"] = json!(if choice == "allow" {
+                        "Operator answered. Queued to continue."
+                    } else {
+                        "Operator denied the requested action."
+                    });
+                }
             }
             if let Some(lane) = lane {
                 if !team["inbox"]

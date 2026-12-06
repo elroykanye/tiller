@@ -71,6 +71,7 @@ export type Command =
   | { kind: 'create'; spec: TeamSpec }
   | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
+  | { kind: 'retry_plan' }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }
   | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }

@@ -360,7 +360,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
-                child.wait().await.is_ok_and(|status| status.success())
+                let status=child.wait().await;
+                if status.as_ref().is_ok_and(|s|!s.success()) && let Some(code)=status.as_ref().ok().and_then(|s|s.code()) {
+                    let _=super::teams::launch_failed(&app,&id,&format!("Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."));
+                }
+                status.is_ok_and(|status| status.success())
                     && mail.parent().is_some_and(|dir| {
                         let owner = fs::File::open(dir.join("owner.json"))
                             .ok()
@@ -374,6 +378,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                             })
                     })
             } else {
+                let _=super::teams::launch_failed(&app,&id,"Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.");
                 false
             };
             let mut wakes = app.native_wakes.lock().await;

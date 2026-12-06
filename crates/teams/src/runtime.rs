@@ -87,6 +87,10 @@ pub enum RuntimeEvent {
         branch: Option<String>,
         changes: Option<EditCounts>,
     },
+    LaunchFailure {
+        lane_id: Option<String>,
+        reason: String,
+    },
     DayBoundary,
     Usage {
         session_id: String,
@@ -524,6 +528,18 @@ pub(crate) fn apply(
             task["evidenceEntryId"] = json!(entry_id);
             Ok(("task", task_id))
         }
+        RuntimeEvent::LaunchFailure { lane_id, reason } => {
+            if let Some(id) = &lane_id {
+                let l = find(team, "lanes", id)?;
+                l["state"] = json!("interrupted");
+                l["status"] = json!(reason);
+                l["session"]["lastError"] = json!(reason);
+            } else {
+                team["manager"]["lastError"] = json!(reason);
+            }
+            let key = note(team, "service", "team", &reason, at, None);
+            Ok(("channel", key))
+        }
         RuntimeEvent::DayBoundary => Ok(("budget", team["id"].as_str().unwrap().into())),
         RuntimeEvent::Usage {
             session_id,
@@ -588,6 +604,12 @@ pub(crate) fn apply(
             summary,
             commit,
         } => {
+            let waiting = team["inbox"].as_array().unwrap().iter().any(|i| {
+                i["status"] == "pending"
+                    && i["laneId"] == lane_id
+                    && i["taskId"] == task_id
+                    && i["command"].is_null()
+            });
             let l = find(team, "lanes", &lane_id)?;
             if l["session"]["id"] != session_id || l["taskId"] != task_id || !text(&entry_id, 128) {
                 return Err(conflict("Settlement belongs to a different execution"));
@@ -603,6 +625,8 @@ pub(crate) fn apply(
             l["stopRequested"] = Value::Null;
             l["state"] = json!(if stopped {
                 "stopped"
+            } else if waiting {
+                "needs_you"
             } else if paused {
                 "paused"
             } else {
@@ -617,7 +641,10 @@ pub(crate) fn apply(
             t["checkpoint"] = json!({"cwd":cwd,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
             t["claim"] = Value::Null;
             t["progress"] = json!(summary);
-            if t["handoverRequested"] == true {
+            if waiting && !stopped {
+                t["state"] = json!("blocked");
+                t["waitingForDecision"] = json!(true);
+            } else if t["handoverRequested"] == true {
                 t["laneId"] = t["pendingLaneId"].take();
                 t["handoverRequested"] = json!(false);
                 t["state"] = json!("queued");

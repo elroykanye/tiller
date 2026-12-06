@@ -41,3 +41,5 @@ C1–C7 cover creation and plan approval. C8–C10 cover controls and reassignme
 | 7. Money | Omit money from the UI. Subscription token usage does not establish a billed amount. Use the daily raw-token budget and estimate flag. |
 
 Types are additive so the existing mock can still be used while HP connects each screen. HTTP receipts and Rust type checks establish the contract shape. Desktop and provider acceptance checks remain pending.
+
+If a manager receives the planning request and exits without submitting a proposal, the team channel records the failure. Send `retry_plan` to issue a fresh planning request. The server rejects proposals from superseded turns. Pausing a team during planning and resuming it returns it to planning.
