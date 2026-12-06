@@ -51,9 +51,10 @@ export function TeamChannel({ team, dispatch, prefill }: TeamChannelProps) {
     const parsed = parseMention(team, draft);
     if ('error' in parsed) { setError(parsed.error); return; }
     if (!parsed.text) { setError('Write a message after the name.'); return; }
-    dispatch({ kind: 'message', to: parsed.to, text: parsed.text });
-    setDraft('');
+    // The draft stays until the engine took the message; a rejection keeps it and says why (audit #9).
     setError(null);
+    void Promise.resolve(dispatch({ kind: 'message', to: parsed.to, text: parsed.text }))
+      .then(() => setDraft(''), (err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   };
 
   return (

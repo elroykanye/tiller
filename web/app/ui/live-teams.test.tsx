@@ -276,3 +276,36 @@ describe('polling the board (audit #7)', () => {
     expect(c.snapshot).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a retried send keeps its request id (audit #9)', () => {
+  // Audit (4a4824d) #9: "Preserve a stable request ID when retrying the same intent."
+  it('sends the same text again with the same request id after a failure, and a new one after success', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    c.input.mockRejectedValueOnce(new Error('busy'));
+    await act(async () => { await Promise.resolve(result.current.routes.onSend!('restore', 'same words')).catch(() => {}); });
+    await act(() => result.current.routes.onSend!('restore', 'same words'));
+    await act(() => result.current.routes.onSend!('restore', 'same words'));
+    const ids = c.input.mock.calls.map((x) => x[2].request_id);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[1]);
+  });
+});
+
+describe('a session read that throws (Manager on 493929f)', () => {
+  it('leaves the board published, keeps that session last read, and says it could not be read', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    const moved = { ...mockSnapshot, teams: [{ ...team, name: 'Moved on' }, ...mockSnapshot.teams.slice(1)] };
+    c.snapshot.mockImplementation(async () => moved);
+    c.session.mockImplementation(async (_p: string, s: string) => { if (s === iconCk) throw new Error('session gone'); return sessions[s]; });
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.conversations.icon?.readError).toBe('session gone'));
+    expect(result.current.team?.teams[0].name).toBe('Moved on');
+    expect(result.current.changes.icon.files.map((f) => f.path)).toEqual(['src/icon.rs']);
+    expect(result.current.conversations.restore.readError ?? null).toBeNull();
+    c.session.mockImplementation(async (_p: string, s: string) => sessions[s]);
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.conversations.icon?.readError ?? null).toBeNull());
+  });
+});

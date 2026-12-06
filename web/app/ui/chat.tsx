@@ -121,9 +121,11 @@ export function ChatView({ conversation, model, modePending = null, onModeChange
   conversation: Conversation; model: string;
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
-  onSend?: (text: string) => void; onQueue?: (text: string) => void; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
+  onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [notSent, setNotSent] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const policy = conversation.policy ?? null;
   const label = (m: PermissionMode) => PERMISSION_MODES.find((x) => x.value === m)?.label ?? m;
@@ -138,11 +140,17 @@ export function ChatView({ conversation, model, modePending = null, onModeChange
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
-  const submit = (to: ((t: string) => void) | undefined) => {
+  // The text stays until the engine accepted it; a rejection keeps it and says why beside the composer (audit #9).
+  const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
-    if (!value || !to) return;
-    to(value);
-    setText('');
+    if (!value || !to || sending) return;
+    setSending(true); setNotSent(null);
+    try {
+      await to(value);
+      setText('');
+    } catch (err) {
+      setNotSent(err instanceof Error ? err.message : String(err));
+    } finally { setSending(false); }
   };
   const canQueue = !!onQueue && conversation.running;
 
@@ -152,13 +160,15 @@ export function ChatView({ conversation, model, modePending = null, onModeChange
         <div className="c-col">{conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}</div>
       </div>
       <div className="c-composer">
+        {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
+        {notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
         <div className="c-cbox">
           <textarea aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
               : `${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : 'Follow up, or ask about the changes'}  ·  @ to add context`}
             onChange={(ev) => setText(ev.target.value)}
             onKeyDown={(ev) => {
-              if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
+              if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
               else if (ev.key === 'Tab' && ev.shiftKey) { ev.preventDefault(); nextMode(); }
               else if (ev.key === 'Escape' && conversation.running && onStop) { onStop(); }
             }} />
@@ -170,8 +180,8 @@ export function ChatView({ conversation, model, modePending = null, onModeChange
             ) : <span className="c-chip c-chip-mode">{policy ? label(policy.mode) : 'Permission not reported'}</span>}
             <span className="c-chip">{model}</span>
             <span className="c-crow-fill" />
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
-              onClick={() => submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
+              onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>
         </div>

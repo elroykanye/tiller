@@ -79,3 +79,16 @@ describe('changing the permission from the conversation', () => {
     expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Plan first');
   });
 });
+
+describe('a rejected send through the frame (audit #9)', () => {
+  it('reaches the chat, which keeps the text and says why', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn().mockRejectedValue(new Error('Session is busy'));
+    render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} routes={{ onSend }} />);
+    await user.click(task(/Fix session restore/));
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    await user.type(box, 'keep me{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not sent: Session is busy');
+    expect(box).toHaveValue('keep me');
+  });
+});

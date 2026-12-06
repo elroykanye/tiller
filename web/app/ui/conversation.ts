@@ -32,6 +32,8 @@ export interface Conversation {
   /** Share of the context window in use, or null when the run reported no usage: never estimated. */
   contextPercent: number | null;
   entries: ChatEntry[];
+  /** Set when the last read of this task's session failed; the entries are then the last read that worked. */
+  readError?: string | null;
 }
 
 export function parseUnifiedDiff(patch: string): DiffFile[] {

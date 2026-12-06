@@ -2,7 +2,7 @@
 // prototype's keys (Enter send, Alt Enter queue, Shift Tab mode, Esc stop).
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatView } from './chat';
 import { parseUnifiedDiff, type Conversation, type PermissionMode } from './conversation';
@@ -32,7 +32,7 @@ const base = (over: Partial<Conversation> = {}): Conversation => ({
 
 const policy = { mode: 'ask_edits' as PermissionMode, lane: 'Platform', laneId: 'ln-platform', teamId: 'team-sprint' };
 function Harness({ start, onSend, onQueue, onStop, onModeChange, pending = null }: {
-  start: Conversation; onSend?: (t: string) => void; onQueue?: (t: string) => void; onStop?: () => void;
+  start: Conversation; onSend?: (t: string) => void | Promise<void>; onQueue?: (t: string) => void | Promise<void>; onStop?: () => void;
   onModeChange?: (m: PermissionMode) => void; pending?: PermissionMode | null;
 }) {
   const [c, setC] = useState(start);
@@ -242,5 +242,39 @@ describe('a command card with the inbox item own choices', () => {
     await user.click(within(card).getByRole('button', { name: 'Deny' }));
     expect(card).toHaveTextContent('Deny');
     expect(within(card).queryAllByRole('button')).toHaveLength(0);
+  });
+});
+
+describe('a message is kept until it is sent (audit #9)', () => {
+  // Audit (4a4824d) #9: "Simulate a rejected send and task start. Keep the original text and show retry beside it."
+  const idle: Conversation = { running: false, contextPercent: null, entries: [] };
+  it('keeps the text and says why beside the composer when the send is rejected', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn().mockRejectedValue(new Error('Session is busy'));
+    render(<Harness start={idle} onSend={onSend} />);
+    const box = screen.getByRole('textbox');
+    await user.type(box, 'please retry this{Enter}');
+    expect(onSend).toHaveBeenCalledWith('please retry this');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Not sent: Session is busy/);
+    expect(box).toHaveValue('please retry this');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  });
+
+  it('clears the text only once the send succeeded', async () => {
+    const user = userEvent.setup();
+    let done!: () => void;
+    const onSend = vi.fn(() => new Promise<void>((r) => { done = r; }));
+    render(<Harness start={idle} onSend={onSend} />);
+    const box = screen.getByRole('textbox');
+    await user.type(box, 'hello{Enter}');
+    expect(box).toHaveValue('hello');
+    await act(async () => { done(); });
+    expect(box).toHaveValue('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says when this task could not be read and that it shows the last read', () => {
+    render(<Harness start={{ ...idle, readError: 'session gone' }} />);
+    expect(screen.getByRole('status', { name: 'Session read' })).toHaveTextContent(/could not be read just now: session gone.*last read/i);
   });
 });

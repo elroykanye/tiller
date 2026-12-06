@@ -162,9 +162,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
-  const sendTeam = (id: string | null) => (command: Command) => {
-    if (routes.onTeamCommand) { setLocalNotice(null); quiet(routes.onTeamCommand(id, command)); }
-    else setLocalNotice('Sample data: nothing was sent.');
+  // The promise goes back to the caller (the channel keeps its draft on a rejection); it is marked handled here so a
+  // caller that does not wait for it never leaves an unhandled rejection.
+  const sendTeam = (id: string | null) => (command: Command): Promise<void> | void => {
+    if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
+    setLocalNotice(null);
+    const sent = Promise.resolve(routes.onTeamCommand(id, command));
+    sent.catch(() => {});
+    return sent;
   };
   // The draft is kept until a start succeeds or it is discarded: closing the sheet or a rejection never loses it.
   const openNewTask = () => { setTaskError(null); setOverlay('newtask'); };
@@ -200,8 +205,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const chatRoutes = current ? {
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
-    onSend: routes.onSend && ((t: string) => quiet(routes.onSend!(current.id, t))),
-    onQueue: routes.onQueue && ((t: string) => quiet(routes.onQueue!(current.id, t))),
+    onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
+    onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
     onStop: routes.onStop && (() => quiet(routes.onStop!(current.id))),
   } : {};
   const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;

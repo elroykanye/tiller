@@ -68,4 +68,14 @@ describe('TeamChannel', () => {
     expect(input.value).toBe('@Data ');
     expect(document.activeElement).toBe(input);
   });
+
+  // Audit (4a4824d) #9: the channel cleared its draft on dispatch, so a rejected message was lost.
+  it('keeps the draft and shows the reason when the message is rejected', async () => {
+    const dispatch = vi.fn().mockRejectedValue(new Error('Team changed; reload and retry'));
+    render(<TeamChannel team={team()} dispatch={dispatch} />);
+    const input = screen.getByRole('textbox', { name: 'Message the team' });
+    await userEvent.type(input, 'status please{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Team changed');
+    expect((input as HTMLInputElement).value).toBe('status please');
+  });
 });

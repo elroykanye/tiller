@@ -30,6 +30,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const pollMs = opts.pollMs ?? 2000;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
+  const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
@@ -46,6 +47,14 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // Team commands go one at a time; each carries the revision the previous receipt returned (or the snapshot's).
   const revisions = useRef<Record<string, number>>({});
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  // One request id per intent until the engine accepts it, so retrying the same message is not a second message.
+  const intents = useRef(new Map<string, string>());
+  const intent = async (key: string, run: (requestId: string) => Promise<unknown>) => {
+    const id = intents.current.get(key) ?? newRequestId();
+    intents.current.set(key, id);
+    await run(id);
+    intents.current.delete(key);
+  };
 
   // Reads are numbered. The board is published as soon as its snapshot arrives, and only if no newer read was
   // published first; each session is read on its own, so a failing or slow session never holds back the board or
@@ -77,7 +86,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         if ((r.sessionRead[ref.sessionId] ?? 0) > mine) return;
         r.sessionRead[ref.sessionId] = mine;
         setNatives((all) => ({ ...all, [ref.sessionId]: native }));
-      } catch { /* this session keeps what was last read; the board and the other sessions go on */ } finally {
+        setSessionErrors((all) => { if (!(ref.sessionId in all)) return all; const { [ref.sessionId]: _ok, ...rest } = all; return rest; });
+      } catch (err) {
+        // This session keeps what was last read and says it could not be read; the board and the other sessions go on.
+        if ((r.sessionRead[ref.sessionId] ?? 0) <= mine) setSessionErrors((all) => ({ ...all, [ref.sessionId]: err instanceof Error ? err.message : String(err) }));
+      } finally {
         r.sessionOut.delete(ref.sessionId);
       }
     }));
@@ -155,11 +168,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onSend: (taskId, text) => post(async () => {
       const r = session(taskId);
       const working = ['working', 'starting'].includes(state.current.natives[r.sessionId]?.state ?? '');
-      await client.input(r.projectId, r.sessionId, { action: working ? 'steer' : 'send', request_id: newRequestId(), text });
+      await intent(`send|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: working ? 'steer' : 'send', request_id, text }));
     }),
     onQueue: (taskId, text) => post(async () => {
       const r = session(taskId);
-      await client.input(r.projectId, r.sessionId, { action: 'follow_up', request_id: newRequestId(), text });
+      await intent(`queue|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: 'follow_up', request_id, text }));
     }),
     onStop: (taskId) => post(async () => {
       const r = session(taskId);
@@ -189,10 +202,22 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
 
   const views = useMemo(() => snapshot ? {
     workspace: workspaceFromSnapshot(snapshot, { project, sample: false }),
-    conversations: conversationsFromSnapshot(snapshot, natives),
+    conversations: withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
     changes: changesFromSnapshot(snapshot, natives),
-  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, project]);
+  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, sessionErrors, project]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
     team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };
+}
+
+/** Marks each task whose session read failed, keeping the entries of the last read that worked. */
+function withReadErrors(snapshot: Snapshot, conversations: Record<string, Conversation>, errors: Record<string, string>): Record<string, Conversation> {
+  if (!Object.keys(errors).length) return conversations;
+  const out = { ...conversations };
+  for (const team of snapshot.teams) for (const task of team.tasks) {
+    const ref = sessionFor(team, task);
+    const readError = ref ? errors[ref.sessionId] : undefined;
+    if (readError) out[task.id] = { ...(out[task.id] ?? { running: false, contextPercent: null, entries: [] }), readError };
+  }
+  return out;
 }

@@ -166,4 +166,5 @@ export function removeBlockedReason(team: Team, lane: Lane): string {
   return team.tasks.some((t) => t.laneId === lane.id && t.state === 'running') || lane.taskId ? 'stop its task first' : 'answer what it asks first';
 }
 
-export type Dispatch = (command: Command) => void;
+/** Sends a command; a returned promise settles when the engine answered (a rejection carries its reason). */
+export type Dispatch = (command: Command) => void | Promise<unknown>;
