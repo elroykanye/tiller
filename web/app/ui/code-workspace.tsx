@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { CodeEditor } from './code-editor';
 import { FileTree } from './file-tree';
@@ -13,11 +13,12 @@ export function CodeWorkspace(props: Props) {
   const [projects, setProjects] = useState([props.project]);
   useEffect(() => setProjects((current) => current.includes(props.project) ? current : [...current, props.project]), [props.project]);
   return <>{projects.map((project) => <div key={project} hidden={project !== props.project}>
-    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} onSelection={props.onSelection} />
+    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} onSelection={props.onSelection} activeProject={project === props.project} />
   </div>)}</>;
 }
 
-function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
+function CodeProjectWorkspace({ project, initialPath, onSelection, activeProject }: Props & { activeProject: boolean }) {
+  const quickOpen = useRef<HTMLInputElement>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
   const [limited, setLimited] = useState(false);
@@ -26,6 +27,18 @@ function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
   const [active, setActive] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && quickOpen.current && !quickOpen.current.closest('[hidden]')) {
+        event.preventDefault();
+        quickOpen.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeProject]);
 
   useEffect(() => {
     const query = filter.trim();
@@ -61,7 +74,7 @@ function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
 
   return <section aria-label="Code workspace">
     <div className="c-crow">
-      <input className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
+      <input ref={quickOpen} className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
     </div>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {searching && <p className="c-meta">Searching file names…</p>}

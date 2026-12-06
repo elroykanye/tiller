@@ -13,3 +13,8 @@ it('searches project filenames on the server and reports a result limit', async 
   expect(screen.getByText(/Search reached its limit/)).toBeInTheDocument();
   expect(request).toHaveBeenCalledWith('projects/p/find-files?query=late', undefined, undefined, expect.any(AbortSignal));
 });
+it('focuses quick open when Ctrl P is pressed', () => {
+  render(<CodeWorkspace project="p" />);
+  fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+  expect(screen.getByRole('searchbox', { name: 'Find a file to open' })).toHaveFocus();
+});
