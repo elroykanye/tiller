@@ -7063,6 +7063,12 @@ mod research_desk_route_tests {
         let book = post(address, json!({"action":"list"})).await;
         assert_eq!(book["claims"][0]["sources"][0]["tags"], json!(["review"]));
         assert_eq!(book["searches"], json!(["climate"]));
+        fs::write(project.path().join("notes.txt"), "A cloud forms from condensed water.\n").unwrap();
+        let book = post(address, json!({"action":"practice","path":"notes.txt","first":1,"last":1,"quiz":true})).await;
+        let card = &book["deck"]["cards"][0];
+        let book = post(address, json!({"action":"grade","attempt":book["attempt"],"card":card["id"],"assessment":"got-it","answer":"incorrect-answer"})).await;
+        assert_eq!(book["grades"][0]["assessment"], "review");
+        assert_eq!(book["practice_history"][0]["answer"], "incorrect-answer");
         server.abort();
     }
 }
