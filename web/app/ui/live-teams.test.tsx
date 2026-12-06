@@ -225,3 +225,54 @@ describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached
     expect(result.current.error).toBe('Team changed; reload and retry');
   });
 });
+
+describe('polling the board (audit #7)', () => {
+  // Audit (4a4824d): "Publish the board independently, isolate session errors, deduplicate in-flight reads, and use
+  // revision-aware updates. Exercise one failing and one slow session."
+  it('one failing session read does not freeze the board, and that task keeps what was last read', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    expect(result.current.changes.icon.files.map((f) => f.path)).toEqual(['src/icon.rs']);
+    const moved = { ...mockSnapshot, teams: [{ ...team, name: 'Moved on' }, ...mockSnapshot.teams.slice(1)] };
+    c.snapshot.mockImplementation(async () => moved);
+    c.session.mockImplementation(async (_p: string, s: string) => { if (s === iconCk) throw new Error('session gone'); return sessions[s]; });
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.team?.teams[0].name).toBe('Moved on'));
+    expect(result.current.status).toBe('live');
+    expect(result.current.conversations.restore.running).toBe(true);
+    expect(result.current.changes.icon.files.map((f) => f.path)).toEqual(['src/icon.rs']);
+  });
+
+  it('a slow session read does not hold back the board', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    const moved = { ...mockSnapshot, teams: [{ ...team, name: 'Moved on' }, ...mockSnapshot.teams.slice(1)] };
+    c.snapshot.mockImplementation(async () => moved);
+    c.session.mockImplementation((_p: string, s: string) => (s === iconCk ? new Promise<NativeConversation>(() => {}) : Promise.resolve(sessions[s])));
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.team?.teams[0].name).toBe('Moved on'));
+  });
+
+  it('an older read that returns last never replaces a newer one', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    const named = (name: string) => ({ ...mockSnapshot, teams: [{ ...team, name }, ...mockSnapshot.teams.slice(1)] });
+    let first!: (s: Snapshot) => void; let second!: (s: Snapshot) => void;
+    c.snapshot.mockImplementationOnce(() => new Promise<Snapshot>((r) => { first = r; }))
+      .mockImplementationOnce(() => new Promise<Snapshot>((r) => { second = r; }));
+    act(() => { result.current.retry(); result.current.retry(); });
+    await act(async () => { second(named('Newer')); });
+    await waitFor(() => expect(result.current.team?.teams[0].name).toBe('Newer'));
+    await act(async () => { first(named('Older')); });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.team?.teams[0].name).toBe('Newer');
+  });
+
+  it('a poll tick does not start a second read while one is still out', async () => {
+    const c = fake();
+    c.snapshot.mockImplementation(() => new Promise<Snapshot>(() => {}));
+    renderHook(() => useLiveTeams('pi-workbench', c, { pollMs: 5 }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(c.snapshot).toHaveBeenCalledTimes(1);
+  });
+});

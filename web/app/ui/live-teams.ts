@@ -47,22 +47,46 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const revisions = useRef<Record<string, number>>({});
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
-  const refresh = useCallback(async () => {
+  // Reads are numbered. The board is published as soon as its snapshot arrives, and only if no newer read was
+  // published first; each session is read on its own, so a failing or slow session never holds back the board or
+  // another session, and keeps what was last read. A poll tick starts nothing while a board read is still out, and a
+  // session already being read is not read again (audit 4a4824d #7).
+  const reads = useRef({ next: 0, published: 0, boardOut: false, sessionOut: new Set<string>(), sessionRead: {} as Record<string, number> });
+  const refresh = useCallback(async (fromPoll = false) => {
+    const r = reads.current;
+    if (fromPoll && r.boardOut) return;
+    const mine = ++r.next;
+    r.boardOut = true;
+    let snap: Snapshot;
     try {
-      const snap = await client.snapshot(project);
-      const read = await Promise.all(sessionRefs(snap).map(async (r) => [r.sessionId, await client.session(r.projectId, r.sessionId)] as const));
-      setSnapshot(snap);
-      setNatives(Object.fromEntries(read));
-      setError(null);
+      snap = await client.snapshot(project);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mine > r.published) setError(err instanceof Error ? err.message : String(err));
+      return;
+    } finally {
+      if (mine === r.next) r.boardOut = false;
     }
+    if (mine < r.published) return;
+    r.published = mine;
+    setSnapshot(snap);
+    setError(null);
+    await Promise.all(sessionRefs(snap).filter((ref) => !r.sessionOut.has(ref.sessionId)).map(async (ref) => {
+      r.sessionOut.add(ref.sessionId);
+      try {
+        const native = await client.session(ref.projectId, ref.sessionId);
+        if ((r.sessionRead[ref.sessionId] ?? 0) > mine) return;
+        r.sessionRead[ref.sessionId] = mine;
+        setNatives((all) => ({ ...all, [ref.sessionId]: native }));
+      } catch { /* this session keeps what was last read; the board and the other sessions go on */ } finally {
+        r.sessionOut.delete(ref.sessionId);
+      }
+    }));
   }, [client, project]);
 
   useEffect(() => {
     void refresh();
     if (!pollMs) return;
-    const t = setInterval(() => void refresh(), pollMs);
+    const t = setInterval(() => void refresh(true), pollMs);
     return () => clearInterval(t);
   }, [refresh, pollMs]);
 
@@ -105,7 +129,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const command = (team: Team, cmd: Command) => sendOne(team.id, cmd);
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
   // action, so a later successful read does not wipe it from the status line.
-  const post = (fn: () => Promise<unknown>) => { setActionError(null); return fn().then(refresh, (err: unknown) => {
+  const post = (fn: () => Promise<unknown>) => { setActionError(null); return fn().then(() => refresh(), (err: unknown) => {
     setActionError(err instanceof Error ? err.message : String(err));
     throw err;
   }); };
