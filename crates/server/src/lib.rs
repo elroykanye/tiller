@@ -5283,6 +5283,15 @@ async fn find_project_files(
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
+async fn project_tree_status(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ResultJson {
+    let root = active_working_folder(&app, &id, "").await?;
+    project::tree_status(&root).await.map(Json)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
 async fn browse_tree(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -6585,6 +6594,7 @@ impl Runner {
             .route("/api/settings/pi/models", get(get_pi_models))
             .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
             .route("/api/projects/{id}/find-files", get(find_project_files))
+            .route("/api/projects/{id}/tree-status", get(project_tree_status))
             .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
@@ -6951,6 +6961,8 @@ mod file_tree_route_tests {
     async fn tree_route_lists_the_requested_project_folder() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+        assert!(init.success());
         fs::create_dir(project.path().join("src")).unwrap();
         fs::write(project.path().join("src/main.txt"), "hello").unwrap();
         let workspace = Workbench {
@@ -6983,7 +6995,16 @@ mod file_tree_route_tests {
         search.write_all(b"GET /api/projects/tree-project/find-files?query=main HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
         let mut search_response = Vec::new();
         search.read_to_end(&mut search_response).await.unwrap();
+        let mut status = tokio::net::TcpStream::connect(address).await.unwrap();
+        status.write_all(b"GET /api/projects/tree-project/tree-status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut status_response = Vec::new();
+        status.read_to_end(&mut status_response).await.unwrap();
         server.abort();
+        let status_response = String::from_utf8(status_response).unwrap();
+        let (status_headers, status_body) = status_response.split_once("\r\n\r\n").unwrap();
+        assert!(status_headers.starts_with("HTTP/1.1 200"), "{status_headers}");
+        let status_value: serde_json::Value = serde_json::from_str(status_body).unwrap();
+        assert_eq!(status_value["entries"]["src/main.txt"], "untracked");
         let search_response = String::from_utf8(search_response).unwrap();
         let (search_headers, search_body) = search_response.split_once("\r\n\r\n").unwrap();
         assert!(search_headers.starts_with("HTTP/1.1 200"), "{search_headers}");

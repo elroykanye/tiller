@@ -5,7 +5,8 @@ import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-reac
 import { request } from '../../lib/runner';
 
 type Entry = { path: string; kind: 'directory' | 'file' };
-function FolderContents({ project, folder, onOpen, onSelect }: { project: string; folder: string; onOpen: (path: string) => void; onSelect: (entry: Entry) => void }) {
+type Statuses = Record<string, string>;
+function FolderContents({ project, folder, onOpen, onSelect, statuses }: { project: string; folder: string; onOpen: (path: string) => void; onSelect: (entry: Entry) => void; statuses: Statuses }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -33,15 +34,15 @@ function FolderContents({ project, folder, onOpen, onSelect }: { project: string
           else setExpanded((current) => open ? current.filter((item) => item !== entry.path) : [...current, entry.path]);
         }}>
           {entry.kind === 'directory' ? <>{open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}{open ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}</> : <File size={15} aria-hidden="true" />}
-          <span>{name}</span>
+          <span>{name}</span>{statuses[entry.path] && <span className={statuses[entry.path] === 'deleted' || statuses[entry.path] === 'conflict' ? 'c-failed' : statuses[entry.path] === 'modified' ? 'c-status-needs' : 'c-add'} aria-label={`Git status: ${statuses[entry.path]}`} title={`Working tree: ${statuses[entry.path]}`}>{statuses[entry.path] === 'untracked' ? 'U' : statuses[entry.path] === 'added' ? 'A' : statuses[entry.path] === 'conflict' ? '!' : statuses[entry.path] === 'deleted' ? 'D' : 'M'}</span>}
         </button>
-        {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} />}
+        {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} statuses={statuses} />}
       </li>;
     })}
     {entries.length > shown && <li><button className="c-btn" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</button> <button className="c-btn" type="button" onClick={() => setShown(entries.length)}>Show all</button></li>}
   </ul>;
 }
-export function FileTree({ project, onOpen, beforeRename }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null }) {
+export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChanged }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; statuses?: Statuses; onChanged?: () => void }) {
   const [round, setRound] = useState(0);
   const [selected, setSelected] = useState<Entry | null>(null);
   const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | 'delete' | null>(null);
@@ -61,14 +62,14 @@ export function FileTree({ project, onOpen, beforeRename }: { project: string; o
     }
     const body = action === 'rename' ? { action, source: selected?.path, destination: path } : { action, path };
     setBusy(true); setError(null);
-    try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); if (action === 'delete') setRound((value) => value + 1); }
+    try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); onChanged?.(); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); if (action === 'delete') { setRound((value) => value + 1); onChanged?.(); } }
     finally { setBusy(false); }
   };
   const label = action === 'create_file' ? 'File path' : action === 'create_directory' ? 'Folder path' : action === 'delete' ? 'Confirm deletion' : 'New path';
   return <section className="c-file-tree" aria-label="File tree">
     <div className="c-crow" style={{ flexWrap: 'wrap' }}>
-      <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh files</button>
+      <button className="c-btn" type="button" onClick={() => { setRound((value) => value + 1); onChanged?.(); }}>Refresh files</button>
       <button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
       <button className="c-btn" type="button" onClick={() => begin('create_directory')}>New folder</button>
       <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('rename')}>Rename</button>
@@ -81,6 +82,24 @@ export function FileTree({ project, onOpen, beforeRename }: { project: string; o
       <button className="c-btn" type="button" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
     </div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
-    <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} onSelect={setSelected} />
+    <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} onSelect={setSelected} statuses={statuses} />
   </section>;
+}
+
+/** Git indicators describe the whole working tree, not a task's authorship. */
+export function ProjectFileTree({ project, onOpen, beforeRename }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null }) {
+  const [statuses, setStatuses] = useState<Statuses>({});
+  const [unavailable, setUnavailable] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setStatuses({}); setUnavailable(false);
+    void request<{ entries: Statuses }>(`projects/${encodeURIComponent(project)}/tree-status`)
+      .then((result) => { if (active) setStatuses(result.entries); })
+      .catch(() => { if (active) setUnavailable(true); });
+    return () => { active = false; };
+  }, [project, revision]);
+  return <><p className="c-meta">Git indicators show working-tree changes.{unavailable && ' Git status is unavailable for this project.'}</p>
+    <FileTree project={project} onOpen={onOpen} beforeRename={beforeRename} statuses={statuses} onChanged={() => setRevision((value) => value + 1)} />
+  </>;
 }

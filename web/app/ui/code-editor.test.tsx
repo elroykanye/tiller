@@ -27,6 +27,8 @@ import { CodeWorkspace } from './code-workspace';
 it('keeps an unsaved buffer when switching tabs and confirms before discarding it', async () => {
   vi.mocked(request).mockReset();
   vi.mocked(request).mockImplementation(async (path) => {
+    if (path.endsWith('/tree-status')) return { entries: {} } as never;
+    if (path.includes('/tree?')) return { entries: [] } as never;
     if (path.includes('/find-files?')) return { paths: ['b.txt'], limited: false } as never;
     return { text: path.includes('a.txt') ? 'alpha' : 'beta', version: 'v1', line_ending: '\n' } as never;
   });
@@ -81,7 +83,7 @@ it('loads language support for a TypeScript file', async () => {
 });
 
 it('retains unsaved files when changing projects and returning', async () => {
-  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/files') ? { paths: [] } as never : { text: 'original', version: 'v1', line_ending: '\n' } as never);
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/tree-status') ? { entries: {} } as never : path.includes('/tree?') ? { entries: [] } as never : { text: 'original', version: 'v1', line_ending: '\n' } as never);
   const { rerender } = render(<CodeWorkspace project="p1" initialPath="a.txt" />);
   const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
   const view = EditorView.findFromDOM(editor);

@@ -561,6 +561,28 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     Ok(entries)
 }
 
+/// Returns Git working-tree status for display; this is not a per-agent attribution.
+pub async fn tree_status(dir: &Path) -> Result<serde_json::Value, String> {
+    let output = git(dir, &["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    let mut records = output.split('\0');
+    let mut entries = BTreeMap::new();
+    while let Some(record) = records.next() {
+        let bytes = record.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' { continue; }
+        let status = &record[..2];
+        let path = &record[3..];
+        if status.contains('R') || status.contains('C') { records.next(); }
+        if !safe_name(Path::new(path)) { continue; }
+        let label = if status == "??" { "untracked" }
+            else if status.contains('U') || status == "AA" || status == "DD" { "conflict" }
+            else if status.contains('D') { "deleted" }
+            else if status.contains('A') { "added" }
+            else { "modified" };
+        entries.insert(path.to_owned(), label);
+    }
+    Ok(serde_json::json!({"entries": entries}))
+}
+
 /// Search file names without relying on the legacy 4,000-file quick-open index.
 pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> {
     let needle = query.to_lowercase();
@@ -1648,6 +1670,26 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[tokio::test]
+    async fn tree_status_reports_real_working_tree_changes() {
+        let root = tempfile::tempdir().unwrap();
+        super::git(root.path(), &["init", "-q"]).await.unwrap();
+        fs::write(root.path().join("tracked.txt"), "original").unwrap();
+        super::git(root.path(), &["add", "tracked.txt"]).await.unwrap();
+        super::git(root.path(), &["-c", "user.name=Tiller", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]).await.unwrap();
+        fs::write(root.path().join("tracked.txt"), "changed").unwrap();
+        fs::write(root.path().join("new.txt"), "new").unwrap();
+        let monitor = root.path().join("monitor.sh");
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+        super::git(root.path(), &["config", "core.fsmonitor", monitor.to_str().unwrap()]).await.unwrap();
+        let status = super::tree_status(root.path()).await.unwrap();
+        assert!(!root.path().join("monitor-ran").exists());
+        assert_eq!(status["entries"]["tracked.txt"], "modified");
+        assert_eq!(status["entries"]["new.txt"], "untracked");
+    }
 
     #[test]
     fn tree_delete_removes_nested_items_without_following_symlinks() {

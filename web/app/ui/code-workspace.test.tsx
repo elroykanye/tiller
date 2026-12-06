@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { CodeWorkspace } from './code-workspace';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 vi.mock('./code-editor', () => ({ CodeEditor: () => <div>Editor</div> }));
-vi.mock('./file-tree', () => ({ FileTree: () => <div>Tree</div> }));
+vi.mock('./file-tree', () => ({ ProjectFileTree: () => <div>Tree</div> }));
 import { request } from '../../lib/runner';
 it('searches project filenames on the server and reports a result limit', async () => {
   vi.mocked(request).mockResolvedValueOnce({ paths: ['src/late-file.ts'], limited: true, incomplete: true });

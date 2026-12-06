@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { FileTree } from './file-tree';
+import { FileTree, ProjectFileTree } from './file-tree';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
 it('opens a folder lazily and selects a file', async () => {
@@ -54,4 +54,20 @@ it('requires confirmation before deleting a selected folder', async () => {
   expect(request).not.toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' });
   fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
   await vi.waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' }));
+});
+
+it('labels working-tree changes from Git', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: [{ path: 'note.txt', kind: 'file' }] });
+  render(<FileTree project="p" onOpen={() => {}} statuses={{ 'note.txt': 'modified' }} />);
+  await screen.findByRole('button', { name: /note.txt/ });
+  expect(screen.getByLabelText('Git status: modified')).toHaveTextContent('M');
+});
+
+it('loads and explains project working-tree indicators', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/tree-status')
+    ? { entries: { 'note.txt': 'modified' } } as never
+    : { entries: [{ path: 'note.txt', kind: 'file' }] } as never);
+  render(<ProjectFileTree project="p" onOpen={() => {}} />);
+  expect(await screen.findByLabelText('Git status: modified')).toBeInTheDocument();
+  expect(screen.getByText(/Git indicators show working-tree changes/)).toBeInTheDocument();
 });
