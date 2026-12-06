@@ -6,7 +6,7 @@ import {Button, Callout, Code, Flex, Text} from '@radix-ui/themes';
 type Input={path:string;revision?:string;command:string};
 type Preset={label:string;command:string;note:string;missing:string[]};
 export type VerificationReport={
-  revision:string;sandbox_ready:boolean;runtimes:Record<string,string>;presets:Preset[];missing:string[];recognized:boolean;
+  revision:string|null;sandbox_ready:boolean;runtimes:Record<string,string>;presets:Preset[];missing:string[];recognized:boolean;
 };
 
 export function VerificationPreflight({path,revision,command,load,onSelect,pins,onPin}:Input&{
@@ -38,7 +38,7 @@ export function VerificationPreflight({path,revision,command,load,onSelect,pins,
     </Button></Flex>
     {failure?.key===key&&<Callout.Root size="1" color="red" role="alert"><Callout.Text>{failure.message}</Callout.Text></Callout.Root>}
     {report&&<Flex role="region" aria-label="Test setup" direction="column" gap="2">
-      <Text size="1" color="gray">Committed files at <Code size="1">{report.revision.slice(0,12)}</Code></Text>
+      <Text size="1" color="gray">{report.revision?<>Committed files at <Code size="1">{report.revision.slice(0,12)}</Code></>:'Files in the working folder'}</Text>
       {report.sandbox_ready?<Text size="1" color="gray">Test sandbox ready.</Text>:
         <Callout.Root size="1" color="amber"><Callout.Text>The test sandbox could not start. Check Bubblewrap in Connections.</Callout.Text></Callout.Root>}
       {Object.keys(report.runtimes).length>0&&<Flex gap="1" wrap="wrap">
@@ -53,7 +53,7 @@ export function VerificationPreflight({path,revision,command,load,onSelect,pins,
       {report.sandbox_ready&&!!command.trim()&&(missing?.length
         ?<Text size="1" color="amber">Missing from the test sandbox · {missing.join(', ')}</Text>
         :<Text size="1" color="gray">{recognized?'The required runtimes are available.':'For a custom command, review its tools and dependencies before running.'}</Text>)}
-      {recognized&&!preset&&<Text size="1" color="amber">The selected commit has no matching test files or manifest for this preset.</Text>}
+      {recognized&&!preset&&<Text size="1" color="amber">{report.revision?'The selected commit':'The working folder'} has no matching test files or manifest for this preset.</Text>}
       {onSelect&&report.presets.map(item=><Flex key={item.command} align="start" gap="2">
         <Button size="1" type="button" variant={preset===item?'solid':'soft'} onClick={()=>onSelect(item.command)}>
           Use {item.label}

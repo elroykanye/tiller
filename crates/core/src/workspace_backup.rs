@@ -1,5 +1,5 @@
 //! Portable workspace history. The JSON envelope is separate from the on-disk live state.
-use crate::Workbench;
+use crate::{ExchangeStatus, Workbench};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, io};
@@ -146,10 +146,23 @@ fn strip_runtime_links(data: &mut Workbench) {
         chat.retry_message = None;
         for message in &mut chat.messages {
             message.request_id = None;
+            message.task_offer = None;
             message
                 .references
                 .retain(|reference| reference.reviewed_image().is_none());
             message.context_usage = message.context_usage.take().and_then(history_usage);
+            if let Some(exchange) = &mut message.exchange
+                && matches!(
+                    exchange.status,
+                    ExchangeStatus::Queued | ExchangeStatus::Pending | ExchangeStatus::Held
+                )
+            {
+                exchange.status = ExchangeStatus::Failed;
+                exchange.reply = Some(
+                    "The question was still pending when this workspace was backed up.".into(),
+                );
+                exchange.answered_at_ms = None;
+            }
         }
     }
     for run in &mut data.runs {

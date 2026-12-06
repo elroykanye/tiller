@@ -137,6 +137,7 @@ mod tests {
             model: Some("fixture".into()),
             provider: None,
             omitted_messages: 0,
+            observations: None,
             messages: vec![PiMessage {
                 role: "system".into(),
                 text: "Local fixture".into(),

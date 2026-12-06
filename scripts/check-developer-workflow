@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir "$fixture/bin"
+install -m 700 crates/desktop/tests/fixtures/developer-gh.py "$fixture/bin/gh"
+unset TILLER_GITHUB_CLIENT_ID
+PATH="$fixture/bin:$PATH" TILLER_DEVELOPER_FIXTURE="$fixture" cargo test --locked --offline -p tiller-desktop --test workspace_delivery developer_ticket_to_draft -- --ignored --nocapture

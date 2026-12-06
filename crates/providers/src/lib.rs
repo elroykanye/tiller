@@ -1,7 +1,21 @@
+mod harness_settings;
+pub use harness_settings::{HarnessSettings, RoutingMode};
+
+mod pi_runtime_controls;
+pub use pi_runtime_controls::{
+    LivePiInput, PackageAction, PiCacheActivity, PiInventory, PiPendingInput, PiRetryStatus, PiRpc,
+    ProjectTrust, RuntimeOptions,
+};
+
+mod pi_settings;
+mod pi_worker;
+pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
+
+use pi_worker::{PiWorker, WORKFLOW_FILE, WorkerKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
     path::{Component, Path, PathBuf},
@@ -20,6 +34,14 @@ pub struct Engine {
     pub claude_bridge: PathBuf,
     pi: Option<PiRuntime>,
     capture_assembly: bool,
+    runtime_options: std::sync::Mutex<RuntimeOptions>,
+    pi_inventories: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PiInventory>>>,
+    pi_workers: std::sync::Mutex<pi_worker::WorkerPool>,
+    pi_project_trust: std::sync::Mutex<HashMap<PathBuf, ProjectTrust>>,
+    live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
+    pi_package_jobs: tokio::sync::Mutex<()>,
+    settings: std::sync::Mutex<PiSettings>,
+    harness: std::sync::Mutex<HarnessSettings>,
 }
 
 /// Absolute paths to the private Pi installation supplied by a desktop host.
@@ -32,10 +54,34 @@ pub struct PiRuntime {
 
 #[derive(Clone, Copy)]
 pub enum ToolAccess {
+    IndependentReview,
+    Proposal,
     None,
     Fixture,
     Project,
     ReadOnly,
+    Delegated,
+    Routing,
+}
+
+#[derive(Serialize)]
+pub struct SubscriptionModels {
+    pub gpt: Vec<String>,
+    pub claude: Vec<String>,
+    pub default_gpt: String,
+    pub default_claude: String,
+    pub context_labels: HashMap<String, String>,
+}
+
+pub struct ChatTools<'a> {
+    pub socket: &'a Path,
+    pub run_consultation: bool,
+    pub review_edits: bool,
+    pub can_start: bool,
+    pub can_assign: bool,
+    pub can_ask: bool,
+    pub system_prompt: &'a str,
+    pub model: Option<&'a str>,
 }
 
 pub struct McpSession<'a> {
@@ -115,6 +161,35 @@ pub struct PiRequest {
     pub provider: Option<String>,
     pub messages: Vec<PiMessage>,
     pub omitted_messages: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observations: Option<PiRequestObservations>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PiRequestObservations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_settings: Option<ObservedPiSettings>,
+    pub rule_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_text: Option<Vec<PiRuleText>>,
+    pub advertised_skills: Vec<String>,
+    pub read_skills: Vec<String>,
+    pub active_tools: Vec<String>,
+    pub completed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_tools: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PiRuleText {
+    pub path: String,
+    pub text: String,
+    pub digest: String,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -125,12 +200,31 @@ pub struct PiMessage {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct ObservedPiSettings {
+    pub compaction_enabled: bool,
+    pub reserve_tokens: u64,
+    pub keep_recent_tokens: u64,
+    pub retry_enabled: bool,
+    pub max_retries: u64,
+    pub base_delay_ms: u64,
+    pub max_agent_delay_ms: u64,
+    pub provider_retries: Option<u64>,
+    pub provider_timeout_ms: Option<u64>,
+    pub max_provider_delay_ms: Option<u64>,
+    pub cache_warming: pi_runtime_controls::CacheWarming,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ContextUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_settings: Option<ObservedPiSettings>,
     pub model: String,
     pub provider: String,
     pub context_window: Option<u64>,
     pub context_tokens: Option<u64>,
     pub resumed: bool,
+    #[serde(default)]
+    pub worker_reused: bool,
     #[serde(default)]
     pub compactions: u64,
     #[serde(default)]
@@ -139,7 +233,7 @@ pub struct ContextUsage {
     pub capture_id: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ResponseUsage {
     pub input: u64,
     pub output: u64,
@@ -170,6 +264,35 @@ impl ResponseUsage {
         self.output = self.output.saturating_add(usage.output);
         self.cache_read = self.cache_read.saturating_add(usage.cache_read);
         self.cache_write = self.cache_write.saturating_add(usage.cache_write);
+    }
+}
+
+#[derive(Default)]
+struct TurnCacheMeter {
+    streaming: HashSet<String>,
+    usage: Option<ResponseUsage>,
+}
+
+impl TurnCacheMeter {
+    fn record(&mut self, event: &Value) {
+        let Some(id) = event["refresh_id"].as_str().filter(|id| id.len() == 36) else {
+            return;
+        };
+        match event["refresh"].as_str() {
+            Some("started") if event["phase"] == "streaming" && self.streaming.len() < 8 => {
+                self.streaming.insert(id.to_owned());
+            }
+            Some("completed" | "unconfirmed") if self.streaming.remove(id) => {
+                if event["refresh"] == "completed"
+                    && let Some(usage) = ResponseUsage::parse(event)
+                {
+                    self.usage
+                        .get_or_insert_with(ResponseUsage::default)
+                        .add(usage);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -264,6 +387,8 @@ fn display_path(root: &Path, raw: &str) -> Option<String> {
                     lower.as_str(),
                     ".git"
                         | ".secrets"
+                        | ".elivo-secrets"
+                        | ".credentials"
                         | ".ssh"
                         | ".aws"
                         | ".gnupg"
@@ -289,23 +414,134 @@ fn display_path(root: &Path, raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
+    let bytes=match std::fs::read(directory.join("agent-model.json")){
+        Ok(bytes)=>bytes,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let (saved_provider,model):(String,String)=serde_json::from_slice(&bytes).map_err(|_|"Invalid saved agent model")?;
+    if saved_provider!=provider{return Ok(None)}
+    if model.is_empty() || model.len()>160 || !model.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-/:".contains(&b)){
+        return Err("Invalid saved agent model".into())
+    }
+    Ok(Some(model))
+}
+
+const SESSION_READ_TOOLS: &[&str] = &[
+    "review_record",
+    "public_page",
+    "inspect_project",
+    "project_roots",
+    "continue_lane",
+    "list_agents",
+    "cron_list",
+    "background_list",
+    "background_output",
+    "pace_loop",
+    "read_memory",
+    "external_inbox",
+    "notebook_list",
+    "artifact_list",
+    "artifact_open",
+    "watch_list",
+    "verdict_show",
+    "version_reservations",
+    "cluster_inventory",
+];
+pub const PROJECT_MOUNTS: &str = include_str!("../assets/project_mounts.py");
+
+const SESSION_PROJECT_TOOLS: &[&str] = &[
+    "bash",
+    "git_stage",
+    "git_commit",
+    "git_inspect",
+    "prepare_npm_dependencies",
+    "ask_user",
+    "save_memory",
+    "reserve_version",
+    "verdict_run",
+    "handover",
+    "study_practice",
+    "study_grade",
+    "study_review_due",
+    "research_claim",
+    "research_source",
+    "research_cite",
+    "research_search",
+    "research_import",
+    "research_assess",
+    "research_draft",
+    "research_annotate",
+    "spawn_agent",
+    "send_message",
+    "assign_session",
+    "return_assignment",
+    "review_assignment",
+    "background_start",
+    "background_stop",
+    "cron_create",
+    "cron_delete",
+    "watch_file",
+    "watch_start",
+    "watch_stop",
+    "draft_outbound",
+    "artifact_publish",
+    "artifact_comment",
+    "artifact_watch",
+    "external_read",
+    "external_reply",
+    "external_worker",
+];
+
 impl Engine {
     /// Prepare bundled helpers in a caller-owned private state directory.
     pub fn new(state: PathBuf, claude: PathBuf, claude_bridge: PathBuf) -> std::io::Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
         let state = state.canonicalize()?;
         let assets = state.join("provider-assets");
-        if !assets.exists() {
-            fs::create_dir(&assets)?;
-        }
+        fs::create_dir_all(&assets)?;
         fs::set_permissions(&assets, fs::Permissions::from_mode(0o700))?;
+        fs::create_dir_all(assets.join("workflows"))?;
         for (name, source) in [
+            (
+                "native-writer.mjs",
+                include_str!("../assets/native-writer.mjs"),
+            ),
+            (
+                "native-owner.mjs",
+                include_str!("../assets/native-owner.mjs"),
+            ),
+            ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
+            ("native-shell.mjs", include_str!("../assets/native-shell.mjs")),
+            ("project_mounts.py", PROJECT_MOUNTS),
+            ("local_git.py", include_str!("../assets/local_git.py")),
             ("connect.mjs", include_str!("../assets/connect.mjs")),
+            (
+                "project-rules.mjs",
+                include_str!("../assets/project-rules.mjs"),
+            ),
             ("guard.ts", include_str!("../assets/guard.ts")),
+            ("redact-text.mjs", include_str!("../assets/redact-text.mjs")),
+            ("lifecycle.mjs", include_str!("../assets/lifecycle.mjs")),
             ("mcp.mjs", include_str!("../assets/mcp.mjs")),
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
+            ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
+            ("live-input.mjs", include_str!("../assets/live-input.mjs")),
+            (
+                "pi-inventory.mjs",
+                include_str!("../assets/pi-inventory.mjs"),
+            ),
+            ("pi-cache.mjs", include_str!("../assets/pi-cache.mjs")),
+            ("pi-packages.mjs", include_str!("../assets/pi-packages.mjs")),
+            ("pi-session.mjs", include_str!("../assets/pi-session.mjs")),
+            ("chat-system.md", include_str!("../assets/chat-system.md")),
+            (
+                "chat-workflow.mjs",
+                include_str!("../assets/chat-workflow.mjs"),
+            ),
             (
                 "image-attachments.mjs",
                 include_str!("../assets/image-attachments.mjs"),
@@ -315,9 +551,15 @@ impl Engine {
         ] {
             let output = assets.join(name);
             if fs::read_to_string(&output).as_deref().ok() != Some(source) {
-                let temporary = output.with_extension("tmp");
-                fs::write(&temporary, source)?;
-                fs::rename(temporary, &output)?;
+                let mut temporary = tempfile::NamedTempFile::new_in(&assets)?;
+                std::io::Write::write_all(&mut temporary, source.as_bytes())?;
+                if name == "claude-child.sh" {
+                    temporary
+                        .as_file()
+                        .set_permissions(fs::Permissions::from_mode(0o700))?;
+                }
+                temporary.as_file().sync_all()?;
+                temporary.persist(&output)?;
             }
         }
         fs::set_permissions(
@@ -326,6 +568,24 @@ impl Engine {
         )?;
         Ok(Self {
             sessions: state.join("pi-sessions"),
+            settings: pi_settings::load(&assets)?,
+            runtime_options: std::sync::Mutex::new(pi_runtime_controls::load(&assets)?),
+            pi_inventories: std::sync::Arc::new(std::sync::Mutex::new(
+                pi_runtime_controls::restore_inventories(&assets),
+            )),
+            pi_workers: std::sync::Mutex::default(),
+            live_pi: std::sync::Mutex::default(),
+            pi_package_jobs: tokio::sync::Mutex::default(),
+            pi_project_trust: std::sync::Mutex::new(
+                match fs::read(assets.join("tiller-pi-project-trust.json")) {
+                    Ok(bytes) => serde_json::from_slice(&bytes)?,
+                    Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {
+                        HashMap::new()
+                    }
+                    Err(problem) => return Err(problem),
+                },
+            ),
+            harness: std::sync::Mutex::new(harness_settings::load(&assets)?),
             assets,
             claude,
             claude_bridge,
@@ -347,6 +607,134 @@ impl Engine {
 
     pub fn bundled_node(&self) -> Option<&Path> {
         self.pi.as_ref().map(|pi| pi.node.as_path())
+    }
+
+    pub fn settings(&self) -> PiSettings {
+        self.settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn save_settings(&self, settings: PiSettings) -> std::io::Result<()> {
+        let mut saved = self
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pi_settings::save(&self.assets, &settings)?;
+        *saved = settings;
+        self.stop_idle_pi();
+        Ok(())
+    }
+
+    pub fn harness_settings(&self) -> HarnessSettings {
+        self.harness
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn save_harness_settings(&self, settings: HarnessSettings) -> std::io::Result<()> {
+        let mut saved = self
+            .harness
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        harness_settings::save(&self.assets, &settings)?;
+        *saved = settings;
+        self.stop_idle_pi();
+        Ok(())
+    }
+
+    pub fn bundled_settings_reference(&self) -> Option<(String, String)> {
+        let package = self.pi.as_ref()?.sdk.parent()?.parent()?;
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(package.join("package.json")).ok()?).ok()?;
+        let version = manifest.get("version")?.as_str()?.to_owned();
+        let catalog = fs::read_to_string(package.join("docs/settings.md")).ok()?;
+        Some((version, catalog))
+    }
+
+    pub fn default_model(provider: &str) -> String {
+        if provider == "Claude" {
+            env::var("WORKBENCH_CLAUDE_MODEL").unwrap_or_else(|_| "haiku".into())
+        } else {
+            env::var("WORKBENCH_GPT_MODEL").unwrap_or_else(|_| "gpt-6-sol".into())
+        }
+    }
+
+    /// Discover supported subscription model IDs without loading user/project extensions.
+    pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
+        let mut command = self.pi_command();
+        command.current_dir(&self.assets).args([
+            "--offline",
+            "--no-approve",
+            "--no-extensions",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+            "--no-themes",
+        ]);
+        if self.claude_bridge.is_file() {
+            command.arg("--extension").arg(&self.claude_bridge);
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            command.arg("--list-models").output(),
+        )
+        .await
+        .map_err(|_| "Pi’s model catalog timed out.")?
+        .map_err(|_| "Could not start Pi to list models.")?;
+        if !output.status.success() {
+            return Err("Pi could not list its subscription models.".into());
+        }
+        let mut models = SubscriptionModels {
+            gpt: Vec::new(),
+            claude: Vec::new(),
+            default_gpt: Self::default_model("GPT"),
+            default_claude: Self::default_model("Claude"),
+            context_labels: HashMap::new(),
+        };
+        for row in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut columns = row.split_whitespace();
+            let Some(namespace) = columns.next() else {
+                continue;
+            };
+            let destination = match namespace {
+                "openai-codex" => &mut models.gpt,
+                "claude-code-cli" => &mut models.claude,
+                _ => continue,
+            };
+            if let Some(id) = columns.next().filter(|id| {
+                !id.starts_with('-')
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            }) {
+                destination.push(id.to_owned());
+                if let Some(context) = columns.next().filter(|label| {
+                    !label.is_empty()
+                        && label.len() <= 16
+                        && label.bytes().any(|byte| byte.is_ascii_digit())
+                        && label
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || b".kKmM".contains(&byte))
+                }) {
+                    models
+                        .context_labels
+                        .insert(format!("{namespace}/{id}"), context.to_owned());
+                }
+            }
+        }
+        for choices in [&mut models.gpt, &mut models.claude] {
+            choices.sort();
+            choices.dedup();
+        }
+        if models.gpt.is_empty() && models.claude.is_empty() {
+            return Err("Pi did not report subscription models.".into());
+        }
+        Ok(models)
     }
 
     /// Recover file metadata from a Pi transcript when both session IDs and the checkout match.
@@ -407,6 +795,7 @@ impl Engine {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "WORKBENCH_PI_SDK",
+            "PI_CODING_AGENT_DIR",
         ] {
             if let Some(value) = env::var_os(key) {
                 cmd.env(key, value);
@@ -424,6 +813,145 @@ impl Engine {
             .env("DISABLE_AUTOUPDATER", "1")
             .env("DISABLE_TELEMETRY", "1");
         cmd
+    }
+
+    pub fn native_registry(&self) -> tiller_native_sessions::Registry {
+        tiller_native_sessions::Registry::at(self.assets.parent().expect("profile"))
+    }
+
+    fn managed_directory(&self, id: &str, cwd: &Path) -> Result<Option<PathBuf>, String> {
+        let registry = self.native_registry();
+        let Ok(dir) = registry.directory(id) else {
+            return Ok(None);
+        };
+        if !dir.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let meta = registry.get(id).map_err(|e| e.to_string())?;
+        if meta.cwd != cwd {
+            return Err("The Pi session belongs to another project.".into());
+        }
+        Ok(Some(dir))
+    }
+
+    fn bind_managed(&self, command: &mut Command, directory: &Path, surface: &str) {
+        command
+            .env("TILLER_NATIVE_SESSION_DIR", directory)
+            .env("TILLER_NATIVE_SURFACE", surface)
+            .arg("--no-extensions");
+    }
+
+    pub fn terminal_session(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+    ) -> Result<Command, String> {
+        let directory = self
+            .managed_directory(id, cwd)?
+            .ok_or("Unknown managed session")?;
+        let mut command = self.prepare_runtime(false, &self.runtime_options());
+        self.bind_managed(&mut command, &directory, "terminal");
+        let settings = self.settings();
+        if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {
+            command.arg(flag);
+        }
+        if !settings.skills {
+            command.arg("--no-skills");
+        }
+        if !settings.context_files {
+            command.arg("--no-context-files");
+        }
+        if !settings.prompt_templates {
+            command.arg("--no-prompt-templates");
+        }
+        if !settings.themes {
+            command.arg("--no-themes");
+        }
+        let namespace = match provider {
+            "GPT" => "openai-codex",
+            "Claude" => {
+                command
+                    .arg("--extension")
+                    .arg(&self.claude_bridge)
+                    .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
+                    .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+                "claude-code-cli"
+            }
+            _ => return Err("Choose GPT or Claude".into()),
+        };
+        command
+            .env(
+                "TILLER_HOOK_REGISTRY",
+                self.assets.parent().expect("profile").join("hooks.json"),
+            )
+            .arg("--extension")
+            .arg(self.assets.join("lifecycle.mjs"));
+        let profile = &settings.profiles.chat;
+        let model = if provider == "Claude" {
+            profile
+                .claude_model
+                .as_ref()
+                .or(settings.claude_model.as_ref())
+        } else {
+            profile.gpt_model.as_ref().or(settings.gpt_model.as_ref())
+        }
+        .cloned()
+        .unwrap_or_else(|| Self::default_model(provider));
+        let model=if let Some(exact)=agent_model(&directory,provider)? {
+            command.env("TILLER_SELECTED_MODEL",&exact).env("TILLER_SELECTED_PROVIDER",namespace);
+            exact
+        }else{model};
+        if let Some(thinking) = profile.thinking.flag().or_else(|| settings.thinking.flag()) {
+            command.args(["--thinking", thinking]);
+        }
+        let harness = self.harness_settings();
+        if !harness.system_prompt.is_empty() {
+            command.args(["--append-system-prompt", &harness.system_prompt]);
+        }
+        let mut tools = ["read", "write", "edit", "ls"]
+            .into_iter()
+            .chain(SESSION_READ_TOOLS.iter().copied())
+            .chain(SESSION_PROJECT_TOOLS.iter().copied())
+            .collect::<Vec<_>>()
+            .join(",");
+        if let Some(mcp) = connectors {
+            self.mcp_environment(&mut command, mcp);
+            command
+                .env("TILLER_ALLOW_MCP", "1")
+                .arg("--extension")
+                .arg(self.assets.join("mcp-session.mjs"));
+            tools.push_str(",mcp__*");
+        }
+        command
+            .current_dir(cwd)
+            .args(["--provider", namespace, "--model", &model])
+            .arg("--session-dir")
+            .arg(directory)
+            .args([
+                "--session-id",
+                id,
+                "--no-mcp",
+                "--tools",
+                &tools,
+                "--extension",
+            ])
+            .arg(self.assets.join("guard.ts"))
+            .env("TILLER_TOOL_ACCESS", "project")
+            .env(
+                "TILLER_NATIVE_EDIT_MODE",
+                if allow_edits { "direct" } else { "review" },
+            )
+            .env(
+                "TILLER_PRIVATE_STATE",
+                self.assets.parent().expect("profile"),
+            );
+        command
+            .arg("--extension")
+            .arg(self.assets.join("native-owner.mjs"));
+        Ok(command)
     }
 
     pub fn pi_login(&self, operation: &str) -> Command {
@@ -454,27 +982,45 @@ impl Engine {
     }
 
     pub async fn ready(&self, provider: &str) -> bool {
-        let mut command = if provider == "Claude" {
+        self.check_subscription(provider).await.is_ok()
+    }
+
+    pub async fn check_subscription(&self, provider: &str) -> Result<(), String> {
+        let claude = provider == "Claude";
+        let mut command = if claude {
             let mut cmd = self.command(&self.claude);
             cmd.args(["auth", "status", "--json"]);
             cmd
         } else {
             self.pi_login("status")
         };
-        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(8), command.output()).await
-        else {
-            return false;
-        };
-        let Ok(status) = serde_json::from_slice::<Value>(&out.stdout) else {
-            return false;
-        };
-        if provider == "Claude" {
-            status["loggedIn"] == true
-                && status["authMethod"] == "claude.ai"
-                && self.claude_bridge.is_file()
-        } else {
-            status["connected"] == true
+        let out = tokio::time::timeout(Duration::from_secs(8), command.output())
+            .await
+            .map_err(|_| format!("{provider} subscription status check timed out."))?
+            .map_err(|_| {
+                if claude {
+                    "Tiller could not start Claude Code. Check the Claude Code installation."
+                } else {
+                    "Tiller could not start Pi to check the ChatGPT subscription."
+                }
+            })?;
+        let status: Value = serde_json::from_slice(&out.stdout)
+            .map_err(|_| format!("{provider} returned an unreadable subscription status."))?;
+        let flag = if claude { "loggedIn" } else { "connected" };
+        match status[flag].as_bool() {
+            Some(false) => return Err(format!("{provider} needs a subscription sign-in.")),
+            Some(true) if out.status.success() => (),
+            _ => return Err(format!("{provider} could not confirm subscription status.")),
         }
+        if claude && status["authMethod"] != "claude.ai" {
+            return Err(
+                "Claude Code needs a Claude subscription login for use with Tiller.".into(),
+            );
+        }
+        if claude && !self.claude_bridge.is_file() {
+            return Err("Claude Code is signed in. Tiller’s Pi bridge is missing.".into());
+        }
+        Ok(())
     }
 
     pub async fn call(
@@ -622,13 +1168,96 @@ impl Engine {
         access: ToolAccess,
         mcp: Option<McpSession<'_>>,
         images: &[ImageAttachment],
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        self.call_with_chat_tools(
+            provider, dir, session, prompt, access, mcp, images, None, observe, delta,
+        )
+        .await
+    }
+
+    pub async fn call_with_chat_tools(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        self.call_with_transcript(
+            provider, dir, session, session, prompt, access, mcp, images, chat_tools, observe,
+            delta,
+        )
+        .await
+    }
+
+    /// Route live controls by operation ID while keeping Pi history under its own transcript ID.
+    pub async fn call_with_transcript(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
-        if !self.ready(provider).await {
-            return Err(format!("{provider} needs a subscription sign-in.").into());
+        self.check_subscription(provider).await?;
+        let settings = self.settings();
+        let inventory = matches!(
+            access,
+            ToolAccess::Project
+                | ToolAccess::IndependentReview
+                | ToolAccess::ReadOnly
+                | ToolAccess::Proposal
+                | ToolAccess::Delegated
+        );
+        let lease = self.start_pi_session(session)?;
+        let managed = self.managed_directory(transcript, dir)?;
+        let use_rpc = self.has_native_runtime()
+            && !matches!(access, ToolAccess::Fixture | ToolAccess::Routing);
+        let keep_worker = use_rpc && mcp.is_none() && images.is_empty();
+        let activity_root = dir.canonicalize().ok();
+        let runtime_options = self.runtime_options();
+        let idle_warming = inventory
+            && keep_worker
+            && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
+        let mut command = self.prepare_runtime(inventory || keep_worker, &runtime_options);
+        if let Some(directory) = managed.as_ref() {
+            self.bind_managed(&mut command, directory, "desktop");
         }
-        let mut command = self.pi_command();
+        if !idle_warming {
+            command.env("TILLER_CLI_TURN", "1");
+        }
+        let run_consultation = chat_tools
+            .as_ref()
+            .is_some_and(|tools| tools.run_consultation);
+        let profile = match access {
+            ToolAccess::Routing => None,
+            ToolAccess::Delegated | ToolAccess::None => Some(&settings.profiles.chat),
+            _ if chat_tools.is_some() && !run_consultation => Some(&settings.profiles.chat),
+            ToolAccess::IndependentReview | ToolAccess::ReadOnly => Some(&settings.profiles.review),
+            ToolAccess::Project | ToolAccess::Proposal | ToolAccess::Fixture => {
+                Some(&settings.profiles.build)
+            }
+        };
+        let profile_model = profile.and_then(|profile| {
+            if provider == "Claude" {
+                profile.claude_model.as_deref()
+            } else {
+                profile.gpt_model.as_deref()
+            }
+        });
         let (namespace, selected_model) = if provider == "Claude" {
             command.arg("--extension").arg(&self.claude_bridge);
             command
@@ -636,35 +1265,112 @@ impl Engine {
                 .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
             (
                 "claude-code-cli",
-                env::var("WORKBENCH_CLAUDE_MODEL").unwrap_or_else(|_| "haiku".into()),
+                settings
+                    .claude_model
+                    .clone()
+                    .unwrap_or_else(|| Self::default_model("Claude")),
             )
         } else {
             (
                 "openai-codex",
-                env::var("WORKBENCH_GPT_MODEL").unwrap_or_else(|_| "gpt-6-sol".into()),
+                settings
+                    .gpt_model
+                    .clone()
+                    .unwrap_or_else(|| Self::default_model("GPT")),
             )
         };
+        let model_override = chat_tools.as_ref().and_then(|tools| tools.model);
+        let exact=managed.as_ref().map(|directory|agent_model(directory,provider)).transpose()?.flatten();
+        let selected_model = model_override.or(exact.as_deref()).or(profile_model).unwrap_or(&selected_model);
+        if exact.is_some() || model_override.is_some()
+            || profile_model.is_some()
+            || (provider == "Claude" && settings.claude_model.is_some())
+            || (provider != "Claude" && settings.gpt_model.is_some())
+        {
+            command
+                .env("TILLER_SELECTED_MODEL", selected_model)
+                .env("TILLER_SELECTED_PROVIDER", namespace);
+        }
         command
             .args([
                 "--provider",
                 namespace,
                 "--model",
-                &selected_model,
-                "--no-approve",
-                "--no-context-files",
-                "--no-mcp",
-                "--no-extensions",
-                "--no-skills",
-                "--no-prompt-templates",
+                selected_model,
                 "--mode",
-                "json",
-                "--print",
+                if use_rpc { "rpc" } else { "json" },
             ])
             .arg("--session-dir")
-            .arg(&self.sessions)
-            .args(["--session-id", session, "--extension"])
-            .arg(self.assets.join("context.ts"));
-        if self.capture_assembly {
+            .arg(managed.as_ref().unwrap_or(&self.sessions))
+            .args(["--session-id", transcript, "--extension"])
+            .arg(self.assets.join("context.ts"))
+            .env(
+                "TILLER_HOOK_REGISTRY",
+                self.assets
+                    .parent()
+                    .expect("private state")
+                    .join("hooks.json"),
+            )
+            .arg("--extension")
+            .arg(self.assets.join("lifecycle.mjs"));
+        if !use_rpc {
+            command.arg("--print");
+        }
+        let fixture = matches!(access, ToolAccess::Fixture);
+        let isolated = fixture || matches!(access, ToolAccess::Routing);
+        if matches!(access, ToolAccess::Routing) {
+            command.arg("--no-session");
+        }
+        let native_mcp = managed.is_none()
+            && !isolated
+            && !matches!(
+                access,
+                ToolAccess::Delegated | ToolAccess::IndependentReview
+            )
+            && settings.native_mcp
+            && mcp.is_none();
+        let skills = !isolated && settings.skills;
+        if let Some(flag) = self.project_resource_flag(dir, !isolated && settings.project_resources)
+        {
+            command.arg(flag);
+        }
+        for (disabled, flag) in [
+            (isolated || !settings.extensions, "--no-extensions"),
+            (!native_mcp, "--no-mcp"),
+            (!skills, "--no-skills"),
+            (
+                isolated || !settings.prompt_templates,
+                "--no-prompt-templates",
+            ),
+            (isolated || !settings.themes, "--no-themes"),
+            (
+                !settings.context_files || isolated || matches!(access, ToolAccess::None),
+                "--no-context-files",
+            ),
+        ] {
+            if disabled {
+                command.arg(flag);
+            }
+        }
+        if native_mcp && !settings.extensions {
+            command.args(["--extension", "builtin:mcp"]);
+        }
+        if let Some(thinking) = profile
+            .and_then(|profile| profile.thinking.flag())
+            .or_else(|| settings.thinking.flag())
+        {
+            command.args(["--thinking", thinking]);
+        }
+        if settings.offline_catalog {
+            command.arg("--offline");
+        }
+        if settings.long_cache {
+            command.env("PI_CACHE_RETENTION", "long");
+        }
+        if self.capture_assembly
+            && settings.capture_requests
+            && !matches!(access, ToolAccess::Routing)
+        {
             command.env("TILLER_CAPTURE_ASSEMBLY", "1");
             if let Some(pi) = &self.pi {
                 command.env("WORKBENCH_PI_SDK", &pi.sdk);
@@ -680,40 +1386,144 @@ impl Engine {
                 .arg("--extension")
                 .arg(self.assets.join("mcp-session.mjs"));
         }
-        match access {
-            ToolAccess::None => {
-                if has_mcp {
-                    command.args(["--no-builtin-tools", "--tools", "mcp__*"]);
-                } else {
-                    command.arg("--no-tools");
+        let (scope, mut tools) = match access {
+            ToolAccess::None if skills => ("unscoped", vec!["read"]),
+            ToolAccess::None | ToolAccess::Routing => ("unscoped", vec![]),
+            ToolAccess::Fixture => ("fixture", vec!["read", "edit", "write"]),
+            ToolAccess::Project => ("project", vec!["read", "edit", "write"]),
+            ToolAccess::IndependentReview
+            | ToolAccess::ReadOnly
+            | ToolAccess::Proposal
+            | ToolAccess::Delegated => ("review", vec!["read"]),
+        };
+        if managed.is_some()
+            && !matches!(
+                access,
+                ToolAccess::None | ToolAccess::Delegated | ToolAccess::Routing
+            )
+        {
+            tools.extend_from_slice(SESSION_READ_TOOLS);
+            if matches!(access, ToolAccess::Project) {
+                tools.extend_from_slice(SESSION_PROJECT_TOOLS);
+            }
+        }
+        if has_mcp || native_mcp {
+            tools.push("mcp__*");
+        }
+        if matches!(
+            access,
+            ToolAccess::Project
+                | ToolAccess::IndependentReview
+                | ToolAccess::ReadOnly
+                | ToolAccess::Proposal
+        ) {
+            if settings.directory_listing {
+                tools.push("ls");
+            }
+            if settings.file_search {
+                tools.push("grep");
+            }
+        }
+        if native_mcp {
+            command.env("TILLER_NATIVE_MCP", "1");
+            if settings.native_tool_search {
+                command.env("TILLER_NATIVE_TOOL_SEARCH", "1");
+                tools.push("tool_search");
+            }
+            tools.extend([
+                "list_mcp_resources",
+                "list_mcp_resource_templates",
+                "read_mcp_resource",
+            ]);
+        }
+        if chat_tools.is_none() {
+            let harness = self.harness_settings();
+            let instructions = if matches!(access, ToolAccess::Delegated) {
+                &harness.handoff_prompt
+            } else {
+                &harness.run_guidance
+            };
+            if !instructions.trim().is_empty() {
+                command.args(["--append-system-prompt", instructions]);
+            }
+        }
+        let workflow_socket = chat_tools.as_ref().map(|tools| tools.socket);
+        if managed.is_some()
+            && let Some(chat) = &chat_tools
+        {
+            if chat.review_edits {
+                command.env("TILLER_NATIVE_EDIT_MODE", "review");
+            }
+            if !chat.system_prompt.is_empty() {
+                command.args(["--append-system-prompt", chat.system_prompt]);
+            }
+        }
+        if let Some(chat_tools) = chat_tools.filter(|_| managed.is_none()) {
+            command
+                .env("TILLER_CHAT_TOOLS", "1")
+                .env("TILLER_SYSTEM_PROMPT", chat_tools.system_prompt)
+                .arg("--extension")
+                .arg(self.assets.join("chat-workflow.mjs"));
+            if run_consultation {
+                command.env("TILLER_RUN_CONSULTATION", "1");
+            }
+            tools.extend([
+                "tiller_task_status",
+                "tiller_read_memory",
+                "tiller_pace_loop",
+                "tiller_list_cluster",
+            ]);
+            if !run_consultation {
+                tools.extend([
+                    "tiller_ask_user",
+                    "tiller_draft_outbound",
+                    "tiller_save_memory",
+                ]);
+            }
+            if chat_tools.can_ask {
+                command.env("TILLER_CHAT_CAN_ASK", "1");
+                tools.extend(["tiller_list_chats", "tiller_ask_chat", "tiller_reply_peer"]);
+            }
+            if chat_tools.can_assign {
+                command.env("TILLER_CAN_ASSIGN_LANE", "1");
+                if chat_tools.can_start {
+                    tools.push("tiller_spawn_agent");
                 }
             }
-            scope => {
-                let (scope, tools) = match scope {
-                    ToolAccess::Fixture => ("fixture", "read,edit,write"),
-                    ToolAccess::Project => ("project", "read,edit,write"),
-                    ToolAccess::ReadOnly => ("review", "read"),
-                    ToolAccess::None => unreachable!(),
-                };
-                let tools = if has_mcp {
-                    format!("{tools},mcp__*")
-                } else {
-                    tools.to_owned()
-                };
-                command
-                    .env("TILLER_TOOL_ACCESS", scope)
-                    .env(
-                        "TILLER_PRIVATE_STATE",
-                        self.assets.parent().expect("assets inside state"),
-                    )
-                    .args(["--tools", &tools, "--extension"])
-                    .arg(self.assets.join("guard.ts"));
+            if chat_tools.can_start {
+                let inline = (managed.is_some() || matches!(access, ToolAccess::Project))
+                    && !run_consultation;
+                if inline {
+                    command.env("TILLER_INLINE_EDIT", "1");
+                }
+                if !inline || chat_tools.can_assign {
+                    tools.push("tiller_start_task");
+                }
+                command.env("TILLER_CHAT_CAN_START", "1");
+                tools.extend([
+                    "tiller_background_check",
+                    "tiller_stop_task",
+                    "tiller_watch_file",
+                ]);
             }
+        }
+        if tools.is_empty() {
+            command.arg("--no-tools");
+            if managed.is_some(){command.env("TILLER_TOOL_ACCESS",scope).arg("--extension").arg(self.assets.join("guard.ts"));}
+        } else {
+            command
+                .env("TILLER_TOOL_ACCESS", scope)
+                .env(
+                    "TILLER_PRIVATE_STATE",
+                    self.assets.parent().expect("assets inside state"),
+                )
+                .args(["--tools", &tools.join(","), "--extension"])
+                .arg(self.assets.join("guard.ts"));
         }
         // Leave headroom below Linux's limit for a single argument. The frame
         // keeps whitespace intact when Pi trims the piped input before hooks.
-        let framed_stdin = prompt.len() >= 96 * 1024 || prompt.contains('\0');
-        let literal_at = !framed_stdin && prompt.starts_with('@');
+        let framed_stdin = !use_rpc && (prompt.len() >= 96 * 1024 || prompt.contains('\0'));
+        let literal_at = !use_rpc && !framed_stdin && prompt.starts_with('@');
         if !images.is_empty() || literal_at || framed_stdin {
             let encoded =
                 serde_json::to_string(images).map_err(|_| "Could not stage image attachments.")?;
@@ -728,6 +1538,11 @@ impl Engine {
                 command.env("TILLER_FRAMED_STDIN", "1");
             }
         }
+        if managed.is_some() {
+            command
+                .arg("--extension")
+                .arg(self.assets.join("native-owner.mjs"));
+        }
         // Pi treats a positional argument starting with @ as a file. Restore the
         // exact prompt in the input hook after Pi has parsed the arguments.
         let prompt = if literal_at {
@@ -737,35 +1552,143 @@ impl Engine {
         };
         command
             .current_dir(dir)
-            .arg("--")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if framed_stdin {
-            command.stdin(Stdio::piped());
+        if use_rpc {
+            command
+                .env("TILLER_RPC_BOUNDARY", "1")
+                .stdin(Stdio::piped());
+        } else if framed_stdin {
+            command.arg("--").stdin(Stdio::piped());
         } else {
-            command.arg(prompt.as_ref()).stdin(Stdio::null());
+            command.arg("--").arg(prompt.as_ref()).stdin(Stdio::null());
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
-        let stdout = child.stdout.take().ok_or("Could not read Pi output.")?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or("Could not read Pi diagnostics.")?;
-        let stdin = child.stdin.take();
-        tokio::time::timeout(Duration::from_secs(115), async {
-            let send_prompt = async {
-                if let Some(mut stdin) = stdin {
-                    stdin.write_all(b".").await?;
-                    stdin.write_all(prompt.as_bytes()).await?;
-                    stdin.write_all(b".").await?;
+        if let Some(socket) = workflow_socket.filter(|_| !keep_worker) {
+            command.env("TILLER_CHAT_WORKFLOW", socket);
+        }
+        let worker_key = keep_worker.then(|| WorkerKey::for_command(&command, dir));
+        let inventory_lease = activity_root
+            .as_ref()
+            .filter(|_| inventory || keep_worker)
+            .map(|path| self.track_pi_inventory(path.clone(), lease.epoch.number));
+        let initial_sources = worker_key
+            .as_ref()
+            .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
+        let parked = self.take_parked_pi(&lease, worker_key.as_ref()).await;
+        let reused = parked.is_some();
+        let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources) =
+            if let Some(mut worker) = parked {
+                if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
+                    snapshot.cache_owner = Some(lease.epoch.number);
+                    self.store_pi_inventory(path.clone(), snapshot.clone());
                 }
-                Ok::<_, std::io::Error>(())
+                worker
+                    .set_workflow(workflow_socket)
+                    .map_err(|_| "Could not renew the Pi chat workflow.")?;
+                (
+                    worker.child,
+                    worker.output,
+                    worker.diagnostics,
+                    Some(worker.input),
+                    worker.binding,
+                    worker.inventory,
+                    Some(worker.loaded_sources),
+                )
+            } else {
+                let binding = workflow_socket
+                    .filter(|_| keep_worker)
+                    .map(|socket| self.new_turn_binding(socket))
+                    .transpose()
+                    .map_err(|_| "Could not bind the Pi chat workflow.")?;
+                if let Some(file) = &binding {
+                    command.env(WORKFLOW_FILE, file.path());
+                }
+                let mut child = command
+                    .spawn()
+                    .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
+                let stdout =
+                    BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
+                let stderr = BufReader::new(
+                    child
+                        .stderr
+                        .take()
+                        .ok_or("Could not read Pi diagnostics.")?,
+                )
+                .lines();
+                let stdin = child.stdin.take();
+                (child, stdout, stderr, stdin, binding, None, None)
+            };
+        let (live_registration, mut live_inputs) = if use_rpc {
+            let (registration, inputs) = self.register_live_pi(session);
+            (Some(registration), Some(inputs))
+        } else {
+            (None, None)
+        };
+        let live_ready = live_registration
+            .as_ref()
+            .map(|registration| registration.ready.clone());
+        let live_retry = live_registration
+            .as_ref()
+            .map(|registration| registration.retry.clone());
+        let live_pending = live_registration
+            .as_ref()
+            .map(|registration| registration.pending.clone());
+        let _live_registration = live_registration;
+        let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
+        let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
+        let turn = async {
+            let (finished, mut draining) = tokio::sync::watch::channel(false);
+            let mut close_input = draining.clone();
+            let pending_input = std::sync::Mutex::new(HashMap::new());
+            let send_prompt = async {
+                let mut stdin = stdin;
+                if let Some(input) = &mut stdin {
+                    if use_rpc {
+                        use serde_json::json;
+                        let line = json!({"type":"prompt","id":prompt_id,"message":prompt}).to_string() + "\n";
+                        input.write_all(line.as_bytes()).await?;
+                        if let Some(inputs) = &mut live_inputs {
+                            let mut request_id = 0u64;
+                            loop {
+                                let update = tokio::select! {
+                                    biased;
+                                    _ = close_input.changed() => break,
+                                    update = inputs.recv() => update,
+                                };
+                                let Some(update) = update else { break };
+                                if let Some(id) = &update.retry_id {
+                                    let valid = live_retry.as_ref().is_some_and(|retry|
+                                        retry.lock().unwrap_or_else(|error| error.into_inner()).as_ref()
+                                            .is_some_and(|retry| &retry.id == id && retry.waiting()));
+                                    if !valid {
+                                        let _ = update.result.send(Err("Pi is not waiting to retry this request."));
+                                        continue;
+                                    }
+                                    if pending_input.lock().unwrap_or_else(|error| error.into_inner()).values().any(|(_, require_queue)| !require_queue) {
+                                        let _ = update.result.send(Err("A retry cancellation is already pending."));
+                                        continue;
+                                    }
+                                }
+                                request_id += 1;
+                                let id = format!("{input_prefix}{request_id}");
+                                let line = update.input.rpc_message(&id, update.retry_id.as_deref()).to_string() + "\n";
+                                pending_input.lock().unwrap_or_else(|error| error.into_inner())
+                                    .insert(request_id, (update.result, !matches!(update.input,LivePiInput::AbortRetry)));
+                                if input.write_all(line.as_bytes()).await.is_err() { break; }
+                            }
+                        }
+                    } else {
+                        input.write_all(b".").await?;
+                        input.write_all(prompt.as_bytes()).await?;
+                        input.write_all(b".").await?;
+                    }
+                }
+                Ok::<_, std::io::Error>(if keep_worker { stdin } else { None })
             };
             let read_turn = async {
-                let mut lines = BufReader::new(stdout).lines();
+                let mut lines = stdout;
                 let mut result = PiEvents::default();
+                let mut handled_command = false;
                 while let Some(line) = lines
                     .next_line()
                     .await
@@ -777,32 +1700,216 @@ impl Engine {
                         } else if value["type"] == "agent_end" && value["willRetry"] == true {
                             delta(None);
                         }
+                        match value["type"].as_str() {
+                            Some("queue_update") => {
+                                if let (Some(pending), Some(steering), Some(follow_up)) =
+                                    (&live_pending, value["steering"].as_array(), value["followUp"].as_array())
+                                {
+                                    *pending.lock().unwrap_or_else(|error| error.into_inner()) =
+                                        PiPendingInput {
+                                            steering: steering.len(),
+                                            follow_up: follow_up.len(),
+                                        };
+                                }
+                            }
+                            Some("auto_retry_start") => {
+                                if let Some(retry) = &live_retry {
+                                    *retry.lock().unwrap_or_else(|error| error.into_inner()) = PiRetryStatus::scheduled(&value);
+                                }
+                            }
+                            Some("turn_start" | "auto_retry_end" | "agent_settled") => {
+                                if let Some(retry) = &live_retry {
+                                    *retry.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                                }
+                                let cancelled = value["type"] == "auto_retry_end" && value["finalError"] == "Retry cancelled";
+                                let mut pending = pending_input.lock().unwrap_or_else(|error| error.into_inner());
+                                let cancel = pending.iter().find_map(|(number, (_, require_queue))| (!require_queue).then_some(*number));
+                                if let Some((ack, _)) = cancel.and_then(|number| pending.remove(&number)) {
+                                    let _ = ack.send(if cancelled { Ok(()) } else { Err("Pi is no longer waiting to retry this request.") });
+                                }
+                            }
+                            _ => {}
+                        }
                         let summary = result.record(&value);
                         let tool = ToolEvent::parse(&value, dir);
                         if summary.is_some() || tool.is_some() {
                             observe(summary, tool);
                         }
+                        if use_rpc
+                            && value["type"] == "response"
+                            && value["id"] == prompt_id
+                            && value["success"] == false
+                        {
+                            let _ = finished.send(true);
+                            return Err(TurnError::from("Pi could not start the prompt in RPC mode."));
+                        }
+                        if value["type"] == "response" && value["id"] == prompt_id
+                            && value["success"] == true && value["data"]["disposition"] == "started"
+                            && let Some(ready)=&live_ready {
+                            ready.store(true,std::sync::atomic::Ordering::Release);
+                        }
+                        if use_rpc && value["type"] == "response"
+                            && value["id"] == prompt_id && value["success"] == true
+                            && value["data"]["disposition"] == "handled"
+                        {
+                            handled_command = true;
+                            result.final_text = Some("Pi handled this as a command.".into());
+                            result.settled = true;
+                        }
+                        if use_rpc && value["type"] == "response"
+                            && let Some(number) = value["id"].as_str()
+                                .and_then(|id| id.strip_prefix(&input_prefix))
+                                .and_then(|id| id.parse::<u64>().ok())
+                        {
+                            let mut pending = pending_input.lock().unwrap_or_else(|error| error.into_inner());
+                            // The adapter's RPC acknowledgement only confirms it received the
+                            // command. Wait for Pi's retry event to confirm the cancellation.
+                            if value["success"] == true && pending.get(&number).is_some_and(|(_, require_queue)| !require_queue) {
+                                continue;
+                            }
+                            let Some((ack, requires_queue)) = pending.remove(&number) else { continue };
+                            drop(pending);
+                            let success = value["success"] == true && (!requires_queue || value["data"]["disposition"] == "queued");
+                            let note = match (success,requires_queue) {
+                                (true,true) => "Pi queued the live instruction.",
+                                (_,false) => "Pi rejected the retry cancellation request.",
+                                (false,_) if value["data"]["disposition"] == "handled" => "A Pi extension consumed the instruction before it could be queued.",
+                                (false,_) => "Pi did not queue the live instruction.",
+                            };
+                            let _ = ack.send(if success { Ok(()) } else { Err(note) });
+                            result.events.push(note.into());
+                            observe(Some(note),None);
+                        }
+                        if let Some(ready) = &live_ready {
+                            match value["type"].as_str() {
+                                Some("agent_start") => ready.store(true, std::sync::atomic::Ordering::Release),
+                                Some("agent_settled") => ready.store(false, std::sync::atomic::Ordering::Release),
+                                _ => {}
+                            }
+                        }
+                        if use_rpc && value["type"] == "tiller_prompt_complete" {
+                            if let Some(ready)=&live_ready {ready.store(false,std::sync::atomic::Ordering::Release);}
+                            let _ = finished.send(true);
+                            let can_reuse = !handled_command
+                                && value["session"] == transcript
+                                && value["provider"] == namespace
+                                && value["model"] == selected_model
+                                && value["queued"] == 0;
+                            return Ok((result, value["success"] == true, can_reuse.then_some(lines)));
+                        }
                     }
                 }
-                let success = child
-                    .wait()
-                    .await
-                    .map_err(|_| "Pi process did not exit cleanly.")?
-                    .success();
-                Ok::<_, TurnError>((result, success))
+                let _ = finished.send(true);
+                let success = child.wait().await.map_err(|_| "Pi process did not exit cleanly.")?.success();
+                Ok::<_, TurnError>((result, success && !use_rpc, None))
             };
             let read_context = async {
-                let mut lines = BufReader::new(stderr).lines();
+                let mut lines = stderr;
                 let mut context = None;
                 let mut assembly = Vec::new();
+                let mut inventory = initial_inventory;
+                let mut loaded_sources = loaded_sources;
+                let mut warm_meter = TurnCacheMeter::default();
                 let mut attached = 0usize;
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(count) = line.strip_prefix("TILLER_IMAGES_ATTACHED ") {
+                let mut unavailable_model = false;
+                let mut drain_until = None;
+                loop {
+                    let next = if let Some(deadline) = drain_until {
+                        tokio::time::timeout_at(deadline, lines.next_line()).await.ok().and_then(Result::ok).flatten()
+                    } else if use_rpc {
+                        tokio::select! {
+                            line = lines.next_line() => line.ok().flatten(),
+                            _ = draining.changed() => {
+                                drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(30));
+                                continue;
+                            }
+                        }
+                    } else {
+                        lines.next_line().await.ok().flatten()
+                    };
+                    let Some(line) = next else { break };
+                    let mut inventory_changed = false;
+                    if line == "TILLER_MODEL_UNAVAILABLE" {
+                        unavailable_model = true;
+                    } else if let Some(count) = line.strip_prefix("TILLER_IMAGES_ATTACHED ") {
                         attached = count.parse::<usize>().unwrap_or_default();
                     } else if let Some(record) = line.strip_prefix("TILLER_CONTEXT ") {
                         if let Ok(report) = serde_json::from_str::<ContextUsage>(record) {
                             context = Some(report);
                         }
+                    } else if let Some(record) = line.strip_prefix("TILLER_PI_SOURCES ")
+                        && record.len() <= 512 * 1024
+                    {
+                        loaded_sources = serde_json::from_str::<pi_worker::LoadedSources>(record).ok()
+                            .filter(|sources| sources.len() <= 800 && sources.keys().all(|path| path.is_absolute()));
+                    } else if let Some(record) = line.strip_prefix("TILLER_PI_INVENTORY ")
+                        && record.len() <= 512 * 1024
+                        && let Ok(mut snapshot) = serde_json::from_str::<PiInventory>(record)
+                    {
+                        if snapshot.truncated { loaded_sources = None; }
+                        snapshot.cache_activity = inventory.as_ref().and_then(|previous| previous.cache_activity.clone());
+                        if let Some(previous_status) = inventory.as_ref().and_then(|snapshot| snapshot.effective.as_ref())
+                            .and_then(|effective| effective.get("cache_status"))
+                            && let Some(current) = snapshot.effective.as_mut().and_then(Value::as_object_mut)
+                        {
+                            current.insert("cache_status".into(), previous_status.clone());
+                        }
+                        if let (Some(previous), Some(current)) = (&inventory, snapshot.effective.as_ref())
+                            && let Some(_) = previous.effective.as_ref()
+                            && previous.model.is_some()
+                            && let Some(mut effective) = current.as_object().cloned()
+                        {
+                            if let Some(model_options) = previous.effective.as_ref().and_then(|value| value.get("model_compaction")) {
+                                effective.insert("model_compaction".into(), model_options.clone());
+                            }
+                            let mut snapshot = snapshot;
+                            snapshot.effective = Some(Value::Object(effective));
+                            snapshot.active_tools.clone_from(&previous.active_tools);
+                            snapshot.resources.extend(previous.resources.iter().filter(|item| item.kind == "MCP" || item.kind == "MCP connection").cloned());
+                            snapshot.model.clone_from(&previous.model);
+                            snapshot.provider.clone_from(&previous.provider);
+                            inventory = Some(snapshot);
+                        } else {
+                            inventory = Some(snapshot);
+                        }
+                        inventory_changed = true;
+                    } else if let Some(record) = line.strip_prefix("TILLER_PI_MCP ")
+                        && record.len() <= 8192
+                        && let Ok(connection) = serde_json::from_str::<pi_runtime_controls::PiResource>(record)
+                        && let Some(snapshot) = &mut inventory
+                    {
+                        if let Some(previous) = snapshot.resources.iter_mut().find(|item|
+                            item.kind == connection.kind && item.name == connection.name && item.path == connection.path) {
+                            if connection.status != "closed" {
+                                *previous = connection;
+                            }
+                        } else if snapshot.resources.len() < 500 {
+                            snapshot.resources.push(connection);
+                        }
+                        inventory_changed = true;
+                    } else if let Some(record) = line.strip_prefix("TILLER_PI_CACHE ")
+                        && let Some(snapshot) = &mut inventory
+                    {
+                        snapshot.note_cache_event(record);
+                        if record.len() <= 2048 && let Ok(event) = serde_json::from_str::<Value>(record) {
+                            warm_meter.record(&event);
+                        }
+                        inventory_changed = true;
+                    } else if let Some(record) = line.strip_prefix("TILLER_PI_ACTIVE ")
+                        && record.len() <= 256 * 1024
+                        && let Ok(active) = serde_json::from_str::<PiInventory>(record)
+                        && let Some(snapshot) = &mut inventory
+                    {
+                        snapshot.active_tools = active.active_tools;
+                        snapshot.resources.retain(|entry| entry.kind != "MCP");
+                        snapshot.resources.extend(active.resources);
+                        snapshot.provider = active.provider;
+                        snapshot.model = active.model;
+                        if let (Some(target), Some(details)) = (snapshot.effective.as_mut().and_then(Value::as_object_mut),
+                            active.effective.and_then(|value| value.as_object().cloned())) {
+                            target.extend(details);
+                        }
+                        inventory_changed = true;
                     } else if self.capture_assembly
                         && let Some(record) = line.strip_prefix("TILLER_PI_ASSEMBLY ")
                         && record.len() <= 512 * 1024
@@ -832,22 +1939,57 @@ impl Engine {
                         }
                         assembly.push(request);
                     }
+                    if inventory_changed
+                        && let (Some(path), Some(snapshot)) = (&activity_root, &mut inventory)
+                    {
+                        snapshot.cache_owner = Some(lease.epoch.number);
+                        self.store_pi_inventory(path.clone(), snapshot.clone());
+                    }
                 }
-                (context, assembly, attached)
+                (context, assembly, attached, unavailable_model, inventory, loaded_sources, warm_meter.usage, lines)
             };
-            let (turn, (context, assembly, attached), sent) =
+            let (turn, (mut context, assembly, attached, unavailable_model, mut inventory, loaded_sources, warming_usage, stderr), sent) =
                 tokio::join!(read_turn, read_context, send_prompt);
-            let (turn, success) = turn?;
+            if let Some(context)=&mut context {context.worker_reused=reused;}
+            if let Some(snapshot) = &mut inventory
+                && let Some(path) = activity_root
+            {
+                snapshot.cache_owner=Some(lease.epoch.number);
+                self.store_pi_inventory(path, snapshot.clone());
+                if let Err(error)=self.persist_pi_inventories(){eprintln!("Could not save Pi resource inventory: {error}");}
+            }
+            let (mut turn, success, stdout) = turn?;
+            turn.cache_warm_usage = warming_usage;
+            if unavailable_model {
+                return Err("The selected model is no longer available. Choose another model in Pi settings.".into());
+            }
             if attached != images.len() {
                 return Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into());
             }
+            if !matches!(access, ToolAccess::Proposal) {
+                turn.output_truncated = false;
+            }
             let mut response = turn.finish(success, context)?;
-            sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
+            let stdin = sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
+            // An input hook can outlive the primary prompt. Retire this worker if
+            // any steering frame was sent and has yet to be consumed or rejected.
+            let no_pending_input = pending_input.lock().unwrap_or_else(|error| error.into_inner()).is_empty();
+            if let (Some(input),Some(output),Some(key),Some(initial_sources),Some(loaded_sources))=(stdin,stdout,worker_key,initial_sources,loaded_sources)
+                && no_pending_input
+                && pi_worker::WorkerSources::capture(dir,None).as_ref()==Some(&initial_sources)
+            {
+                self.park_pi(&lease,key,PiWorker{child,input,output,diagnostics:stderr,inventory,loaded_sources,binding},inventory_lease);
+            }
             response.assembly = assembly;
             Ok(response)
-        })
-        .await
-        .map_err(|_| TurnError::from("Provider call timed out."))?
+        };
+        if matches!(access, ToolAccess::Routing) {
+            tokio::time::timeout(Duration::from_secs(35), turn)
+                .await
+                .map_err(|_| TurnError::from("Pi routing timed out."))?
+        } else {
+            turn.await
+        }
     }
 }
 
@@ -966,11 +2108,14 @@ struct PiEvents {
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    output_truncated: bool,
+    retry_cancelled: bool,
     usage_limit: bool,
     connector_started: bool,
     response_usage: Option<ResponseUsage>,
     turn_usage: Option<ResponseUsage>,
     compaction_usage: Option<ResponseUsage>,
+    cache_warm_usage: Option<ResponseUsage>,
     compactions: u64,
 }
 
@@ -1010,6 +2155,7 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.output_truncated = message["stopReason"] == "length";
                     self.usage_limit =
                         message["stopReason"] == "error" && provider_usage_limit(message);
                     self.response_usage = ResponseUsage::parse(message);
@@ -1021,6 +2167,26 @@ impl PiEvents {
                             .join("\n")
                     });
                 }
+            }
+            Some("auto_retry_start") => {
+                let attempt = value["attempt"].as_u64()?;
+                let limit = value["maxAttempts"].as_u64()?;
+                let delay = value["delayMs"].as_u64()?;
+                self.events
+                    .push(format!("Pi retry {attempt} of {limit} in {delay} ms."));
+                return self.events.last().map(String::as_str);
+            }
+            Some("auto_retry_end") => {
+                self.retry_cancelled = value["finalError"] == "Retry cancelled";
+                let outcome = if self.retry_cancelled {
+                    "cancelled"
+                } else if value["success"] == true {
+                    "recovered"
+                } else {
+                    "failed"
+                };
+                self.events.push(format!("Pi retry {outcome}."));
+                return self.events.last().map(String::as_str);
             }
             Some("agent_settled") => self.settled = value["aborted"] != true,
             Some("compaction_end") if value["aborted"] != true && !value["result"].is_null() => {
@@ -1041,12 +2207,27 @@ impl PiEvents {
         mut context: Option<ContextUsage>,
     ) -> Result<Response, TurnError> {
         let mut token_use = self.turn_usage.or(self.response_usage);
-        if let Some(usage) = self.compaction_usage {
+        for usage in [self.compaction_usage, self.cache_warm_usage]
+            .into_iter()
+            .flatten()
+        {
             token_use
                 .get_or_insert_with(ResponseUsage::default)
                 .add(usage);
         }
         let metered_tokens = token_use.as_ref().map(ResponseUsage::total);
+        if self.retry_cancelled {
+            return Err(TurnError::Other {
+                message: "Pi retry cancelled.".into(),
+                metered_tokens,
+            });
+        }
+        if self.output_truncated {
+            return Err(TurnError::Other {
+                message: "Pi reached its output limit before finishing the patch. Tiller did not apply any changes. Resume to retry the proposal, or start a smaller run.".into(),
+                metered_tokens,
+            });
+        }
         if self.settled && self.usage_limit {
             return Err(TurnError::Limit {
                 connector_started: self.connector_started,
@@ -1250,6 +2431,17 @@ mod tests {
         ] {
             events.record(&event);
         }
+        let mut warming = super::TurnCacheMeter::default();
+        for event in [
+            serde_json::json!({"refresh":"started","phase":"streaming","refresh_id":"00000000-0000-0000-0000-000000000001"}),
+            serde_json::json!({"refresh":"completed","phase":"streaming","refresh_id":"00000000-0000-0000-0000-000000000001","usage":{"input":4,"output":1,"cacheRead":200,"cacheWrite":0}}),
+            serde_json::json!({"refresh":"started","phase":"idle","refresh_id":"00000000-0000-0000-0000-000000000002"}),
+            serde_json::json!({"refresh":"completed","phase":"idle","refresh_id":"00000000-0000-0000-0000-000000000002","usage":{"input":4,"output":1,"cacheRead":200,"cacheWrite":0}}),
+            serde_json::json!({"refresh":"completed","phase":"streaming","refresh_id":"00000000-0000-0000-0000-000000000003","usage":{"input":4,"output":1,"cacheRead":200,"cacheWrite":0}}),
+        ] {
+            warming.record(&event);
+        }
+        events.cache_warm_usage = warming.usage;
         let context:ContextUsage=serde_json::from_value(serde_json::json!({
             "model":"gpt-test","provider":"openai-codex","context_tokens":null,"context_window":272000,"resumed":true
         })).unwrap();
@@ -1264,7 +2456,7 @@ mod tests {
                 usage.cache_read,
                 usage.cache_write
             ),
-            (162, 10, 350, 3)
+            (166, 11, 550, 3)
         );
     }
 

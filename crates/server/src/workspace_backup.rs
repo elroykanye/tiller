@@ -22,7 +22,10 @@ pub(super) async fn export(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     origin(&app, &headers)?;
-    let workspace = app.data.lock().await.clone();
+    let mut workspace = app.data.lock().await.clone();
+    for project in &mut workspace.projects {
+        project.extra_roots.clear();
+    }
     let bytes = workspace_backup::encode(&workspace)
         .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes))
@@ -75,7 +78,7 @@ pub(super) async fn confirm(
     let mut next = data.clone();
     let unlocated = merge(&mut next, approved.workspace.clone());
     check_workspace_size(&next)?;
-    save(&app, &next)?;
+    save(&app, &mut next)?;
     *data = next;
     *pending = None;
     Ok(Json(json!({"imported":true,"unlocated":unlocated})))
@@ -106,9 +109,11 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
     }
     let chat_ids = ids(incoming.chats.iter().map(|chat| &chat.id));
     let run_ids = ids(incoming.runs.iter().map(|run| &run.id));
+    let mut exchange_ids = HashMap::new();
     let mut project_ids = HashMap::new();
     let mut unlocated = 0;
     for mut project in incoming.projects {
+        project.extra_roots.clear();
         let destination = if project.backup_folder.is_none() && !project.root.is_empty() {
             data.projects
                 .iter()
@@ -140,12 +145,43 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
             branch.chat_id = chat_ids[&branch.chat_id].clone();
         }
         for message in &mut chat.messages {
+            // Imported chats receive new identities. Their readable portable snapshot
+            // carries no authority or references into the exporting profile.
+            message.native_entry = None;
+            message.native_text_bytes = None;
+            message.turn_permissions = None;
             message.run_id = message.run_id.take().map(|id| run_ids[&id].clone());
+            message.related_chat = message
+                .related_chat
+                .take()
+                .and_then(|id| chat_ids.get(&id).cloned());
+            if let Some(id) = message.idle_for_exchange.take() {
+                message.idle_for_exchange = Some(
+                    exchange_ids
+                        .entry(id)
+                        .or_insert_with(|| Uuid::new_v4().to_string())
+                        .clone(),
+                );
+            }
+            if let Some(exchange) = &mut message.exchange {
+                exchange.run_id = exchange
+                    .run_id
+                    .take()
+                    .and_then(|id| run_ids.get(&id).cloned());
+                exchange.id = exchange_ids
+                    .entry(exchange.id.clone())
+                    .or_insert_with(|| Uuid::new_v4().to_string())
+                    .clone();
+            }
         }
     }
     for run in &mut incoming.runs {
         run.id = run_ids[&run.id].clone();
         run.chat_id = chat_ids[&run.chat_id].clone();
+        run.assigned_by = run
+            .assigned_by
+            .take()
+            .and_then(|id| chat_ids.get(&id).cloned());
         run.project_id = run.project_id.take().map(|id| project_ids[&id].clone());
         run.source_plan = run.source_plan.take().map(|id| run_ids[&id].clone());
         if run.status != "Imported" {

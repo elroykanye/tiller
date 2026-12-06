@@ -80,7 +80,7 @@ impl Registration {
                 "SLACK",
                 "https://slack.com/oauth/v2/authorize",
                 "https://slack.com/api/oauth.v2.access",
-                "channels:read,channels:history,groups:read,groups:history",
+                "channels:read,channels:history,groups:read,groups:history,chat:write,reactions:write,search:read",
                 48171,
                 true,
             ),
@@ -88,7 +88,7 @@ impl Registration {
                 "ATLASSIAN",
                 "https://auth.atlassian.com/authorize",
                 "https://auth.atlassian.com/oauth/token",
-                "read:jira-work read:jira-user offline_access",
+                "read:jira-work read:jira-user write:jira-work offline_access",
                 48172,
                 false,
             ),
@@ -96,7 +96,7 @@ impl Registration {
                 "GOOGLE",
                 "https://accounts.google.com/o/oauth2/v2/auth",
                 "https://oauth2.googleapis.com/token",
-                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose",
                 0,
                 true,
             ),
@@ -106,6 +106,30 @@ impl Registration {
                 "https://oauth2.googleapis.com/token",
                 "https://www.googleapis.com/auth/calendar.events.readonly",
                 0,
+                true,
+            ),
+            Tool::Bitbucket => (
+                "BITBUCKET",
+                "https://bitbucket.org/site/oauth2/authorize",
+                "https://bitbucket.org/site/oauth2/access_token",
+                "",
+                48177,
+                false,
+            ),
+            Tool::Confluence => (
+                "ATLASSIAN",
+                "https://auth.atlassian.com/authorize",
+                "https://auth.atlassian.com/oauth/token",
+                "read:page:confluence read:space:confluence write:page:confluence offline_access",
+                48176,
+                false,
+            ),
+            Tool::Figma => (
+                "FIGMA",
+                "https://www.figma.com/oauth",
+                "https://api.figma.com/v1/oauth/token",
+                "file_content:read",
+                48175,
                 true,
             ),
             Tool::Linear => (
@@ -131,7 +155,11 @@ impl Registration {
         let secret = env::var(format!("TILLER_{env_name}_CLIENT_SECRET"))
             .ok()
             .filter(|secret| !secret.trim().is_empty());
-        if matches!(tool, Tool::Jira | Tool::GitHub) && secret.is_none() {
+        if matches!(
+            tool,
+            Tool::Jira | Tool::GitHub | Tool::Figma | Tool::Confluence | Tool::Bitbucket
+        ) && secret.is_none()
+        {
             return None;
         }
         Some(Self {
@@ -171,7 +199,7 @@ impl Registration {
             Tool::Slack => {
                 query.append_pair("user_scope", self.scope);
             }
-            Tool::Jira => {
+            Tool::Jira | Tool::Confluence => {
                 query
                     .append_pair("audience", "api.atlassian.com")
                     .append_pair("prompt", "consent");
@@ -181,7 +209,7 @@ impl Registration {
                     .append_pair("access_type", "offline")
                     .append_pair("prompt", "consent");
             }
-            Tool::Linear | Tool::GitHub => {}
+            Tool::Linear | Tool::GitHub | Tool::Figma | Tool::Bitbucket => {}
         }
         drop(query);
         url
@@ -193,6 +221,35 @@ impl Registration {
         tool: Tool,
         mut options: Vec<(&str, &str)>,
     ) -> Result<Credentials, String> {
+        if tool == Tool::Bitbucket {
+            let response = json(
+                client
+                    .post(self.token)
+                    .basic_auth(&self.id, self.secret.as_ref())
+                    .form(&options),
+            )
+            .await?;
+            return Credentials::from_value(tool, &response);
+        }
+        if tool == Tool::Figma {
+            let refresh = options
+                .iter()
+                .any(|(k, v)| *k == "grant_type" && *v == "refresh_token");
+            let url = if refresh {
+                options.retain(|(k, _)| *k == "refresh_token");
+                "https://api.figma.com/v1/oauth/refresh"
+            } else {
+                self.token
+            };
+            let response = json(
+                client
+                    .post(url)
+                    .basic_auth(&self.id, self.secret.as_ref())
+                    .form(&options),
+            )
+            .await?;
+            return Credentials::from_value(tool, &response);
+        }
         options.push(("client_id", &self.id));
         if let Some(secret) = &self.secret
             && tool != Tool::Slack
@@ -200,7 +257,7 @@ impl Registration {
             options.push(("client_secret", secret));
         }
         let request = client.post(self.token);
-        let request = if tool == Tool::Jira {
+        let request = if matches!(tool, Tool::Jira | Tool::Confluence) {
             request.json(&options.into_iter().collect::<HashMap<_, _>>())
         } else {
             request.form(&options)

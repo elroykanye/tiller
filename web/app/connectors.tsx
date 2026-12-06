@@ -1,13 +1,15 @@
 'use client';
 
+import {ProjectCluster} from './project-cluster';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Badge, Box, Button, Callout, Card, Checkbox, Flex, Heading, Link, ScrollArea, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
 import { ArrowLeft, Cable, ChevronRight, Globe, History, LogIn, Plus, RefreshCw, Search, Shield, Terminal } from 'lucide-react';
 import { Choice, Dialog, request, type Project } from './workspace';
 
-type Transport = {type:'http';url:string;oauth?:{clientId?:string;callbackUrl?:string;scope?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
+type Transport = {type:'http';url:string;piAccount?:boolean;oauth?:{clientId?:string;callbackUrl?:string;scope?:string}} | {type:'stdio';command:string;args:string[];mounts?:string[]};
 type Server = {name:string} & Transport;
 type Catalog = {
+  slack_registration?:{clientId:string;callbackUrl:string}|null;
   servers:Record<string,Server>;
   projects:Record<string,Record<string,string[]>>;
   sign_in:Record<string,{pending?:boolean;cancellable?:boolean;cancelling?:boolean;cancelled?:boolean;finished?:boolean;error?:string}>;
@@ -29,12 +31,36 @@ function connectionStatus(probe?:Probe,auth?:SignIn):{label:string;color:'green'
   return {label:'Unchecked',color:'gray'};
 }
 
-const presets=[
-  {id:'atlassian',label:'Atlassian',url:'https://mcp.atlassian.com/v2/mcp',docs:'https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/',requiresClientId:false},
-  {id:'linear',label:'Linear',url:'https://mcp.linear.app/mcp',docs:'https://linear.app/docs/mcp',requiresClientId:false},
-  {id:'notion',label:'Notion',url:'https://mcp.notion.com/mcp',docs:'https://developers.notion.com/guides/mcp/get-started-with-mcp',requiresClientId:false},
-  {id:'slack',label:'Slack',url:'https://mcp.slack.com/mcp',docs:'https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/',requiresClientId:true},
-] as const;
+type ConnectorPreset = {
+  id:string; label:string; url:string; docs:string;
+  access:'oauth'|'registered'|'public'|'desktop';
+  keywords?:string; slackSetup?:string;
+};
+
+const googleDocs='https://developers.google.com/workspace/guides/configure-mcp-servers';
+const googleServices=[
+  ['gmail','Gmail','gmailmcp'],['drive','Google Drive','drivemcp'],['docs','Google Docs','docsmcp'],
+  ['sheets','Google Sheets','sheetsmcp'],['slides','Google Slides','slidesmcp'],
+  ['calendar','Google Calendar','calendarmcp'],['chat','Google Chat','chatmcp'],
+  ['tasks','Google Tasks','tasksmcp'],['people','Google Contacts','people'],
+];
+const presets:ConnectorPreset[]=[
+  {id:'slack',label:'Slack',url:'https://mcp.slack.com/mcp',docs:'https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/',access:'registered'},
+  {id:'zapier',label:'Zapier',keywords:'Slack Gmail actions',slackSetup:'https://zapier.com/mcp/slack',url:'https://mcp.zapier.com/api/v1/connect',docs:'https://github.com/zapier/mcp',access:'oauth'},
+  {id:'pipedream',label:'Pipedream',keywords:'Slack Gmail workflows',slackSetup:'https://mcp.pipedream.com/app/slack_v2',url:'https://mcp.pipedream.net/v2',docs:'https://mcp.pipedream.com/configuration',access:'oauth'},
+  {id:'composio',label:'Composio',keywords:'Slack Gmail GitHub apps',slackSetup:'https://docs.composio.dev/docs/composio-connect',url:'https://connect.composio.dev/mcp',docs:'https://docs.composio.dev/docs/composio-connect',access:'oauth'},
+  {id:'atlassian',label:'Atlassian',keywords:'Jira Confluence Bitbucket',url:'https://mcp.atlassian.com/v2/mcp',docs:'https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/',access:'oauth'},
+  {id:'github',label:'GitHub',keywords:'repositories issues pull requests',url:'https://api.githubcopilot.com/mcp/',docs:'https://github.com/github/github-mcp-server',access:'registered'},
+  {id:'figma-desktop',label:'Figma Desktop',url:'http://127.0.0.1:3845/mcp',docs:'https://developers.figma.com/docs/figma-mcp-server/local-server-installation/',access:'desktop'},
+  {id:'linear',label:'Linear',url:'https://mcp.linear.app/mcp',docs:'https://linear.app/docs/mcp',access:'oauth'},
+  {id:'notion',label:'Notion',url:'https://mcp.notion.com/mcp',docs:'https://developers.notion.com/guides/mcp/get-started-with-mcp',access:'oauth'},
+  ...googleServices.map(([id,label,host]):ConnectorPreset=>({id:'google-'+id,label,url:'https://'+host+'.googleapis.com/mcp/v1',docs:googleDocs,access:'registered',keywords:'Google Workspace'})),
+  {id:'sentry',label:'Sentry',url:'https://mcp.sentry.dev/mcp',docs:'https://mcp.sentry.dev/',access:'oauth'},
+  {id:'cloudflare',label:'Cloudflare',url:'https://mcp.cloudflare.com/mcp',docs:'https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/',access:'oauth'},
+  {id:'supabase',label:'Supabase (read-only)',url:'https://mcp.supabase.com/mcp?read_only=true',docs:'https://supabase.com/docs/guides/ai-tools/mcp',access:'oauth'},
+  {id:'microsoft-learn',label:'Microsoft Learn',keywords:'Azure documentation',url:'https://learn.microsoft.com/api/mcp',docs:'https://learn.microsoft.com/en-us/training/support/mcp',access:'public'},
+];
+const accessLabel={oauth:'Browser sign-in',registered:'Registered OAuth app required',public:'No sign-in required',desktop:'Requires local desktop server'};
 type Preset = 'custom' | typeof presets[number]['id'];
 const presetChoices: readonly (readonly [Preset,string])[]=[
   ['custom','Custom server'],...presets.map(preset=>[preset.id,preset.label] as const),
@@ -57,11 +83,13 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   const [callbackUrl,setCallbackUrl]=useState('');
   const [scopes,setScopes]=useState('');
   const [probes,setProbes]=useState<Record<string,Probe>>({});
+  const [presetSearch,setPresetSearch]=useState('');
   const [filter,setFilter]=useState('');
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
   const [remove,setRemove]=useState(false);
   const server=catalog?.servers[selected];
+  const selectedPreset=presets.find(entry=>server?.type==='http'&&entry.url===server.url);
   const auth=catalog?.sign_in[selected];
   const probe=probes[selected];
   const status=connectionStatus(probe,auth);
@@ -70,7 +98,8 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
   const available=Array.from(new Set([...(probe?.tools||[]),...granted])).sort();
   const filtered=available.filter(tool=>tool.toLowerCase().includes(filter.trim().toLowerCase()));
   const preset=presets.find(entry=>entry.id===presetId);
-  const requiresClientId=preset?.requiresClientId===true;
+  const visiblePresets=presets.filter(entry=>(entry.label+' '+(entry.keywords??'')).toLowerCase().includes(presetSearch.trim().toLowerCase()));
+  const requiresClientId=preset?.access==='registered';
   const canAdd=!busy&&Boolean(name.trim()&&target.trim())
     &&(type==='http'?(!requiresClientId||Boolean(clientId.trim()&&callbackUrl.trim())):trusted);
 
@@ -134,6 +163,28 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     await request(endpoint(serverName),{action:'login'});
     setCatalog(await request<Catalog>('connectors'));
   }
+  async function connectPreset(entry:typeof presets[number]){
+    if(!catalog)return;
+    const existing=catalog.servers[entry.id];
+    if(existing&&(existing.type!=='http'||existing.url!==entry.url)){
+      throw Error('A custom server already uses this name. Select it in Servers to manage its connection.');
+    }
+    if(!existing){
+      const oauth=entry.id==='slack'?catalog.slack_registration:undefined;
+
+      await request('connectors',{name:entry.id,type:'http',url:entry.url,piAccount:entry.access!=='desktop'&&entry.access!=='public',oauth:oauth??undefined});
+      setCatalog(await request<Catalog>('connectors'));
+    }
+    select(entry.id);
+    if(entry.access==='desktop'||entry.access==='public'){
+      const result=await inspectServer(entry.id);
+      setProbes(previous=>({...previous,[entry.id]:result}));
+    }else {
+      const probe=await inspectServer(entry.id);
+      setProbes(previous=>({...previous,[entry.id]:probe}));
+      if(probe.state==='needs-auth')await signIn(entry.id);
+    }
+  }
   function add(event:FormEvent){
     event.preventDefault();
     if(!canAdd)return;
@@ -143,11 +194,11 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
     const oauth=id||scope?{clientId:id,callbackUrl:id?(callbackUrl.trim()||undefined):undefined,scope}:undefined;
     void perform(async()=>{
       const entry:Server=type==='http'
-        ? {name:name.trim(),type,url:target.trim(),oauth}
+        ? {name:name.trim(),type,url:target.trim(),oauth,piAccount:preset&&preset.access!=='desktop'&&preset.access!=='public'}
         : {name:name.trim(),type,command:target.trim(),args:args.split('\n').filter(Boolean),mounts:mounts.split('\n').map(path=>path.trim()).filter(Boolean)};
       await request('connectors',{...entry,trusted});
       setCatalog(previous=>({
-        servers:{...previous?.servers,[entry.name]:entry},
+        ...previous,servers:{...previous?.servers,[entry.name]:entry},
         projects:previous?.projects??{},
         sign_in:previous?.sign_in??{},
       }));
@@ -196,15 +247,33 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
                 {current&&<ChevronRight size={14} aria-hidden="true" className="tiller-mcp-current"/>}
               </Button>;
             })}
-            {catalog&&!servers.length&&<Box px="2"><Text size="1" color="gray">No servers added</Text></Box>}
+            {catalog&&!servers.length&&<Text size="1" color="gray" mx="2">No configured servers</Text>}
+            <Heading as="h3" size="2" mx="2" mt="3">Available presets</Heading>
+            <TextField.Root size="2" aria-label="Search connector presets" placeholder="Search presets…" value={presetSearch} onChange={event=>setPresetSearch(event.target.value)}/>
+            {visiblePresets.length===0&&<Text size="1" color="gray" mx="2">No matching presets</Text>}
+            {visiblePresets.map(entry=>{
+              const local=entry.access==='desktop'||entry.access==='public';
+              return <Flex key={entry.id} direction="column" gap="1" px="2" py="1">
+                <Flex justify="between" align="center" gap="2" wrap="wrap">
+                  <Button type="button" variant="ghost" size="2" color="gray" disabled={busy}
+                    aria-label={'Set up '+entry.label+' MCP'} onClick={()=>{choosePreset(entry.id);setAdding(true);setProblem('')}}>{entry.label}</Button>
+                  <Button type="button" variant="soft" size="1" disabled={!catalog||busy||catalog.sign_in[entry.id]?.pending}
+                    aria-label={(local?'Connect to ':'Sign in to ')+entry.label} onClick={()=>void perform(()=>connectPreset(entry))}>{local?'Connect':'Sign in'}</Button>
+                </Flex>
+                <Text size="1" color="gray">{entry.id==='slack'&&catalog?.slack_registration?'Browser sign-in':accessLabel[entry.access]}</Text>
+
+              </Flex>;
+            })}
           </Flex>
         </ScrollArea>
       </nav>
     <ScrollArea className="tiller-mcp-detail" scrollbars="vertical"><Flex direction="column" gap="4" p="4" className="tiller-mcp-content">
       {problem&&<Callout.Root color="red" size="1" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}
+
       {adding?<><Heading size="4">Add a server</Heading><Card size="2"><form onSubmit={add}><Flex direction="column" gap="3">
         <Flex gap="2" wrap="wrap" align="center">
           <Choice size="2" label="Server preset" value={presetId} items={presetChoices} onChange={choosePreset}/>
+          {preset?.id==='atlassian'&&<Text size="1">Jira, Confluence and linked Bitbucket workspaces</Text>}
           {preset&&<Link size="2" href={preset.docs} target="_blank" rel="noreferrer" aria-label={preset.label+' setup documentation'}>Provider setup</Link>}
         </Flex>
         <Text as="label" size="2">Server name<TextField.Root value={name} onChange={event=>setName(event.target.value)} required maxLength={48}/></Text>
@@ -215,7 +284,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           <Flex direction="column" gap="2" mt="2">
             <Text as="label" size="2">Client ID<TextField.Root value={clientId} onChange={event=>setClientId(event.target.value)} required={requiresClientId} maxLength={256}/></Text>
             <Text as="label" size="2">Registered callback URL<TextField.Root value={callbackUrl} onChange={event=>setCallbackUrl(event.target.value)} disabled={!clientId.trim()} required={requiresClientId} type="url" placeholder="http://localhost:8765/callback"/></Text>
-            <Text size="1" color="gray">{requiresClientId?'Use the client ID for a PKCE-enabled Slack app and the localhost callback URL registered for that app.':'Use these settings if the server requires a preregistered public OAuth client.'}</Text>
+            <Text size="1" color="gray">{requiresClientId?'Use the provider’s registered public client ID and loopback callback URL.':'Use these settings if the server requires a preregistered public OAuth client.'}</Text>
             <Text as="label" size="2">OAuth scopes (optional)<TextField.Root value={scopes} onChange={event=>setScopes(event.target.value)} maxLength={2048} placeholder="Space-separated scopes"/></Text>
           </Flex>
         </details>}
@@ -257,11 +326,21 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
           </>}
           <Button size="2" variant="ghost" color="gray" disabled={busy||auth?.pending} onClick={()=>setRemove(!remove)}>Remove server</Button>
         </Flex>
+        {selectedPreset?.id==='slack'&&<Box>
+          <Heading size="2">Connect through another provider</Heading>
+          <Text as="p" size="2" color="gray">These services manage their own Slack app. Choose a provider, sign in, then link your Slack workspace there.</Text>
+          <Flex gap="2" wrap="wrap">{presets.filter(entry=>entry.slackSetup).map(entry=><Button key={entry.id} variant="soft" size="2" disabled={busy||auth?.pending} onClick={()=>void perform(()=>connectPreset(entry))}>{entry.label}</Button>)}</Flex>
+        </Box>}
+        {selectedPreset?.slackSetup&&<Box>
+          <Text as="p" size="2">Sign in to {selectedPreset.label}, then authorize the Slack workspace and actions you want to use through that provider.</Text>
+          <Link href={selectedPreset.slackSetup} target="_blank" rel="noreferrer">{selectedPreset.label} Slack setup</Link>
+        </Box>}
         {remove&&<Flex align="center" gap="2" wrap="wrap"><Text size="2">Remove this server and its project permissions?</Text><Button size="2" color="red" disabled={busy} onClick={()=>void perform(async()=>{await request(endpoint(selected),{action:'remove'});clearProbe(selected);setCatalog(await request<Catalog>('connectors'));select('');})}>Remove</Button></Flex>}
         {probe?.error&&<Text size="2" color="red" role="alert">{probe.error}</Text>}
         {auth?.pending&&<Text size="2" color="gray" role="status">{auth.cancelling?'Cancelling sign-in…':'Waiting for browser sign-in…'}</Text>}
         {auth?.cancelled&&<Text size="2" color="gray" role="status">Sign-in cancelled.</Text>}
         {auth?.error&&<Text size="2" color="red" role="alert">{auth.error}</Text>}
+        {server.type==='http'&&server.piAccount&&<Text size="1" color="gray">Uses Pi’s account for this server. Signing out also signs Pi out.</Text>}
         {auth?.finished&&!probe&&<Text size="2" color="gray">Authentication request finished. Check the connection for available tools.</Text>}
         </Flex></section></Card>
         <Card asChild size="2"><section aria-label="Project tool access"><Flex direction="column" gap="3">
@@ -285,6 +364,7 @@ export function Connectors({project,onClose}:{project?:Project;onClose:()=>void}
         <Heading size="4">{!catalog?'Loading servers…':servers.length?'Choose a server':'Connect an MCP server'}</Heading>
         <Text size="2" color="gray">{catalog&&(servers.length?'Select a server to check its connection and manage tools for this project.':'Add an existing server to make its tools available to GPT and Claude.')}</Text>
       </Flex>}
+      {project&&<ProjectCluster key={project.id} project={project.id}/>}
     </Flex></ScrollArea>
     </div>
     {showHistory&&project&&<ConnectorHistory project={project} onClose={()=>setShowHistory(false)}/>}

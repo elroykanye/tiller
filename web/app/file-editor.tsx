@@ -6,13 +6,14 @@ import { Save } from 'lucide-react';
 import { basicSetup } from 'codemirror';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { languages } from '@codemirror/language-data';
-import { LanguageDescription } from '@codemirror/language';
+import { LanguageDescription, syntaxHighlighting } from '@codemirror/language';
+import { classHighlighter } from '@lezer/highlight';
 import { EditorView, keymap } from '@codemirror/view';
 import { Dialog, request } from './workspace';
 import { tabId, tabPanelId } from './workspace-tabs';
 
 export type EditorFile = {text:string;version:string;line_ending:'\n'|'\r\n'};
-export type EditorTab = {id:string;projectId:string;path:string;session:{file:EditorFile;draft:string};line?:number;dirty:boolean;saving:boolean};
+export type EditorTab = {id:string;projectId:string;path:string;session:{file:EditorFile;draft:string};location?:{line:number};dirty:boolean;saving:boolean};
 
 const appearance=(dark:boolean,font:number)=>EditorView.theme({
   '&': {height:'100%',fontSize:font+'px',backgroundColor:'var(--color-background)',color:'var(--gray-12)'},
@@ -37,7 +38,8 @@ export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
   const update=useRef(onState);
   const look=useRef({dark,font,wrap});
   const saveAction=useRef<()=>void>(()=>{});
-  const {id,path,projectId,line,session}=tab;
+  const {id,path,projectId,location,session}=tab;
+  const lastLocation=useRef<EditorTab['location']>(undefined);
   const endpoint='projects/'+encodeURIComponent(projectId)+'/editor';
 
   async function saveFile(){
@@ -92,6 +94,7 @@ export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
       doc:initial.text,
       extensions:[
         basicSetup,
+        syntaxHighlighting(classHighlighter),
         mode.of([]),
         configuration.style.of(appearance(look.current.dark,look.current.font)),
         configuration.lines.of(look.current.wrap?EditorView.lineWrapping:[]),
@@ -110,16 +113,22 @@ export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
     });
     const view=new EditorView({state,parent:parent.current});
     editor.current=view;
-    if(line!==undefined&&line>=1&&line<=state.doc.lines){
-      const target=state.doc.line(line).from;
-      view.dispatch({selection:{anchor:target},effects:EditorView.scrollIntoView(target,{y:'center'})});
-    }
     const language=LanguageDescription.matchFilename(languages,path);
     void language?.load().then(support=>{
       if(editor.current===view)view.dispatch({effects:mode.reconfigure(support)});
     }).catch(()=>{ /* Files remain editable as plain text if a parser fails to load. */ });
     return ()=>{editor.current=null;view.destroy();};
-  },[id,path,line,initial,configuration,session]);
+  },[id,path,initial,configuration,session]);
+
+  useEffect(()=>{
+    const view=editor.current;
+    if(!view||!visible||!location||lastLocation.current===location)return;
+    lastLocation.current=location;
+    const line=Math.max(1,Math.min(location.line,view.state.doc.lines));
+    const target=view.state.doc.line(line).from;
+    view.dispatch({selection:{anchor:target},effects:EditorView.scrollIntoView(target,{y:'center'})});
+    view.focus();
+  },[location,visible]);
 
   useEffect(()=>{
     if(visible){
@@ -143,7 +152,7 @@ export function FileEditor({tab,visible,dark,font,onState,onAttach}:{
       <Callout.Text>{problem}</Callout.Text>
       <Button size="1" variant="soft" color="gray" onClick={()=>setConfirmReload(true)}>Reload from disk</Button>
     </Callout.Root>}
-    <Box ref={parent} style={{flex:'1 1 0%',minHeight:0,overflow:'hidden'}}/>
+    <Box ref={parent} className="tiller-syntax" style={{flex:'1 1 0%',minHeight:0,overflow:'hidden'}}/>
     {confirmReload&&<Dialog title="Reload from disk" subtitle="Replace this editor draft with the latest version on disk?" onClose={()=>setConfirmReload(false)}>
       <Flex justify="end" gap="2"><Button color="gray" variant="soft" onClick={()=>setConfirmReload(false)}>Keep editing</Button><Button disabled={tab.saving} onClick={()=>void reload()}>Reload file</Button></Flex>
     </Dialog>}

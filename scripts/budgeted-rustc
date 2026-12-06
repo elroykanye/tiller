@@ -1,0 +1,19 @@
+#!/bin/sh
+# Cargo already holds its build lock. Never remove artifacts while rustc is running.
+set -eu
+target=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)/target
+if [ -d "$target" ]; then
+    (
+        flock -x 9
+        stamp="$target/.budget-checked"
+        if [ ! -e "$stamp" ] || [ -n "$(find "$stamp" -mmin +0.25 -print -quit)" ]; then
+            kib=$(du -sk -- "$target" | cut -f1)
+            if [ "$kib" -ge 12582912 ]; then
+                echo "Tiller build output reached 12 GiB. Run scripts/prune-builds before rebuilding." >&2
+                exit 1
+            fi
+            touch "$stamp"
+        fi
+    ) 9>"$target/.budget-lock"
+fi
+exec "$@"

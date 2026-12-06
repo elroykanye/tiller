@@ -5,13 +5,17 @@ license.workspace = true
 edition.workspace = true
 
 [dependencies]
+tiller-native-sessions = { path = "../native-sessions" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 axum = "0.8"
 base64 = "0.22"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
+toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 tiller-core = { path = "../core" }
 tiller-integrations = { path = "../integrations" }
@@ -21,3 +25,7 @@ tiller-connectors = { path = "../connectors" }
 tiller-terminal = { path = "../terminal" }
 
 tempfile = "3"
+tiller-scheduler = { path = "../scheduler" }
+tiller-background-tasks = { path = "../background-tasks" }
+tiller-channel = { path = "../channel" }
+rusqlite = { version = "0.33", features = ["bundled"] }

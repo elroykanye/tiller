@@ -25,6 +25,42 @@ fn unavailable() -> (StatusCode, Json<Value>) {
     )
 }
 
+fn slack_registration() -> Option<Value> {
+    let slack_id = std::env::var("TILLER_SLACK_MCP_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("TILLER_SLACK_MCP_CLIENT_ID").map(str::to_owned));
+    slack_id
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| json!({"clientId":id,"callbackUrl":"http://localhost:48178/callback"}))
+        .or_else(||std::env::var("TILLER_SLACK_CLIENT_ID").ok().filter(|id| !id.trim().is_empty()).map(|id| json!({"clientId":id,"callbackUrl":"http://localhost:48171/oauth/callback"})))
+}
+
+fn sign_in_failure(code: Option<i32>, slack: bool) -> Value {
+    let message = match code {
+        Some(81) if slack => {
+            "Slack requires a registered app before it can open consent. Configure Tiller’s Slack MCP app registration, then retry this connection."
+        }
+        Some(81) => {
+            "The authorization server requires a preregistered OAuth client. Check this connector’s client registration."
+        }
+        Some(82) => {
+            "The provider rejected the OAuth client. Check the registered app and its authorization settings."
+        }
+        Some(83) => {
+            "The provider rejected the callback URL. Check the redirect URL registered for this app."
+        }
+        Some(84) => "Browser authorization expired or was cancelled. Start sign-in again.",
+        Some(85) => "Pi could not reach the MCP server. Check the connection and server URL.",
+        Some(86) => {
+            "Authorization finished, but Pi could not reconnect to the MCP server. Check the connection."
+        }
+        _ => {
+            "Pi could not complete connector authorization. Check the server connection and retry."
+        }
+    };
+    json!({"error":message})
+}
+
 pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
     let catalog = app.connectors.load().map_err(|_| unavailable())?;
     let auth = app.connector_sign_in.lock().await;
@@ -32,8 +68,9 @@ pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
         .iter()
         .map(|(name, entry)| (name, &entry.status))
         .collect();
+    let slack = slack_registration();
     Ok(Json(
-        json!({"servers":catalog.servers, "projects":catalog.projects, "sign_in":sign_in}),
+        json!({"servers":catalog.servers, "projects":catalog.projects, "sign_in":sign_in,"slack_registration":slack}),
     ))
 }
 
@@ -130,7 +167,7 @@ pub async fn action(
     origin(&app, &headers)?;
     let update = app.connector_update.lock().await;
     let mut catalog = app.connectors.load().map_err(|_| unavailable())?;
-    let server = catalog
+    let mut server = catalog
         .servers
         .get(&name)
         .cloned()
@@ -147,6 +184,27 @@ pub async fn action(
             StatusCode::CONFLICT,
             "Sign-in is already in progress.",
         ));
+    }
+    let slack = matches!(&server.transport, Transport::Http { url, .. } if url=="https://mcp.slack.com/mcp");
+    if matches!(action, Action::Login)
+        && slack
+        && let Transport::Http {
+            pi_account: true,
+            oauth,
+            ..
+        } = &mut server.transport
+        && oauth.as_ref().and_then(|v| v.client_id.as_ref()).is_none()
+        && let Some(registration) = slack_registration()
+    {
+        let mut registered: tiller_connectors::OAuth =
+            serde_json::from_value(registration).map_err(|_| unavailable())?;
+        registered.scope = oauth.as_ref().and_then(|v| v.scope.clone());
+        *oauth = Some(registered);
+        server
+            .validate()
+            .map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
+        catalog.servers.insert(name.clone(), server.clone());
+        app.connectors.save(&catalog).map_err(|_| unavailable())?;
     }
     match action {
         Action::CancelLogin => {
@@ -172,7 +230,13 @@ pub async fn action(
             Ok(Json(inspect(&app, &server).await?))
         }
         Action::Remove => {
-            if matches!(server.transport, Transport::Http { .. }) {
+            if matches!(
+                server.transport,
+                Transport::Http {
+                    pi_account: false,
+                    ..
+                }
+            ) {
                 let operation = app.connectors.probe(&server).map_err(|_| unavailable())?;
                 let mut command = app.engine.mcp_manage(McpSession {
                     home: app.connectors.root(),
@@ -276,7 +340,6 @@ pub async fn action(
             );
             drop(update);
             tokio::spawn(async move {
-                let failure = json!({"error":"Pi could not finish the connector sign-in request."});
                 let status = tokio::select! {
                     biased;
                     result = tokio::time::timeout(Duration::from_secs(190), child.wait()) => {
@@ -291,7 +354,7 @@ pub async fn action(
                         if matches!(result, Ok(Ok(status)) if status.success()) {
                             json!({"finished":true})
                         } else {
-                            failure
+                            sign_in_failure(result.ok().and_then(Result::ok).and_then(|s|s.code()),slack)
                         }
                     }
                     Ok(()) = &mut stop_requested, if login => {
@@ -299,7 +362,8 @@ pub async fn action(
                         match child.wait().await {
                             Ok(exit) if exit.success() => json!({"finished":true}),
                             Ok(exit) if exit.code() == Some(CANCELLED_LOGIN_EXIT) => json!({"cancelled":true}),
-                            _ => failure,
+                            Ok(exit) => sign_in_failure(exit.code(),slack),
+                            Err(_) => sign_in_failure(None,slack),
                         }
                     }
                 };
@@ -338,6 +402,9 @@ pub async fn decide(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let _lock = app.connector_update.lock().await;
+    if input.allow {
+        super::operations::gate(&app)?;
+    }
     if !app
         .connectors
         .decide(&id, &input.nonce, input.allow)

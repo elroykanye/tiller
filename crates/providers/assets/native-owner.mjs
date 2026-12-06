@@ -1,0 +1,251 @@
+import { watch, linkSync, unlinkSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, renameSync, lstatSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createHash,randomUUID} from 'node:crypto';
+import {assignmentHeader,installMail,notificationHeader,reviewHeader,service} from './native-mail.mjs';
+import {clean} from './redact-text.mjs';
+import {authorizePath,currentRootGrant} from './guard.ts';
+import {registerProjectShell} from './native-shell.mjs';
+const sdk=pathToFileURL(process.env.WORKBENCH_PI_SDK);
+const piSdk=await import(sdk);
+const npmRoot=fileURLToPath(new URL('../../../npm/',sdk));
+const {applyEditsToNormalizedContent,detectLineEnding,generateUnifiedPatch,normalizeToLF,restoreLineEndings}=await import(new URL('./core/tools/edit-diff.js',sdk));
+const {splitBom}=await import(new URL('./utils/text.js',sdk));
+const digest=content=>createHash('sha256').update(content).digest('hex');
+
+function stamp(root,path){
+  if(!authorizePath(root,path,'write','project'))throw Error('File is outside project permissions.');
+  const full=resolve(root,path);
+  try {
+    const stat=lstatSync(full);
+    if(!stat.isFile() || stat.size>8*1024*1024)throw Error('File is too large for edit review.');
+    return createHash('sha256').update(readFileSync(full)).digest('hex');
+  } catch(e){if(e.code==='ENOENT')return 'absent';throw e;}
+}
+
+function waitForAnswer(folder,id,signal){
+  return new Promise(resolve=>{
+    const file=join(folder,id+'.answer.json');
+    const finish=value=>{watcher.close();clearTimeout(timer);signal?.removeEventListener('abort',abort);resolve(value);};
+    const inspect=()=>{try{finish(JSON.parse(readFileSync(file,'utf8')).approved===true);}catch(e){if(e.code!=='ENOENT')finish(false);}};
+    const abort=()=>finish(false);
+    const watcher=watch(folder,(_,name)=>{if(name===id+'.answer.json')inspect();});
+    const timer=setTimeout(abort,120000);
+    signal?.addEventListener('abort',abort,{once:true});
+    if(signal?.aborted)abort();else inspect();
+  });
+}
+
+// Read only native assistant usage. An inherited prefix belongs to the source session.
+export function sessionUsage(entries, inheritedThrough) {
+  const start=inheritedThrough ? entries.findIndex(e=>e.id===inheritedThrough)+1 : 0;
+  if(inheritedThrough && !start)return null;
+  let input=0,output=0,cached=0,cacheWrite=0,replies=0;
+  for(let i=start;i<entries.length;i++){
+    const message=entries[i].message;
+    if(message?.role!=='assistant'||!message.usage)continue;
+    const usage=message.usage;
+    input+=usage.input||0;output+=usage.output||0;
+    cached+=usage.cacheRead||0;cacheWrite+=usage.cacheWrite||0;replies++;
+  }
+  return {input,output,cached,cacheWrite,replies,total:input+output+cached+cacheWrite};
+}
+
+export default function nativeOwner(pi) {
+  const lease = globalThis[Symbol.for('tiller.native.owner')];
+  if (!lease) return;
+  // A malformed policy denies all tools. Check on every dispatch so terminal
+  // and desktop owners enforce the same private, session-bound profile.
+  const policy=join(lease.dir,'allowed-tools.json');
+  pi.on('tool_call',event=>{
+    try{
+      const names=JSON.parse(readFileSync(policy,'utf8'));
+      if(Array.isArray(names)&&names.includes(event.toolName))return;
+      return {block:true,reason:'This tool is outside the session profile.'};
+    }catch(e){
+      if(e.code==='ENOENT')return;
+      return {block:true,reason:'The session tool profile could not be read.'};
+    }
+  });
+  installMail(pi,lease);
+  const root=realpathSync(process.cwd());
+  const commandRoots=new Map();
+  if(process.env.TILLER_TOOL_ACCESS==='project'
+    && registerProjectShell(pi,piSdk,root,process.env.TILLER_PRIVATE_STATE,call=>{
+      const roots=commandRoots.get(call);
+      commandRoots.delete(call);
+      return roots;
+    },{commandCache:join(lease.dir,'command-cache'),npmDownloads:join(lease.dir,'npm-downloads'),
+      npmRoot:existsSync(join(npmRoot,'bin/npm-cli.js'))?npmRoot:undefined})){
+    lease.tools.add('bash');
+    lease.tools.add('git_stage');
+    lease.tools.add('git_commit');
+    lease.tools.add('git_inspect');
+  }
+  const approvals=join(lease.dir,'approvals');
+  mkdirSync(approvals,{recursive:true,mode:0o700});
+  let timer;
+  const expected=new Map();
+  const activeTools=new Map();
+  function release(ctx){
+    clearInterval(timer);
+    ctx.shutdown();
+    if(process.argv.includes('rpc'))process.kill(process.pid,'SIGTERM');
+  }
+  pi.on('session_start',(_,ctx)=>{
+    clearInterval(timer);
+    timer=setInterval(()=>{
+      if (existsSync(join(lease.dir,'stop-'+lease.epoch))) {
+        if(!ctx.isIdle())ctx.abort();else release(ctx);
+        return;
+      }
+      if (ctx.isIdle() && existsSync(join(lease.dir, 'release-'+lease.epoch))) release(ctx);
+    },500);
+    timer.unref();
+  });
+  pi.on('session_shutdown',()=>clearInterval(timer));
+  function activity(ctx){
+    const usage=ctx.getContextUsage();
+    const tools=[...activeTools.values()];
+    lease.setActivity({tool:tools.at(-1)?.name??null,active_tools:tools.slice(0,64),active_tool_count:tools.length,
+      model:ctx.model?.id,context:usage?{tokens:usage.tokens,window:usage.contextWindow,percent:usage.percent}:null,updated_ms:Date.now()});
+  }
+  pi.on('before_agent_start',event=>{
+    let task=event.prompt || '';
+    const prefix=[assignmentHeader,notificationHeader,reviewHeader].find(header=>task.startsWith(header));
+    if(prefix){
+      try{task=JSON.parse(task.slice(prefix.length)).message || '';}catch{task='Session notification';}
+    }
+    // This short-lived status belongs to the current lease, like the active tool.
+    lease.setActivity({task:clean(String(task)).replace(/\s+/g,' ').trim().slice(0,160)});
+  });
+  pi.on('tool_execution_start',(e,ctx)=>{
+    activeTools.set(e.toolCallId,{id:e.toolCallId,name:e.toolName});
+    activity(ctx);
+  });
+  pi.on('tool_execution_end',(e,ctx)=>{activeTools.delete(e.toolCallId);activity(ctx);});
+  pi.on('turn_end',(_,ctx)=>{activeTools.clear();activity(ctx);});
+  pi.on('message_end',e=>{if(e.message?.role==='assistant')lease.setActivity({last_error:e.message.stopReason==='error'});});
+  pi.on('agent_start',(_,ctx)=>{activeTools.clear();activity(ctx);lease.setBusy(true);});
+  pi.on('agent_settled',(_,ctx)=>{
+    const metadata=JSON.parse(readFileSync(join(lease.dir,'session.json'),'utf8'));
+    const usage=sessionUsage(ctx.sessionManager.getEntries(),metadata.origin?.entry);
+    if(usage)lease.saveUsage({...usage,model:ctx.model?.id,at:Date.now()});
+    activeTools.clear();
+    lease.setActivity({task:null,tool:null,active_tools:[],active_tool_count:0});lease.setBusy(false);});
+  pi.on('session_before_switch',()=>({cancel:true}));
+  pi.on('session_before_fork',()=>({cancel:true}));
+  pi.on('tool_call',async(event,ctx)=>{
+    try {
+    let reviewRequired=false;
+    const edit=event.toolName==='write'||event.toolName==='edit';
+    const full=edit?resolve(root,event.input.path):undefined;
+    let grant;
+    if (!['read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
+      try{
+        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full},'gate:'+event.toolCallId);
+        reviewRequired=authorization.review_required===true;
+        grant=authorization.root;
+        if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
+          commandRoots.set(event.toolCallId,authorization.command_roots);
+      }catch(error){
+        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId});
+        return {block:true,reason:'Could not authorize '+event.toolName+': '+error.message};
+      }
+    }
+    if(!edit)return;
+    const id=randomUUID();
+    const path=event.input.path;
+    if(grant&&!currentRootGrant(grant))return {block:true,reason:'The granted directory changed.'};
+    const writeRoot=grant?.path??root;
+    const before=stamp(writeRoot,full);
+    const privateState=process.env.TILLER_PRIVATE_STATE;
+    if(privateState&&(full===privateState||full.startsWith(privateState+sep)))return {block:true,reason:'Tiller profile is private.'};
+    const original=before==='absent'?'':readFileSync(full,'utf8');
+    let content=event.input.content;
+    if(event.toolName==='edit'){
+      const {bom,text}=splitBom(original);
+      const edits=event.input.edits??[event.input];
+      const result=applyEditsToNormalizedContent(normalizeToLF(text),edits,path);
+      content=bom+restoreLineEndings(result.newContent,detectLineEnding(text));
+    }
+    if(typeof content!=='string')return {block:true,reason:'Invalid file content.'};
+    const effect={path:full,root:writeRoot,grant,hash:digest(content),display:path};
+    if(!reviewRequired&&process.env.TILLER_NATIVE_EDIT_MODE!=='review'){expected.set(event.toolCallId,effect);return;}
+    const entry=ctx.sessionManager.getLeafId();
+    if(!entry)return {block:true,reason:'A native history entry is required to request an edit.'};
+    const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
+      tool:event.toolName,call:event.toolCallId,path:grant?full:relative(root,full),before,input:event.input,patch:generateUnifiedPatch(path,original,content),requested_ms:Date.now()};
+    const bytes=JSON.stringify(payload);
+    if(Buffer.byteLength(bytes)>512*1024)return {block:true,reason:'Split this change into smaller reviewable edits.'};
+    const pending=join(approvals,id+'.pending.json');
+    writeFileSync(pending+'.tmp',bytes,{mode:0o600,flag:'wx'});
+    renameSync(pending+'.tmp',pending);
+    let approved=false;
+    try{
+      if(process.env.TILLER_NATIVE_SURFACE==='terminal'){
+        const controller=new AbortController();
+        const interrupted=()=>controller.abort();
+        ctx.signal?.addEventListener('abort',interrupted,{once:true});
+        const answer=join(approvals,id+'.answer.json');
+        try{
+          const ui=ctx.ui.confirm('Review '+event.toolName+' · '+payload.path,payload.patch,{signal:controller.signal}).then(choice=>{
+            if(controller.signal.aborted)return false;
+            const temporary=join(approvals,randomUUID()+'.tmp');
+            writeFileSync(temporary,JSON.stringify({approved:choice,session:payload.session,entry,epoch:lease.epoch,at:Date.now()}),{flag:'wx',mode:0o600,flush:true});
+            try{linkSync(temporary,answer);}catch(e){if(e.code!=='EEXIST')throw e;}finally{unlinkSync(temporary);}
+            return JSON.parse(readFileSync(answer,'utf8')).approved===true;
+          });
+          approved=await Promise.race([ui,waitForAnswer(approvals,id,controller.signal)]);
+        }finally{
+          controller.abort();
+          ctx.signal?.removeEventListener('abort',interrupted);
+        }
+      }else{
+        approved=await waitForAnswer(approvals,id,ctx.signal);
+      }
+      if(!approved){pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});return {block:true,reason:'Edit denied or approval expired. The file was left unchanged.'};}
+      if(grant){
+        const current=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full},'verify-root:'+event.toolCallId);
+        if(current.root?.id!==grant.id||!currentRootGrant(grant))return {block:true,reason:'The folder grant changed during review.'};
+      }
+      if(before!==stamp(writeRoot,full))return {block:true,reason:'The file changed during review. Request approval again.'};
+      expected.set(event.toolCallId,effect);
+    }finally{
+      renameSync(pending,join(approvals,id+'.closed.json'));
+    }
+    } catch (error) {
+      return {block:true,reason:'Edit review could not verify this operation: '+error.message};
+    }
+  });
+  pi.on('tool_result',event=>{
+    commandRoots.delete(event.toolCallId);
+    const effect=expected.get(event.toolCallId);
+    expected.delete(event.toolCallId);
+    if(!effect||event.isError)return;
+    try {
+      if(effect.grant&&!currentRootGrant(effect.grant))throw Error('The granted directory changed.');
+      const hash=stamp(effect.root,effect.path);
+      if(hash!==effect.hash)throw Error('The bytes in the open project differ from the requested change.');
+      return {details:{...event.details,verified:{cwd:effect.root,path:relative(effect.root,effect.path),sha256:hash}},
+        content:[...event.content,{type:'text',text:'Tiller verified '+effect.display+' in '+effect.root+' by reading the file back.'}]};
+    }catch(error){
+      return {isError:true,content:[{type:'text',text:'File verification failed for '+effect.path+': '+error.message}]};
+    }
+  });
+  // Attach one reminder at a real tool boundary. Waiting and idle sessions
+  // never make extra provider calls solely to produce a progress update.
+  let lastUpdate=0;
+  pi.on('agent_start',()=>{lastUpdate=Date.now();});
+  pi.on('message_end',({message})=>{
+    if(message.role==='assistant'&&Array.isArray(message.content)&&
+        message.content.some(part=>part.type==='text'&&part.text.trim()))lastUpdate=Date.now();
+  });
+  pi.on('agent_settled',()=>{lastUpdate=0;});
+  pi.on('tool_result',result=>{
+    if(!lastUpdate||Date.now()-lastUpdate<120000)return;
+    lastUpdate=Date.now();
+    return {content:[...result.content,{type:'text',text:'Tiller progress reminder: give the user a brief update on what you found and continue the task.'}]};
+  });
+  lease.gateReady = true;
+}

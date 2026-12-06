@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+export CARGO_TARGET_DIR="$root/target"
+mkdir -p "$CARGO_TARGET_DIR"
+exec 8>"$CARGO_TARGET_DIR/.preview-lock"
+flock -x 8
+if [ "$(du -sk "$CARGO_TARGET_DIR" | cut -f1)" -ge 8388608 ]; then
+    ./scripts/prune-builds
+fi
+exec cargo build --locked -p tiller-desktop --bin tiller "$@"

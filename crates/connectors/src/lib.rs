@@ -21,6 +21,12 @@ pub struct Server {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Transport {
     Http {
+        #[serde(
+            default,
+            rename = "piAccount",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        pi_account: bool,
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         oauth: Option<OAuth>,
@@ -67,7 +73,7 @@ impl Server {
             return Err("Use 1–48 letters, numbers, hyphens or underscores for the name.");
         }
         match &self.transport {
-            Transport::Http { url, oauth } => {
+            Transport::Http { url, oauth, .. } => {
                 if !browser_url(url) || url.len() > 2048 {
                     return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
                 }
@@ -189,6 +195,14 @@ impl Store {
             if entry.file_type()?.is_dir() {
                 fs::remove_dir_all(entry.path())?;
             }
+        }
+        Ok(Self { root })
+    }
+
+    /// Attach a managed terminal to the connector directory prepared by its daemon.
+    pub fn attach(root: PathBuf) -> io::Result<Self> {
+        if !root.join("operations").is_dir() {
+            return Err(io::Error::other("Connector service is unavailable"));
         }
         Ok(Self { root })
     }
@@ -521,6 +535,7 @@ mod tests {
             .add(Server {
                 name: "shared-tools".into(),
                 transport: Transport::Http {
+                    pi_account: false,
                     url: "https://example.test/mcp".into(),
                     oauth: None,
                 },

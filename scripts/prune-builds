@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Remove regenerable Cargo output while retaining the desktop launch binaries."""
+import fcntl
+from contextlib import ExitStack
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(__file__).resolve().parents[1] / "target"
+if root.is_symlink() or not (root / "CACHEDIR.TAG").is_file():
+    sys.exit("Expected this checkout’s Cargo target directory.")
+with ExitStack() as stack:
+    profiles = [root / name for name in ("debug", "release") if (root / name).is_dir()]
+    for profile in profiles:
+        if profile.is_symlink():
+            sys.exit("Unexpected symlink in Cargo output.")
+        for name in (".cargo-build-lock", ".cargo-artifact-lock", ".cargo-lock"):
+            handle = stack.enter_context((profile / name).open("a"))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit("Cargo is using this checkout. Prune after the active build finishes.")
+    for profile in profiles:
+        for path in profile.iterdir():
+            if path.name == "tiller" or path.name.startswith(".cargo-"):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+    (root / ".budget-checked").unlink(missing_ok=True)

@@ -1,4 +1,5 @@
 mod bundle;
+pub mod service;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -25,7 +26,9 @@ const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
 const ANNOUNCE_CONNECTOR_APPROVAL: &str = "/api/desktop/announce-connector-approval";
 const ANNOUNCE_CHAT_ARCHIVE: &str = "/api/desktop/announce-chat-archive";
 const SHELL: &str = "/api/desktop/shell";
+const EXPORT_RECEIPT: &str = "/api/desktop/export-receipt";
 const EXPORT_RUN: &str = "/api/desktop/export-run";
+const EXPORT_PI_DIAGNOSTICS: &str = "/api/desktop/export-pi-diagnostics";
 const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
 const IMPORT_WORKSPACE: &str = "/api/desktop/import-workspace";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
@@ -222,6 +225,8 @@ fn is_sign_in_url(link: &str) -> bool {
                 (Some("slack.com"), "/oauth/v2/authorize")
                     | (Some("auth.atlassian.com"), "/authorize")
                     | (Some("accounts.google.com"), "/o/oauth2/v2/auth")
+                    | (Some("www.figma.com"), "/oauth")
+                    | (Some("bitbucket.org"), "/site/oauth2/authorize")
                     | (Some("linear.app"), "/oauth/authorize")
                     | (Some("github.com"), "/login/oauth/authorize")
             )
@@ -288,7 +293,16 @@ fn write_evidence(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(content)?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(path).map_err(|error| error.error)?;
+    let mut published = file.persist_noclobber(path).map_err(|error| error.error)?;
+    use std::io::{Read, Seek};
+    published.rewind()?;
+    let mut actual = Vec::with_capacity(content.len());
+    published
+        .take(content.len() as u64 + 1)
+        .read_to_end(&mut actual)?;
+    if actual != content {
+        return Err(io::Error::other("Saved content failed verification."));
+    }
     let _ = std::fs::File::open(parent).and_then(|folder| folder.sync_all());
     Ok(())
 }
@@ -490,8 +504,18 @@ pub fn webview<'a>(
                 return;
             }
             let mut export = None;
-            let request = if is_app_url(request.uri()) && request.uri().path() == EXPORT_RUN {
-                if !trusted_desktop_request(&request, "export-run") {
+            let request = if is_app_url(request.uri())
+                && matches!(request.uri().path(), EXPORT_RUN | EXPORT_RECEIPT)
+            {
+                let receipt = request.uri().path() == EXPORT_RECEIPT;
+                if !trusted_desktop_request(
+                    &request,
+                    if receipt {
+                        "export-receipt"
+                    } else {
+                        "export-run"
+                    },
+                ) {
                     responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
                     return;
                 }
@@ -503,12 +527,67 @@ pub fn webview<'a>(
                     ));
                     return;
                 };
+                let resource = if receipt { "receipt" } else { "evidence" };
                 let evidence = Request::builder()
-                    .uri(format!("{ORIGIN}/api/runs/{id}/evidence"))
+                    .uri(format!("{ORIGIN}/api/runs/{id}/{resource}"))
                     .body(Vec::new())
                     .expect("validated run evidence request");
-                export = Some(("Save run evidence", format!("tiller-run-{id}.json")));
+                export = Some(if receipt {
+                    ("Save run receipt", format!("tiller-run-{id}.md"))
+                } else {
+                    ("Save run evidence", format!("tiller-run-{id}.json"))
+                });
                 evidence
+            } else if is_app_url(request.uri())
+                && request.uri().path() == "/api/desktop/export-research"
+            {
+                if !trusted_desktop_request(&request, "export-research") {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", vec![]));
+                    return;
+                }
+                let input: serde_json::Value =
+                    serde_json::from_slice(request.body()).unwrap_or_default();
+                let Some(project) = input["project"].as_str().filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                }) else {
+                    responder.respond(response(StatusCode::BAD_REQUEST, "text/plain", vec![]));
+                    return;
+                };
+                let format = input["format"].as_str().unwrap_or("md");
+                if !matches!(
+                    format,
+                    "md" | "tex" | "bib" | "ris" | "docx" | "pdf" | "csl"
+                ) {
+                    responder.respond(response(StatusCode::BAD_REQUEST, "text/plain", vec![]));
+                    return;
+                }
+                export = Some((
+                    "Save research notebook",
+                    format!(
+                        "research-notebook.{}",
+                        if format == "csl" { "json" } else { format }
+                    ),
+                ));
+                Request::get(format!(
+                    "{ORIGIN}/api/projects/{project}/research-report?format={format}"
+                ))
+                .body(Vec::new())
+                .expect("validated project")
+            } else if is_app_url(request.uri()) && request.uri().path() == EXPORT_PI_DIAGNOSTICS {
+                if !trusted_desktop_request(&request, "export-pi-diagnostics") {
+                    responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
+                    return;
+                }
+                export = Some((
+                    "Save redacted Pi diagnostics",
+                    "tiller-pi-diagnostics.json".into(),
+                ));
+                Request::get(format!("{ORIGIN}/api/settings/pi/diagnostics"))
+                    .body(Vec::new())
+                    .expect("valid Pi diagnostics request")
             } else if is_app_url(request.uri()) && request.uri().path() == EXPORT_WORKSPACE {
                 if !trusted_desktop_request(&request, "export-workspace") {
                     responder.respond(response(StatusCode::FORBIDDEN, "text/plain", Vec::new()));

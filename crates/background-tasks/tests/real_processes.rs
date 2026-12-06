@@ -1,0 +1,292 @@
+use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use tiller_background_tasks::{
+    CompletionEvent, LaunchRequest, OutputStream, TaskManager, TaskPhase,
+};
+use tokio::{sync::mpsc, time::timeout};
+
+fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> LaunchRequest {
+    LaunchRequest {
+        chat_id: chat.into(),
+        project_dir: root.into(),
+        script: script.into(),
+    }
+}
+
+fn process_is_live(pid: i32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(") ")
+                .and_then(|(_, fields)| fields.chars().next())
+        })
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+}
+
+async fn completion_for(
+    events: &mut mpsc::UnboundedReceiver<CompletionEvent>,
+    id: uuid::Uuid,
+) -> CompletionEvent {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("completion channel closed");
+            if event.task_id == id {
+                break event;
+            }
+        }
+    })
+    .await
+    .expect("task did not complete")
+}
+
+#[tokio::test]
+async fn stopping_one_handle_preserves_another_process_in_the_same_chat() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let mut first = manager
+        .launch(request(
+            "chat",
+            project.path(),
+            "printf stopped-task; sleep 10",
+        ))
+        .await
+        .unwrap();
+    let mut second = manager.launch(request("chat", project.path(),
+        "printf ready; for i in $(seq 1 100); do if test -f continue; then printf finished; exit 0; fi; sleep 0.05; done; exit 1")).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), first.output.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"stopped-task"
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(3), second.output.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"ready"
+    );
+    manager.stop("chat", first.task_id).await.unwrap();
+    assert!(
+        completion_for(&mut events, first.task_id)
+            .await
+            .status
+            .stopped
+    );
+    assert!(
+        manager
+            .list("chat")
+            .await
+            .iter()
+            .any(|row| row.task_id == second.task_id && row.phase == TaskPhase::Running)
+    );
+    fs::write(project.path().join("continue"), "").unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), second.output.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"finished"
+    );
+    let exit = completion_for(&mut events, second.task_id).await;
+    assert!(exit.status.success && !exit.status.stopped);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_process_lifecycle_streams_stops_descendants_and_routes_completion() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let allowed = project.path().canonicalize().unwrap();
+    let permission = Arc::new(move |launch: &LaunchRequest| {
+        if launch.project_dir.canonicalize().ok().as_ref() == Some(&allowed) {
+            Ok(())
+        } else {
+            Err("project is outside this chat's command permission".into())
+        }
+    });
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let manager = TaskManager::open(output.path(), permission, event_tx).unwrap();
+
+    let mut streamed = manager
+        .launch(request(
+            "chat-stream",
+            project.path(),
+            "sleep 0.1; printf 'out-one\\n'; printf 'err-one\\n' >&2; sleep 0.1; printf 'out-two\\n'",
+        ))
+        .await
+        .unwrap();
+    let stream_id = streamed.task_id;
+    assert_eq!(
+        manager.list("chat-stream").await[0].phase,
+        TaskPhase::Starting
+    );
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let first = timeout(Duration::from_secs(3), streamed.output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match first.stream {
+        OutputStream::Stdout => stdout.extend(first.bytes),
+        OutputStream::Stderr => stderr.extend(first.bytes),
+    }
+    assert_eq!(
+        manager.list("chat-stream").await[0].phase,
+        TaskPhase::Running
+    );
+    while stdout.windows(7).all(|part| part != b"out-two") {
+        let item = timeout(Duration::from_secs(3), streamed.output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match item.stream {
+            OutputStream::Stdout => stdout.extend(item.bytes),
+            OutputStream::Stderr => stderr.extend(item.bytes),
+        }
+    }
+    assert!(stdout.windows(7).any(|part| part == b"out-one"));
+    assert!(stderr.windows(7).any(|part| part == b"err-one"));
+    let streamed_done = completion_for(&mut events, stream_id).await;
+    assert_eq!(streamed_done.chat_id, "chat-stream");
+    assert!(streamed_done.status.success);
+    assert_eq!(streamed_done.output_file, streamed.output_file);
+    assert!(streamed_done.elapsed_ms > 0);
+    assert!(
+        fs::read_to_string(&streamed.output_file)
+            .unwrap()
+            .contains("err-one")
+    );
+    assert_eq!(
+        fs::metadata(&streamed.output_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    let silent = manager
+        .launch(request("chat-silent", project.path(), "true"))
+        .await
+        .unwrap();
+    let silent_done = completion_for(&mut events, silent.task_id).await;
+    assert!(silent_done.status.success);
+    assert_eq!(
+        manager.list("chat-silent").await[0].phase,
+        TaskPhase::ExitedSilent
+    );
+
+    let failed = manager
+        .launch(request("chat-failure", project.path(), "exit 23"))
+        .await
+        .unwrap();
+    let failed_done = completion_for(&mut events, failed.task_id).await;
+    assert_eq!(failed_done.chat_id, "chat-failure");
+    assert_eq!(failed_done.status.code, Some(23));
+    assert!(!failed_done.status.success);
+
+    let child_pid = project.path().join("child.pid");
+    let cancelled = manager
+        .launch(request(
+            "chat-cancel",
+            project.path(),
+            format!("sleep 30 & echo $! > '{}'; wait", child_pid.display()),
+        ))
+        .await
+        .unwrap();
+    let pid: i32 = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(pid) = fs::read_to_string(&child_pid)
+                .unwrap_or_default()
+                .trim()
+                .parse()
+            {
+                break pid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    manager
+        .stop("chat-cancel", cancelled.task_id)
+        .await
+        .unwrap();
+    let cancelled_done = completion_for(&mut events, cancelled.task_id).await;
+    assert!(cancelled_done.status.stopped);
+    timeout(Duration::from_secs(2), async {
+        while process_is_live(pid) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child process survived cancellation");
+
+    let other = manager
+        .launch(request("chat-owner", project.path(), "sleep 30"))
+        .await
+        .unwrap();
+    assert!(manager.follow("wrong-chat", other.task_id).await.is_err());
+    assert!(manager.list("wrong-chat").await.is_empty());
+    assert!(manager.stop("wrong-chat", other.task_id).await.is_err());
+    manager.stop("chat-owner", other.task_id).await.unwrap();
+    let owner_done = completion_for(&mut events, other.task_id).await;
+    assert_eq!(owner_done.chat_id, "chat-owner");
+
+    let denied = tempfile::tempdir().unwrap();
+    assert!(
+        manager
+            .launch(request("chat-denied", denied.path(), "true"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let mut task = manager
+        .launch(request(
+            "chat",
+            project.path(),
+            "sleep 4 & printf '%s %s\\n' \"$$\" \"$!\"",
+        ))
+        .await
+        .unwrap();
+    let line = timeout(Duration::from_secs(2), task.output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let line = std::str::from_utf8(&line.bytes).unwrap();
+    let (shell, descendant) = line.trim().split_once(' ').unwrap();
+    let (shell, descendant) = (shell.parse().unwrap(), descendant.parse().unwrap());
+    timeout(Duration::from_secs(2), async {
+        while process_is_live(shell) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("fixture shell did not exit");
+    // Let the monitor observe the shell exit before requesting cancellation.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(process_is_live(descendant));
+
+    timeout(Duration::from_secs(1), manager.stop("chat", task.task_id))
+        .await
+        .expect("stop waited for the descendant to finish on its own")
+        .unwrap();
+    let completion = completion_for(&mut events, task.task_id).await;
+    assert!(completion.status.stopped);
+    assert!(!completion.status.success);
+    assert!(!process_is_live(descendant));
+}

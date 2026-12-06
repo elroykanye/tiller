@@ -133,6 +133,18 @@
           "origin": "https://github.com/standard-webhooks/standard-webhooks/blob/daee8284cfe9d4e435ec16e3e68a8f30084d6aaf/libraries/LICENSE"
         }
       ]
+    },
+    "@citation-js/date@0.5.1": {
+      "packageFiles": [
+        "package.json"
+      ],
+      "note": "The published manifest credits Lars Willighagen and declares MIT. This release omits a separate license file. Upstream manifest: https://github.com/citation-js/date/blob/fb39b251c731bb08cba64ea5e93e3b1adcf06d86/package.json"
+    },
+    "@citation-js/name@0.4.2": {
+      "packageFiles": [
+        "package.json"
+      ],
+      "note": "The published manifest credits Lars Willighagen and declares MIT. This release omits a separate license file. Upstream manifest: https://github.com/citation-js/name/blob/5f9c40db372eec65913344e8b6815be4de3c26ca/package.json"
     }
   }
 }

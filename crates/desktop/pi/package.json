@@ -2,9 +2,10 @@
   "name": "tiller-bundled-pi",
   "private": true,
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
     "@earendil-works/pi-ai": "1.4.0",
-    "claude-code-pi": "1.2.1"
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "claude-code-pi": "1.2.1",
+    "npm": "11.19.0"
   },
   "optionalDependencies": {
     "node-linux-arm64": "24.21.0",

@@ -61,6 +61,13 @@ Reproduce with a direct project run that creates `hello-world.html`. Open the li
 3. **Make the product installable and diagnosable** — signed releases, backups, and migration tests.
 4. **Make external tools useful inside the workspace** — finish provider registrations, retain credentials securely, and let users attach reviewed records.
 
+## Bundled Pi settings
+
+- **Available in Tiller.** Choose an exact subscription model, thinking level, discovery options, native MCP, deferred tool discovery, offline catalog refresh, and extended prompt retention. Control request assembly capture and scoped Pi directory listing and file search. Settings includes the searchable reference shipped with this version of Pi.
+- **Sessions and context.** Expose Pi’s automatic compaction threshold, retained token budget, per-model overrides, and explicit compaction. Show what compaction retained and any tokens it used when switching models or resuming a session.
+- **Reliability and caching.** Add supported provider transports, timeout and retry controls, retry feedback, and cache warming where Pi and the active provider support it. Show subscription usage for cache refreshes.
+- **Resources and configuration.** Add a per-project view of the skills, prompts, extensions, packages, and MCP servers Pi discovered, including where each was loaded from. Add controls for Pi settings after confirming how they merge with user and trusted project settings. Keep standalone Pi configuration user-owned.
+
 Tiller supplies the project’s connector configuration to Pi’s MCP client. The connector catalog, tool grants, and one-time approvals live in the independent Rust connector crate. [Pi MCP servers](https://docs.pi.dev/latest/mcp)
 
 Native smoke tests cover key UI paths and live probes have exercised subscription runs and GitHub. The missing and partial items are requirements for a complete workspace, with build status tracked independently of the test coverage.

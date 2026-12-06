@@ -5,8 +5,8 @@ use std::{
     io::{self, Write},
     path::PathBuf,
 };
-use tiller_desktop::{ORIGIN, PI_ARCHIVE, install_pi, webview};
-use tiller_server::Runner;
+use tiller_desktop::{PI_ARCHIVE, install_pi, webview};
+
 use tokio::runtime::Runtime;
 use wry::{WebContext, WebView, WebViewBuilderExtUnix};
 
@@ -41,6 +41,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         io::stdout().lock().write_all(PI_ARCHIVE)?;
         return Ok(());
     }
+    if argument.as_deref() == Some(OsStr::new("channel")) {
+        tiller_channel::cli(
+            &env::current_dir()?.canonicalize()?,
+            &env::args().skip(2).collect::<Vec<_>>(),
+        )?;
+        return Ok(());
+    }
+    if argument.as_deref() == Some(OsStr::new("--local-service")) {
+        return Runtime::new()?.block_on(tiller_desktop::service::serve(&runtime_path()?));
+    }
+    if argument.as_deref() == Some(OsStr::new("pi")) {
+        return managed_pi();
+    }
     gtk::init()?;
     let result = show_window();
     if let Err(error) = &result {
@@ -61,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Runtime::new()?;
     let state_dir = runtime_path()?;
-    let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(install_pi(&state_dir)?))?;
+    let router = runtime.block_on(tiller_desktop::service::attach(&state_dir))?;
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     gtk::glib::set_application_name("Tiller");
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -75,10 +88,169 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     window.connect_destroy(|_| gtk::main_quit());
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     window.add(&container);
-    let _webview: WebView =
-        webview(&mut context, &runtime, runner.router()).build_gtk(&container)?;
+    let _webview: WebView = webview(&mut context, &runtime, router).build_gtk(&container)?;
     window.show_all();
-    runtime.block_on(runner.start_queued());
+
     gtk::main();
+    Ok(())
+}
+
+fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::process::ExitStatusExt;
+    let profile = runtime_path()?;
+    std::fs::create_dir_all(&profile)?;
+    let profile = profile.canonicalize()?;
+    let cwd = env::current_dir()?.canonicalize()?;
+    let registry = tiller_native_sessions::Registry::at(&profile);
+    let args: Vec<String> = env::args().skip(2).collect();
+    if args.first().map(String::as_str) == Some("list") {
+        for session in registry.list(&cwd)? {
+            println!(
+                "{}  {}",
+                session.id,
+                if registry.owner(&session.id)?.is_some() {
+                    "in use"
+                } else {
+                    "available"
+                }
+            );
+        }
+        return Ok(());
+    }
+    let mut resume = None;
+    let mut provider = "GPT";
+    let mut edits = false;
+    let mut takeover = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--session" => resume = Some(iter.next().ok_or("Expected a Pi session ID")?),
+            "--provider" => provider = iter.next().ok_or("Choose GPT or Claude")?,
+            "--allow-edits" => edits = true,
+            "--take-over" => takeover = true,
+            _ => return Err(
+                "Usage: tiller pi [list | --session ID] [--provider GPT|Claude] [--allow-edits] [--take-over]"
+                    .into(),
+            ),
+        }
+    }
+    let session = match resume {
+        Some(id) => registry.get(id)?,
+        None => registry.create(&cwd)?,
+    };
+    if session.cwd != cwd {
+        return Err("Open the project directory before resuming this session.".into());
+    }
+    if let Some(owner) = registry.owner(&session.id)? {
+        if takeover {
+            let epoch = owner["epoch"]
+                .as_str()
+                .ok_or("The other writer is starting. Try again shortly.")?;
+            registry.request_release(&session.id, epoch,"terminal")?;
+            eprintln!(
+                "Waiting for the current Pi turn to settle before taking ownership. Ctrl-C cancels waiting."
+            );
+            while let Some(current) = registry.owner(&session.id)? {
+                if current["epoch"] != epoch {
+                    return Err("Another client took ownership.".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        } else {
+            eprintln!(
+                "Read-only · another client owns this session. Ctrl-C exits. Use --take-over to request ownership."
+            );
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                for entry in registry.entries(&session.id)? {
+                    let Some(key) = entry["id"].as_str() else {
+                        continue;
+                    };
+                    if !seen.insert(key.to_owned()) {
+                        continue;
+                    }
+                    let message = &entry["message"];
+                    let role = message["role"].as_str().unwrap_or("Event");
+                    let content = if entry["type"] == "custom_message" {
+                        &entry["content"]
+                    } else {
+                        &message["content"]
+                    };
+                    if let Some(text) = content.as_str() {
+                        println!("{role}: {text}");
+                    }
+                    if let Some(blocks) = content.as_array() {
+                        for block in blocks {
+                            if let Some(text) = block["text"].as_str() {
+                                println!("{role}: {text}");
+                            }
+                        }
+                    }
+                }
+                if registry.owner(&session.id)?.is_none() {
+                    eprintln!("The writer has released this session.");
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(750));
+            }
+        }
+    }
+    let runtime = Runtime::new()?;
+    let router = runtime.block_on(tiller_desktop::service::attach(&profile))?;
+    use tower::ServiceExt;
+    let registration = axum::http::Request::post("/api/projects")
+        .header("origin", tiller_desktop::ORIGIN)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({"path":cwd}).to_string(),
+        ))?;
+    let response = runtime.block_on(router.clone().oneshot(registration))?;
+    if !response.status().is_success() {
+        return Err("Could not open this project in the Tiller service".into());
+    }
+    let project: serde_json::Value = serde_json::from_slice(
+        &runtime.block_on(axum::body::to_bytes(response.into_body(), 4096))?,
+    )?;
+    let project = project["id"].as_str().ok_or("Missing project identity")?;
+    let attach = axum::http::Request::post("/api/chats")
+        .header("origin", tiller_desktop::ORIGIN)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({"project_id":project,"native_session":session.id,"model":provider})
+                .to_string(),
+        ))?;
+    if !runtime
+        .block_on(router.oneshot(attach))?
+        .status()
+        .is_success()
+    {
+        return Err("Could not register this Pi session".into());
+    }
+    drop(runtime);
+    let store = tiller_connectors::Store::attach(profile.join("connectors"))?;
+    let grants = store.load()?.session_config(project);
+    let connector = if grants.is_empty() {
+        None
+    } else {
+        Some(store.session(&grants, project, &session.id, "chat")?)
+    };
+    let pi = install_pi(&profile)?;
+    let engine = tiller_providers::Engine::new(
+        profile,
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )?
+    .with_pi(pi);
+    let mcp = connector.as_ref().map(|dir| tiller_providers::McpSession {
+        home: store.root(),
+        operation: dir.path(),
+    });
+    let command = engine.terminal_session(&cwd, &session.id, provider, edits, mcp)?;
+    eprintln!("Tiller Pi session {}", session.id);
+    let status = command.into_std().status()?;
+    drop(connector);
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(128 + status.signal().unwrap_or(1)))
+    }
     Ok(())
 }

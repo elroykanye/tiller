@@ -3,11 +3,16 @@
 import { Box, Button, Code, Flex, Switch, Text } from '@radix-ui/themes';
 import { Activity } from 'lucide-react';
 import { FormattedMarkdown } from './markdown';
-import { running, type Run } from './workspace';
+import { SessionExchangeCard } from './session-directory';
+import { running, type Chat, type Run } from './workspace';
 
-export function RunActivity({run,font,verbose,onVerbose,onOpenPath}:{
-  run:Run; font:number; verbose:boolean; onVerbose:(value:boolean)=>void; onOpenPath?:(path:string)=>void;
+export function RunActivity({run,font,verbose,onVerbose,onOpenPath,source,onOpenPeer}:{
+  run:Run; source?:Chat; onOpenPeer:(id:string)=>void; font:number; verbose:boolean; onVerbose:(value:boolean)=>void; onOpenPath?:(path:string)=>void;
 }) {
+  const exchanges=new Map(source?.messages.flatMap(message=>{
+    const exchange=message.exchange;
+    return exchange?.run_id===run.id&&!exchange.incoming&&exchange.run_event!=null?[[exchange.run_event,message] as const]:[];
+  }));
   return <Flex direction="column" p="2" gap="2" aria-label="Run activity">
     <Flex align="center" justify="between" gap="2">
       <Text size="1" weight="medium">Activity</Text>
@@ -16,6 +21,9 @@ export function RunActivity({run,font,verbose,onVerbose,onOpenPath}:{
       </Text>
     </Flex>
     {run.events.map((event,index)=>{
+      const message=exchanges.get(index);
+      if(message?.exchange)return <SessionExchangeCard key={index} exchange={message.exchange} font={font}
+        onOpen={message.related_chat?()=>onOpenPeer(message.related_chat!):undefined}/>;
       const tool=run.tool_activity?.[index];
       const action=tool&&({read:'Read',edit:'Edit',write:'Write'}[tool.tool]||tool.tool);
       const result=tool?.failed===true?'Failed':tool?.failed===false?'Done':running(run)?'In progress':'Interrupted';

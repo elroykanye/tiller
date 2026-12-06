@@ -9,6 +9,9 @@ name = "tiller"
 path = "src/main.rs"
 
 [dependencies]
+tiller-native-sessions = { path = "../native-sessions" }
+tiller-connectors = { path = "../connectors" }
+tiller-channel = { path = "../channel" }
 axum = "0.8"
 flate2 = "1"
 gtk = "0.19"
@@ -23,7 +26,20 @@ wry = { version = "0.58", features = ["linux-body"] }
 
 tempfile = "3"
 
+tiller-providers = { path = "../providers" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [[test]]
 name = "native-smoke"
 path = "tests/native.rs"
 harness = false
+
+[dependencies.hyper]
+version = "1"
+features = ["client","server","http1"]
+
+[dependencies.hyper-util]
+version = "0.1"
+features = ["tokio"]

@@ -1,0 +1,12 @@
+[package]
+name = "tiller-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local dated agent mailboxes compatible with the say/hear line protocol"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }

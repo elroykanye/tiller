@@ -1,8 +1,8 @@
 'use client';
 
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Button, Text } from '@radix-ui/themes';
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-react';
+import { ContextMenu, Flex, Text } from '@radix-ui/themes';
+import { Braces, ChevronDown, ChevronRight, File, FileCode, FileImage, FileText, Folder, FolderOpen } from 'lucide-react';
 import { Empty } from './workspace';
 
 type FileNode = { name: string; path: string; children?: Map<string, FileNode> };
@@ -12,8 +12,14 @@ const collator = new Intl.Collator(undefined, { numeric:true, sensitivity:'base'
 
 function fileTree(paths: string[], query: string) {
   const root = new Map<string, FileNode>();
+  const terms = query.split(/\s+/).filter(Boolean);
   for (const path of paths) {
-    if (query && !path.toLowerCase().includes(query)) continue;
+    const lower = path.toLowerCase();
+    const name = lower.slice(lower.lastIndexOf('/')+1);
+    const dot = name.lastIndexOf('.');
+    if (!terms.every(term => term.startsWith('ext:')
+      ? dot>0&&dot<name.length-1&&name.slice(dot+1)===term.slice(4).replace(/^\.+/, '')
+      : lower.includes(term))) continue;
     const segments = path.split('/');
     let level = root;
     for (const [index, name] of segments.entries()) {
@@ -28,17 +34,29 @@ function fileTree(paths: string[], query: string) {
   return root;
 }
 
-export function FileTree({paths, filter, selected, expanded=noFolders, toggle, open}:{
+function fileIcon(name:string) {
+  const extension=name.split('.').at(-1)?.toLowerCase()??'';
+  if (['svg','png','webp','jpg','jpeg','gif','avif','ico'].includes(extension)) return <FileImage size={15} color="var(--violet-10)"/>;
+  if (['json','toml','yaml','yml','ini'].includes(extension)) return <Braces size={15} color="var(--amber-10)"/>;
+  if (['ts','tsx','js','jsx','mjs','rs','go','py','css','html','sh','sql'].includes(extension)) return <FileCode size={15} color="var(--blue-10)"/>;
+  if (['md','mdx','txt','pdf'].includes(extension)) return <FileText size={15} color="var(--cyan-10)"/>;
+  return <File size={15}/>;
+}
+
+export function FileTree({paths, filter, selected, expanded=noFolders, toggle, open, edit, canEdit}:{
   paths: string[];
   filter: string;
   selected?: string;
   expanded?: ReadonlySet<string>;
   toggle: (path:string) => void;
   open: (path:string) => void;
+  edit: (path:string) => void;
+  canEdit: (path:string) => boolean;
 }) {
   const query = filter.trim().toLowerCase();
   const root = useMemo(()=>fileTree(paths,query),[paths,query]);
   const [focused, setFocused] = useState<string>();
+  const [menuPath, setMenuPath] = useState<string>();
   const items = useRef(new Map<string, HTMLLIElement>());
   const typeAhead = useRef({text:'', time:0});
   const [filtered,setFiltered] = useState<{query:string;collapsed:Set<string>}>();
@@ -68,6 +86,7 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
       });
   }
   const rootRows = buildRows(root);
+  const menuRow = visible.find(row=>row.entry.path===menuPath);
   const tabStop = visible.find(row=>row.entry.path===focused)
     ?? visible.find(row=>row.entry.path===selected)
     ?? visible[0];
@@ -78,8 +97,13 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
   }
 
   function onKey(event: KeyboardEvent<HTMLLIElement>, row: TreeRow) {
-    if (event.target!==event.currentTarget || event.altKey || event.ctrlKey || event.metaKey
-      || event.nativeEvent.isComposing) return;
+    if (event.target!==event.currentTarget || event.altKey || event.nativeEvent.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key==='Enter' && !row.entry.children && canEdit(row.entry.path)) {
+      event.preventDefault();
+      edit(row.entry.path);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) return;
     if (event.key.length!==1 || event.key===' ') typeAhead.current.text = '';
     const index = visible.indexOf(row);
     let next: string | undefined;
@@ -98,6 +122,15 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
         break;
       case 'Enter':
       case ' ': activate(row); break;
+      case 'ContextMenu':
+      case 'F10': {
+        if (event.key==='F10'&&!event.shiftKey) return;
+        const bounds=event.currentTarget.firstElementChild?.getBoundingClientRect();
+        event.currentTarget.dispatchEvent(new MouseEvent('contextmenu',{
+          bubbles:true,cancelable:true,button:2,clientX:(bounds?.left??0)+20,clientY:bounds?.bottom??0,
+        }));
+        break;
+      }
       default: {
         if (event.key.length!==1) return;
         const key = event.key.toLocaleLowerCase();
@@ -120,7 +153,7 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
       const {entry, isOpen, children} = row;
       const folder = Boolean(entry.children);
       const isSelected = !folder && selected===entry.path;
-      return <li key={entry.path} role="treeitem" aria-label={entry.name} tabIndex={row===tabStop?0:-1}
+      return <li key={entry.path} role="treeitem" aria-label={entry.name} data-file-tree-path={entry.path} tabIndex={row===tabStop?0:-1}
         aria-expanded={folder?isOpen:undefined} aria-selected={folder?undefined:isSelected}
         ref={item=>{
           if (item) items.current.set(entry.path,item);
@@ -138,22 +171,37 @@ export function FileTree({paths, filter, selected, expanded=noFolders, toggle, o
           currentTarget.focus({preventScroll:true});
           activate(row);
         }}>
-        <Button asChild size="2" variant={isSelected?'soft':'ghost'} color="gray">
-          <div data-file-tree-row aria-hidden="true" title={entry.path}
-            data-tiller-indicator={isSelected?'rail':undefined}
-            style={{display:'flex',width:'100%',margin:0,justifyContent:'start',paddingInlineStart:Math.min(depth,12)*10+5}}>
-            <span style={{display:'inline-flex',width:12,flexShrink:0}}>
-              {folder&&(isOpen?<ChevronDown size={12}/>:<ChevronRight size={12}/>)}
-            </span>
-            {folder?(isOpen?<FolderOpen size={14}/>:<Folder size={14}/>):<File size={14}/>}
-            <Text truncate>{entry.name}</Text>
-          </div>
-        </Button>
+        <Flex data-file-tree-row aria-hidden="true" title={entry.path} align="center" gap="1"
+          data-tiller-indicator={isSelected?'rail':undefined}
+          style={{paddingInlineStart:Math.min(depth,12)*12+5}}>
+          <span className="file-tree-icon" style={{width:12}}>
+            {folder&&(isOpen?<ChevronDown size={12}/>:<ChevronRight size={12}/>)}
+          </span>
+          <span className="file-tree-icon">{folder?(isOpen?<FolderOpen size={15}/>:<Folder size={15}/>):fileIcon(entry.name)}</span>
+          <Text size="2" truncate>{entry.name}</Text>
+        </Flex>
         {isOpen&&<ul role="group" className="file-tree">{renderRows(children,depth+1)}</ul>}
       </li>;
     });
   }
 
   if (!rootRows.length) return <Empty>{query?'No matching files.':'No files to show.'}</Empty>;
-  return <ul className="file-tree" role="tree" aria-label="Project files">{renderRows(rootRows,0)}</ul>;
+  return <ContextMenu.Root onOpenChange={open=>{if(!open)setMenuPath(undefined);}}>
+    <ContextMenu.Trigger>
+      <ul className="file-tree" role="tree" aria-label="Project files" onContextMenu={event=>{
+        const item=event.target instanceof Element?event.target.closest<HTMLLIElement>('[data-file-tree-path]'):null;
+        if(!item){event.preventDefault();return;}
+        item.focus({preventScroll:true});
+        setMenuPath(item.dataset.fileTreePath);
+      }}>{renderRows(rootRows,0)}</ul>
+    </ContextMenu.Trigger>
+    <ContextMenu.Content size="1" color="gray" className="file-tree-menu">
+      {menuRow&&(menuRow.entry.children
+        ?<ContextMenu.Item onSelect={()=>toggleFolder(menuRow.entry.path)}>{menuRow.isOpen?'Collapse folder':'Expand folder'}</ContextMenu.Item>
+        :<>
+          <ContextMenu.Item onSelect={()=>open(menuRow.entry.path)}>Open file</ContextMenu.Item>
+          {canEdit(menuRow.entry.path)&&<ContextMenu.Item shortcut="Ctrl+Enter" onSelect={()=>edit(menuRow.entry.path)}>Edit file</ContextMenu.Item>}
+        </>)}
+    </ContextMenu.Content>
+  </ContextMenu.Root>;
 }

@@ -1,0 +1,749 @@
+use super::{
+    App, ChatJob, ResultJson, SyncMutex, add_message, chat_run_context, error, native_sessions, origin, persist,
+    save,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use tiller_providers::{PackageAction, ProjectTrust, RuntimeOptions};
+
+pub(super) async fn get_options(State(app): State<Arc<App>>) -> ResultJson {
+    Ok(Json(
+        json!({"overrides":app.engine.runtime_options(),"supported":app.engine.has_native_runtime()}),
+    ))
+}
+
+pub(super) async fn set_options(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(value): Json<RuntimeOptions>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if !app.engine.has_native_runtime() {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Native settings require bundled Pi.",
+        ));
+    }
+    value
+        .validate()
+        .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))?;
+    app.engine
+        .save_runtime_options(value.clone())
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not save the Pi runtime settings.",
+            )
+        })?;
+    Ok(Json(json!({"overrides":value,"supported":true})))
+}
+
+pub(super) async fn project_root(
+    app: &App,
+    id: &str,
+) -> Result<std::path::PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    let root = app
+        .data
+        .lock()
+        .await
+        .projects
+        .iter()
+        .find(|project| project.id == id && !project.archived && project.backup_folder.is_none())
+        .map(|project| std::path::PathBuf::from(&project.root))
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "Open a local project to manage its Pi runtime.",
+            )
+        })?;
+    if !root.canonicalize().is_ok_and(|resolved| resolved == root) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Locate the project folder before using Pi resources.",
+        ));
+    }
+    Ok(root)
+}
+
+pub(super) async fn inventory(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
+    let root = project_root(&app, &id).await?;
+    Ok(Json(
+        json!({"project":id,"inventory":app.engine.pi_inventory(&root),"trust":app.engine.project_trust(&root)}),
+    ))
+}
+
+pub(super) async fn cache_report(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ResultJson {
+    let root = project_root(&app, &id).await?;
+    Ok(Json(json!({"cache":app.engine.pi_cache_report(&root)})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResourcePreview {
+    kind: String,
+    path: String,
+}
+
+pub(super) async fn preview_resource(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ResourcePreview>,
+) -> ResultJson {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    use std::io::Read;
+    origin(&app, &headers)?;
+    let root = project_root(&app, &id).await?;
+    let missing = || {
+        error(
+            StatusCode::NOT_FOUND,
+            "Pi did not report that skill or prompt for this project.",
+        )
+    };
+    if !matches!(input.kind.as_str(), "skill" | "prompt") || input.path.len() > 4096 {
+        return Err(missing());
+    }
+    let inventory = app.engine.pi_inventory(&root).ok_or_else(missing)?;
+    let resource = inventory
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.kind == input.kind
+                && resource.status == "loaded"
+                && resource.path.as_deref() == Some(&input.path)
+        })
+        .ok_or_else(missing)?;
+    let path = std::path::Path::new(&input.path);
+    if !path.is_absolute()
+        || path.extension().and_then(|ext| ext.to_str()) != Some("md")
+        || input.kind == "skill" && path.file_name().is_none_or(|name| name != "SKILL.md")
+        || path.components().any(|part| match part {
+            std::path::Component::ParentDir => true,
+            std::path::Component::Normal(name) => {
+                let name = name.to_string_lossy().to_ascii_lowercase();
+                matches!(
+                    name.as_str(),
+                    ".secrets" | ".elivo-secrets" | ".git" | ".ssh" | ".aws" | ".gnupg"
+                ) || name == ".env"
+                    || name.starts_with(".env.")
+            }
+            _ => false,
+        })
+    {
+        return Err(missing());
+    }
+    let file: std::fs::File = openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| missing())?
+    .into();
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(missing());
+    }
+    let mut content = Vec::new();
+    file.take(64 * 1024 + 1)
+        .read_to_end(&mut content)
+        .map_err(|_| missing())?;
+    let truncated = content.len() > 64 * 1024;
+    content.truncate(64 * 1024);
+    Ok(Json(json!({
+        "name":resource.name,"path":resource.path,"content":String::from_utf8_lossy(&content),
+        "truncated":truncated,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrustRequest {
+    decision: ProjectTrust,
+}
+
+pub(super) async fn set_trust(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<TrustRequest>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let root = project_root(&app, &id).await?;
+    app.engine
+        .set_project_trust(&root, input.decision)
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not save project trust.",
+            )
+        })?;
+    Ok(Json(json!({"trust":input.decision})))
+}
+
+pub(super) async fn packages(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<PackageAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let root = project_root(&app, &id).await?;
+    app.engine
+        .pi_packages(&root, action)
+        .await
+        .map(Json)
+        .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Compact {
+    #[serde(default)]
+    instructions: String,
+}
+
+pub(super) async fn compact(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Compact>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if !app.engine.has_native_runtime() {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Native compaction requires bundled Pi.",
+        ));
+    }
+    if input.instructions.len() > 4000 || input.instructions.contains('\0') {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Use at most 4,000 bytes of compaction instructions.",
+        ));
+    }
+    let context = chat_run_context(&app, &id).await;
+    let mut jobs = app.chat_jobs.lock().await;
+    let mut data = app.data.lock().await;
+    let chat = data
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    if chat.busy || chat.archived || chat.retry_message.is_some() || chat.context_seed {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Wait for an active Pi history before compacting.",
+        ));
+    }
+    let session = chat.reply_session.clone().unwrap_or_else(|| id.clone());
+    if !app.engine.has_pi_history(&context.cwd, &session) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This chat has no saved Pi conversation to compact yet.",
+        ));
+    }
+    super::continuity::snapshot(&app, chat, "Before manual compaction")
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let provider = chat.model.clone();
+    chat.busy = true;
+    if let Err(problem) = save(&app, &mut data) {
+        if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == id) {
+            chat.busy = false;
+        }
+        return Err(problem);
+    }
+    drop(data);
+
+    let preview = Arc::new(SyncMutex::new(
+        "Pi is compacting the conversation…".to_owned(),
+    ));
+    let job_id = id.clone();
+    let engine = app.clone();
+    let identity = preview.clone();
+    let task = tokio::spawn(async move {
+        let result = engine
+            .engine
+            .compact_pi(&provider, &context.cwd, &session, input.instructions.trim())
+            .await;
+        let mut jobs = engine.chat_jobs.lock().await;
+        if !jobs
+            .get(&job_id)
+            .is_some_and(|job| Arc::ptr_eq(&job.preview, &identity))
+        {
+            return;
+        }
+        let mut data = engine.data.lock().await;
+        if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
+            chat.busy = false;
+            match result {
+                Ok(report) => {
+                    let mut receipt = String::from("Pi compacted this conversation.");
+                    if let Some(before) = report["tokens_before"].as_u64() {
+                        receipt.push_str(&format!(
+                            "\n\n- Pi estimated {before} context tokens before compaction."
+                        ));
+                    }
+                    if let Some(after) = report["estimated_tokens_after"].as_u64() {
+                        receipt.push_str(&format!(
+                            "\n- Pi estimated {after} context tokens after compaction."
+                        ));
+                    }
+                    if let (Some(input), Some(output)) = (
+                        report["usage"]["input"].as_u64(),
+                        report["usage"]["output"].as_u64(),
+                    ) {
+                        receipt.push_str(&format!(
+                            "\n- The summary used {input} input tokens and {output} output tokens."
+                        ));
+                    }
+                    receipt.push_str(
+                        "\n\nOpen **Pi session history** to see which messages Pi kept.\n\n",
+                    );
+                    let summary: String = report["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(16000)
+                        .collect();
+                    receipt.push_str(&summary);
+                    add_message(chat, "Tiller", receipt, None);
+                    if let Err(e) =
+                        super::continuity::snapshot(&engine, chat, "After manual compaction")
+                    {
+                        add_message(
+                            chat,
+                            "Tiller",
+                            format!("Could not record the compaction handover: {e}"),
+                            None,
+                        );
+                    }
+                }
+                Err(problem) => add_message(
+                    chat,
+                    "Tiller",
+                    format!("Pi could not compact this conversation. {problem}"),
+                    None,
+                ),
+            }
+        }
+        if let Err(problem) = persist(&engine, &mut data) {
+            eprintln!("Could not save Pi compaction result: {}", problem.kind());
+        }
+        jobs.remove(&job_id);
+    });
+    jobs.insert(
+        id,
+        ChatJob {
+            handle: task.abort_handle(),
+            preview,
+            live_session: None,
+            tool_activity: Default::default(),
+        },
+    );
+    Ok(Json(json!({"accepted":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum HistoryAction {
+    Tree {
+        #[serde(default)]
+        retained_offset: u32,
+    },
+    Label {
+        entry: String,
+        label: String,
+    },
+    Fork {
+        entry: String,
+    },
+}
+
+pub(super) async fn history(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<HistoryAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let context = chat_run_context(&app, &id).await;
+    let mut jobs = Some(app.chat_jobs.lock().await);
+    let source = app
+        .data
+        .lock()
+        .await
+        .chats
+        .iter()
+        .find(|chat| chat.id == id)
+        .cloned()
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    if source.context_seed {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Send a message to start the new Pi context before inspecting its history.",
+        ));
+    }
+    let session = source.reply_session.as_deref().unwrap_or(&id);
+    let command = match action {
+        HistoryAction::Tree { retained_offset } => {
+            jobs.take();
+            json!({"action":"tree","retained_offset":retained_offset})
+        }
+        HistoryAction::Label { entry, label }
+            if valid_entry(&entry)
+                && label.len() <= 300
+                && !label.chars().any(char::is_control) =>
+        {
+            json!({"action":"label","entry":entry,"label":label.trim()})
+        }
+        HistoryAction::Fork { entry } if valid_entry(&entry) => {
+            json!({"action":"fork","entry":entry})
+        }
+        _ => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Choose a Pi history entry and a short checkpoint label.",
+            ));
+        }
+    };
+    if jobs.is_some() && (source.busy || source.archived || source.retry_message.is_some()) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Resolve the current chat turn before changing Pi history.",
+        ));
+    }
+    let result = app
+        .engine
+        .session_history(&context.cwd, session, command.clone())
+        .await
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    if command["action"] != "fork" {
+        return Ok(Json(result));
+    }
+    let session_id = result["session"]
+        .as_str()
+        .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
+        .map(|uuid| uuid.to_string())
+        .ok_or_else(|| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Pi did not return the new session ID.",
+            )
+        })?;
+    let mut messages = Vec::new();
+    for item in result["messages"].as_array().into_iter().flatten() {
+        let (Some(speaker), Some(text)) = (item["speaker"].as_str(), item["text"].as_str()) else {
+            continue;
+        };
+        if matches!(speaker, "You" | "GPT" | "Claude") {
+            messages.push(
+                serde_json::from_value(json!({"speaker":speaker,"text":text})).map_err(|_| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not restore the Pi branch transcript.",
+                    )
+                })?,
+            );
+        }
+    }
+    let origin_length = messages
+        .last()
+        .and_then(|message: &tiller_core::Message| {
+            source.messages.iter().rposition(|original| {
+                original.speaker == message.speaker && original.text.trim() == message.text.trim()
+            })
+        })
+        .map(|index| index + 1)
+        .unwrap_or(source.messages.len());
+    let branch = tiller_core::Chat {
+        agent_parent:None, agent_kind:None,
+        role: Default::default(),
+        created_at_ms: Some(super::evidence_now()),
+        id: if app.engine.native_registry().get(&session_id).is_ok() {
+            session_id.clone()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        },
+        title: format!(
+            "Branch · {}",
+            source.title.chars().take(88).collect::<String>()
+        ),
+        project_id: source.project_id,
+        model: source.model,
+        custom_title: true,
+        busy: false,
+        pinned: false,
+        archived: false,
+        branch: Some(tiller_core::ChatBranch {
+            chat_id: id,
+            message_count: origin_length,
+            needs_seed: false,
+        }),
+        context_start: None,
+        messages,
+        retry_message: None,
+        reply_session: Some(session_id),
+        context_seed: false,
+    };
+    let mut data = app.data.lock().await;
+    data.chats.push(branch.clone());
+    if let Err(problem) = save(&app, &mut data) {
+        data.chats.pop();
+        return Err(problem);
+    }
+    Ok(Json(json!({"chat":branch})))
+}
+
+fn valid_entry(entry: &str) -> bool {
+    !entry.is_empty()
+        && entry.len() <= 80
+        && entry
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum ChatLiveInput {
+    Steer {
+        text: String,
+        request_id: Option<String>,
+    },
+    FollowUp {
+        text: String,
+        request_id: Option<String>,
+    },
+    AbortRetry {
+        retry_id: Option<String>,
+    },
+}
+
+pub(super) async fn chat_input(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ChatLiveInput>,
+) -> ResultJson {
+    use tiller_providers::LivePiInput;
+    origin(&app, &headers)?;
+    let registry = app.engine.native_registry();
+    let submission = match &input {
+        ChatLiveInput::Steer { text, request_id } => Some((false, text, request_id)),
+        ChatLiveInput::FollowUp { text, request_id } => Some((true, text, request_id)),
+        ChatLiveInput::AbortRetry { .. } => None,
+    };
+    let tracked = if let Some((follow_up, text, request_id)) = submission
+        && registry.get(&id).is_ok()
+    {
+        let request_id = request_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+        if request_id.len() != 32
+            || !request_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(error(StatusCode::BAD_REQUEST, "Invalid live input ID."));
+        }
+        let text = valid_live_text(text)?;
+        let session_id = id.clone();
+        let prior_id = request_id.clone();
+        let prior = tokio::task::spawn_blocking(move || {
+            let entries = registry.entries(&session_id)?;
+            let owner = registry.owner(&session_id)?;
+            Ok::<_, std::io::Error>(
+                native_sessions::live_input_receipts(&entries, &session_id, owner.as_ref())
+                    .into_iter()
+                    .find(|receipt| receipt["id"] == prior_id),
+            )
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "Could not inspect Pi's live input receipts.",
+            )
+        })?;
+        if let Some(prior) = prior {
+            let action = if follow_up { "follow_up" } else { "steer" };
+            if prior["text"] != text || prior["action"] != action {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This live input ID belongs to another instruction.",
+                ));
+            }
+            return Ok(Json(
+                json!({"accepted":true,"request_id":request_id,"status":prior["status"]}),
+            ));
+        }
+        Some((request_id, text, follow_up))
+    } else {
+        None
+    };
+    let (session, identity) = {
+        let jobs = app.chat_jobs.lock().await;
+        let job = jobs.get(&id).ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "No live Pi turn is available for this chat.",
+            )
+        })?;
+        let session = job.live_session.clone().ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "This chat operation has no live input.",
+            )
+        })?;
+        (session, Arc::clone(&job.preview))
+    };
+    if let Some((request_id, text, follow_up)) = tracked {
+        if session != id {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The managed Pi session changed. Send again when it is ready.",
+            ));
+        }
+        app.engine
+            .live_pi_input(
+                &session,
+                LivePiInput::Tracked {
+                    request_id: request_id.clone(),
+                    text,
+                    follow_up,
+                },
+            )
+            .await
+            .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+        return Ok(Json(
+            json!({"accepted":true,"request_id":request_id,"status":"queued"}),
+        ));
+    }
+    let (operation, message) = match input {
+        ChatLiveInput::Steer { text, .. } => {
+            let text = valid_live_text(&text)?;
+            (LivePiInput::Steer(text.clone()), text)
+        }
+        ChatLiveInput::FollowUp { text, .. } => {
+            let text = valid_live_text(&text)?;
+            (LivePiInput::FollowUp(text.clone()), text)
+        }
+        ChatLiveInput::AbortRetry { retry_id } => {
+            let cancellation = match retry_id {
+                Some(retry_id) => app.engine.cancel_pi_retry(&session, &retry_id).await,
+                None => {
+                    app.engine
+                        .live_pi_input(&session, LivePiInput::AbortRetry)
+                        .await
+                }
+            };
+            return cancellation
+                .map(|_| Json(json!({"accepted":true})))
+                .map_err(|problem| error(StatusCode::CONFLICT, problem));
+        }
+    };
+    app.engine
+        .live_pi_input(&session, operation)
+        .await
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    let jobs = app.chat_jobs.lock().await;
+    if jobs
+        .get(&id)
+        .is_none_or(|job| Arc::ptr_eq(&job.preview, &identity))
+    {
+        let mut data = app.data.lock().await;
+        if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == id) {
+            add_message(chat, "You", message, None);
+            if let Err(problem) = persist(&app, &mut data) {
+                eprintln!("Could not record live Pi input: {}", problem.kind());
+            }
+        }
+    }
+    Ok(Json(json!({"accepted":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CancelRunRetry {
+    retry_id: String,
+}
+
+pub(super) async fn run_retry(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
+    if !app.data.lock().await.runs.iter().any(|run| run.id == id) {
+        return Err(error(StatusCode::NOT_FOUND, "Run not found."));
+    }
+    Ok(Json(json!({"retry":app.engine.pi_retry_status(&id)})))
+}
+
+pub(super) async fn cancel_run_retry(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CancelRunRetry>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if !app.jobs.lock().await.contains_key(&id) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "No live run is available for this retry.",
+        ));
+    }
+    app.engine
+        .cancel_pi_retry(&id, &input.retry_id)
+        .await
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    Ok(Json(json!({"accepted":true})))
+}
+
+fn valid_live_text(text: &str) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 4000 || text.contains('\0') {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a live instruction under 4 KB.",
+        ));
+    }
+    Ok(text.into())
+}
+
+pub(super) async fn diagnostics(State(app): State<Arc<App>>) -> ResultJson {
+    let last_run_turn = {
+        let workspace = app.data.lock().await;
+        workspace
+            .runs
+            .iter()
+            .flat_map(|run| &run.context_usage)
+            .filter_map(|sample| Some((sample.get("observed_at_ms")?.as_u64()?, sample)))
+            .max_by_key(|(time, _)| *time)
+            .map(|(time, sample)| {
+                // Reparse imported workspace data before including it in a shareable report.
+                let settings = sample.get("runtime_settings").and_then(|value| {
+                    serde_json::from_value::<tiller_providers::ObservedPiSettings>(value.clone())
+                        .ok()
+                });
+                json!({"observed_at_ms":time, "settings":settings})
+            })
+    };
+    let (gpt, claude) = tokio::join!(app.engine.ready("GPT"), app.engine.ready("Claude"));
+    Ok(Json(json!({
+        "schema":1,
+        "tiller_version": env!("CARGO_PKG_VERSION"),
+        "pi_version":app.engine.bundled_settings_reference().map(|(version,_)|version),
+        "bundled_runtime":app.engine.has_native_runtime(),
+        "parked_pi_workers":app.engine.parked_pi_workers(),
+        "subscriptions":{"gpt":gpt,"claude":claude},
+        "last_run_turn":last_run_turn,
+        "last_inventory":app.engine.pi_diagnostic_summary()
+    })))
+}

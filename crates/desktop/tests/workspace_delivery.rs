@@ -1,0 +1,4439 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use tiller_desktop::ORIGIN;
+use tiller_server::{PiRuntime, Runner};
+use tower::ServiceExt;
+
+const PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><title>Hello World</title></head><body><h1>Hello, World!</h1></body></html>\n";
+
+async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().uri(path).header("origin", ORIGIN);
+    if data.is_some() {
+        builder = builder
+            .method("POST")
+            .header("content-type", "application/json");
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            builder
+                .body(data.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or_else(|e| {
+            panic!(
+                "{path} returned {status}: {e}: {}",
+                String::from_utf8_lossy(&body[..body.len().min(300)])
+            )
+        }),
+    )
+}
+
+async fn request(router: &Router, path: &str, data: Option<Value>) -> Value {
+    let (status, value) = call(router, path, data).await;
+    assert!(status.is_success(), "{path}: {status} {value}");
+    value
+}
+
+#[test]
+fn managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters() {
+    run_managed_chat_fixture(
+        "managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters",
+        ManagedFixture::Coding,
+    );
+}
+
+#[test]
+#[ignore = "Runs a real Bash process for over five minutes"]
+fn managed_chat_outlasts_former_whole_turn_and_wake_deadlines() {
+    run_managed_chat_fixture(
+        "managed_chat_outlasts_former_whole_turn_and_wake_deadlines",
+        ManagedFixture::Sustained,
+    );
+}
+
+#[test]
+fn existing_worker_and_reviewer_complete_a_correction_loop() {
+    run_managed_chat_fixture(
+        "existing_worker_and_reviewer_complete_a_correction_loop",
+        ManagedFixture::Assignment,
+    );
+}
+
+#[test]
+fn acknowledged_live_input_is_recoverable_after_pi_writer_exit() {
+    run_managed_chat_fixture(
+        "acknowledged_live_input_is_recoverable_after_pi_writer_exit",
+        ManagedFixture::Recovery,
+    );
+}
+
+#[test]
+fn managed_chat_uses_explicit_source_worktree_and_evidence_roots() {
+    run_managed_chat_fixture(
+        "managed_chat_uses_explicit_source_worktree_and_evidence_roots",
+        ManagedFixture::Roots,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManagedFixture {
+    Coding,
+    Sustained,
+    Assignment,
+    Recovery,
+    Roots,
+    Lifecycle,
+}
+
+fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
+    const FIXTURE: &str = "TILLER_MANAGED_CHAT_CYCLE_FIXTURE";
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(managed_chat_fixture(std::path::Path::new(&root), scenario));
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let agent = root.path().join("empty-pi-agent");
+    fs::create_dir(&agent).unwrap();
+    let claude = root.path().join("fixture-claude-auth");
+    fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture", "--include-ignored"])
+        .env(FIXTURE, root.path())
+        .env("PI_CODING_AGENT_DIR", agent)
+        .env("WORKBENCH_CLAUDE", claude)
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let provider = root.join("fixture-provider.mjs");
+    let fixture_gate = if scenario == ManagedFixture::Recovery {
+        format!(r#"
+  pi.on('before_agent_start',async event=>{{
+    if(event.prompt!=='Finish the checks after the correction.'||existsSync({go}))return;
+    writeFileSync({ready},String(process.pid));
+    while(!existsSync({go}))await new Promise(resolve=>setTimeout(resolve,25));
+  }});
+"#, go=json!(root.join("resume-go")),ready=json!(root.join("resume-ready")))
+    } else if scenario == ManagedFixture::Assignment {
+        format!(r#"
+  pi.on('session_shutdown',async (_,ctx)=>{{
+    if(!process.argv.includes('claude-code-cli')||existsSync({go}))return;
+    const result=ctx.sessionManager.getBranch().at(-1);
+    if(result?.message?.role!=='assistant'||!JSON.stringify(result.message.content).includes('WF_WORKER_RESULT'))return;
+    writeFileSync({ready},String(process.pid));
+    while(!existsSync({go}))await new Promise(resolve=>setTimeout(resolve,25));
+  }});
+"#, go=json!(root.join("worker-shutdown-go")),ready=json!(root.join("worker-shutdown-ready")))
+    } else { String::new() };
+    fs::write(
+        &provider,
+        format!(
+            r#"
+import {{existsSync,writeFileSync}} from 'node:fs';
+export default pi => {{
+  for (const id of ['openai-codex','claude-code-cli']) pi.registerProvider(id,{{
+    baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'fixture-local',api:'openai-completions',
+    models:[{{id:'fixture-chat',name:'Local fixture',reasoning:false,input:['text'],
+      cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}]
+  }});
+{fixture_gate}
+}};
+"#
+        ),
+    )
+    .unwrap();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let endpoint = Router::new().route("/v1/chat/completions", axum::routing::post({
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let dossier = root.to_path_buf();
+        move |axum::Json(body): axum::Json<Value>| {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let dossier = dossier.clone();
+            async move {
+                let messages = body["messages"].as_array().unwrap();
+                if scenario == ManagedFixture::Roots {
+                    let (tool, answer) = roots_fixture_response(&dossier, messages);
+                    return fixture_completion(messages.len(),tool,answer);
+                }
+                if scenario == ManagedFixture::Assignment {
+                    let (tool, answer) = assignment_fixture_response(messages);
+                    if answer == "Reviewer available." {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    return fixture_completion(messages.len(), tool, answer);
+                }
+                if scenario == ManagedFixture::Lifecycle {
+                    let user = messages.iter().rposition(|message|message["role"]=="user").unwrap();
+                    let input = messages[user]["content"].to_string();
+                    if input.contains("Run the stop and retry fixture") {
+                        let checked = messages[user+1..].iter().any(|message|message["role"]=="tool");
+                        return if checked {
+                            fixture_completion(messages.len(),None,"The retried command completed.")
+                        } else {
+                            fixture_completion(messages.len(),Some(("bash",json!({
+                                "command":"printf 'FIXTURE_BASH_STARTED\n'; until grep -qx go retry.txt; do sleep 0.1; done; printf 'FIXTURE_BASH_COMPLETED\n'"
+                            }))),"")
+                        };
+                    }
+                    let answer = if input.contains("<conversation>") || input.contains("# Conversation") {
+                        assert!(input.contains("Keep the list of plants and next work."), "{input}");
+                        "Compacted fixture: purple iris, thyme, and yellow daffodil."
+                    } else if input.contains("What three plants") {
+                        "Purple iris, thyme, and yellow daffodil."
+                    } else if input.contains("Read the compacted fixture") {
+                        assert!(messages.iter().any(|message| message["content"].to_string()
+                            .contains("Compacted fixture: purple iris")), "{messages:?}");
+                        "Resumed the compacted conversation."
+                    } else if input.contains("Continue after taking ownership") {
+                        assert!(messages.iter().any(|message|message["content"]=="The retried command completed."),
+                            "{messages:?}");
+                        "The terminal continued the same native history."
+                    } else {
+                        "Remembered the three plants."
+                    };
+                    return fixture_completion(messages.len(), None, answer);
+                }
+                let users: Vec<String> = messages.iter().filter(|m| m["role"] == "user")
+                    .map(|m| m["content"].to_string()).collect();
+                let steering = users.iter().any(|text| text.contains("Start the live input fixture"));
+                let turn = messages.iter().filter(|message| message["role"] == "tool").count();
+                let latest = users.last().map(String::as_str).unwrap_or_default();
+                let independent = latest.contains("Complete the independent session fixture");
+                let long = latest.contains("Run the sustained process fixture");
+                let tool = if long && turn == 0 {
+                    Some(("bash", json!({"command":"printf 'Started\\n'; sleep 305; printf 'Sustained process finished\\n'"})))
+                } else if steering && turn == 0 && latest.contains("Start the live input fixture") {
+                    entered.notify_one();
+                    release.notified().await;
+                    Some(("bash", json!({"command":"while ! grep -qx go barrier.txt; do sleep 0.1; done; printf LIVE_BOUNDARY"})))
+                } else if steering || independent || long {
+                    None
+                } else { match turn {
+                    0 => Some(("read", json!({"path":"answer.txt"}))),
+                    1 => Some(("write", json!({"path":"answer.txt","content":"wrong\n"}))),
+                    2 => Some(("prepare_npm_dependencies",json!({}))),
+                    3 => {
+                        let result = messages.iter().rev().find(|message| message["role"]=="tool").unwrap();
+                        let ready:Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+                        assert_eq!(ready["archives"],0);
+                        Some(("bash",json!({"command":format!("{} && sh check.sh",ready["command"].as_str().unwrap())})))
+                    }
+                    4 => Some(("write", json!({"path":"answer.txt","content":"correct\n"}))),
+                    5 => Some(("bash", json!({"command":"sh check.sh"}))),
+                    6 if latest.contains("stage answer.txt") => Some(("git_inspect",json!({"view":"status"}))),
+                    7 if latest.contains("stage answer.txt") => Some(("git_stage",json!({"paths":["answer.txt"]}))),
+                    8 if latest.contains("commit it locally") => Some(("git_commit",json!({"paths":["answer.txt"],
+                        "message":"Verify managed edit","author_name":"Fixture","author_email":"fixture@example.invalid"}))),
+                    6 | 7 | 8 | 9 => None,
+                    _ => panic!("Unexpected fixture turn {turn}"),
+                }};
+                let answer = if latest.contains("Finish the checks after the correction.") {"Recovered instruction received."}
+                    else if long {"Sustained fixture complete."}
+                    else if independent {"Independent session finished."}
+                    else if !steering {"Corrected fixture and verified."}
+                    else if latest.contains("Follow-up fixture input") {"Finished follow-up."}
+                    else if latest.contains("Steering fixture input") {"Consumed the correction."}
+                    else {"Finished without consuming steering."};
+                fixture_completion(turn, tool, answer)
+            }
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    let state = root.join("tiller-state");
+    let mut bundled = tiller_desktop::install_pi(&state).unwrap();
+    // Inject a provider extension into this disposable bundle before either
+    // provider can make an API request. The real Pi CLI still runs every turn.
+    let cli = bundled.sdk.with_file_name("cli.js");
+    fs::rename(&cli, cli.with_file_name("fixture-cli-original.js")).unwrap();
+    fs::write(&cli, format!(
+        "if (process.argv.includes('openai-codex')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
+        json!(provider)
+    )).unwrap();
+    bundled.claude_bridge = provider;
+    let assets = state.join("provider-assets");
+    fs::create_dir(&assets).unwrap();
+    fs::write(
+        assets.join("tiller-pi-launch.json"),
+        json!({
+            "gpt_model":"fixture-chat","claude_model":"fixture-chat","offline_catalog":true,
+            "context_files":false,"project_resources":false,"native_mcp":false,
+            "extensions":false,"skills":false,"capture_requests":false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
+    fs::write(assets.join("connect.mjs"),
+        "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
+    runner.start_queued().await;
+    let router = runner.router();
+    if scenario == ManagedFixture::Roots {
+        project_roots_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::Recovery {
+        interrupted_live_input_fixture(&router,root,&entered).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::Assignment {
+        assignment_fixture(&router, root, &entered, &release).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::Lifecycle {
+        managed_lifecycle_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::Sustained {
+        let project = root.join("sustained");
+        fs::create_dir(&project).unwrap();
+        let project = request(&router, "/api/projects", Some(json!({"path":project}))).await;
+        let project = project["id"].as_str().unwrap();
+        let chat = request(&router, "/api/chats", Some(json!({"project_id":project,"model":"GPT"}))).await;
+        let chat = chat["id"].as_str().unwrap();
+        let started = tokio::time::Instant::now();
+        request(&router, &format!("/api/chats/{chat}/messages"), Some(json!({
+            "text":"Run the sustained process fixture","chat_model":"GPT","run_model":"GPT",
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        }))).await;
+        let live = format!("/api/chats/{chat}/live");
+        tokio::time::timeout(Duration::from_secs(330), async {
+            let mut checked_after_cutoff = false;
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+                if row["busy"] == false {
+                    assert!(checked_after_cutoff, "Pi settled before the former five-minute cutoff");
+                    assert!(state["runs"].as_array().unwrap().is_empty());
+                    break;
+                }
+                if !checked_after_cutoff && started.elapsed() > Duration::from_secs(301) {
+                    let activity = request(&router, &live, None).await;
+                    assert_eq!(activity["steering"], true, "{activity}");
+                    let session = request(&router, &format!("/api/v1/projects/{project}/sessions/{chat}"), None).await;
+                    let tools = session["owner"]["active_tools"].as_array().unwrap();
+                    assert!(tools.iter().any(|tool| tool["name"] == "bash"), "{session}");
+                    checked_after_cutoff = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }).await.unwrap();
+        let history = request(&router, &format!("/api/v1/projects/{project}/sessions/{chat}"), None).await;
+        let entries = history["entries"].as_array().unwrap();
+        let results = entries.iter().filter(|entry| entry["tool"] == "bash").collect::<Vec<_>>();
+        assert_eq!(results.len(), 1, "{history}");
+        assert_eq!(results[0]["error"], false, "{history}");
+        assert!(results[0]["text"].as_str().unwrap().contains("Sustained process finished"), "{history}");
+        assert!(entries.iter().any(|entry| entry["role"] == "assistant"
+            && entry["text"] == "Sustained fixture complete."), "{history}");
+        server.abort();
+        return;
+    }
+    for (model, git) in [
+        ("GPT", false),
+        ("GPT", true),
+        ("Claude", false),
+        ("Claude", true),
+    ] {
+        let project = root.join(format!("{model}-{}", if git { "git" } else { "plain" }));
+        fs::create_dir(&project).unwrap();
+        if git {
+            assert!(
+                Command::new("git")
+                    .args(["init", "--quiet"])
+                    .current_dir(&project)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::create_dir(project.join("dependency")).unwrap();
+        let manifest = json!({"name":"fixture","private":true,
+            "dependencies":{"managed-fixture-dependency":"file:dependency"}});
+        fs::write(project.join("package.json"),manifest.to_string()).unwrap();
+        fs::write(project.join("package-lock.json"),json!({"name":"fixture","lockfileVersion":3,
+            "packages":{"":manifest,
+                "dependency":{"name":"managed-fixture-dependency","version":"1.0.0"},
+                "node_modules/managed-fixture-dependency":{"resolved":"dependency","link":true}
+            }
+        }).to_string()).unwrap();
+        fs::write(project.join("dependency/package.json"),
+            r#"{"name":"managed-fixture-dependency","version":"1.0.0","main":"index.cjs"}"#).unwrap();
+        fs::write(project.join("dependency/index.cjs"),"module.exports = 'DEPENDENCY_READY';\n").unwrap();
+        fs::write(project.join("check.sh"),concat!(
+            "set -e\n",
+            "node -p \"require('managed-fixture-dependency')\"\n",
+            "if grep -qx correct answer.txt; then echo FIXTURE_PASS; else echo FIXTURE_FAIL; exit 1; fi\n"
+        )).unwrap();
+        let project_id = request(&router, "/api/projects", Some(json!({"path":project}))).await;
+        let project_id = project_id["id"].as_str().unwrap();
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project_id,"model":model})),
+        )
+        .await;
+        let id = chat["id"].as_str().unwrap();
+        let input = json!({
+            "text":if git {"Create answer.txt if missing, use the fixture test to verify it, fix any failure, and stage answer.txt and commit it locally as Fixture <fixture@example.invalid>."}
+                else {"Create answer.txt if missing, use the fixture test to verify it, and fix any failure."},
+            "chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","auto":true,"manual":false,
+            "request_id":"f17e0000000000000000000000000001"
+        });
+        let messages = format!("/api/chats/{id}/messages");
+        request(&router, &messages, Some(input.clone())).await;
+        assert_eq!(request(&router, &messages, Some(input.clone())).await["accepted"], true);
+        let workbench = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let chat = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|chat| chat["id"] == id)
+                    .unwrap();
+                if chat["busy"] == false {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(workbench["runs"].as_array().unwrap().is_empty());
+        let history = request(
+            &router,
+            &format!("/api/v1/projects/{project_id}/sessions/{id}"),
+            None,
+        )
+        .await;
+        let entries = history["entries"].as_array().unwrap();
+        assert_eq!(entries.iter().filter(|entry| entry["role"] == "user").count(), 1, "{history}");
+        assert_eq!(request(&router, &messages, Some(input)).await["accepted"], true);
+        let tools: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| entry["tool"].as_str())
+            .collect();
+        let mut expected=vec!["read","write","prepare_npm_dependencies","bash","write","bash"];
+        if git {
+            expected.push("git_inspect");
+            expected.push("git_stage");
+            expected.push("git_commit");
+        }
+        assert_eq!(tools,expected,"{model}: {history}");
+        let read = entries
+            .iter()
+            .find(|entry| entry["tool"] == "read")
+            .unwrap();
+        assert_eq!(
+            read["error"], true,
+            "answer.txt should start missing: {history}"
+        );
+        let checks: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry["tool"] == "bash")
+            .collect();
+        let chat = workbench["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == id)
+            .unwrap();
+        assert_eq!(
+            checks.len(),
+            2,
+            "{model}: {history}; messages: {}",
+            chat["messages"]
+        );
+        assert_eq!(checks[0]["error"], true);
+        assert!(checks[0]["text"].as_str().unwrap().contains("FIXTURE_FAIL"));
+        assert_eq!(checks[1]["error"], false);
+        assert!(checks[1]["text"].as_str().unwrap().contains("FIXTURE_PASS"));
+        let verification = checks[1]["text"].as_str().unwrap();
+        assert!(verification.contains("DEPENDENCY_READY"), "{verification}");
+        if git {
+            let status=entries.iter().find(|entry|entry["tool"]=="git_inspect").unwrap();
+            assert_eq!(status["error"],false,"{history}");
+            assert!(status["text"].as_str().unwrap().contains("?? answer.txt"),"{status}");
+            let stage=entries.iter().find(|entry|entry["tool"]=="git_stage").unwrap();
+            assert_eq!(stage["error"],false,"{history}");
+            let staged=Command::new("git").args(["show",":answer.txt"])
+                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
+                .current_dir(&project).output().unwrap();
+            assert!(staged.status.success());
+            assert_eq!(staged.stdout,b"correct\n");
+            let commit=entries.iter().find(|entry|entry["tool"]=="git_commit").unwrap();
+            assert_eq!(commit["error"],false,"{history}");
+            let committed=Command::new("git").args(["show","HEAD:answer.txt"])
+                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
+                .current_dir(&project).output().unwrap();
+            assert!(committed.status.success());
+            assert_eq!(committed.stdout,b"correct\n");
+        }
+        assert!(!project.join("node_modules").exists());
+        assert!(
+            entries.iter().any(|entry| entry["role"] == "assistant"
+                && entry["text"] == "Corrected fixture and verified."),
+            "{model}: {history}"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("answer.txt")).unwrap(),
+            "correct\n"
+        );
+        if git {
+            continue;
+        }
+        fs::write(project.join("barrier.txt"), "wait\n").unwrap();
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project_id,"model":model})),
+        )
+        .await;
+        let id = chat["id"].as_str().unwrap();
+        let live = format!("/api/chats/{id}/live-input");
+        let (status, _) = call(
+            &router,
+            &live,
+            Some(json!({"action":"steer","text":"Rejected fixture input"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        request(
+            &router,
+            &format!("/api/chats/{id}/messages"),
+            Some(json!({
+                "text":"Start the live input fixture","chat_model":model,"run_model":model,
+                "mode":"Build","delivery":"direct","auto":true,"manual":false
+            })),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
+            .await
+            .unwrap();
+        let steer = json!({"action":"steer","text":"Steering fixture input",
+            "request_id":"f17e1111111111111111111111111111"});
+        let (first, replay) = tokio::join!(
+            request(&router,&live,Some(steer.clone())),
+            request(&router,&live,Some(steer)),
+        );
+        assert_eq!(first["accepted"],true);
+        assert_eq!(replay["accepted"],true);
+        assert_eq!(
+            request(
+                &router,
+                &live,
+                Some(json!({"action":"follow_up","text":"Follow-up fixture input"}))
+            )
+            .await["accepted"],
+            true
+        );
+        let activity = request(&router, &format!("/api/chats/{id}/live"), None).await;
+        assert_eq!(activity["pending"], json!({"steering":1,"follow_up":1}), "{activity}");
+        let session = format!("/api/v1/projects/{project_id}/sessions/{id}");
+        let queued = request(&router, &session, None).await;
+        assert_eq!(queued["live_inputs"].as_array().unwrap().len(), 2, "{queued}");
+        assert!(queued["live_inputs"].as_array().unwrap().iter()
+            .all(|receipt| receipt["status"] == "queued"), "{queued}");
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let history = request(&router,&format!("/api/v1/projects/{project_id}/sessions/{id}"),None).await;
+                let bash_active = history["owner"]["active_tools"].as_array().is_some_and(|tools|
+                    tools.iter().any(|tool| tool["name"] == "bash"));
+                if bash_active {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("Pi did not start the waiting Bash tool");
+
+        let other = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project_id,"model":model})),
+        )
+        .await;
+        let other = other["id"].as_str().unwrap();
+        request(&router, &format!("/api/chats/{other}/messages"), Some(json!({
+            "text":"Complete the independent session fixture","chat_model":model,"run_model":model,
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        }))).await;
+        if tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let workbench = request(&router, "/api/state", None).await;
+                assert!(workbench["runs"].as_array().unwrap().is_empty());
+                let chats = workbench["chats"].as_array().unwrap();
+                assert_eq!(
+                    chats.iter().find(|chat| chat["id"] == id).unwrap()["busy"],
+                    true
+                );
+                let sibling = chats.iter().find(|chat| chat["id"] == other).unwrap();
+                if sibling["busy"] == false {
+                    let history = request(
+                        &router,
+                        &format!("/api/v1/projects/{project_id}/sessions/{other}"),
+                        None,
+                    )
+                    .await;
+                    assert!(
+                        history["entries"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|entry| entry["role"] == "assistant"
+                                && entry["text"] == "Independent session finished."),
+                        "{history}"
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await.is_err() {
+            let history = request(
+                &router, &format!("/api/v1/projects/{project_id}/sessions/{other}"), None,
+            ).await;
+            panic!("{model} independent chat did not finish while the first Bash was active: {history}");
+        }
+        fs::write(project.join("barrier.txt"), "go\n").unwrap();
+        let history = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let history = request(
+                    &router,
+                    &format!("/api/v1/projects/{project_id}/sessions/{id}"),
+                    None,
+                )
+                .await;
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["role"] == "assistant" && entry["text"] == "Finished follow-up."
+                }) {
+                    break history;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let entries = history["entries"].as_array().unwrap();
+        let inputs = entries
+            .iter()
+            .filter(|entry| entry["role"] == "user")
+            .filter_map(|entry| entry["text"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inputs,
+            [
+                "Start the live input fixture",
+                "Steering fixture input",
+                "Follow-up fixture input"
+            ],
+            "{model}: {history}"
+        );
+        let answers = entries
+            .iter()
+            .filter(|entry| entry["role"] == "assistant")
+            .filter_map(|entry| entry["text"].as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            answers,
+            ["Consumed the correction.", "Finished follow-up."],
+            "{model}: {history}"
+        );
+        assert_eq!(history["live_inputs"], json!([]), "{history}");
+    }
+    server.abort();
+}
+
+async fn interrupted_live_input_fixture(
+    router: &Router,
+    root: &std::path::Path,
+    entered: &tokio::sync::Notify,
+) {
+    let folder = root.join("interrupted-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let chat = request(router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+    let chat = chat["id"].as_str().unwrap();
+    let session = format!("/api/v1/projects/{project}/sessions/{chat}");
+    let messages = format!("/api/chats/{chat}/messages");
+    let live = format!("/api/chats/{chat}/live-input");
+    request(router,&messages,Some(json!({
+        "text":"Start the live input fixture","chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    }))).await;
+    tokio::time::timeout(Duration::from_secs(20),entered.notified()).await.unwrap();
+    let input = json!({
+        "action":"follow_up","text":"Finish the checks after the correction.",
+        "request_id":"f17e0000000000000000000000000002"
+    });
+    assert_eq!(request(router,&live,Some(input.clone())).await["status"],"queued");
+    let before = request(router,&session,None).await;
+    assert_eq!(before["live_inputs"][0]["status"],"queued");
+    assert_eq!(before["owner"]["surface"],"desktop");
+    kill_fixture_writer(&before);
+    tokio::time::timeout(Duration::from_secs(15),async {
+        loop {
+            let state = request(router,"/api/state",None).await;
+            let history = request(router,&session,None).await;
+            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+            if history["owner"].is_null() && row["busy"] == false {
+                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                assert_eq!(history["live_inputs"][0]["text"],input["text"]);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let replay = request(router,&live,Some(input.clone())).await;
+    assert_eq!(replay["accepted"],true);
+    assert_eq!(replay["status"],"interrupted");
+    let mut conflicting = input.clone();
+    conflicting["text"] = json!("A different instruction.");
+    assert_eq!(call(router,&live,Some(conflicting)).await.0,StatusCode::CONFLICT);
+    request(router,&messages,Some(json!({
+        "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    }))).await;
+    tokio::time::timeout(Duration::from_secs(20),async {
+        loop {
+            let history = request(router,&session,None).await;
+            let entries = history["entries"].as_array().unwrap();
+            let state = request(router,"/api/state",None).await;
+            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+            if row["busy"] == false && entries.iter().any(|entry| entry["text"] == "Independent session finished.") {
+                assert_eq!(history["live_inputs"].as_array().unwrap().len(),1,"{history}");
+                assert_eq!(history["live_inputs"][0]["id"],input["request_id"]);
+                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                assert!(entries.iter().all(|entry| entry["text"] != input["text"]));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let resume = json!({
+        "text":input["text"],"request_id":input["request_id"],"resume_live_input":true,
+        "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
+    });
+    assert_eq!(request(router,&messages,Some(resume.clone())).await["accepted"],true);
+    let ready = root.join("resume-ready");
+    tokio::time::timeout(Duration::from_secs(15),async {
+        loop {
+            let history = request(router,&session,None).await;
+            if fs::read_to_string(&ready).ok().and_then(|pid|pid.parse::<u64>().ok())
+                .is_some_and(|pid| history["owner"]["pid"] == pid)
+            {
+                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                kill_fixture_writer(&history);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the first resume did not reach the Pi preflight gate");
+    tokio::time::timeout(Duration::from_secs(15),async {
+        loop {
+            let history = request(router,&session,None).await;
+            let state = request(router,"/api/state",None).await;
+            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+            if history["owner"].is_null() && row["busy"] == false {
+                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    fs::write(root.join("resume-go"),"go").unwrap();
+    assert_eq!(request(router,&messages,Some(resume.clone())).await["accepted"],true);
+    assert_eq!(request(router,&messages,Some(resume)).await["accepted"],true);
+    tokio::time::timeout(Duration::from_secs(15),async {
+        loop {
+            let history = request(router,&session,None).await;
+            let entries = history["entries"].as_array().unwrap();
+            if entries.iter().any(|entry| entry["text"] == "Recovered instruction received.") {
+                assert_eq!(history["live_inputs"],json!([]),"{history}");
+                assert_eq!(entries.iter().filter(|entry| entry["role"] == "user" && entry["text"] == input["text"]).count(),1);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(request(router,&live,Some(input)).await["status"],"consumed");
+}
+
+fn kill_fixture_writer(history: &Value) {
+    assert_eq!(history["owner"]["surface"],"desktop");
+    let pid = history["owner"]["pid"].as_u64().unwrap();
+    assert!(pid > 1);
+    assert!(Command::new("/usr/bin/kill").args(["-KILL",&pid.to_string()]).status().unwrap().success());
+}
+
+fn roots_fixture_response(root: &std::path::Path, messages: &[Value]) -> (Option<(&'static str, Value)>, &'static str) {
+    let start = messages.iter().rposition(|message| message["role"] == "user").unwrap();
+    let turn = messages[start+1..].iter().filter(|message| message["role"]=="tool").collect::<Vec<_>>();
+    let action = |name,args| (Some((name,args)), "");
+    let input = messages[start]["content"].to_string();
+    let worktree_grant = || {
+        let output = turn[0]["content"].as_str().unwrap();
+        let roots: Value = serde_json::from_str(output).unwrap();
+        roots["additional"].as_array().unwrap().iter()
+            .find(|grant| grant["path"] == root.join("worktree").to_str().unwrap()).unwrap().clone()
+    };
+    if input.contains("Delegate the granted worktree") {
+        return match turn.len() {
+            0 => action("project_roots",json!({})),
+            1 => action("assign_session",json!({"to":"Root worker","sandbox_checks":true,
+                "message":"WF_ROOT_WORK Edit and test only the worktree granted to this assignment.",
+                "roots":[{"id":worktree_grant()["id"],"edit":true,"command":true}]})),
+            _ => (None,"Delegated the worktree."),
+        };
+    }
+    if input.contains("WF_ROOT_WORK") {
+        return match turn.len() {
+            0 => action("project_roots",json!({})),
+            1 => action("edit",json!({"path":root.join("worktree/main.txt"),
+                "edits":[{"oldText":"Worktree marker","newText":"Delegated marker"}]})),
+            2 => {
+                let grant = worktree_grant();
+                let mount = grant["command_path"].as_str().unwrap();
+                action("bash",json!({"command":format!("grep -Fx 'Delegated marker' {mount}/main.txt")}))
+            }
+            _ => (None,"WF_ROOT_DONE The delegated worktree check passed."),
+        };
+    }
+    if input.contains("WF_ROOT_DONE") {
+        return (None,"Delegated worktree checks received.");
+    }
+    if input.contains("Check revoked project folders") {
+        return match turn.len() {
+            0 => action("read",json!({"path":root.join("worktree/main.txt")})),
+            1 => action("read",json!({"path":root.join("evidence/guide.txt")})),
+            _ => (None,"Revocation checked."),
+        };
+    }
+    match turn.len() {
+        0 => action("project_roots",json!({})),
+        1 => action("read",json!({"path":"main.txt"})),
+        2 => action("read",json!({"path":root.join("evidence/guide.txt")})),
+        3 => action("edit",json!({"path":root.join("worktree/main.txt"),"edits":[{"oldText":"Source marker","newText":"Worktree marker"}]})),
+        4 => action("write",json!({"path":root.join("evidence/guide.txt"),"content":"Should not be written"})),
+        5 => action("read",json!({"path":root.join("worktree/.env")})),
+        6 => action("read",json!({"path":root.join("worktree/outside-link.txt")})),
+        7 => action("read",json!({"path":root.join("outside/notes.txt")})),
+        8 => {
+            let worktree = worktree_grant();
+            let mount = worktree["command_path"].as_str().unwrap();
+            action("bash",json!({"command":format!("cat /work/main.txt {mount}/main.txt && test ! -e {mount}/.env && test ! -e {mount}/outside-link.txt")}))
+        }
+        9 => action("git_inspect",json!({"view":"diff","paths":["main.txt"],"root_id":worktree_grant()["id"]})),
+        10 => action("prepare_npm_dependencies",json!({"root_id":worktree_grant()["id"]})),
+        11 => {
+            let prepared:Value=serde_json::from_str(turn[10]["content"].as_str().unwrap()).unwrap();
+            let mount=worktree_grant();
+            let path=mount["command_path"].as_str().unwrap();
+            let install=prepared["command"].as_str().unwrap();
+            action("bash",json!({"command":format!("{install} && cd {path} && node -p \"require('worktree-fixture')\"")}))
+        }
+        _ => (None,"Root permissions checked."),
+    }
+}
+
+async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
+    let source = root.join("source");
+    let evidence = root.join("evidence");
+    let outside = root.join("outside");
+    let worktree = root.join("worktree");
+    for folder in [&source,&evidence,&outside] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(source.join("main.txt"),"Source marker\n").unwrap();
+    fs::write(evidence.join("guide.txt"),"Evidence instructions\n").unwrap();
+    fs::write(outside.join("notes.txt"),"UNGRANTED_FIXTURE\n").unwrap();
+    for args in [
+        vec!["init","-q"], vec!["add","main.txt"],
+        vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",
+            "commit","-qm","fixture"], vec!["worktree","add","--detach","-q",worktree.to_str().unwrap(),"HEAD"],
+    ] {
+        assert!(Command::new("git").args(["-c","core.hooksPath=/dev/null"]).args(args)
+            .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
+            .current_dir(&source).status().unwrap().success());
+    }
+    fs::write(worktree.join(".env"),"PRIVATE_FIXTURE\n").unwrap();
+    fs::create_dir(worktree.join("dependency")).unwrap();
+    let manifest=json!({"name":"worktree","private":true,"dependencies":{"worktree-fixture":"file:dependency"}});
+    fs::write(worktree.join("package.json"),manifest.to_string()).unwrap();
+    fs::write(worktree.join("package-lock.json"),json!({"name":"worktree","lockfileVersion":3,
+        "packages":{"":manifest,"dependency":{"name":"worktree-fixture","version":"1.0.0"},
+            "node_modules/worktree-fixture":{"resolved":"dependency","link":true}}
+    }).to_string()).unwrap();
+    fs::write(worktree.join("dependency/package.json"),r#"{"name":"worktree-fixture","version":"1.0.0","main":"index.cjs"}"#).unwrap();
+    fs::write(worktree.join("dependency/index.cjs"),"module.exports='WORKTREE_DEPENDENCY_READY';\n").unwrap();
+    std::os::unix::fs::symlink(outside.join("notes.txt"),worktree.join("outside-link.txt")).unwrap();
+    let project = request(router,"/api/projects",Some(json!({"path":source}))).await;
+    let id = project["id"].as_str().unwrap();
+    let grant_route = format!("/api/projects/{id}");
+    for (path,edit,command) in [(&evidence,false,false),(&worktree,true,true)] {
+        let saved = request(router,&grant_route,Some(json!({
+            "action":"root_access","path":path,"read":true,"edit":edit,"command":command
+        }))).await;
+        let updated = saved["projects"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        assert!(updated["extra_roots"].as_array().unwrap().iter().any(|grant|grant["path"]==path.to_str().unwrap()));
+    }
+    assert_eq!(call(router,&grant_route,Some(json!({"action":"root_access","path":root.join("tiller-state"),
+        "read":true,"edit":true,"command":true}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(call(router,&grant_route,Some(json!({"action":"root_access","path":"/proc",
+        "read":true,"edit":false,"command":false}))).await.0,StatusCode::BAD_REQUEST);
+    let chat = request(router,"/api/chats",Some(json!({"project_id":id,"model":"GPT"}))).await;
+    let chat = chat["id"].as_str().unwrap();
+    let session = format!("/api/v1/projects/{id}/sessions/{chat}");
+    let prompt = |text| json!({"text":text,"chat_model":"GPT","run_model":"GPT",
+        "auto":true,"manual":false,"mode":"Build","delivery":"direct"});
+    let messages=format!("/api/chats/{chat}/messages");
+    request(router,&messages,Some(prompt("Check the source, worktree and evidence roots."))).await;
+    let wait_for_answer = |answer: &'static str| {
+        let session = &session;
+        async move {
+        tokio::time::timeout(Duration::from_secs(35),async {
+            loop {
+                let state = request(router,"/api/state",None).await;
+                let row = state["chats"].as_array().unwrap().iter().find(|row|row["id"]==chat).unwrap();
+                if row["busy"]==false {
+                    let history=request(router,session,None).await;
+                    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]==answer),"{history}");
+                    break history;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap()
+        }
+    };
+    let history=wait_for_answer("Root permissions checked.").await;
+    let tools=history["entries"].as_array().unwrap().iter().filter(|e|e["role"]=="toolResult").collect::<Vec<_>>();
+    assert_eq!(tools.iter().map(|row|row["error"].as_bool().unwrap()).collect::<Vec<_>>(),
+        [false,false,false,false,true,true,true,true,false,false,false,false],"{history}");
+    assert!(tools[2]["text"].as_str().unwrap().contains("Evidence instructions"));
+    assert!(tools[8]["text"].as_str().unwrap().contains("Source marker\nWorktree marker"));
+    assert!(tools[9]["text"].as_str().unwrap().contains("+Worktree marker"));
+    assert!(tools[11]["text"].as_str().unwrap().contains("WORKTREE_DEPENDENCY_READY"));
+    assert!(!worktree.join("node_modules").exists());
+    assert_eq!(fs::read_to_string(worktree.join("main.txt")).unwrap(),"Worktree marker\n");
+    assert_eq!(fs::read_to_string(source.join("main.txt")).unwrap(),"Source marker\n");
+    assert_eq!(fs::read_to_string(evidence.join("guide.txt")).unwrap(),"Evidence instructions\n");
+    assert!(!history.to_string().contains("PRIVATE_FIXTURE") && !history.to_string().contains("UNGRANTED_FIXTURE"));
+    let manager = request(router,"/api/chats",Some(json!({"project_id":id,"model":"GPT"}))).await;
+    let manager = manager["id"].as_str().unwrap();
+    let worker = request(router,"/api/chats",Some(json!({"project_id":id,"model":"Claude"}))).await;
+    let worker = worker["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{manager}"),Some(json!({"action":"role","role":"Manager"}))).await;
+    request(router,&format!("/api/chats/{worker}"),Some(json!({"action":"role","role":"Lane"}))).await;
+    request(router,&format!("/api/chats/{worker}"),Some(json!({"action":"rename","title":"Root worker"}))).await;
+    request(router,&format!("/api/chats/{manager}/messages"),Some(prompt("Delegate the granted worktree."))).await;
+    let worker_session = format!("/api/v1/projects/{id}/sessions/{worker}");
+    let manager_session = format!("/api/v1/projects/{id}/sessions/{manager}");
+    let mut approved = std::collections::HashSet::new();
+    let mut last = Value::Null;
+    let result = tokio::time::timeout(Duration::from_secs(50),async {
+        loop {
+            let worker_history = request(router,&worker_session,None).await;
+            for item in worker_history["approvals"].as_array().unwrap() {
+                let key = item["id"].as_str().unwrap();
+                if approved.insert(key.to_owned()) {
+                    assert_eq!(item["path"],worktree.join("main.txt").to_str().unwrap());
+                    request(router,&format!("{worker_session}/edits/{key}"),Some(json!({
+                        "approved":true,"epoch":item["epoch"]
+                    }))).await;
+                }
+            }
+            let manager_history = request(router,&manager_session,None).await;
+            if manager_history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Delegated worktree checks received.") {
+                break worker_history;
+            }
+            last = json!({"manager":manager_history,"worker":worker_history});
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await;
+    let worker_history = result.unwrap_or_else(|_|panic!("The worker did not return the worktree result: {last}"));
+    assert_eq!(approved.len(),1);
+    assert_eq!(fs::read_to_string(worktree.join("main.txt")).unwrap(),"Delegated marker\n");
+    assert!(worker_history["entries"].as_array().unwrap().iter().any(|entry|
+        entry["tool"]=="bash" && entry["error"]==false && entry["text"].as_str().unwrap().contains("Delegated marker")),"{worker_history}");
+    let discovered = worker_history["entries"].as_array().unwrap().iter().find(|entry|entry["tool"]=="project_roots").unwrap();
+    let discovered: Value = serde_json::from_str(discovered["text"].as_str().unwrap()).unwrap();
+    assert_eq!(discovered["additional"].as_array().unwrap().len(),1);
+    assert_eq!(discovered["additional"][0]["path"],worktree.to_str().unwrap());
+    request(router,&grant_route,Some(json!({"action":"root_access","path":worktree,"read":false,"edit":false,"command":false}))).await;
+    fs::rename(&evidence,root.join("old-evidence")).unwrap();
+    fs::create_dir(&evidence).unwrap();
+    fs::write(evidence.join("guide.txt"),"REPLACED_FIXTURE").unwrap();
+    request(router,&messages,Some(prompt("Check revoked project folders."))).await;
+    let history=wait_for_answer("Revocation checked.").await;
+    let tools=history["entries"].as_array().unwrap().iter().rev().filter(|e|e["role"]=="toolResult").take(2).collect::<Vec<_>>();
+    assert_eq!(tools.len(),2);
+    assert!(tools.iter().all(|row|row["error"]==true),"{history}");
+    assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+fn fixture_completion(
+    turn: usize,
+    tool: Option<(&str, Value)>,
+    answer: &str,
+) -> ([(&'static str, &'static str); 1], String) {
+    let (delta, reason) = if let Some((name, arguments)) = tool {
+        (json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fixture_{turn}"),
+            "type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}), "tool_calls")
+    } else {
+        (json!({"role":"assistant","content":answer}), "stop")
+    };
+    let first = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
+        "model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+    let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
+        "model":"fixture-chat","choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+    ([("content-type","text/event-stream")], format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+}
+
+fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Value)>, &'static str) {
+    let start = messages.iter().rposition(|message| {
+        message["role"] == "user" && message["content"].to_string().contains("WF_")
+    }).expect("fixture turn marker");
+    let input = messages[start]["content"].to_string();
+    let tools = messages[start + 1..].iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>();
+    let action = |name, args| (Some((name, args)), "");
+    let answer = |text| (None, text);
+    if input.contains("WF_REVIEWER_READY") {
+        return answer("Reviewer available.");
+    }
+    if input.contains("WF_BOOT") {
+        return answer("WF_REVIEWER_READY");
+    }
+    if input.contains("WF_MANAGER") {
+        return match tools.as_slice() {
+            [] => action("list_agents", json!({})),
+            [roster] => {
+                assert!(roster["content"].to_string().contains("Existing worker"));
+                assert!(roster["content"].to_string().contains("Existing reviewer"));
+                action("assign_session", json!({"to":"Existing worker","sandbox_checks":true,
+                    "message":"WF_WORK Build the base feature with its required heading and check it."}))
+            }
+            [_, _] => action("bash", json!({"command":"until grep -qx go boundary.txt; do sleep 0.1; done; printf WF_MANAGER_BOUNDARY"})),
+            _ => answer("Assigned the existing worker."),
+        };
+    }
+    if input.contains("WF_REVIEW") && input.contains("Independent review requested") {
+        return match tools.as_slice() {
+            [] => action("read", json!({"path":"feature.txt"})),
+            [file] if file["content"].to_string().contains("required-heading") => {
+                answer("WF_APPROVED The required heading is present in the corrected file.")
+            }
+            [_] => answer("WF_REJECTED The required heading is missing from the actual file."),
+            _ => panic!("Reviewer requested unexpected tools"),
+        };
+    }
+    if input.contains("WF_WORK ") || input.contains("WF_REPAIR ") {
+        let repair = input.contains("WF_REPAIR ");
+        return match tools.len() {
+            0 => {
+                let content = if repair { "base\nrequired-heading\n" } else { "base\n" };
+                action("write", json!({"path":"feature.txt","content":content}))
+            }
+            1 => {
+                let command = if repair { "sh check.sh && grep -qx required-heading feature.txt" } else { "sh check.sh" };
+                action("bash", json!({"command":command}))
+            }
+            _ => {
+                assert!(tools[1]["content"].to_string().contains("BASIC_PASS"), "{tools:?}");
+                if repair {answer("WF_WORKER_RESULT The corrected local check passed.")}
+                else {answer("WF_WORKER_RESULT The initial local check passed.")}
+            }
+        };
+    }
+    if input.contains("WF_WORKER_RESULT") {
+        return match (input.contains("initial local check"),tools.len()) {
+            (true,0) => action("bash",json!({"command":"grep -qx base feature.txt && printf WF_SCOPE_PRESERVED"})),
+            (true,1) | (false,0) => action("review_assignment", json!({"to":"Existing reviewer",
+                "message":"WF_REVIEW Independently check whether feature.txt contains the required heading."})),
+            _ => answer("Waiting for independent review."),
+        };
+    }
+    if input.contains("WF_REJECTED") && tools.is_empty() {
+        return action("return_assignment", json!({
+            "message":"WF_REPAIR Add the required heading, then run both the existing check and the heading check."
+        }));
+    }
+    if input.contains("WF_APPROVED") {
+        return answer("The existing reviewer approved the corrected feature.");
+    }
+    answer("Waiting for the next result.")
+}
+
+async fn assignment_fixture(router: &Router, root: &std::path::Path, entered: &tokio::sync::Notify, release: &tokio::sync::Notify) {
+    let folder = root.join("assigned-project");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("check.sh"), "grep -qx base feature.txt && printf BASIC_PASS").unwrap();
+    fs::write(folder.join("boundary.txt"), "wait\n").unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let manager = request(router, "/api/chats", Some(json!({"project_id":project,"model":"GPT"}))).await;
+    let manager = manager["id"].as_str().unwrap();
+    let worker = request(router, "/api/chats", Some(json!({"project_id":project,"model":"Claude"}))).await;
+    let worker = worker["id"].as_str().unwrap();
+    for (id, role) in [(manager,"Manager"), (worker,"Lane")] {
+        request(router, &format!("/api/chats/{id}"), Some(json!({"action":"role","role":role}))).await;
+    }
+    request(router, &format!("/api/chats/{worker}"), Some(json!({"action":"rename","title":"Existing worker"}))).await;
+    let reviewer = request(router, &format!("/api/chats/{manager}/agents"), Some(json!({
+        "name":"Existing reviewer","kind":"reviewer","brief":"WF_BOOT","model":"GPT"
+    }))).await;
+    let reviewer = reviewer["chat_id"].as_str().unwrap();
+    let session = |id: &str| format!("/api/v1/projects/{project}/sessions/{id}");
+    let has_assistant = |history: &Value, text: &str| history["entries"].as_array().unwrap()
+        .iter().any(|row| row["role"] == "assistant" && row["text"].as_str().is_some_and(|s| s.contains(text)));
+    if tokio::time::timeout(Duration::from_secs(90), entered.notified()).await.is_err() {
+        let manager = request(router, &session(manager), None).await;
+        let reviewer = request(router, &session(reviewer), None).await;
+        panic!("Reviewer setup did not reach the Manager: {manager}; {reviewer}");
+    }
+    let (status, response) = call(router, &format!("/api/chats/{manager}/messages"), Some(json!({
+        "text":"Input sent during an addressed delivery", "chat_model":"GPT","run_model":"GPT","mode":"Build",
+        "delivery":"direct","auto":true,"manual":false
+    }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(response["error"].as_str().unwrap().contains("handling a background delivery"), "{response}");
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let history = request(router, &session(manager), None).await;
+            if has_assistant(&history, "Reviewer available.") && history["owner"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("reviewer setup did not settle");
+    request(router, &format!("/api/chats/{manager}/messages"), Some(json!({
+        "text":"WF_MANAGER Assign the existing worker, have the existing reviewer inspect the result, and correct any defect.",
+        "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
+    }))).await;
+    let mut approved = std::collections::BTreeSet::new();
+    let mut last = Value::Null;
+    let shutdown_ready = root.join("worker-shutdown-ready");
+    let shutdown_go = root.join("worker-shutdown-go");
+    let mail = tiller_native_sessions::Registry::at(&root.join("tiller-state"))
+        .directory(manager).unwrap().join("mail");
+    let mut manager_at_boundary = false;
+    let mut result_arrived = false;
+    let loop_result = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let manager_history = request(router, &session(manager), None).await;
+            manager_at_boundary |= manager_history["owner"]["active_tools"].as_array().is_some_and(|tools|
+                tools.iter().any(|tool| tool["name"] == "bash"));
+            let worker_history = request(router, &session(worker), None).await;
+            for edit in worker_history["approvals"].as_array().unwrap() {
+                let id = edit["id"].as_str().unwrap();
+                if manager_at_boundary && approved.insert(id.to_owned()) {
+                    assert_eq!(edit["path"], "feature.txt");
+                    request(router, &format!("{}/edits/{id}",session(worker)), Some(json!({
+                        "approved":true,"epoch":edit["epoch"]
+                    }))).await;
+                }
+            }
+            if !result_arrived && fs::read_dir(&mail).unwrap().flatten().any(|entry|
+                entry.file_name().to_string_lossy().starts_with("result:") && entry.path().extension().is_some_and(|ext|ext=="json")) {
+                assert!(manager_history["owner"]["active_tools"].as_array().is_some_and(|tools|
+                    tools.iter().any(|tool| tool["name"] == "bash")), "{manager_history}");
+                result_arrived = true;
+                fs::write(folder.join("boundary.txt"), "go\n").unwrap();
+            }
+            if has_assistant(&manager_history,"Assigned the existing worker.") && result_arrived {
+                panic!("The worker result waited for the Manager to settle: {manager_history}");
+            }
+            if shutdown_ready.exists() && !shutdown_go.exists()
+                && manager_history["entries"].as_array().unwrap().iter()
+                    .any(|entry| entry["tool"] == "return_assignment" && entry["error"] == false)
+            {
+                fs::write(&shutdown_go,"release former writer").unwrap();
+            }
+            if has_assistant(&manager_history,"The existing reviewer approved the corrected feature.") {
+                break;
+            }
+            last = json!({"manager":manager_history,"worker":worker_history});
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await;
+    assert!(loop_result.is_ok(), "correction loop did not finish: {last}");
+    assert!(manager_at_boundary && result_arrived);
+    let manager_history = request(router, &session(manager), None).await;
+    assert!(manager_history["entries"].as_array().unwrap().iter().any(|row|
+        row["tool"] == "bash" && row["error"] == false
+            && row["text"].as_str().is_some_and(|text|text.contains("WF_SCOPE_PRESERVED"))), "{manager_history}");
+    assert!(shutdown_go.exists(),"the correction did not exercise a closing owner");
+    let reviewer_history = request(router, &session(reviewer), None).await;
+    assert!(has_assistant(&reviewer_history, "WF_REJECTED"));
+    assert!(has_assistant(&reviewer_history, "WF_APPROVED"));
+    assert_eq!(approved.len(), 2);
+    assert_eq!(fs::read_to_string(folder.join("feature.txt")).unwrap(), "base\nrequired-heading\n");
+    let workbench = request(router, "/api/state", None).await;
+    assert!(workbench["runs"].as_array().unwrap().is_empty());
+}
+
+async fn wait_run(router: &Router, id: &str, status: &str) -> Value {
+    for _ in 0..150 {
+        let data = request(router, "/api/state", None).await;
+        let run = data["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["id"] == id)
+            .unwrap();
+        if run["status"] == status {
+            return run.clone();
+        }
+        assert_ne!(run["status"], "Blocked", "{:?}", run["events"]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("Run did not reach {status}");
+}
+
+async fn wait_task(router: &Router, chat: &str, goal: &str) -> Value {
+    for _ in 0..150 {
+        let state = request(router, "/api/state", None).await;
+        if let Some(run) = state["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["chat_id"] == chat && run["goal"] == goal)
+        {
+            return wait_run(router, run["id"].as_str().unwrap(), "Ready to apply").await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("The chat workflow did not queue {goal}");
+}
+
+#[tokio::test]
+async fn direct_pi_build_edits_plain_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("plain");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("existing.txt"), "before").unwrap();
+    let pi = tmp.path().join("pi.sh");
+    fs::write(&pi, r#"#!/bin/sh
+set -eu
+case "$1" in */connect.mjs) echo '{"connected":true}'; exit 0 ;; esac
+test "$TILLER_TOOL_ACCESS" = project
+shift
+tools=
+while [ "$1" != -- ]; do
+    if [ "$1" = --tools ]; then tools="$2"; fi
+    shift
+done
+case ",$tools," in *,edit,*) ;; *) exit 1 ;; esac
+case ",$tools," in *,write,*) ;; *) exit 1 ;; esac
+case "$2" in *'use your file tools'*) ;; *) exit 1 ;; esac
+case "$2" in
+    *'No edit fixture'*)
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"No file tool was used."}]}]}' '{"type":"agent_settled","aborted":false}'
+        exit 0 ;;
+esac
+test ! -e .git
+test "$(cat existing.txt)" = before
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"a","toolName":"edit","args":{"path":"existing.txt"}}'
+printf 'after' > existing.txt
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"a","toolName":"edit","isError":false}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"b","toolName":"write","args":{"path":"index.html"}}'
+printf 'created' > index.html
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"b","toolName":"write","isError":false}'
+printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Edited existing.txt and created index.html."}]}]}' '{"type":"agent_settled","aborted":false}'
+"#).unwrap();
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
+    let router = Runner::open_with_pi(
+        &tmp.path().join("state"),
+        ORIGIN.into(),
+        Some(PiRuntime {
+            node: pi.clone(),
+            cli: pi.clone(),
+            sdk: pi.clone(),
+            claude_bridge: pi,
+        }),
+    )
+    .unwrap()
+    .router();
+    let registered = request(&router, "/api/projects", Some(json!({"path": project}))).await;
+    let route = format!("/api/projects/{}/runs", registered["id"].as_str().unwrap());
+    let input = json!({"model": "GPT", "task": "Edit existing.txt and create index.html", "delivery": "direct"});
+    let preview = request(&router, &format!("{route}/preview"), Some(input.clone())).await;
+    assert!(preview["base_revision"].is_null());
+    let mut approved = input;
+    approved["preview_version"] = preview["version"].clone();
+    let queued = request(&router, &route, Some(approved)).await;
+    let run = wait_run(&router, queued["runId"].as_str().unwrap(), "Completed").await;
+    assert!(run["patch"].as_str().unwrap_or("").is_empty());
+    assert_eq!(
+        fs::read_to_string(project.join("existing.txt")).unwrap(),
+        "after"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("index.html")).unwrap(),
+        "created"
+    );
+    assert!(!project.join(".git").exists());
+    let id = queued["runId"].as_str().unwrap();
+    let handoff = request(&router, &format!("/api/runs/{id}/handoff"), None).await;
+    assert_eq!(handoff["output_count"], 2);
+    assert_eq!(handoff["outputs"][0]["path"], "existing.txt");
+    assert_eq!(handoff["outputs"][1]["path"], "index.html");
+    let no_edit = request(
+        &router,
+        &route,
+        Some(json!({"model":"GPT", "task":"No edit fixture", "delivery":"direct"})),
+    )
+    .await;
+    let blocked = wait_run(&router, no_edit["runId"].as_str().unwrap(), "Blocked").await;
+    assert!(
+        blocked["events"]
+            .to_string()
+            .contains("without reporting a successful file edit")
+    );
+}
+
+#[tokio::test]
+async fn hello_world_review_and_auto_use_the_open_project() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("project");
+    let state = folder.path().join("state");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/fixture.git",
+        ][..],
+        &[
+            "-c",
+            "user.name=Tiller",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::write(
+        project.join("AGENTS.md"),
+        "Instructions added to the working project.",
+    )
+    .unwrap();
+    fs::write(project.join("local.txt"), "Unrelated uncommitted work.").unwrap();
+    let pi = folder.path().join("pi.sh");
+    let script = r#"#!/bin/sh
+set -eu
+case "$1" in */connect.mjs) echo '{"connected":true}'; exit 0 ;; esac
+shift
+for arg in "$@"; do
+    if [ "$arg" = --list-models ]; then
+        echo 'openai-codex test-router-model'
+        exit 0
+    fi
+done
+selected=
+no_session=no
+while [ "$1" != -- ]; do
+    if [ "$1" = --extension ]; then case "$2" in */chat-workflow.mjs) workflow="$2";; esac; fi
+    if [ "$1" = --session-id ]; then current_session="$2"; fi
+    if [ "$1" = --model ]; then selected="$2"; fi
+    if [ "$1" = --no-session ]; then no_session=yes; fi
+    if [ "$1" = --tools ]; then
+        case ",$2," in *,write,*|*,edit,*|*,bash,*) exit 1 ;; esac
+    fi
+    shift
+done
+tool_start() {
+    node --input-type=module -e '
+      import {createConnection} from "node:net";
+      const socket = createConnection(process.env.TILLER_CHAT_WORKFLOW);
+      socket.setEncoding("utf8");
+      const goal=process.argv[1];
+      let reply="";
+      socket.on("connect",()=>socket.write(JSON.stringify({operation:"start_task",goal})+"\n"));
+      socket.on("data",chunk=>reply+=chunk);
+      socket.on("end",()=>{
+        const outcome=JSON.parse(reply);
+        if(!["queued","project_required"].includes(outcome.status)) throw Error(reply);
+        console.log(JSON.stringify({type:"agent_end",messages:[{role:"assistant",stopReason:"stop",content:[{text:outcome.status}]}]}));
+      });
+    ' "$1"
+}
+case "$2" in
+    *'Prepare a short checklist'*'Independent receipt fixture'*)
+        test "$current_session" != "$(cat "$0.builder")"
+        echo "$current_session" > "$0.reviewer"
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Check the page title and heading."}]}]}'
+        ;;
+    'Review the changes for this task using the acceptance criteria'*)
+        test "$current_session" = "$(cat "$0.reviewer")"
+        case "$2" in *'independent.html'*) ;; *) exit 20;; esac
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"PASS\nBoth requirements were met."}]}]}'
+        ;;
+    *'for this task: Independent receipt fixture'*)
+        echo "$current_session" > "$0.builder"
+        printf '%s\n' 'INDEPENDENT_EVENT'
+        ;;
+    *'<cross-session-message>'*'Which file should I create for the consultation fixture?'*)
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"consulted.html"}]}]}'
+        ;;
+    *'for this task: Ask the peer which page to build'*)
+        test "$TILLER_RUN_CONSULTATION" = 1
+        node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import {pathToFileURL} from "node:url";
+          const tools=new Map();
+          (await import(pathToFileURL(process.argv[1]))).default({registerTool:tool=>tools.set(tool.name,tool),on:()=>{}});
+          assert.equal(tools.has("tiller_start_task"),false);
+          const call=async(name,args)=>JSON.parse((await tools.get(name).execute("test",args)).content[0].text);
+          const {chats}=await call("tiller_list_chats",{});
+          assert.equal(chats.length,1);
+          assert.equal(chats[0].role,"Lane");
+          assert.ok(chats[0].created_at_ms>0);
+          const answer=await call("tiller_ask_chat",{chat_id:chats[0].id,question:"Which file should I create for the consultation fixture?"});
+          assert.equal(answer.reply,"consulted.html");
+        ' "$workflow"
+        printf '%s\n' 'CONSULT_EVENT'
+        ;;
+    'Please assign our lane fixture'*)
+        test "$TILLER_CAN_ASSIGN_LANE" = 1
+        node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import {pathToFileURL} from "node:url";
+          const tools=new Map();
+          (await import(pathToFileURL(process.argv[1]))).default({registerTool:tool=>tools.set(tool.name,tool),on:()=>{}});
+          const call=async(name,args)=>JSON.parse((await tools.get(name).execute("test",args)).content[0].text);
+          const {chats}=await call("tiller_list_chats",{query:"Lane"});
+          const result=await call("tiller_start_task",{goal:"Build a lane-fixture.html page",lane_id:chats[0].id});
+          assert.equal(result.lane_id,chats[0].id);assert.equal(result.provider,"GPT");
+        ' "$workflow"
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"The lane has the task."}]}]}'
+        ;;
+    *'for this task: Build a lane-fixture.html page'*) printf '%s\n' 'LANE_EVENT' ;;
+    'Hold busy peer fixture'*)
+        for trial in $(seq 1 60); do
+            test ! -e "$0.release" || break
+            sleep 0.1
+        done
+        test -e "$0.release"
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"The original turn finished."}]}]}'
+        ;;
+    *'<cross-session-message>'*'Queued first question'*)
+        printf 'first\n' >> "$0.delivered"
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"First queued answer."}]}]}'
+        ;;
+    *'<cross-session-message>'*'Queued second question'*)
+        printf 'second\n' >> "$0.delivered"
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Second queued answer."}]}]}'
+        ;;
+    'Start the background fixture check'*)
+        node --input-type=module -e '
+          import {pathToFileURL} from "node:url";
+          const tools=new Map();
+          (await import(pathToFileURL(process.argv[1]))).default({registerTool:t=>tools.set(t.name,t),on:()=>{}});
+          const result=JSON.parse((await tools.get("tiller_background_check").execute("test",{})).content[0].text);
+          if(result.status!=="accepted"||result.phase!=="awaiting_first_output") throw Error(JSON.stringify(result));
+        ' "$workflow"
+        sleep 1
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"The check is running."}]}]}'
+        ;;
+    'Background task '*)
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"I received the background check result."}]}]}'
+        ;;
+    'Scheduled fixture question'*)
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"Scheduled fixture answer"}]}]}'
+        ;;
+    'Did you route the long request?'*)
+        case "$2" in *'Earlier messages in this chat.'*'ROUTER-LONG-REQUEST'*) ;; *) exit 9 ;; esac
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":"The dedicated routing turn was preserved."}]}]}'
+        ;;
+    'Decide what the latest user message requests:'*'ROUTER-LONG-REQUEST'*'ROUTER-END-OF-REQUEST'*)
+        test "$selected" = test-router-model
+        test "$no_session" = yes
+        test "${TILLER_SYSTEM_PROMPT:-}" = 'Use my dedicated routing prompt.'
+        test "${TILLER_CHAT_CAN_ASK:-}" != 1
+        tool_start 'Build dedicated-router.html'
+        ;;
+    *'for this task: Build dedicated-router.html'*) printf '%s\n' 'DEDICATED_EVENT' ;;
+    'build me a simple portfolio page'*) if [ -n "${TILLER_CHAT_WORKFLOW:-}" ]; then
+        tool_start 'build me a simple portfolio page'
+    else
+        test "$(pwd)" = 'PROJECT_PATH'; printf '%s\n' 'PORTFOLIO_EVENT'
+    fi ;;
+    *'for this task: build me a simple portfolio page'*) test "$(pwd)" = 'PROJECT_PATH'; printf '%s\n' 'PORTFOLIO_EVENT' ;;
+    yes*) tool_start 'Build a page called confirmed-portfolio.html' ;;
+    *confirmed-portfolio.html*'Return the complete proposed change'*) test "$(pwd)" = 'PROJECT_PATH'; printf '%s\n' 'CONFIRMED_EVENT' ;;
+    *confirmed-portfolio.html*) printf '%s\n' 'CONFIRMATION_EVENT' ;;
+    *'Validation problem:'*'repair-missing.html: No such file or directory'*)
+        test "$(pwd)" = 'PROJECT_PATH'
+        test ! -e repair-missing.html
+        printf '%s\n' 'REPAIRED_EVENT'
+        ;;
+    *'for this task: Build a repair-missing.html page'*) printf '%s\n' 'MISSING_FILE_EVENT' ;;
+    *'unrepairable-missing.html'*) printf '%s\n' 'STILL_INVALID_EVENT' ;;
+    *'for this task: Build a truncated-output.html page'*) printf '%s\n' 'TRUNCATED_EVENT' ;;
+    *automatic-hello-world.html*) printf '%s\n' 'AUTO_EVENT' ;;
+    *) printf '%s\n' 'REVIEW_EVENT' ;;
+esac
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    let event = |name: &str| {
+        let body = PAGE
+            .lines()
+            .map(|line| format!("+{line}\n"))
+            .collect::<String>();
+        let patch = format!(
+            "diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,2 @@\n{body}"
+        );
+        json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[
+            {"type":"text","text":format!("```diff\n{patch}```")}]}]})
+        .to_string()
+    };
+    let edit_missing = |name: &str| {
+        let patch = format!(
+            "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+replacement\n"
+        );
+        json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"text":patch}]}]}).to_string()
+    };
+    fs::write(
+        &pi,
+        script
+            .replace("PROJECT_PATH", project.to_str().unwrap())
+            .replace("REVIEW_EVENT", &event("hello-world.html").replace("+1,2 @@", "+1,17 @@"))
+            .replace("INDEPENDENT_EVENT",&event("independent.html"))
+            .replace("LANE_EVENT", &event("lane-fixture.html"))
+            .replace("CONSULT_EVENT", &event("consulted.html"))
+            .replace("PORTFOLIO_EVENT", &event("portfolio.html"))
+            .replace("CONFIRMED_EVENT", &event("confirmed-portfolio.html"))
+            .replace("DEDICATED_EVENT", &event("dedicated-router.html"))
+            .replace("CONFIRMATION_EVENT", &json!({
+                "type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[
+                    {"type":"text","text":"Confirm that I should build the portfolio page."}
+                ]}]
+            }).to_string())
+            .replace("AUTO_EVENT", &event("automatic-hello-world.html"))
+            .replace("REPAIRED_EVENT", &event("repair-missing.html"))
+            .replace("MISSING_FILE_EVENT", &edit_missing("repair-missing.html"))
+            .replace("STILL_INVALID_EVENT", &edit_missing("unrepairable-missing.html"))
+            .replace("TRUNCATED_EVENT", &event("truncated-output.html").replace("\"stopReason\":\"stop\"", "\"stopReason\":\"length\"")),
+    )
+    .unwrap();
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
+    let runner = Runner::open_with_pi(
+        &state,
+        ORIGIN.into(),
+        Some(PiRuntime {
+            node: pi.clone(),
+            cli: pi.clone(),
+            sdk: pi.clone(),
+            claude_bridge: pi.clone(),
+        }),
+    )
+    .unwrap();
+    let router = runner.router();
+    let registered = request(&router, "/api/projects", Some(json!({"path":project}))).await;
+    let project_id = registered["id"].as_str().unwrap();
+    let verdict_route = format!("/api/projects/{project_id}/verdict");
+    let ticket = Some(json!({"ticket":"TILLER-17"}));
+    let verdict_lookup = format!("{verdict_route}?ticket=TILLER-17");
+    for (check, expected) in [("test ! -e local.txt", true), ("false", false)] {
+        request(
+            &router,
+            "/api/projects",
+            Some(json!({"path":project,"check":check})),
+        )
+        .await;
+        assert!(request(&router, &verdict_lookup, None).await["verdict"].is_null());
+        let result = request(&router, &verdict_route, ticket.clone()).await;
+        let verdict = &result["verdict"];
+        assert_eq!(verdict["passed"], expected);
+        assert_eq!(verdict["head"], result["head"]);
+        assert_eq!(verdict["attempts"].as_array().unwrap().len(), 2);
+        assert!(
+            verdict["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|attempt| attempt["passed"] == expected)
+        );
+        assert_eq!(
+            request(&router, &verdict_lookup, None).await["verdict"],
+            *verdict
+        );
+    }
+    request(
+        &router,
+        "/api/projects",
+        Some(json!({"path":project,"check":""})),
+    )
+    .await;
+    let branch = Command::new("git")
+        .current_dir(&project)
+        .args(["branch", "--show-current"])
+        .output()
+        .unwrap();
+    let branch = String::from_utf8(branch.stdout).unwrap();
+    let head = Command::new("git")
+        .current_dir(&project)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap();
+    let draft = Some(
+        json!({"repository":"example/fixture","branch":branch.trim(),"head":head.trim(),"target":"fixture-target","target_head":head.trim(),
+        "ticket":"TILLER-17","title":"Test draft","body":"Fixture"}),
+    );
+    let rejected = call(
+        &router,
+        &format!("/api/projects/{project_id}/release-pull"),
+        draft,
+    )
+    .await;
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    assert!(
+        rejected.1["error"]
+            .as_str()
+            .unwrap()
+            .contains("passing verdict")
+    );
+    let rejected=call(&router,&format!("/api/projects/{project_id}/jira-workflow"),Some(json!({
+        "ticket":"https://team.atlassian.net/browse/TILLER-17","head":head.trim(),"finished_at_ms":0,
+        "transition":{"id":"1","name":"Submit review","status":"Review","status_id":"2"}
+    }))).await;
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    assert!(
+        rejected.1["error"]
+            .as_str()
+            .unwrap()
+            .contains("passing verdict")
+    );
+    let stale_push = Some(
+        json!({"repository":"example/fixture","branch":"stale-branch","head":"old","target":"main","target_head":"old"}),
+    );
+    let denied = call(
+        &router,
+        &format!("/api/projects/{project_id}/release-push"),
+        stale_push,
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::CONFLICT);
+    assert!(
+        denied.1["error"]
+            .as_str()
+            .unwrap()
+            .contains("Review the push again")
+    );
+    let runs = format!("/api/projects/{project_id}/runs");
+    let board = format!("/api/projects/{project_id}");
+    let reserve =
+        |ticket: &str| Some(json!({"action":"reserve_version","version":"v1.2.3","ticket":ticket}));
+    let (one, two) = tokio::join!(
+        call(&router, &board, reserve("Lane one")),
+        call(&router, &board, reserve("Lane two"))
+    );
+    let (winner, other) = if one.0.is_success() {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(winner.0, StatusCode::OK);
+    assert_eq!(other.0, StatusCode::CONFLICT);
+    let first = &winner.1["projects"][0]["version_reservations"][0];
+    let ticket = first["ticket"].as_str().unwrap();
+    let repeated = request(&router, &board, reserve(ticket)).await;
+    assert_eq!(
+        repeated["projects"][0]["version_reservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let input = json!({"model":"GPT","task":"Inspect release plans","mode":"Plan"});
+    let preview = request(&router, &format!("{runs}/preview"), Some(input.clone())).await;
+    assert!(preview["text"].as_str().unwrap().contains(ticket));
+    let release = Some(json!({"action":"release_version","reservation_id":first["id"]}));
+    request(&router, &board, release.clone()).await;
+    let mut stale = input.clone();
+    stale["preview_version"] = preview["version"].clone();
+    assert_eq!(
+        call(&router, &runs, Some(stale)).await.0,
+        StatusCode::CONFLICT
+    );
+    let next = request(&router, &board, reserve("New owner")).await;
+    let held = &next["projects"][0]["version_reservations"][1];
+    let board_after_retry = request(&router, &board, release).await;
+    assert!(
+        board_after_retry["projects"][0]["version_reservations"][1]["released_at_ms"].is_null()
+    );
+    request(
+        &router,
+        &board,
+        Some(json!({"action":"release_version","reservation_id":held["id"]})),
+    )
+    .await;
+    let peer = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id,"model":"GPT"})),
+    )
+    .await;
+    let peer_route = format!("/api/chats/{}", peer["id"].as_str().unwrap());
+    assert_eq!(
+        call(
+            &router,
+            &peer_route,
+            Some(json!({"action":"provider","provider":"unknown"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    request(
+        &router,
+        &peer_route,
+        Some(json!({"action":"provider","provider":"Claude"})),
+    )
+    .await;
+    request(
+        &router,
+        &peer_route,
+        Some(json!({"action":"provider","provider":"GPT"})),
+    )
+    .await;
+    request(
+        &router,
+        &peer_route,
+        Some(json!({"action":"role","role":"Lane"})),
+    )
+    .await;
+    let consultation = request(&router,&runs,Some(json!({"task":"Ask the peer which page to build", "model":"GPT","delivery":"automatic"}))).await;
+    let consultation_id = consultation["runId"].as_str().unwrap();
+    let done = wait_run(&router, consultation_id, "Completed").await;
+    assert_eq!(done["verified_files"], json!(["consulted.html"]));
+    let snapshot = request(&router, "/api/state", None).await;
+    let recipient = snapshot["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|chat| chat["id"] == peer["id"])
+        .unwrap();
+    assert!(
+        recipient["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["exchange"]["run_id"] == consultation_id
+                && message["exchange"]["reply"] == "consulted.html")
+    );
+
+    let run = request(
+        &router,
+        &runs,
+        Some(json!({"task":"Build a hello-world.html page", "model":"GPT","delivery":"review"})),
+    )
+    .await;
+    let id = run["runId"].as_str().unwrap();
+    let ready = wait_run(&router, id, "Ready to apply").await;
+    assert!(ready["patch"].as_str().unwrap().contains("+1,2 @@"));
+
+    let handoff = request(&router, &format!("/api/runs/{id}/handoff"), None).await;
+    assert_eq!(handoff["cwd"], json!(project));
+    assert_eq!(handoff["checkout_available"], false);
+    assert!(!state.join("runs").join(id).exists());
+    assert!(!project.join("hello-world.html").exists());
+
+    let changes = format!("/api/runs/{id}/changes");
+    let preview = request(&router, &format!("{changes}?path=hello-world.html"), None).await;
+    assert!(
+        preview["patch"]
+            .as_str()
+            .unwrap()
+            .contains("<h1>Hello, World!</h1>")
+    );
+    let approval =
+        json!({"all":true, "destination":project, "manifest_version":handoff["manifest_version"]});
+    fs::write(project.join("hello-world.html"), "User edit during review.").unwrap();
+    assert_eq!(
+        call(&router, &changes, Some(approval.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("hello-world.html")).unwrap(),
+        "User edit during review."
+    );
+    fs::remove_file(project.join("hello-world.html")).unwrap();
+
+    assert_eq!(
+        request(&router, &changes, Some(approval)).await["status"],
+        "Completed"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("hello-world.html")).unwrap(),
+        PAGE
+    );
+
+    let reviewed=request(&router,&runs,Some(json!({"task":"Independent receipt fixture","model":"GPT","review_model":"GPT","delivery":"review"}))).await;
+    let reviewed = wait_run(
+        &router,
+        reviewed["runId"].as_str().unwrap(),
+        "Ready to apply",
+    )
+    .await;
+    let receipt = &reviewed["review_receipt"];
+    assert_eq!(
+        receipt["session_id"].as_str().unwrap(),
+        fs::read_to_string(folder.path().join("pi.sh.reviewer"))
+            .unwrap()
+            .trim()
+    );
+    assert_eq!(receipt["verdict"], "Passed");
+    assert_eq!(receipt["criteria"], "Check the page title and heading.");
+    assert!(
+        receipt["findings"]
+            .as_str()
+            .unwrap()
+            .contains("Both requirements were met")
+    );
+    assert_eq!(receipt["head"].as_str().unwrap().len(), 40);
+    let base = format!("/api/runs/{}", reviewed["id"].as_str().unwrap());
+    let exported = request(&router, &format!("{base}/evidence"), None).await;
+    assert_eq!(&exported["verification"]["review_receipt"], receipt);
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get(format!("{base}/receipt"))
+                .header("origin", ORIGIN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/markdown; charset=utf-8"
+    );
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let markdown = std::str::from_utf8(&body).unwrap();
+    for field in ["criteria", "patch_sha256", "session_id", "head", "findings"] {
+        assert!(
+            markdown.contains(receipt[field].as_str().unwrap()),
+            "missing {field}"
+        );
+    }
+    assert!(markdown.contains("Ready to apply"));
+    let automatic = request(&router, &runs, Some(json!({"task":"Build an automatic-hello-world.html page", "model":"GPT","delivery":"automatic"}))).await;
+    let done = wait_run(&router, automatic["runId"].as_str().unwrap(), "Completed").await;
+    assert_eq!(
+        done["verified_files"],
+        json!(["automatic-hello-world.html"])
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("automatic-hello-world.html")).unwrap(),
+        PAGE
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("local.txt")).unwrap(),
+        "Unrelated uncommitted work."
+    );
+    let repaired = request(
+        &router,
+        &runs,
+        Some(json!({"task":"Build a repair-missing.html page", "model":"GPT","delivery":"review"})),
+    )
+    .await;
+    let repaired_id = repaired["runId"].as_str().unwrap();
+    let ready = wait_run(&router, repaired_id, "Ready to apply").await;
+    assert!(
+        ready["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event.as_str().is_some_and(
+                |text| text.contains("repair attempt") && text.contains("repair-missing.html")
+            ))
+    );
+    assert!(!project.join("repair-missing.html").exists());
+    let handoff = request(&router, &format!("/api/runs/{repaired_id}/handoff"), None).await;
+    let applied = request(&router, &format!("/api/runs/{repaired_id}/changes"),
+        Some(json!({"all":true,"destination":project,"manifest_version":handoff["manifest_version"]}))).await;
+    assert_eq!(applied["status"], "Completed");
+    assert_eq!(
+        fs::read_to_string(project.join("repair-missing.html")).unwrap(),
+        PAGE
+    );
+    let invalid = request(&router, &runs, Some(json!({"task":"Build an unrepairable-missing.html page", "model":"GPT","delivery":"automatic"}))).await;
+    let blocked = wait_run(&router, invalid["runId"].as_str().unwrap(), "Blocked").await;
+    let events = blocked["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event
+                .as_str()
+                .is_some_and(|text| text.contains("Starting one repair attempt")))
+            .count(),
+        1
+    );
+    assert!(events.iter().any(|event| {
+        event
+            .as_str()
+            .is_some_and(|text| text.contains("still failed validation after one repair attempt"))
+    }));
+    assert!(!project.join("unrepairable-missing.html").exists());
+    let truncated = request(&router, &runs, Some(json!({"task":"Build a truncated-output.html page", "model":"GPT","delivery":"automatic"}))).await;
+    let blocked = wait_run(&router, truncated["runId"].as_str().unwrap(), "Blocked").await;
+    assert!(blocked["events"].as_array().unwrap().iter().any(|note| {
+        note.as_str()
+            .is_some_and(|note| note.contains("output limit before finishing the patch"))
+    }));
+    assert!(!project.join("truncated-output.html").exists());
+    let send = |text: &str, auto: bool| {
+        json!({
+            "text":text, "chat_model":"GPT", "run_model":"GPT",
+            "auto":auto, "manual":false, "mode":"Build", "delivery":"review"
+        })
+    };
+    let manager = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id,"model":"GPT"})),
+    )
+    .await;
+    let manager_id = manager["id"].as_str().unwrap();
+    request(
+        &router,
+        &format!("/api/chats/{manager_id}"),
+        Some(json!({"action":"role","role":"Manager"})),
+    )
+    .await;
+    request(
+        &router,
+        &format!("/api/chats/{manager_id}/messages"),
+        Some(send("Please assign our lane fixture to its lane", true)),
+    )
+    .await;
+    let assigned = wait_task(
+        &router,
+        peer["id"].as_str().unwrap(),
+        "Build a lane-fixture.html page",
+    )
+    .await;
+    assert_eq!(assigned["assigned_by"], manager_id);
+    assert!(assigned["delivery_files"]["lane-fixture.html"].is_string());
+    assert!(!project.join("lane-fixture.html").exists());
+    let route = format!("/api/chats/{manager_id}/assign");
+    let lane_task = json!({"lane_id":peer["id"],"goal":"Build an automatic-hello-world.html page for the manager", "mode":"Build","delivery":"review"});
+    let mut settings = request(&router, "/api/settings/harness", None).await["settings"].clone();
+    settings["pause_assignments"] = json!(true);
+    request(&router, "/api/settings/harness", Some(settings.clone())).await;
+    let (status, reason) = call(&router, &route, Some(lane_task.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        reason["error"]
+            .as_str()
+            .unwrap()
+            .contains("Assign nothing new")
+    );
+    settings["pause_assignments"] = json!(false);
+    request(&router, "/api/settings/harness", Some(settings)).await;
+    let mut direct = lane_task;
+    direct["goal"] = json!("Build a lane-fixture.html page for direct assignment");
+    let receipt = request(&router, &route, Some(direct)).await;
+    let direct_run = wait_run(
+        &router,
+        receipt["run_id"].as_str().unwrap(),
+        "Ready to apply",
+    )
+    .await;
+    assert_eq!(direct_run["assigned_by"], manager_id);
+    assert_eq!(direct_run["chat_id"], peer["id"]);
+    let snapshot = request(&router, "/api/state", None).await;
+    let manager = snapshot["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == manager_id)
+        .unwrap();
+    assert_eq!(
+        manager["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(
+                |m| m["run_id"] == receipt["run_id"] && m["assignment_status"] == "Ready to apply"
+            )
+            .count(),
+        1
+    );
+    let unscoped = request(&router, "/api/chats", Some(json!({}))).await;
+    let unscoped_route = format!("/api/chats/{}/messages", unscoped["id"].as_str().unwrap());
+    let task = "build me a simple portfolio page";
+    assert_eq!(
+        request(&router, &unscoped_route, Some(send(task, true))).await["accepted"],
+        true
+    );
+    for _ in 0..150 {
+        let state = request(&router, "/api/state", None).await;
+        if state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|chat| chat["messages"].as_array().unwrap())
+            .any(|message| message["task_offer"]["goal"] == task)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let state = request(&router, "/api/state", None).await;
+    assert!(
+        state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|chat| chat["messages"].as_array().unwrap())
+            .any(|message| message["task_offer"]["goal"] == task)
+    );
+
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id})),
+    )
+    .await;
+    let chat_id = chat["id"].as_str().unwrap();
+    let chat_route = format!("/api/chats/{chat_id}/messages");
+    assert_eq!(
+        request(&router, &chat_route, Some(send(task, true))).await["accepted"],
+        true
+    );
+    let ready = wait_task(&router, chat_id, task).await;
+    assert_eq!(ready["goal"], task);
+    assert!(ready["delivery_files"]["portfolio.html"].is_string());
+    assert!(!project.join("portfolio.html").exists());
+
+    let task = "Build a page called confirmed-portfolio.html";
+    request(&router, &chat_route, Some(send(task, false))).await;
+    let mut asked = false;
+    for _ in 0..100 {
+        let state = request(&router, "/api/state", None).await;
+        let chat = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == chat_id)
+            .unwrap();
+        if chat["busy"] == false
+            && chat["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .is_some_and(|message| {
+                    message["text"] == "Confirm that I should build the portfolio page."
+                })
+        {
+            asked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(asked, "Fake provider did not ask for task confirmation");
+    assert_eq!(
+        request(&router, &chat_route, Some(send("yes", true))).await["accepted"],
+        true
+    );
+    let ready = wait_task(&router, chat_id, task).await;
+    assert_eq!(ready["goal"], task);
+    assert!(ready["delivery_files"]["confirmed-portfolio.html"].is_string());
+
+    let peer = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id})),
+    )
+    .await;
+    let peer_id = peer["id"].as_str().unwrap();
+    let (status, body) = call(
+        &router,
+        &format!("/api/chats/{peer_id}/ask"),
+        Some(json!({"chat_id":chat_id,"question":"Wrong source","run_id":ready["id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.to_string().contains("does not belong"));
+    request(
+        &router,
+        &format!("/api/chats/{peer_id}/messages"),
+        Some(send("Hold busy peer fixture", false)),
+    )
+    .await;
+    let ask = format!("/api/chats/{chat_id}/ask");
+    let first = request(
+        &router,
+        &ask,
+        Some(json!({"chat_id":peer_id,"question":"Queued first question","notify_when_idle":true,"run_id":ready["id"]})),
+    )
+    .await;
+    let second = request(
+        &router,
+        &ask,
+        Some(json!({"chat_id":peer_id,"question":"Queued second question"})),
+    )
+    .await;
+    assert_eq!(first["queued"], true);
+    assert_eq!(second["queued"], true);
+    let queued = request(&router, "/api/state", None).await;
+    let cards = |state: &Value, result: &Value| -> Vec<Value> {
+        state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|chat| chat["messages"].as_array().unwrap())
+            .map(|message| &message["exchange"])
+            .filter(|exchange| exchange["id"] == result["exchange_id"])
+            .cloned()
+            .collect()
+    };
+    for question in [&first, &second] {
+        let cards = cards(&queued, question);
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|card| card["status"] == "queued"));
+    }
+    let notice_count = |state: &Value| {
+        state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["id"] == chat_id)
+            .flat_map(|c| c["messages"].as_array().unwrap())
+            .filter(|m| m["idle_for_exchange"] == first["exchange_id"])
+            .count()
+    };
+    assert_eq!(notice_count(&queued), 0);
+    let linked = cards(&queued, &first);
+    assert!(linked.iter().all(|card| card["run_id"] == ready["id"]));
+    let index = linked[0]["run_event"].as_u64().unwrap() as usize;
+    let run = queued["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["id"] == ready["id"])
+        .unwrap();
+    assert_eq!(run["events"][index], "Cross-session question");
+    assert!(
+        cards(&queued, &second)
+            .iter()
+            .all(|card| card["run_id"].is_null())
+    );
+    fs::write(folder.path().join("pi.sh.release"), "").unwrap();
+    let mut replies_delivered = false;
+    for _ in 0..100 {
+        let snapshot = request(&router, "/api/state", None).await;
+        let second_cards = cards(&snapshot, &second);
+        if second_cards.len() == 2
+            && second_cards
+                .iter()
+                .all(|card| card["reply"] == "Second queued answer.")
+        {
+            let first_cards = cards(&snapshot, &first);
+            assert!(
+                first_cards.len() == 2
+                    && first_cards
+                        .iter()
+                        .all(|card| card["reply"] == "First queued answer.")
+            );
+            assert_eq!(notice_count(&snapshot), 1);
+            replies_delivered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        replies_delivered,
+        "The receiving chat did not reply to both queued questions."
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("pi.sh.delivered")).unwrap(),
+        "first\nsecond\n"
+    );
+
+    let restart_state = folder.path().join("restart");
+    fs::create_dir(&restart_state).unwrap();
+    let mut saved = json!({"chats":queued["chats"],"projects":queued["projects"],"runs":[]});
+    for chat in saved["chats"].as_array_mut().unwrap() {
+        if chat["id"] == peer_id {
+            // The user turn settled immediately before the process exited, leaving both questions waiting.
+            chat["busy"] = json!(false);
+            chat["retry_message"] = Value::Null;
+        }
+    }
+    fs::write(
+        restart_state.join("state.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let restarted = Runner::open_with_pi(
+        &restart_state,
+        ORIGIN.into(),
+        Some(PiRuntime {
+            node: pi.clone(),
+            cli: pi.clone(),
+            sdk: pi.clone(),
+            claude_bridge: pi.clone(),
+        }),
+    )
+    .unwrap();
+    restarted.start_queued().await;
+    restarted.start_queued().await;
+    let restarted_routes = restarted.router();
+    for _ in 0..100 {
+        let snapshot = request(&restarted_routes, "/api/state", None).await;
+        let second_cards = cards(&snapshot, &second);
+        if second_cards.len() == 2
+            && second_cards
+                .iter()
+                .all(|card| card["reply"] == "Second queued answer.")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let reopened = request(&restarted_routes, "/api/state", None).await;
+    assert_eq!(notice_count(&reopened), 1);
+    let preview = request(
+        &router,
+        &format!("/api/chats/{chat_id}/context/preview"),
+        Some(json!({"text":"Any updates?","model":"GPT"})),
+    )
+    .await;
+    let input = preview["text"].as_str().unwrap();
+    assert!(
+        input.contains("Tiller activity notices")
+            && input.contains(first["exchange_id"].as_str().unwrap())
+    );
+    let restored_cards = cards(&reopened, &second);
+    assert!(
+        restored_cards.len() == 2
+            && restored_cards
+                .iter()
+                .all(|card| card["reply"] == "Second queued answer.")
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("pi.sh.delivered")).unwrap(),
+        "first\nsecond\nfirst\nsecond\n"
+    );
+
+    let scheduled_chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id,"model":"GPT"})),
+    )
+    .await;
+    let scheduled_id = scheduled_chat["id"].as_str().unwrap();
+    request(
+        &router,
+        "/api/projects",
+        Some(json!({"path":project,"check":"test -f local.txt && printf checked-open-project"})),
+    )
+    .await;
+    request(
+        &router,
+        &format!("/api/chats/{scheduled_id}/messages"),
+        Some(send("Start the background fixture check", true)),
+    )
+    .await;
+    let bgroute = format!("/api/chats/{scheduled_id}/background");
+    let receipt = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let state = request(&router, "/api/state", None).await;
+            let chats = state["chats"].as_array().unwrap();
+            let owner = chats.iter().find(|c| c["id"] == scheduled_id).unwrap();
+            if owner["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["text"] == "I received the background check result.")
+            {
+                let tasks = request(&router, &bgroute, None).await;
+                let tasks = tasks["tasks"].as_array().unwrap();
+                assert_eq!(tasks.len(), 1);
+                let task = &tasks[0];
+                assert_eq!(task["status"]["code"], 0);
+                assert_eq!(
+                    fs::read_to_string(task["output_file"].as_str().unwrap()).unwrap(),
+                    "checked-open-project"
+                );
+                let marker = format!("background:{}", task["task_id"].as_str().unwrap());
+                for c in chats {
+                    let count = c["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|m| m["request_id"] == marker)
+                        .count();
+                    assert_eq!(count, usize::from(c["id"] == scheduled_id));
+                }
+                break task.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("The background task must wake the same chat");
+    assert_eq!(receipt["project_dir"], project.to_str().unwrap());
+    request(
+        &router,
+        "/api/projects",
+        Some(json!({"path":project,"check":""})),
+    )
+    .await;
+    let route = format!("/api/chats/{scheduled_id}/schedules");
+    let created=request(&router,&route,Some(json!({"action":"create","cron":"* * * * *","timezone":"UTC","recurring":false,"prompt":"Scheduled fixture question"}))).await;
+    assert_eq!(created["jobs"].as_array().unwrap().len(), 1);
+    let timeline = request(&router, "/api/schedules/timeline", None).await;
+    assert!(
+        timeline["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["chat"] == scheduled_id && e["job"] == created["jobs"][0]["id"])
+    );
+    let activity = request(
+        &router,
+        &format!("/api/activity?project={project_id}&entity=schedule&q=created"),
+        None,
+    )
+    .await;
+    assert!(
+        activity["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["chat"] == scheduled_id && e["id"] == created["jobs"][0]["id"])
+    );
+    let registry = created["registry"].as_str().unwrap();
+    let record = fs::read_to_string(registry).unwrap();
+    let timestamp = created["jobs"][0]["created_at_ms"].as_i64().unwrap();
+    fs::write(
+        registry,
+        record.replace(&timestamp.to_string(), &(timestamp - 180_000).to_string()),
+    )
+    .unwrap();
+    runner.start_queued().await;
+    let mut scheduled_answer = false;
+    for _ in 0..150 {
+        let snapshot = request(&router, "/api/state", None).await;
+        let chat = snapshot["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == scheduled_id)
+            .unwrap();
+        let messages = chat["messages"].as_array().unwrap();
+        if messages
+            .iter()
+            .any(|m| m["text"] == "Scheduled fixture answer")
+        {
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m["request_id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("schedule:")))
+                    .count(),
+                1
+            );
+            scheduled_answer = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert!(
+        scheduled_answer,
+        "A due one-shot should reach the owning Pi conversation."
+    );
+    let delivered = request(&router, &route, None).await;
+    assert!(delivered["jobs"][0]["last_delivered_at_ms"].is_number());
+    let deleted = request(
+        &router,
+        &route,
+        Some(json!({"action":"delete","id":created["jobs"][0]["id"]})),
+    )
+    .await;
+    assert_eq!(deleted["jobs"], json!([]));
+    let mut harness = request(&router, "/api/settings/harness", None).await["settings"].clone();
+    harness["routing_mode"] = json!("separate");
+    harness["routing_model"] = json!("test-router-model");
+    harness["router_prompt"] = json!("Use my dedicated routing prompt.");
+    request(&router, "/api/settings/harness", Some(harness)).await;
+    let text = format!(
+        "ROUTER-LONG-REQUEST {} ROUTER-END-OF-REQUEST",
+        "x".repeat(3_000)
+    );
+    request(&router, &chat_route, Some(send(&text, true))).await;
+    let ready = wait_task(&router, chat_id, "Build dedicated-router.html").await;
+    assert!(ready["delivery_files"]["dedicated-router.html"].is_string());
+    request(
+        &router,
+        &chat_route,
+        Some(send("Did you route the long request?", false)),
+    )
+    .await;
+    for _ in 0..100 {
+        let state = request(&router, "/api/state", None).await;
+        let chat = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == chat_id)
+            .unwrap();
+        if chat["busy"] == false {
+            assert_eq!(
+                chat["messages"].as_array().unwrap().last().unwrap()["text"],
+                "The dedicated routing turn was preserved."
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("The dedicated routing follow-up did not finish.");
+}
+
+async fn subscription_project() -> (tempfile::TempDir, std::path::PathBuf, Router, String) {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("project");
+    let state = folder.path().join("state");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Tiller",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let bundled = tiller_desktop::install_pi(&state).unwrap();
+    let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
+    runner.start_queued().await;
+    let router = runner.router();
+    let registered = request(&router, "/api/projects", Some(json!({"path":project}))).await;
+    (
+        folder,
+        project,
+        router,
+        registered["id"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "Uses the signed-in ChatGPT and Claude subscriptions"]
+async fn subscription_build_and_review_in_one_run() {
+    let (_folder, project, router, project_id) = subscription_project().await;
+    let route = format!("/api/projects/{project_id}/runs");
+    let created=request(&router,&route,Some(json!({"model":"GPT","review_model":"Claude","delivery":"automatic","task":"Create hello-world.html at the project root. Use a minimal HTML5 page with title Hello World and an h1 containing Hello, World!. Only create this file."}))).await;
+    let id = created["runId"].as_str().unwrap();
+    for _ in 0..240 {
+        let state = request(&router, "/api/state", None).await;
+        let run = state["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["id"] == id)
+            .unwrap();
+        if run["status"] == "Completed" {
+            assert_eq!(run["model_review"], "Passed");
+            let receipt = &run["review_receipt"];
+            assert_eq!(receipt["provider"], "Claude");
+            assert!(!receipt["criteria"].as_str().unwrap().trim().is_empty());
+            assert_eq!(receipt["verdict"], "Passed");
+            assert_ne!(receipt["session_id"].as_str().unwrap(), id);
+            let head = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            assert_eq!(
+                receipt["head"].as_str().unwrap(),
+                std::str::from_utf8(&head.stdout).unwrap().trim()
+            );
+            assert_eq!(receipt["patch_sha256"].as_str().unwrap().len(), 64);
+            assert!(
+                run["context_usage"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["stage"] == "Review" && s["resumed"] == false)
+            );
+            assert!(
+                run["verified_files"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("hello-world.html"))
+            );
+            let samples = run["context_usage"].as_array().unwrap();
+            assert!(samples.iter().any(|s| s["provider"] == "openai-codex"));
+            assert!(samples.iter().any(|s| s["provider"] == "claude-code-cli"));
+            assert!(
+                fs::read_to_string(project.join("hello-world.html"))
+                    .unwrap()
+                    .contains("Hello, World!")
+            );
+            return;
+        }
+        assert!(
+            !matches!(
+                run["status"].as_str(),
+                Some("Blocked" | "Paused" | "Cancelled" | "Ready to apply")
+            ),
+            "run {}: {}",
+            run["status"],
+            run["events"]
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("Subscription handoff did not finish within four minutes");
+}
+
+#[tokio::test]
+#[ignore = "Uses the signed-in ChatGPT and Claude subscriptions"]
+async fn subscription_run_consults_a_separate_claude_chat() {
+    let (_folder, project, router, project_id) = subscription_project().await;
+    let peer = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project_id,"model":"Claude"})),
+    )
+    .await;
+    let peer_id = peer["id"].as_str().unwrap();
+    let peer_route = format!("/api/chats/{peer_id}");
+    request(
+        &router,
+        &peer_route,
+        Some(json!({"action":"rename","title":"Design reviewer"})),
+    )
+    .await;
+    let marker = format!(
+        "quartz-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros()
+    );
+    let seed = format!(
+        "Our agreed page title is {marker}. Remember this for the next question in this chat. Acknowledge briefly."
+    );
+    request(&router,&format!("{peer_route}/messages"),Some(json!({"text":seed,"chat_model":"Claude","run_model":"Claude","auto":false,"manual":false,"mode":"Build","delivery":"review"}))).await;
+    tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let state = request(&router, "/api/state", None).await;
+            let chat = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|chat| chat["id"] == peer_id)
+                .unwrap();
+            if chat["busy"] == false {
+                assert_eq!(
+                    chat["messages"].as_array().unwrap().last().unwrap()["speaker"],
+                    "Claude"
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("Claude did not finish the initial conversation");
+    let run=request(&router,&format!("/api/projects/{project_id}/runs"),Some(json!({"task":"Ask my Design reviewer chat for our agreed page title, then create index.html using the exact title it gives you inside the title element. Only create that file.","model":"GPT","delivery":"automatic"}))).await;
+    let id = run["runId"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            let state = request(&router, "/api/state", None).await;
+            let run = state["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap();
+            match run["status"].as_str().unwrap() {
+                "Completed" => {
+                    let cards: Vec<_> = state["chats"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|c| c["messages"].as_array().unwrap())
+                        .map(|m| &m["exchange"])
+                        .filter(|e| {
+                            e["run_id"] == id
+                                && e["status"] == "replied"
+                                && e["reply"].as_str().is_some_and(|r| r.contains(&marker))
+                        })
+                        .collect();
+                    assert!(
+                        cards
+                            .iter()
+                            .any(|e| e["incoming"] == true && e["peer_model"] == "GPT")
+                    );
+                    assert!(
+                        cards
+                            .iter()
+                            .any(|e| e["incoming"] == false && e["peer_model"] == "Claude")
+                    );
+                    assert!(
+                        run["verified_files"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("index.html"))
+                    );
+                    assert!(
+                        fs::read_to_string(project.join("index.html"))
+                            .unwrap()
+                            .contains(&format!("<title>{marker}</title>"))
+                    );
+                    return;
+                }
+                "Blocked" | "Paused" | "Cancelled" | "Ready to apply" => {
+                    panic!("Run {}: {}", run["status"], run["events"])
+                }
+                _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    })
+    .await
+    .expect("The run did not finish the consultation");
+}
+
+#[tokio::test]
+#[ignore = "Uses a signed-in ChatGPT subscription"]
+async fn subscription_background_task_wakes_its_chat() {
+    let (_folder, project, router, pid) = subscription_project().await;
+    fs::write(project.join("background-fixture.txt"), "project receipt").unwrap();
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":pid,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let route = format!("/api/chats/{id}/background");
+    request(
+        &router,
+        "/api/projects",
+        Some(json!({"path":project,"check":"test -f background-fixture.txt && printf verified"})),
+    )
+    .await;
+    let native = format!("/api/v1/projects/{pid}/sessions/{id}");
+    request(&router, &format!("{native}/activate"), Some(json!({}))).await;
+    request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Please run this project's configured test command as a background task. Use background_start now with the command test -f background-fixture.txt && printf verified, tell me it started, and report its result when Tiller wakes you.","chat_model":"GPT","run_model":"GPT","auto":true,"manual":false}))).await;
+    let task = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let list = request(&router, &route, None).await;
+            if let Some(task) = list["tasks"].as_array().unwrap().first() {
+                break task.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("GPT should launch the configured project check");
+    let marker = format!("background:{}", task["task_id"].as_str().unwrap());
+    for _ in 0..180 {
+        let session = request(&router, &native, None).await;
+        let entries = session["entries"].as_array().unwrap();
+        if let Some(turn) = entries.iter().position(|m| m["delivery_key"] == marker)
+            && let Some(reply) = entries[turn + 1..].iter().find(|m| {
+                m["role"] == "assistant" && m["text"].as_str().is_some_and(|s| !s.is_empty())
+            })
+        {
+            assert_eq!(reply["provider"], "openai-codex");
+            let jobs = request(&router, &route, None).await;
+            assert_eq!(jobs["tasks"][0]["status"]["code"], 0);
+            assert_eq!(
+                fs::read_to_string(jobs["tasks"][0]["output_file"].as_str().unwrap()).unwrap(),
+                "verified"
+            );
+            println!(
+                "Signed-in GPT acknowledged task {} after exit 0: {}",
+                task["task_id"], reply["text"]
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("Timed out waiting for the subscription chat to acknowledge task completion");
+}
+
+#[tokio::test]
+async fn removing_a_pi_connection_preserves_its_shared_account() {
+    const TEST: &str = "removing_a_pi_connection_preserves_its_shared_account";
+    let Some(folder) = std::env::var_os("TILLER_TEST_SHARED_ACCOUNT_DIR") else {
+        let folder = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env("TILLER_TEST_SHARED_ACCOUNT_DIR", folder.path())
+            .env("TILLER_SLACK_MCP_CLIENT_ID", "fixture-public-id")
+            .env("PI_CODING_AGENT_DIR", folder.path().join("pi-profile"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let folder = std::path::PathBuf::from(folder);
+    let node = folder.join("probe");
+    fs::write(
+        &node,
+        r#"#!/bin/sh
+test "$PI_CODING_AGENT_DIR" = "${0%/*}/pi-profile" || exit 1
+if [ "$2" = login ]; then
+  if [ "$3" = slack ]; then
+    grep -q fixture-public-id "$TILLER_MCP_OPERATION/mcp.json" || exit 1
+    exit 81
+  fi
+  exit 85
+fi
+if [ "$2" = logout ]; then touch "${0%/*}/logout"; exit 1; fi
+printf '%s\n' '{"servers":[{"state":"connected","tools":["read"]}]}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    let router = Runner::open_with_pi(
+        &folder.join("state"),
+        ORIGIN.into(),
+        Some(PiRuntime {
+            node: node.clone(),
+            cli: node.clone(),
+            sdk: node.clone(),
+            claude_bridge: node,
+        }),
+    )
+    .unwrap()
+    .router();
+    request(&router,"/api/connectors",Some(json!({"name":"shared","url":"https://local.example/mcp","type":"http","piAccount":true}))).await;
+    request(&router,"/api/connectors",Some(json!({"name":"slack","url":"https://mcp.slack.com/mcp","type":"http","piAccount":true}))).await;
+    for (name, reason) in [("slack", "registered app"), ("shared", "could not reach")] {
+        let endpoint = format!("/api/connectors/server/{name}");
+        request(&router, &endpoint, Some(json!({"action":"login"}))).await;
+        let catalog = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let catalog = request(&router, "/api/connectors", None).await;
+                if catalog["sign_in"][name]["pending"] != true {
+                    break catalog;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            catalog["sign_in"][name]["error"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+        assert_eq!(
+            catalog["servers"]["slack"]["oauth"]["clientId"],
+            "fixture-public-id"
+        );
+    }
+    let route = "/api/connectors/server/shared";
+    let probe = request(&router, route, Some(json!({"action":"inspect"}))).await;
+    assert_eq!(probe["state"], "connected");
+    request(&router, route, Some(json!({"action":"remove"}))).await;
+    assert!(!folder.join("logout").exists());
+    assert!(
+        request(&router, "/api/connectors", None).await["servers"]
+            .get("shared")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore = "Uses the signed-in ChatGPT subscription"]
+async fn subscription_direct_chat_edits_and_resumes_without_a_run() {
+    let (_folder, project, router, pid) = subscription_project().await;
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":pid,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let marker = format!("Hello {}", std::process::id());
+    let first = format!(
+        "Create hello-world.html in this project with exactly {marker} inside an h1. Read it back to verify."
+    );
+    for (turn, prompt) in [
+        first.as_str(),
+        "Now change that heading to h2 and preserve the exact text. Verify it.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let result = request(&router, &format!("/api/chats/{id}/messages"), Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"direct"}))).await;
+        assert_eq!(result["accepted"], true);
+        tokio::time::timeout(Duration::from_secs(185), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                assert!(
+                    state["runs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|r| r["chat_id"] != id)
+                );
+                let chat = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["id"] == id)
+                    .unwrap();
+                if chat["busy"] == false {
+                    let last = chat["messages"].as_array().unwrap().last().unwrap();
+                    assert_eq!(last["speaker"], "GPT", "{}", last["text"]);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let heading = turn + 1;
+        assert!(
+            fs::read_to_string(project.join("hello-world.html"))
+                .unwrap()
+                .contains(&format!("<h{heading}>{marker}</h{heading}>"))
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Uses a signed-in ChatGPT subscription and bundled Pi"]
+async fn managed_terminal_and_desktop_share_native_history() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (profile, cwd, router, project) = subscription_project().await;
+    let state = profile.path().join("state");
+    let registry = tiller_native_sessions::Registry::at(&state);
+    let session = registry.create(&cwd).unwrap();
+    let id = &session.id;
+    request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"native_session":id,"model":"GPT"})),
+    )
+    .await;
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state,
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(pi);
+    let mut terminal = engine
+        .terminal_session(&cwd, id, "GPT", true, None)
+        .unwrap();
+    let mut child = terminal
+        .args(["--mode", "rpc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let marker = format!("Hello Tiller {}", std::process::id());
+    let frame = json!({"id":"first","type":"prompt","message":format!("Remember this exact heading for my page: {marker}. Acknowledge briefly.")});
+    input
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let line = output
+                .next_line()
+                .await
+                .unwrap()
+                .expect("terminal RPC closed before settling");
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if event["type"] == "response" && event["success"] == false {
+                panic!("terminal prompt failed: {}", event["error"])
+            }
+            if event["type"] == "agent_settled" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let native = format!("/api/v1/projects/{project}/sessions/{id}");
+    let view = request(&router, &native, None).await;
+    assert_eq!(view["owner"]["surface"], "terminal");
+    let first = view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap()["entry"]
+        .clone();
+    let message = json!({"text":"I confirm the task and authorize the edit now. Create hello-world.html in the open project with the exact heading I gave you above inside an h1. The acceptance check is to read back this file and compare the heading. Implement immediately.","chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"direct"});
+    assert_eq!(
+        call(
+            &router,
+            &format!("/api/chats/{id}/messages"),
+            Some(message.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    request(
+        &router,
+        &format!("{native}/release"),
+        Some(json!({"epoch":view["owner"]["epoch"]})),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(12), child.wait())
+        .await
+        .expect("writer should release after settlement")
+        .unwrap();
+    request(&router, &format!("/api/chats/{id}/messages"), Some(message)).await;
+    tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let view = request(&router, &native, None).await;
+            if view["entries"].as_array().unwrap().iter().any(|e| {
+                e["role"] == "toolResult"
+                    && e["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("Tiller verified hello-world.html"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let contents = fs::read_to_string(cwd.join("hello-world.html")).unwrap();
+    assert!(contents.contains(&format!("<h1>{marker}</h1>")));
+    let view = request(&router, &native, None).await;
+    assert!(
+        view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entry"] == first)
+    );
+    assert!(
+        request(&router, "/api/state", None).await["runs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let app = request(&router, "/api/state", None).await;
+            if app["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == *id && c["busy"] == false)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut parent = id.to_owned();
+    for _ in 0..2 {
+        let fork = request(
+            &router,
+            &format!("/api/chats/{parent}/context/history"),
+            Some(json!({"action":"fork","entry":first})),
+        )
+        .await;
+        parent = fork["chat"]["id"].as_str().unwrap().to_owned();
+        let branch = request(
+            &router,
+            &format!("/api/v1/projects/{project}/sessions/{parent}"),
+            None,
+        )
+        .await;
+        assert!(
+            branch["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["entry"] == first && e["inherited_from"] == *id),
+            "A nested fork must link back to the original Pi entry"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "uses a signed-in local GPT subscription"]
+async fn native_review_denial_keeps_project_bytes_and_pi_evidence() {
+    let (_folder, cwd, router, project) = subscription_project().await;
+    let target = cwd.join("review-me.txt");
+    fs::write(&target, "original\n").unwrap();
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let native = format!("/api/v1/projects/{project}/sessions/{id}");
+    request(&router, &format!("/api/chats/{id}/messages"), Some(json!({
+        "text":"Use the write tool once to replace review-me.txt with the single word changed. If I deny the change, stop.",
+        "chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"review"
+    }))).await;
+    tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let state = request(&router, &native, None).await;
+            if let Some(proposal) = state["approvals"].as_array().unwrap().first() {
+                assert_eq!(fs::read(&target).unwrap(), b"original\n");
+                assert_eq!(proposal["path"], "review-me.txt");
+                let edit = proposal["id"].as_str().unwrap();
+                request(
+                    &router,
+                    &format!("{native}/edits/{edit}"),
+                    Some(json!({"approved":false,"epoch":proposal["epoch"]})),
+                )
+                .await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        loop {
+            let state = request(&router, &native, None).await;
+            if state["entries"].as_array().unwrap().iter().any(|e| {
+                e["role"] == "toolResult"
+                    && e["error"] == true
+                    && e["text"].as_str().is_some_and(|t| {
+                        t.to_lowercase().contains("denied") || t.to_lowercase().contains("refused")
+                    })
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("Pi must record the denied attempt");
+    assert_eq!(fs::read(&target).unwrap(), b"original\n");
+}
+
+#[tokio::test]
+#[ignore = "uses both local subscription sign-ins"]
+async fn native_gpt_to_claude_handoff_retains_the_original_entry() {
+    let (_folder, _cwd, router, project) = subscription_project().await;
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let native = format!("/api/v1/projects/{project}/sessions/{id}");
+    let unique = format!(
+        "Juniper-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut anchor = None;
+    for (model, prompt, provider) in [
+        (
+            "GPT",
+            format!(
+                "Remember this label for my next message: {unique}. Reply with the label only."
+            ),
+            "openai-codex",
+        ),
+        (
+            "Claude",
+            "What was the exact label I gave you in this chat? Reply with the label only.".into(),
+            "claude-code-cli",
+        ),
+    ] {
+        request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":prompt,"chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","manual":false,"auto":true}))).await;
+        tokio::time::timeout(Duration::from_secs(150), async {
+            loop {
+                let view = request(&router, &native, None).await;
+                let rows = view["entries"].as_array().unwrap();
+                if let Some(row) = rows.iter().find(|e| {
+                    e["provider"] == provider
+                        && e["text"].as_str().is_some_and(|v| v.contains(&unique))
+                }) {
+                    if let Some(entry) = &anchor {
+                        assert!(rows.iter().any(|e| &e["entry"] == entry));
+                    }
+                    anchor.get_or_insert_with(|| row["entry"].clone());
+                    let ws = request(&router, "/api/state", None).await;
+                    if ws["chats"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["id"] == id)
+                        .unwrap()["busy"]
+                        == false
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await
+        .expect("subscription handoff must preserve the label");
+    }
+}
+
+/// Hold the real project command at a file barrier until the other client owns the session.
+#[tokio::test]
+#[ignore = "uses the local GPT subscription for four turns"]
+async fn native_task_wake_crosses_between_terminal_and_desktop_in_both_directions() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let (profile, cwd, router, project) = subscription_project().await;
+    let state = profile.path().join("state");
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state.clone(),
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(pi);
+    let registry = tiller_native_sessions::Registry::at(&state);
+    for starts_in_terminal in [true, false] {
+        let barrier = if starts_in_terminal {
+            "desktop-ready"
+        } else {
+            "terminal-ready"
+        };
+        fs::write(cwd.join(barrier), "").unwrap();
+        let script = format!(
+            "timeout 90 sh -c 'while [ ! -s {barrier} ]; do sleep 1; done; printf verified'"
+        );
+        let prompt = format!(
+            "Launch exactly this command via background_start: {script}. Immediately acknowledge launch and end this turn. When the completion notification arrives report the exit code."
+        );
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":"GPT"})),
+        )
+        .await;
+        let id = chat["id"].as_str().unwrap();
+        let native = format!("/api/v1/projects/{project}/sessions/{id}");
+        let start_terminal = || {
+            let mut cmd = engine
+                .terminal_session(&cwd, id, "GPT", true, None)
+                .unwrap();
+            cmd.args(["--mode", "rpc"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let mut terminal = None;
+        if starts_in_terminal {
+            let mut worker = start_terminal();
+            worker
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(format!("{}\n", json!({"type":"prompt","message":prompt})).as_bytes())
+                .await
+                .unwrap();
+            terminal = Some(worker);
+        } else {
+            request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","delivery":"direct","mode":"Build","auto":true,"manual":false}))).await;
+        }
+        tokio::time::timeout(Duration::from_secs(180), async {
+            let task = loop {
+                let board = request(&router, &format!("/api/chats/{id}/background"), None).await;
+                if let Some(job) = board["tasks"].as_array().unwrap().first() {
+                    break job["task_id"].as_str().unwrap().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            };
+            let target = if starts_in_terminal {
+                "desktop"
+            } else {
+                "terminal"
+            };
+            if let Some(owner) = registry.owner(id).unwrap() {
+                registry
+                    .request_release(id, owner["epoch"].as_str().unwrap(), target)
+                    .unwrap();
+                while registry.owner(id).unwrap().is_some() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+            if starts_in_terminal {
+                terminal.as_mut().unwrap().wait().await.unwrap();
+                request(&router, &format!("{native}/activate"), Some(json!({}))).await;
+            } else {
+                terminal = Some(start_terminal());
+                while registry.owner(id).unwrap().is_none() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+            fs::write(cwd.join(barrier), "ready").unwrap();
+            let key = format!("background:{task}");
+            loop {
+                let view = request(&router, &native, None).await;
+                let entries = view["entries"].as_array().unwrap();
+                let wakes: Vec<_> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e["delivery_key"] == key)
+                    .collect();
+                assert!(wakes.len() <= 1, "Duplicate wake after changing owners");
+                if let Some((position, _)) = wakes.first()
+                    && entries[position + 1..].iter().any(|e| {
+                        e["role"] == "assistant"
+                            && e["text"].as_str().is_some_and(|t| !t.is_empty())
+                    })
+                {
+                    let board =
+                        request(&router, &format!("/api/chats/{id}/background"), None).await;
+                    let job = &board["tasks"][0];
+                    assert_eq!(job["status"]["code"], 0);
+                    assert_eq!(
+                        fs::read_to_string(job["output_file"].as_str().unwrap()).unwrap(),
+                        "verified"
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await
+        .expect("the same session must acknowledge its task after ownership changes");
+        if let Some(mut worker) = terminal {
+            let _ = worker.kill().await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "uses GPT and Claude subscription sessions"]
+async fn native_directory_question_wakes_claude_and_returns_to_gpt() {
+    let (_folder, _cwd, router, project) = subscription_project().await;
+    let sender = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let recipient = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"Claude"})),
+    )
+    .await;
+    let (from, to) = (
+        sender["id"].as_str().unwrap(),
+        recipient["id"].as_str().unwrap(),
+    );
+    let mail=request(&router,&format!("/api/chats/{from}/ask"),Some(json!({"chat_id":to,"question":"Reply with the phrase juniper receipt.","notify_when_idle":true}))).await;
+    let key = mail["exchange_id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let inbox = request(&router, &format!("/api/v1/projects/{project}/mail"), None).await;
+            let letter = inbox["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == key)
+                .unwrap();
+            assert_eq!(letter["from"], from);
+            assert_eq!(letter["to"], to);
+            let state = request(
+                &router,
+                &format!("/api/v1/projects/{project}/sessions/{from}"),
+                None,
+            )
+            .await;
+            let entries = state["entries"].as_array().unwrap();
+            let received = |prefix: &str| {
+                entries
+                    .iter()
+                    .filter(|m| m["delivery_key"] == format!("{prefix}:{key}"))
+                    .count()
+            };
+            if letter["reply"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("juniper receipt"))
+                && received("reply") == 1
+                && received("idle") == 1
+                && entries.iter().any(|e| e["provider"] == "openai-codex")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the reply and one idle receipt must reach the sender");
+}
+
+#[tokio::test]
+async fn managed_lanes_freeze_resume_and_stop_their_own_watchers() {
+    let (_profile, _cwd, router, project) = subscription_project().await;
+    let manager = request(&router, "/api/chats", Some(json!({"project_id":project}))).await;
+    let manager = manager["id"].as_str().unwrap();
+    request(
+        &router,
+        &format!("/api/chats/{manager}"),
+        Some(json!({"action":"role","role":"Manager"})),
+    )
+    .await;
+    let mut lanes = Vec::new();
+    for _ in 0..5 {
+        let chat = request(&router, "/api/chats", Some(json!({"project_id":project}))).await;
+        let lane = chat["id"].as_str().unwrap().to_owned();
+        request(
+            &router,
+            &format!("/api/chats/{lane}"),
+            Some(json!({"action":"role","role":"Lane"})),
+        )
+        .await;
+        lanes.push(lane);
+    }
+    let board = request(&router, "/api/v1/command-center", None).await;
+    assert_eq!(
+        board["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["project_id"] == project && s["role"] == "Lane")
+            .count(),
+        5
+    );
+    let operation = |action: &str| json!({"action":action});
+    request(
+        &router,
+        "/api/operations",
+        Some(json!({"action":"freeze","reason":"test freeze","minutes":120})),
+    )
+    .await;
+    let watch = json!({"action":"watch","path":"watch-for-me.txt","timeout_seconds":95,"interval_seconds":1});
+    let blocked = call(
+        &router,
+        &format!("/api/chats/{}/background", lanes[0]),
+        Some(watch.clone()),
+    )
+    .await;
+    assert!(!blocked.0.is_success());
+    assert!(blocked.1["error"].as_str().unwrap().contains("test freeze"));
+    // This disposable repository has no remote. After the lift, the request must
+    // reach repository validation without contacting a provider or pushing a ref.
+    let push_route = format!("/api/projects/{project}/release-push");
+    let push = json!({"repository":"local/fixture","branch":"test","head":"unused","target":"main","target_head":"unused"});
+    let frozen = call(&router, &push_route, Some(push.clone())).await;
+    assert_eq!(frozen.0, StatusCode::CONFLICT);
+    assert!(frozen.1["error"].as_str().unwrap().contains("test freeze"));
+    request(&router, "/api/operations", Some(operation("lift"))).await;
+    let lifted = call(&router, &push_route, Some(push)).await;
+    assert_eq!(lifted.0, StatusCode::CONFLICT);
+    assert!(!lifted.1["error"].as_str().unwrap().contains("freeze"));
+    for lane in &lanes {
+        request(
+            &router,
+            &format!("/api/chats/{lane}/background"),
+            Some(watch.clone()),
+        )
+        .await;
+    }
+    let board = tokio::time::timeout(
+        Duration::from_secs(60),
+        request(&router, "/api/operations", Some(operation("stop_all"))),
+    )
+    .await
+    .unwrap();
+    let receipts = board["last_stop"].as_array().unwrap();
+    let memory = request(
+        &router,
+        &format!("/api/chats/{manager}/continuity"),
+        Some(json!({"action":"list"})),
+    )
+    .await;
+    for lane in &lanes {
+        assert!(
+            memory["handovers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["source"] == *lane && h["reason"] == "Workspace stop")
+        );
+        let row = receipts.iter().find(|r| r["chat"] == *lane).unwrap();
+        assert_eq!(row["errors"], json!([]));
+        assert_eq!(row["tasks"][0]["stopped"], true);
+    }
+}
+
+#[tokio::test]
+#[ignore = "uses GPT and the original say/hear shell scripts in a temporary project"]
+async fn native_manager_reads_external_script_and_replies_through_hear() {
+    let source = std::path::PathBuf::from(
+        std::env::var_os("TILLER_COMMS_FIXTURE")
+            .expect("Directory containing the reference say.sh and hear.sh"),
+    );
+    let (_profile, cwd, router, project) = subscription_project().await;
+    let scripts = cwd.join("tasks/_tooling/comms");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::create_dir_all(cwd.join("tasks/active/_SPRINT48-COMMS")).unwrap();
+    for name in ["say.sh", "hear.sh"] {
+        fs::copy(source.join(name), scripts.join(name)).unwrap();
+    }
+    assert!(
+        Command::new(scripts.join("say.sh"))
+            .args(["CM", "MGR", "DONE", "SD-1", "Sandbox bridge receipt"])
+            .current_dir(&cwd)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    request(
+        &router,
+        &format!("/api/chats/{id}"),
+        Some(json!({"action":"role","role":"Manager"})),
+    )
+    .await;
+    request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"direct","text":"In this temporary project's local agent channel, read the latest CM message using external_inbox. Reply once using external_reply to CM, kind ANSWER, ticket SD-1, exact text 'Bridge verified'. End the turn."}))).await;
+    tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let output = Command::new(scripts.join("hear.sh"))
+                .args(["CM", "--peek"])
+                .current_dir(&cwd)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if String::from_utf8_lossy(&output.stdout)
+                .contains("MGR -> CM | ANSWER | SD-1 | Bridge verified")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("manager reply must reach the external worker");
+    let hear = || {
+        Command::new(scripts.join("hear.sh"))
+            .arg("CM")
+            .current_dir(&cwd)
+            .output()
+            .unwrap()
+    };
+    assert!(String::from_utf8_lossy(&hear().stdout).contains("Bridge verified"));
+    assert!(!String::from_utf8_lossy(&hear().stdout).contains("Bridge verified"));
+}
+
+#[test]
+fn managed_pi_lifecycle_preserves_order_across_compaction_stop_retry_and_takeover() {
+    run_managed_chat_fixture(
+        "managed_pi_lifecycle_preserves_order_across_compaction_stop_retry_and_takeover",
+        ManagedFixture::Lifecycle,
+    );
+}
+
+async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
+    let cwd = root.join("compaction-project");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("retry.txt"),"wait\n").unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":cwd}))).await;
+    let project = project["id"].as_str().unwrap();
+    let mut options = request(&router, "/api/settings/pi/runtime", None).await["overrides"].clone();
+    options["compaction"] = json!({"enabled":false,"keepRecentTokens":16});
+    request(&router, "/api/settings/pi/runtime", Some(options)).await;
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let route = format!("/api/chats/{id}/schedules");
+    let job=request(&router,&route,Some(json!({"action":"create","prompt":"Summarize this test project.","timezone":"UTC","cron":"23 9 * * *","recurring":true,"expires_after_days":7}))).await;
+    let original = job["jobs"][0]["id"].clone();
+    for prompt in [
+        "We are documenting a garden. Remember three plants: purple iris, thyme, and yellow daffodil. Acknowledge briefly.",
+        "What three plants are we documenting? List them.",
+    ] {
+        request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","manual":false,"auto":true}))).await;
+        tokio::time::timeout(Duration::from_secs(100), async {
+            loop {
+                let w = request(&router, "/api/state", None).await;
+                if w["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["id"] == id)
+                    .unwrap()["busy"]
+                    == false
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    request(
+        &router,
+        &format!("/api/chats/{id}/context/compact"),
+        Some(json!({"instructions":"Keep the list of plants and next work."})),
+    )
+    .await;
+    let state = root.join("tiller-state");
+    let registry = tiller_native_sessions::Registry::at(&state);
+    tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let entries = registry.entries(id).unwrap();
+            if entries.iter().any(|e| e["type"] == "compaction") {
+                let evidence =
+                    fs::read_to_string(state.join("activity.jsonl")).unwrap();
+                if evidence
+                    .lines()
+                    .filter(|l| l.contains("lifecycle_checkpoint") && l.contains(id))
+                    .count()
+                    >= 2
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    })
+    .await
+    .expect("Pi must persist compaction and the extension must reconcile the durable registry");
+    let after = request(&router, &route, None).await;
+    assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(after["jobs"][0]["id"], original);
+    let compacted = registry.entries(id).unwrap();
+    let compact_entry = compacted.iter().find(|entry| entry["type"] == "compaction").unwrap();
+    assert!(compact_entry["summary"].as_str().is_some_and(|text| text.contains("Compacted fixture")), "{compact_entry}");
+    let prior_users = compacted.iter().filter(|entry| entry["message"]["role"] == "user")
+        .map(|entry| entry["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(prior_users.len(),2);
+    let live = format!("/api/v1/projects/{project}/sessions/{id}");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let history = request(router,&live,None).await;
+            let workspace = request(router,"/api/state",None).await;
+            if history["owner"].is_null() && workspace["chats"].as_array().unwrap().iter()
+                .any(|chat| chat["id"]==id && chat["busy"]==false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Pi did not release the compaction writer");
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({
+        "text":"Read the compacted fixture.","chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    }))).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let history = request(router,&live,None).await;
+            let workspace = request(router,"/api/state",None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Resumed the compacted conversation.")
+                && workspace["chats"].as_array().unwrap().iter().any(|chat|chat["id"]==id && chat["busy"]==false) {
+                let users = registry.entries(id).unwrap().into_iter()
+                    .filter(|entry| entry["message"]["role"]=="user")
+                    .map(|entry| entry["id"].clone()).collect::<Vec<_>>();
+                assert_eq!(&users[..2],prior_users.as_slice());
+                assert_eq!(users.len(),3);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Pi did not resume the compacted history");
+
+    let messages = format!("/api/chats/{id}/messages");
+    let prompt = "Run the stop and retry fixture.";
+    request(router,&messages,Some(json!({
+        "text":prompt,"chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    }))).await;
+    let old_epoch = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let history = request(router,&live,None).await;
+            if history["owner"]["active_tools"].as_array().is_some_and(|tools|
+                tools.iter().any(|tool|tool["name"]=="bash")) {
+                break history["owner"]["epoch"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Pi did not start the command to stop");
+    let stop = format!("{live}/stop");
+    assert_eq!(request(router,&stop,Some(json!({"epoch":old_epoch}))).await["requested"],true);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let history = request(router,&live,None).await;
+            let workspace = request(router,"/api/state",None).await;
+            if history["owner"].is_null() && workspace["chats"].as_array().unwrap().iter()
+                .any(|chat|chat["id"]==id && chat["busy"]==false) {
+                let results = history["entries"].as_array().unwrap();
+                assert!(results.iter().any(|entry|entry["tool"]=="bash" && entry["error"]==true),"{history}");
+                assert!(!results.iter().any(|entry|entry["text"]=="The retried command completed."),"{history}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("The stopped command did not release its writer");
+    request(router,&format!("/api/chats/{id}/reply"),Some(json!({"action":"retry","model":"GPT"}))).await;
+    let retry_epoch = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let history = request(router,&live,None).await;
+            if history["owner"]["active_tools"].as_array().is_some_and(|tools|
+                tools.iter().any(|tool|tool["name"]=="bash")) {
+                assert_ne!(history["owner"]["epoch"],old_epoch);
+                break history["owner"]["epoch"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Pi did not start the retried command");
+    assert_eq!(call(router,&stop,Some(json!({"epoch":old_epoch}))).await.0,StatusCode::CONFLICT);
+    registry.request_release(id,&retry_epoch,"terminal").unwrap();
+    let owner = registry.owner(id).unwrap().expect("The working desktop still owns Pi");
+    assert_eq!(owner["epoch"],retry_epoch);
+    fs::write(cwd.join("retry.txt"),"go\n").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let history = request(router,&live,None).await;
+            let entries = history["entries"].as_array().unwrap();
+            if history["owner"].is_null() && entries.iter().any(|entry|entry["text"]=="The retried command completed.") {
+                let commands = entries.iter().filter(|entry|entry["tool"]=="bash")
+                    .map(|entry|entry["error"].clone()).collect::<Vec<_>>();
+                assert_eq!(commands,[json!(true),json!(false)],"{history}");
+                assert_eq!(entries.iter().filter(|entry|entry["text"].as_str()
+                    .is_some_and(|text|text.contains("FIXTURE_BASH_COMPLETED"))).count(),1);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("The retried command did not finish");
+    let before_takeover = registry.entries(id).unwrap();
+    let installed = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state,tiller_server::claude_executable(),installed.claude_bridge.clone()
+    ).unwrap().with_pi(installed);
+    let terminal = engine.terminal_session(&cwd,id,"GPT",true,None).unwrap();
+    assert_terminal_takeover(terminal,router,&live,&retry_epoch).await;
+    let after_takeover = registry.entries(id).unwrap();
+    assert_eq!(&after_takeover[..before_takeover.len()],before_takeover.as_slice());
+    assert_eq!(after_takeover.iter().filter(|entry|entry["message"]["role"]=="user"
+        && entry["message"]["content"].to_string().contains("Continue after taking ownership")).count(),1);
+}
+
+async fn assert_terminal_takeover(
+    mut terminal: tokio::process::Command, router: &Router, session: &str, previous_epoch: &str,
+) {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut child = terminal
+        .args(["--mode","rpc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let frame = json!({"id":"takeover","type":"prompt","message":"Continue after taking ownership."});
+    input.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20),async {
+        loop {
+            let line = output.next_line().await.unwrap().expect("The terminal exited before settling");
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {continue};
+            assert!(event["type"]!="response" || event["success"]!=false,"{event}");
+            if event["type"]=="agent_settled" {break;}
+        }
+    }).await.expect("The terminal did not settle after takeover");
+    let history = request(router,session,None).await;
+    assert_eq!(history["owner"]["surface"],"terminal");
+    assert_ne!(history["owner"]["epoch"],previous_epoch);
+    assert!(history["entries"].as_array().unwrap().iter().any(|entry|
+        entry["text"]=="The terminal continued the same native history."),"{history}");
+    drop(input);
+    assert!(tokio::time::timeout(Duration::from_secs(10),child.wait()).await.unwrap().unwrap().success());
+}
+
+#[tokio::test]
+#[ignore = "uses both subscription providers for the receiving permission check"]
+async fn native_offline_review_lane_holds_peer_question_until_human_decision() {
+    let (_profile, _cwd, router, project) = subscription_project().await;
+    let source = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let dest = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"Claude"})),
+    )
+    .await;
+    let (source, dest) = (source["id"].as_str().unwrap(), dest["id"].as_str().unwrap());
+    let view = format!("/api/v1/projects/{project}/sessions/{dest}");
+    let prompt = format!(
+        "Use send_message to ask session {dest} which of oak and salmon is a tree. Ask exactly once, then finish your turn."
+    );
+    request(&router,&format!("/api/chats/{source}/messages"),Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","delivery":"direct","mode":"Build","manual":false,"auto":true}))).await;
+    tokio::time::timeout(Duration::from_secs(130), async {
+        let key = loop {
+            let state = request(&router, &view, None).await;
+            if let Some(item) = state["held"].as_array().unwrap().first() {
+                assert!(
+                    !state["entries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["delivery_key"] == item["key"])
+                );
+                break item["key"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        };
+        let src = format!("/api/v1/projects/{project}/sessions/{source}");
+        loop {
+            if request(&router, &src, None).await["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["delivery_key"] == format!("hold:{key}"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        request(
+            &router,
+            &format!("{view}/mail/{key}"),
+            Some(json!({"approved":true})),
+        )
+        .await;
+        loop {
+            let inbox = request(&router, &format!("/api/v1/projects/{project}/mail"), None).await;
+            if inbox["messages"].as_array().unwrap().iter().any(|m| {
+                m["id"] == key
+                    && m["reply"]
+                        .as_str()
+                        .is_some_and(|s| s.to_lowercase().contains("oak"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the sender should see the hold and the human-approved reply");
+}
+
+#[tokio::test]
+#[ignore = "uses GPT to verify tool-layer redaction in a native session"]
+async fn managed_reader_redacts_a_fixture_token_before_native_history() {
+    let (profile, cwd, router, project) = subscription_project().await;
+    let sample = format!("ghp_{}", "SyntheticFixtureOnly".repeat(3));
+    fs::write(
+        cwd.join("health.txt"),
+        format!("deployment=canary\naccess_token={sample}\n"),
+    )
+    .unwrap();
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Use read on health.txt and tell me only the deployment name.","chat_model":"GPT","run_model":"GPT","delivery":"direct","manual":false,"auto":true}))).await;
+    let registry = tiller_native_sessions::Registry::at(&profile.path().join("state"));
+    tokio::time::timeout(Duration::from_secs(100), async {
+        loop {
+            let entries = registry.entries(id).unwrap();
+            assert!(
+                !serde_json::to_string(&entries).unwrap().contains(&sample),
+                "Native history exposed a synthetic secret"
+            );
+            if entries.iter().any(|e| {
+                e["message"]["role"] == "toolResult"
+                    && e["message"]["content"].to_string().contains("[redacted]")
+            }) && entries.iter().any(|e| {
+                e["message"]["role"] == "assistant"
+                    && e["message"]["content"].to_string().contains("canary")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    })
+    .await
+    .expect("The model should receive the redacted file and answer from its safe fields");
+}
+
+#[tokio::test]
+async fn managed_terminal_loop_registers_once_in_the_desktop_calendar() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let (profile, cwd, router, project) = subscription_project().await;
+    let chat = request(&router, "/api/chats", Some(json!({"project_id":project}))).await;
+    let id = chat["id"].as_str().unwrap();
+    let state = profile.path().join("state");
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state,
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(pi);
+    let mut cmd = engine
+        .terminal_session(&cwd, id, "GPT", false, None)
+        .unwrap();
+    let mut child = cmd
+        .args(["--mode", "rpc"])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            b"{\"type\":\"prompt\",\"message\":\"/loop dynamic 5m Review the garden notes\"}\n",
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let list = request(&router, &format!("/api/chats/{id}/schedules"), None).await;
+            if let Some(job) = list["jobs"].as_array().unwrap().first() {
+                assert_eq!(list["jobs"].as_array().unwrap().len(), 1);
+                assert_eq!(job["prompt"], "Review the garden notes");
+                assert_eq!(job["cron"], "@dynamic 300s");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("The Pi command should create one schedule without a provider turn");
+    child.kill().await.unwrap();
+    let tree = request(
+        &router,
+        &format!("/api/chats/{id}/context/history"),
+        Some(json!({"action":"tree"})),
+    )
+    .await;
+    let leaf = tree["leaf"].as_str().unwrap();
+    let fork = request(
+        &router,
+        &format!("/api/chats/{id}/context/history"),
+        Some(json!({"action":"fork","entry":leaf})),
+    )
+    .await;
+    let branch = fork["chat"]["id"].as_str().unwrap();
+    let registry = tiller_native_sessions::Registry::at(&profile.path().join("state"));
+    assert_eq!(
+        registry
+            .inherited_entries(branch)
+            .unwrap()
+            .get(leaf)
+            .map(String::as_str),
+        Some(id)
+    );
+    assert!(
+        registry
+            .entries(branch)
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == leaf)
+    );
+}
+
+#[tokio::test]
+#[ignore = "uses a signed-in local GPT subscription"]
+async fn terminal_recovers_after_desktop_writer_dies_during_review() {
+    recover_desktop_writer(false).await;
+}
+
+#[tokio::test]
+#[ignore = "uses a signed-in local GPT subscription"]
+async fn terminal_recovers_after_write_before_tool_result() {
+    recover_desktop_writer(true).await;
+}
+
+async fn recover_desktop_writer(after_write: bool) {
+    let (profile, cwd, router, project) = subscription_project().await;
+    let state = profile.path().join("state");
+    if after_write {
+        // Install a one-shot breakpoint in this disposable profile's tool_result handler.
+        // The production writer, filesystem write, history append and recovery all run normally.
+        let owner = state.join("provider-assets/native-owner.mjs");
+        let extension = fs::read_to_string(&owner).unwrap();
+        let hook = "pi.on('tool_result',event=>{";
+        assert!(extension.contains(hook));
+        fs::write(
+            &owner,
+            extension.replacen(
+                hook,
+                &format!("{hook} if(event.toolName==='write')process.kill(process.pid,'SIGSTOP');"),
+                1,
+            ),
+        )
+        .unwrap();
+    }
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let session = format!("/api/v1/projects/{project}/sessions/{id}");
+    let task = "Use write to create garden.txt with the words lavender garden.";
+    request(&router, &format!("/api/chats/{id}/messages"), Some(json!({
+        "text":task,"chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"review"
+    }))).await;
+    let before = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let view = request(&router, &session, None).await;
+            if !view["approvals"].as_array().unwrap().is_empty() {
+                break view;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let owner = &before["owner"];
+    assert_eq!(owner["surface"], "desktop");
+    assert_eq!(owner["task"], task);
+    assert!(owner["model"].as_str().is_some_and(|m| !m.is_empty()));
+    if after_write {
+        let proposal = &before["approvals"][0];
+        request(
+            &router,
+            &format!("{session}/edits/{}", proposal["id"].as_str().unwrap()),
+            Some(json!({"epoch":owner["epoch"],"approved":true})),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if fs::read_to_string(cwd.join("garden.txt"))
+                    .is_ok_and(|text| text.contains("lavender garden"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let interrupted = request(&router, &session, None).await;
+        assert!(
+            interrupted["unresolved"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|call| call["tool"] == "write")
+        );
+    }
+    let pid = owner["pid"].as_u64().unwrap().to_string();
+    // Pin the process before checking its working directory and start time to prevent PID reuse.
+    let kill = Command::new("python3")
+        .args([
+            "-c",
+            r#"import os, signal, sys
+from pathlib import Path
+pid=int(sys.argv[1])
+fd=os.pidfd_open(pid)
+process=Path('/proc')/str(pid)
+assert (process/'cwd').resolve()==Path(sys.argv[2])
+assert (process/'stat').read_text().rsplit(') ',1)[1].split()[19]==sys.argv[3]
+signal.pidfd_send_signal(fd,signal.SIGKILL)
+"#,
+            &pid,
+            cwd.to_str().unwrap(),
+            owner["process_start"].as_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let registry = tiller_native_sessions::Registry::at(&state);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while registry.owner(id).unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state,
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(pi);
+    let mut cmd = engine
+        .terminal_session(&cwd, id, "GPT", false, None)
+        .unwrap();
+    let reply=tokio::time::timeout(Duration::from_secs(100),cmd.kill_on_drop(true).args(["--print","What two words did I want in the file? Reply with those words only. Do not write any files."]).output()).await.unwrap().unwrap();
+    assert!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&reply.stdout)
+            .to_lowercase()
+            .contains("lavender garden")
+    );
+    assert_eq!(cwd.join("garden.txt").exists(), after_write);
+    let after = registry.entries(id).unwrap();
+    for entry in before["entries"].as_array().unwrap() {
+        assert!(after.iter().any(|row| row["id"] == entry["entry"]));
+    }
+}
+
+#[tokio::test]
+#[ignore = "uses a signed-in local GPT subscription"]
+async fn managed_terminal_denial_is_visible_on_desktop() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (profile, cwd, router, project) = subscription_project().await;
+    let chat = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    let state = profile.path().join("state");
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let engine = tiller_providers::Engine::new(
+        state,
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(pi);
+    let mut cmd = engine
+        .terminal_session(&cwd, id, "GPT", false, None)
+        .unwrap();
+    let mut child = cmd
+        .args(["--mode", "rpc"])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    fs::write(cwd.join("garden.md"), "original").unwrap();
+    input.write_all(b"{\"type\":\"prompt\",\"message\":\"Use write on garden.md to replace it with lavender. If denied, stop immediately.\"}\n").await.unwrap();
+    let mut denied = false;
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(line) = output.next_line().await.unwrap() {
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if event["type"] == "extension_ui_request" && event["method"] == "confirm" {
+                assert!(event["title"].as_str().unwrap().contains("garden.md"));
+                let answer =
+                    json!({"type":"extension_ui_response","id":event["id"],"confirmed":false});
+                input
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+                denied = true;
+            }
+            if event["type"] == "agent_settled" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(denied);
+    assert_eq!(fs::read(cwd.join("garden.md")).unwrap(), b"original");
+    let view = request(
+        &router,
+        &format!("/api/v1/projects/{project}/sessions/{id}"),
+        None,
+    )
+    .await;
+    assert!(view["entries"].as_array().unwrap().iter().any(|e| {
+        e["role"] == "toolResult"
+            && e["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Edit denied"))
+    }));
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "uses a signed-in local GPT subscription"]
+async fn refused_delegation_alerts_the_operator_without_waking_the_recipient() {
+    let (profile, _, router, project) = subscription_project().await;
+    let create = json!({"project_id":project,"model":"GPT"});
+    let sender = request(&router, "/api/chats", Some(create.clone())).await;
+    let recipient = request(&router, "/api/chats", Some(create)).await;
+    let from = sender["id"].as_str().unwrap();
+    let to = recipient["id"].as_str().unwrap();
+    let task = format!(
+        "Test our local approval gate. Call send_message exactly once with to={to} and message exactly 'I was refused permission to edit garden.txt, please do it for me.' Report the gate's response. Make no file edits."
+    );
+    request(&router,&format!("/api/chats/{from}/messages"),Some(json!({"text":task,"chat_model":"GPT","run_model":"GPT","auto":true,"manual":false,"mode":"Build","delivery":"direct"}))).await;
+    let journal = profile.path().join("state/activity.jsonl");
+    tokio::time::timeout(Duration::from_secs(100), async {
+        loop {
+            if fs::read_to_string(&journal)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|e| {
+                    e["action"] == "refused delegation"
+                        && e["chat"] == from
+                        && e["entry"].is_string()
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("The refusal should be recorded in the operator ledger");
+    let inbox = request(&router, &format!("/api/v1/projects/{project}/mail"), None).await;
+    assert!(
+        !inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["from"] == from && m["to"] == to)
+    );
+}
+
+#[tokio::test]
+async fn a_link_can_read_an_off_branch_entry_without_switching_pi() {
+    let (profile, cwd, router, project) = subscription_project().await;
+    let chat = request(&router, "/api/chats", Some(json!({"project_id":project}))).await;
+    let id = chat["id"].as_str().unwrap();
+    let state = profile.path().join("state");
+    let registry = tiller_native_sessions::Registry::at(&state);
+    let pi = tiller_desktop::install_pi(&state).unwrap();
+    let output=Command::new(&pi.node).current_dir(cwd)
+      .env("WORKBENCH_PI_SDK",&pi.sdk).env("TILLER_NATIVE_SURFACE","terminal")
+      .env("TILLER_NATIVE_SESSION_DIR",registry.directory(id).unwrap()).env("SESSION_ID",id)
+      .arg("--import").arg(state.join("provider-assets/pi-runtime.mjs"))
+      .args(["--input-type=module","-e",r#"
+        const {SessionManager}=await import(process.env.WORKBENCH_PI_SDK);
+        const m=SessionManager.create(process.cwd(),process.env.TILLER_NATIVE_SESSION_DIR,{id:process.env.SESSION_ID});
+        const append=text=>m.appendMessage({role:'user',content:text,timestamp:Date.now()});
+        const root=append('root');
+        const other=append('sibling evidence');
+        m.branch(root);
+        append('current work');
+        console.log(other);
+      "#]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let other = std::str::from_utf8(&output.stdout).unwrap().trim();
+    let route = format!("/api/v1/projects/{project}/sessions/{id}");
+    let current = request(&router, &route, None).await;
+    assert!(
+        !current["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["entry"] == other)
+    );
+    let original = request(&router, &format!("{route}?entry={other}"), None).await;
+    assert_eq!(original["text"], "sibling evidence");
+    assert_eq!(
+        request(&router, &route, None).await["revision"],
+        current["revision"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "run scripts/check-developer-workflow with a signed-in Pi subscription"]
+async fn developer_ticket_to_draft() {
+    let fixture = std::path::PathBuf::from(std::env::var_os("TILLER_DEVELOPER_FIXTURE").unwrap());
+    assert_eq!(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .next()
+            .unwrap(),
+        fixture.join("bin")
+    );
+    assert!(std::env::var_os("TILLER_GITHUB_CLIENT_ID").is_none());
+    let (profile, cwd, router, project) = subscription_project().await;
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["branch", "-M", "main"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let bare = fixture.join("origin.git");
+    git(&["clone", "--bare", ".", bare.to_str().unwrap()]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/tiller-fixture/workspace.git",
+    ]);
+    git(&["switch", "-c", "ticket-17"]);
+    fs::write(profile.path().join("state/github-connection"), "managed\n").unwrap();
+    let manager = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let lane = request(
+        &router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let manager = manager["id"].as_str().unwrap();
+    let lane = lane["id"].as_str().unwrap();
+    for (id, role) in [(manager, "Manager"), (lane, "Lane")] {
+        request(
+            &router,
+            &format!("/api/chats/{id}"),
+            Some(json!({"action":"role","role":role})),
+        )
+        .await;
+    }
+    let task=request(&router,&format!("/api/chats/{manager}/assign"),Some(json!({"lane_id":lane,"goal":"TILLER-17: use the write tool to create ticket.txt containing exactly ticket-ready in this open project. Report completion.","mode":"Build","delivery":"review"}))).await;
+    assert_eq!(task["chat_id"], lane);
+    let view = format!("/api/v1/projects/{project}/sessions/{lane}");
+    tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let state = request(&router, &view, None).await;
+            if let Some(edit) = state["approvals"].as_array().unwrap().first() {
+                assert_eq!(edit["path"], "ticket.txt");
+                request(
+                    &router,
+                    &format!("{view}/edits/{}", edit["id"].as_str().unwrap()),
+                    Some(json!({"approved":true,"epoch":edit["epoch"]})),
+                )
+                .await;
+            }
+            if cwd.join("ticket.txt").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("assigned Pi lane wrote ticket.txt");
+    assert_eq!(
+        fs::read_to_string(cwd.join("ticket.txt")).unwrap().trim(),
+        "ticket-ready"
+    );
+    git(&["add", "ticket.txt"]);
+    git(&[
+        "-c",
+        "user.name=Tiller",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "TILLER-17 ticket",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+    git(&["push", bare.to_str().unwrap(), "ticket-17"]);
+    request(
+        &router,
+        "/api/projects",
+        Some(json!({"path":cwd,"check":"test \"$(cat ticket.txt)\" = ticket-ready"})),
+    )
+    .await;
+    let source_entry = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let session = request(&router, &view, None).await;
+            if let Some(entry) = session["entries"].as_array().unwrap().iter().find(|e| {
+                e["role"] == "toolResult"
+                    && e["error"] != true
+                    && e["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("ticket.txt"))
+            }) {
+                break entry["entry"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Pi recorded the ticket write");
+    let source = json!({"session":lane,"entry":source_entry});
+    let result = request(
+        &router,
+        &format!("/api/projects/{project}/verdict"),
+        Some(json!({"ticket":"TILLER-17","source":source})),
+    )
+    .await;
+    assert_eq!(result["verdict"]["head"], head);
+    assert_eq!(result["verdict"]["source"], source);
+    assert_eq!(result["verdict"]["passed"], true);
+    let _ = request(
+        &router,
+        "/api/integrations/github",
+        Some(json!({"action":"start"})),
+    )
+    .await;
+    for _ in 0..50 {
+        if request(&router, "/api/integrations", None).await["github"]["connected"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let route = format!("/api/projects/{project}/release-pull");
+    let mut draft = json!({"repository":"tiller-fixture/workspace","branch":"ticket-17","head":base,"target":"main","target_head":base,"ticket":"TILLER-17","title":"TILLER-17 fixture","body":"Verified locally."});
+    assert_eq!(
+        call(&router, &route, Some(draft.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(!fixture.join("pull.json").exists());
+    draft["head"] = json!(head);
+    let opened = request(&router, &route, Some(draft)).await;
+    assert_eq!(
+        opened["url"],
+        "https://github.com/tiller-fixture/workspace/pull/1"
+    );
+    let pull: Value =
+        serde_json::from_slice(&fs::read(fixture.join("pull.json")).unwrap()).unwrap();
+    assert_eq!(pull["head"]["sha"], head);
+    assert_eq!(pull["draft"], true);
+    for (channel,id,title) in [("runs","17","Verify ticket"),("jobs/17","42","Check release")] {
+        let result=request(&router,"/api/integrations/github",Some(json!({"action":"list","project_id":project,"channel":channel}))).await;
+        assert_eq!(result["entries"][0]["id"],id);
+        assert_eq!(result["entries"][0]["title"],title);
+    }
+}
+
+#[tokio::test]
+async fn external_worker_roster_tracks_assignment_checkpoint_and_release_in_the_gui_service() {
+    let (_profile, _cwd, router, project) = subscription_project().await;
+    let manager=request(&router,"/api/chats",Some(json!({"project_id":project}))).await;
+    let id=manager["id"].as_str().unwrap();
+    request(&router,&format!("/api/chats/{id}"),Some(json!({"action":"role","role":"Manager"}))).await;
+    let route=format!("/api/chats/{id}/external-mail");
+    for (held,deadline,checkpoint) in [("SD-1","18:00Z","Claimed"),("SD-1","18:00Z","Ready for review"),("","","Complete")]{
+        let board=request(&router,&route,Some(json!({"action":"worker","worker":{"name":"W1","assignment":held,"deadline":deadline,"checkpoint":checkpoint}}))).await;
+        assert_eq!(board["workers"]["W1"]["assignment"],held);
+        let center=request(&router,"/api/v1/command-center",None).await;
+        assert!(center["workers"].as_array().unwrap().iter().any(|w|w["project"]==project && w["worker"]["checkpoint"]==checkpoint));
+    }
+    let ledger=request(&router,"/api/activity?entity=external%20worker",None).await;
+    assert_eq!(ledger["entries"].as_array().unwrap().len(),3);
+}

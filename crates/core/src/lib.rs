@@ -68,11 +68,75 @@ impl From<&str> for ProjectReference {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct TaskOffer {
+    pub goal: String,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeStatus {
+    Held,
+    Queued,
+    Pending,
+    Replied,
+    Failed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionExchange {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_when_idle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_notice_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_event: Option<usize>,
+    pub id: String,
+    pub incoming: bool,
+    pub status: ExchangeStatus,
+    pub reply: Option<String>,
+    pub question: String,
+    pub peer_title: String,
+    pub peer_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TurnPermissions {
+    pub provider: String,
+    pub mode: String,
+    pub reviewer: Option<String>,
+    pub delivery: Option<DeliveryMode>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_text_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_permissions: Option<TurnPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_for_exchange: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_status: Option<String>,
     pub speaker: String,
+    #[serde(default)]
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_chat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<SessionExchange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_offer: Option<TaskOffer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<ProjectReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,10 +150,24 @@ pub struct Message {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct VersionReservation {
+    pub id: String,
+    pub version: String,
+    pub ticket: String,
+    pub reserved_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_reservations: Vec<VersionReservation>,
     pub id: String,
     pub name: String,
     pub root: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roots: Vec<ProjectRoot>,
     #[serde(default)]
     pub check: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -104,6 +182,17 @@ pub struct Project {
     pub archived: bool,
     #[serde(default = "default_project_run_limit")]
     pub run_limit: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectRoot {
+    pub id: String,
+    pub path: String,
+    pub device: String,
+    pub inode: String,
+    pub read: bool,
+    pub edit: bool,
+    pub command: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,8 +222,34 @@ pub fn default_project_run_limit() -> usize {
     2
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionRole {
+    #[default]
+    Independent,
+    Manager,
+    Lane,
+}
+
+impl SessionRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Independent => "Independent",
+            Self::Manager => "Manager",
+            Self::Lane => "Lane",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub agent_parent: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub agent_kind: Option<String>,
+    #[serde(default)]
+    pub role: SessionRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
     pub id: String,
     pub title: String,
     pub model: String,
@@ -167,8 +282,29 @@ pub struct ChatBranch {
     pub needs_seed: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ReviewReceipt {
+    #[serde(default)]
+    pub criteria: String,
+    pub session_id: String,
+    pub provider: String,
+    pub head: Option<String>,
+    pub patch_sha256: String,
+    pub finished_at_ms: u64,
+    pub verdict: String,
+    pub findings: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_receipt: Option<ReviewReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_reviews: Vec<ReviewReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_report: Option<String>,
     pub id: String,
     pub chat_id: String,
     pub goal: String,
@@ -194,6 +330,8 @@ pub struct Run {
     pub after: String,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     #[serde(default = "build_mode")]
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +374,7 @@ pub enum DeliveryMode {
     #[default]
     Review,
     Automatic,
+    Direct,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -304,7 +443,23 @@ fn read_state(file: &FsPath) -> io::Result<(Vec<u8>, Workbench)> {
 }
 
 pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
-    let bytes = serde_json::to_vec(data)?;
+    let bytes = if data
+        .chats
+        .iter()
+        .any(|c| c.messages.iter().any(|m| m.native_entry.is_some()))
+    {
+        let mut projection = data.clone();
+        for chat in &mut projection.chats {
+            for message in &mut chat.messages {
+                if message.native_entry.is_some() {
+                    message.text.clear();
+                }
+            }
+        }
+        serde_json::to_vec(&projection)?
+    } else {
+        serde_json::to_vec(data)?
+    };
     match read_state(file) {
         Ok((previous, _)) if previous == bytes => return Ok(()),
         Ok((previous, _)) => {
@@ -342,9 +497,17 @@ pub fn add_message(
     run_id: Option<String>,
 ) {
     chat.messages.push(Message {
+        native_entry: None,
+        native_text_bytes: None,
+        turn_permissions: None,
+        idle_for_exchange: None,
+        assignment_status: None,
         speaker: speaker.into(),
         text: text.into(),
         run_id,
+        related_chat: None,
+        exchange: None,
+        task_offer: None,
         references: Vec::new(),
         reference_context: None,
         saved: false,
@@ -357,40 +520,15 @@ pub fn active(status: &str) -> bool {
     matches!(status, "Queued" | "Running" | "Checking")
 }
 
-pub fn confirmed_goal(text: &str) -> Option<&str> {
-    let text = text.trim();
-    if let Some(goal) = text.strip_prefix("/task ") {
-        return (!goal.trim().is_empty()).then_some(goal.trim());
-    }
-    let lower = text.to_ascii_lowercase();
-    let verb = ["please ", "can you ", "could you ", "would you "]
-        .iter()
-        .find_map(|prefix| lower.strip_prefix(prefix))
-        .unwrap_or(&lower);
-    let starts_with_request = ["can you ", "could you ", "would you "]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix));
-    let mut parts = verb.split_whitespace();
-    let action = parts.next()?;
-    if !matches!(
-        action,
-        "fix" | "update" | "change" | "implement" | "add" | "refactor" | "remove"
-    ) || (text.ends_with('?') && !starts_with_request)
-    {
-        return None;
-    }
-    (parts.count() >= 3
-        && !lower.contains(" later")
-        && !lower.contains("without starting")
-        && !lower.contains("discuss first")
-        && !lower.contains("do not start")
-        && !lower.contains("don't start"))
-    .then_some(text)
+pub fn fixture_build_goal(goal: &str) -> bool {
+    let goal = goal.to_ascii_lowercase();
+    goal.contains("calendar.mjs")
+        || (goal.contains("overlap") && (goal.contains("calendar") || goal.contains("booking")))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Workbench, confirmed_goal, fs, load, store};
+    use super::{Workbench, fs, load, store};
     #[test]
     fn restores_the_previous_workspace_when_the_primary_is_corrupt() {
         let directory = tempfile::tempdir().unwrap();
@@ -439,29 +577,5 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(load(&file).unwrap().projects[0].id, "replacement");
-    }
-
-    #[test]
-    fn only_direct_actions_are_automatically_queued() {
-        assert_eq!(
-            confirmed_goal("Fix the calendar overlap boundary"),
-            Some("Fix the calendar overlap boundary")
-        );
-        assert_eq!(
-            confirmed_goal("Fix the boundary so adjacent bookings do not overlap."),
-            Some("Fix the boundary so adjacent bookings do not overlap.")
-        );
-        assert_eq!(
-            confirmed_goal("/task Investigate why bookings overlap"),
-            Some("Investigate why bookings overlap")
-        );
-        for message in [
-            "Fix it",
-            "How should I fix the overlap?",
-            "Fix the calendar overlap later",
-            "Please do not fix the overlap",
-        ] {
-            assert!(confirmed_goal(message).is_none());
-        }
     }
 }

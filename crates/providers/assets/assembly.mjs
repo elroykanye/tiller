@@ -1,7 +1,42 @@
+import { createHash } from 'node:crypto';
+
 const budget = 48 * 1024;
 const leadingLimit = 30 * 1024;
 const entryLimit = 18 * 1024;
 const allowedRoles = new Set(['system','user','assistant','toolResult','custom']);
+
+export function findInstructionText(systemText, rules, structured) {
+  const found = [];
+  const endTag = '\n</project_instructions>';
+  for (const {path, content} of rules) {
+    if (path.length > 1024 || found.length >= 64) continue;
+    const tag = `<project_instructions path="${path}">\n`;
+    const exact = systemText.indexOf(tag + content + endTag);
+    const offset = exact >= 0 || !structured ? exact : systemText.lastIndexOf(tag);
+    if (offset < 0) continue;
+    const start = offset + tag.length;
+    const end = systemText.startsWith(content + endTag, start)
+      ? start + content.length : systemText.indexOf(endTag, start);
+    if (end < 0) continue;
+    const text = systemText.slice(start,end);
+    const previewLimit = found.length < 24 ? 900 : 0;
+    found.push({path,digest:createHash('sha256').update(text).digest('hex'),
+      text:text.slice(0,previewLimit).toWellFormed(),truncated:text.length>previewLimit});
+  }
+  return found;
+}
+
+export function advertisedSkillPaths(systemText) {
+  const locations = new Set();
+  for (const [, catalog] of systemText.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)) {
+    for (const [, location] of catalog.matchAll(/<location>([^<]*)<\/location>/g)) {
+      if (locations.size >= 256) return locations;
+      locations.add(location.replace(/&(amp|lt|gt|quot|apos);/g, (_, char) =>
+        ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"})[char]));
+    }
+  }
+  return locations;
+}
 
 function contentPart(part) {
   switch (part?.type) {

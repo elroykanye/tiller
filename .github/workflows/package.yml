@@ -32,6 +32,7 @@ jobs:
       attestations: write
       artifact-metadata: write
     env:
+      TILLER_SLACK_MCP_CLIENT_ID: ${{ vars.TILLER_SLACK_MCP_CLIENT_ID }}
       NEXT_TELEMETRY_DISABLED: 1
       TILLER_BUILD_ID: ${{ github.sha }}
       TILLER_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}

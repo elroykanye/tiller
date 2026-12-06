@@ -18,6 +18,11 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/runs/{id}/evidence` | Exports the run record as versioned JSON, including its measured phases, failures, checks, and patch. |
 | `GET /api/projects/{id}/reference` | Previews a working-project text excerpt by `path` and optional `start_line` and `end_line`. Returns an excerpt version for submission. |
 | `POST /api/projects/{id}/reference` | Confirm a previewed PDF excerpt with its `path`, `start_line`, `end_line`, and `version`. |
+| `GET /api/activity` | Read up to 100 journal entries, newest first. Filter by `project`, `chat`, `entity` or `q`. Pass the returned `before` cursor for the next page. The response also includes pending human decisions and worker deadlines for the requested scope. |
+| `GET /api/schedules/timeline` | Read due and overdue prompts across active chats for the next 24 hours. Events include the owning chat, schedule ID, due time in Unix milliseconds and a prompt excerpt. A `truncated` flag marks results beyond the first 500. Registry diagnostics identify orphaned cursors. |
+| `GET /api/projects/{id}/pull-checks/{number}` | Inspect the open project's GitHub pull request. Returns the exact head SHA, checks, submitted reviews with commit IDs and timestamps, and remaining user or team review requests. Requires a connected GitHub account. |
+| `GET /api/chats/{id}/background` | Desktop session tasks owned by this chat, including project folder, status, elapsed time and output path. |
+| `POST /api/chats/{id}/background` | Desktop actions: `start` with `command`, or `stop` / `output` with `task_id`. Output returns `text` and `truncated` for the last 16 KiB. Completion enters the workspace change feed as a chat turn keyed by `background:<task_id>`. |
 | `GET /api/chats/{id}/image-reference` | In the desktop app, open a saved approved image by `version`. |
 | `GET /api/projects/{id}/editor` | Opens a UTF-8 project file by `path` and returns its version for saving. |
 | `POST /api/projects/{id}/editor` | Saves `path`, `version`, and `text` to the working project when the file version matches. |
@@ -29,16 +34,27 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `POST /api/chats/{id}/messages` | `text`, `chat_model`, `run_model`, `auto`, `manual`, optional `mode`, `review_model`, project file `references`, and an optional `request_id` with 32 hex digits for idempotent submissions |
 | `POST /api/chats/{id}/context/preview` | Preview the text Tiller will pass to Pi for `text`, `model`, and optional `references`. Pass the returned `version` as `context_version` with `auto: false` and `manual: false` when sending the reviewed draft. |
 | `POST /api/chats/{id}/context/trim` | Start a fresh chat session and `keep` up to 16 recent eligible messages as seed context. The chat transcript stays visible. |
-| `POST /api/projects/{id}/runs/preview` | Prepare the first input from the selected task, model, mode, and commit. Use the returned `version` as `preview_version` when creating the reviewed run. |
-| `GET /api/chats/{id}/live` | In-progress reply text when Pi has emitted visible text |
+| `POST /api/projects/{id}/runs/preview` | Prepare the first input from the task, model, mode, and current project revision. Use the returned `version` as `preview_version` when creating the reviewed run. |
+| `GET /api/chats/{id}/live` | In-progress reply text, Pi retry status, and whether the runtime accepts live input |
+| `GET /api/chats/{id}/live` | Read the live reply, steering availability, and the scheduled agent retry, if present |
+| `POST /api/chats/{id}/live-input` | Send `steer`, `follow_up`, or `abort_retry`. Pass the scheduled `retry_id` to bind a cancellation to that attempt. Success confirms the Pi queue or cancellation event. |
+| `GET /api/runs/{id}/live-retry` | Read the active run’s scheduled agent retry, including its reason and next attempt time |
+| `POST /api/runs/{id}/live-retry` | Cancel an active run’s scheduled agent retry by `retry_id` |
+| `POST /api/chats/{id}/context/compact` | Start native Pi compaction for the saved project session and record the summary and available token figures in the chat |
+| `POST /api/chats/{id}/context/history` | Read the native session tree, cache usage and current compaction checkpoint, or label and fork a checkpoint. A tree request accepts `retained_offset` to page through retained messages. |
+| `GET /api/projects/{id}/pi/cache` | Read the project’s latest Pi worker cache decision, refresh activity and reported refresh tokens |
+| `GET /api/settings/pi/diagnostics` | Redacted Pi readiness and aggregate information from the latest resource inventory |
+| `GET /api/projects/{id}/pi/resources` | Project Pi trust decision and observed runtime resource inventory |
+| `POST /api/projects/{id}/pi/resources/preview` | Bounded text preview of a reported skill or prompt |
+| `POST /api/projects/{id}/pi/packages` | List declarations or change a project package using `install`, `remove`, `set_enabled`, `update`, `change_version`, or `rollback` |
 | `POST /api/chats/{id}/reply` | `stop` an active reply or `retry` the same prompt with a selected `model` |
 | `POST /api/chats/{id}/messages/{index}` | `save` with `saved` or `branch` from a zero-based model reply index |
 | `POST /api/runs/{id}` | `action` of pause, resume, or cancel. Resume accepts a `model`. |
 | `POST /api/runs/{id}/approve` | Approve a completed Plan with `plan`, a build `model`, and an optional `review_model` |
 | `POST /api/runs/{id}/instructions` | Queue `text` for the next model turn in an active or paused run |
 | `POST /api/runs/{id}/terminal` | Isolated `command` for a paused or finished run |
-| `GET /api/runs/{id}/changes` | Files changed in a completed build or the Git patch for a selected `path` |
-| `GET /api/runs/{id}/handoff` | Exact checkout and project paths, changed files, file matches, and recorded verification evidence |
+| `GET /api/runs/{id}/changes` | Proposed or delivered files, or the Git patch for a selected `path` |
+| `GET /api/runs/{id}/handoff` | Agent working directory, project path, proposed files, verified outputs, and recorded checks. `workspace_run` identifies runs started in the working project. |
 | `GET /api/runs/{id}/checkout` | Checkout location, allocated disk bytes when available, and available storage actions |
 | `POST /api/runs/{id}/checkout` | Preserve or restore a settled checkout. Deletion uses `action: "delete", confirm: true` and requires a preserved, completed or cancelled run. |
 | `POST /api/runs/{id}/changes` | Apply and verify the saved output with `all: true`, `destination`, and the handoff’s `manifest_version`. For selected files, pass a `reviewed` object mapping paths to diff versions. |

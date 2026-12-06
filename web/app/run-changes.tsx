@@ -16,7 +16,8 @@ export function RunChanges({run,wrap,onApplied}:{run:Run;wrap:boolean;onApplied:
   const [applied,setApplied]=useState<string[]>(run.verified_files||[]);
   const [confirm,setConfirm]=useState(false);
   const [busy,setBusy]=useState(false);
-  const ready=['Ready to apply','Completed'].includes(run.status)&&run.mode==='Build'&&!!run.project_id;
+  const direct=run.delivery==='direct';
+  const ready=!direct&&['Ready to apply','Completed'].includes(run.status)&&run.mode==='Build'&&!!run.project_id;
   const endpoint=`runs/${run.id}/changes`;
   useEffect(()=>{
     if(!ready)return;
@@ -46,10 +47,18 @@ export function RunChanges({run,wrap,onApplied}:{run:Run;wrap:boolean;onApplied:
       const result=await request<{applied:string[]}>(endpoint,{reviewed,destination});
       setApplied(previous=>Array.from(new Set([...previous,...result.applied])));
       setSelected([]);setConfirm(false);onApplied();
-    } catch(error){setConfirm(false);setFile(undefined);setVersions({});setSelected([]);setProblem((error as Error).message);}
+    } catch(error){setConfirm(false);setFile(undefined);setVersions({});setSelected([]);setProblem((error as Error).message);onApplied();}
     finally{setBusy(false);}
   }
 
+  if(direct){
+    const paths=[...new Set(Object.values(run.tool_activity||{}).flatMap(activity=>
+      (activity.tool==='write'||activity.tool==='edit')&&activity.failed===false&&activity.path?[activity.path]:[]))];
+    return <Flex role="region" aria-label="Run changes" direction="column" gap="2" p="2">
+      <Text size="2">{paths.length?'Files Pi edited in the working folder':'No successful file edits recorded yet.'}</Text>
+      {paths.map(path=><Code key={path} size="1" style={{overflowWrap:'anywhere'}}>{path}</Code>)}
+    </Flex>;
+  }
   if(!ready)return <Patch run={run} wrap={wrap}/>;
   return <Flex role="region" aria-label="Run changes" direction="column" gap="2" p="2">
     {problem&&<Callout.Root size="1" color="red" role="alert"><Callout.Text>{problem}</Callout.Text></Callout.Root>}

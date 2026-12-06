@@ -35,6 +35,9 @@ impl Keyring {
             Tool::Gmail => "gmail",
             Tool::GitHub => "github",
             Tool::Calendar => "calendar",
+            Tool::Bitbucket => "bitbucket",
+            Tool::Confluence => "confluence",
+            Tool::Figma => "figma",
             Tool::Linear => "linear",
         }
     }

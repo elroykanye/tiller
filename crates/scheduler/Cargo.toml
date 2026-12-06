@@ -1,0 +1,16 @@
+[package]
+name = "tiller-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Durable local-time schedules for Tiller sessions"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+croner = "5"
+iana-time-zone = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "serde"] }

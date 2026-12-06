@@ -1,0 +1,395 @@
+//! Profile-local indexing for Pi sessions. Pi is the only transcript writer.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Registry(PathBuf);
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Session {
+    pub version: u8,
+    pub id: String,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ForkOrigin>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ForkOrigin {
+    pub session: String,
+    pub entry: String,
+}
+
+fn valid_id(id: &str) -> io::Result<()> {
+    if Uuid::parse_str(id).is_ok_and(|value| value.to_string() == id) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid managed Pi session ID",
+        ))
+    }
+}
+
+impl Registry {
+    pub fn at(profile: &Path) -> Self {
+        Self(profile.join("native-v1"))
+    }
+
+    pub fn directory(&self, id: &str) -> io::Result<PathBuf> {
+        valid_id(id)?;
+        Ok(self.0.join(id))
+    }
+
+    pub fn create(&self, cwd: &Path) -> io::Result<Session> {
+        let cwd = cwd.canonicalize()?;
+        if !cwd.is_dir() {
+            return Err(io::Error::other("Select a project directory"));
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.0)?;
+        let id = Uuid::new_v4().to_string();
+        let dir = self.directory(&id)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".creating-")
+            .tempdir_in(&self.0)?;
+        let session = Session {
+            version: 1,
+            id,
+            cwd,
+            origin: None,
+        };
+        let mut metadata = File::create(stage.path().join("session.json"))?;
+        serde_json::to_writer(&metadata, &session)?;
+        metadata.flush()?;
+        metadata.sync_all()?;
+        File::open(stage.path())?.sync_all()?;
+        fs::rename(stage.path(), dir)?;
+        File::open(&self.0)?.sync_all()?;
+        Ok(session)
+    }
+
+    pub fn get(&self, id: &str) -> io::Result<Session> {
+        let path = self.directory(id)?.join("session.json");
+        let session: Session = serde_json::from_reader(File::open(path)?)?;
+        if session.id != id || session.version != 1 {
+            return Err(io::Error::other("Invalid session metadata"));
+        }
+        Ok(session)
+    }
+
+    /// Immutable project binding shared by the terminal, service and desktop.
+    pub fn bind_project(&self, id: &str, project: &str) -> io::Result<()> {
+        // Project identifiers predate managed Pi UUIDs and are stored as opaque data.
+        if project.is_empty() || project.len() > 256 || project.chars().any(char::is_control) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid project binding",
+            ));
+        }
+        let dir = self.directory(id)?;
+        let destination = dir.join("project-id");
+        let mut stage = tempfile::NamedTempFile::new_in(&dir)?;
+        stage.write_all(project.as_bytes())?;
+        stage.as_file().sync_all()?;
+        match stage.persist_noclobber(&destination) {
+            Ok(_) => File::open(dir)?.sync_all(),
+            Err(e)
+                if e.error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::read_to_string(destination)? == project =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e.error),
+        }
+    }
+
+    /// Only the service creating an explicitly isolated worktree writes this private relationship.
+    pub fn link_worktree(&self, child:&str,parent:&str)->io::Result<()> {
+        self.get(parent)?;
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(self.directory(child)?.join("worktree-parent"))?;
+        f.write_all(parent.as_bytes())?;
+        f.sync_all()
+    }
+
+    pub fn worktree_peers(&self,a:&str,b:&str)->bool {
+        [(a,b),(b,a)].iter().any(|(child,parent)|self.directory(child).ok()
+            .and_then(|dir|fs::read_to_string(dir.join("worktree-parent")).ok()).as_deref()==Some(*parent))
+    }
+
+    pub fn list(&self, cwd: &Path) -> io::Result<Vec<Session>> {
+        let cwd = cwd.canonicalize()?;
+        Ok(self.sessions()?.into_iter().filter(|session| session.cwd == cwd).collect())
+    }
+
+    /// Include directly linked worktree conversations, without linking sibling lanes.
+    pub fn inbox_sessions(&self, cwd: &Path) -> io::Result<Vec<Session>> {
+        let cwd = cwd.canonicalize()?;
+        let sessions = self.sessions()?;
+        let local: Vec<_> = sessions.iter().filter(|s| s.cwd == cwd).map(|s| s.id.clone()).collect();
+        Ok(sessions.into_iter().filter(|s| s.cwd == cwd || local.iter().any(|id| self.worktree_peers(id, &s.id))).collect())
+    }
+
+    fn sessions(&self) -> io::Result<Vec<Session>> {
+        let mut rows = Vec::new();
+        let entries = match fs::read_dir(&self.0) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(rows),
+            other => other?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().filter(|id| valid_id(id).is_ok()) else {
+                continue;
+            };
+            let session = self.get(id)?;
+            rows.push(session);
+        }
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(rows)
+    }
+
+    /// Read only complete native records. Never open a Pi writer to display history.
+    fn transcript(&self, id: &str) -> io::Result<Option<PathBuf>> {
+        let mut history = None;
+        let suffix = format!("_{id}.jsonl");
+        for entry in fs::read_dir(self.directory(id)?)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with(&suffix))
+            {
+                if history.is_some() {
+                    return Err(io::Error::other("Ambiguous Pi transcript"));
+                }
+                history = Some(entry.path());
+            }
+        }
+        Ok(history)
+    }
+
+    pub fn revision(&self, id: &str) -> io::Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let Some(path) = self.transcript(id)? else {
+            return Ok("empty".into());
+        };
+        let m = fs::metadata(path)?;
+        Ok(format!(
+            "{}-{}-{}-{}",
+            m.ino(),
+            m.size(),
+            m.mtime(),
+            m.mtime_nsec()
+        ))
+    }
+
+    pub fn entries(&self, id: &str) -> io::Result<Vec<Value>> {
+        let session = self.get(id)?;
+        let mut entries = Vec::new();
+        let Some(path) = self.transcript(id)? else {
+            return Ok(entries);
+        };
+        let mut input = BufReader::new(File::open(path)?);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if input.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
+                break;
+            }
+            let value: Value = serde_json::from_slice(&line)?;
+            if entries.is_empty()
+                && (value["type"] != "session"
+                    || value["id"] != id
+                    || value["cwd"].as_str().map(Path::new) != Some(session.cwd.as_path()))
+            {
+                return Err(io::Error::other("Transcript identity mismatch"));
+            }
+            entries.push(value);
+        }
+        Ok(entries)
+    }
+
+    /// Resolve carried entries to the original writer, following only the forked ancestry.
+    pub fn inherited_entries(
+        &self,
+        id: &str,
+    ) -> io::Result<std::collections::HashMap<String, String>> {
+        use std::collections::{HashMap, HashSet};
+        let session = self.get(id)?;
+        let mut origin = session.origin;
+        let mut inherited = HashMap::new();
+        let mut seen = HashSet::from([id.to_owned()]);
+        while let Some(from) = origin {
+            if !seen.insert(from.session.clone()) {
+                return Err(io::Error::other("Cyclic fork ancestry"));
+            }
+            let parent = match self.get(&from.session) {
+                Ok(parent) if parent.cwd == session.cwd => parent,
+                Ok(_) => return Err(io::Error::other("Fork crosses project directories")),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+                Err(err) => return Err(err),
+            };
+            let rows = self.entries(&parent.id)?;
+            let mut cursor = Some(from.entry.as_str());
+            let immediate = seen.len() == 2;
+            for row in rows.iter().rev() {
+                if cursor.is_none() {
+                    break;
+                }
+                if row["id"].as_str() != cursor {
+                    continue;
+                }
+                let entry = cursor.unwrap();
+                if immediate || inherited.contains_key(entry) {
+                    inherited.insert(entry.to_owned(), parent.id.clone());
+                }
+                cursor = row["parentId"].as_str();
+            }
+            origin = parent.origin;
+        }
+        Ok(inherited)
+    }
+
+    pub fn request_release(&self, id: &str, epoch: &str, target: &str) -> io::Result<()> {
+        valid_id(epoch)?;
+        if self
+            .owner(id)?
+            .as_ref()
+            .is_none_or(|owner| owner["epoch"] != epoch)
+        {
+            return Err(io::Error::other(
+                "Session ownership changed. Refresh before taking over.",
+            ));
+        }
+        if !matches!(target, "desktop" | "terminal") {
+            return Err(io::Error::other("Unknown takeover surface"));
+        }
+        let directory = self.directory(id)?;
+        let path = directory.join(format!("release-{epoch}"));
+        let pid = std::process::id();
+        let start = fs::read_to_string("/proc/self/stat")?
+            .rsplit_once(") ")
+            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+            .ok_or_else(|| io::Error::other("Cannot identify the requesting client"))?
+            .to_owned();
+        let record =
+            serde_json::json!({"version":1,"epoch":epoch,"target":target,"pid":pid,"start":start});
+        let mut tmp = tempfile::NamedTempFile::new_in(&directory)?;
+        serde_json::to_writer(&mut tmp, &record)?;
+        tmp.as_file().sync_all()?;
+        match tmp.persist_noclobber(&path) {
+            Ok(_) => File::open(directory)?.sync_all()?,
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                let prior: Value = serde_json::from_reader(File::open(path)?)?;
+                if prior != record {
+                    return Err(io::Error::other(
+                        "Another client already requested takeover",
+                    ));
+                }
+            }
+            Err(e) => return Err(e.error),
+        }
+        Ok(())
+    }
+
+    pub fn usage(&self,id:&str)->io::Result<Option<Value>>{
+        match fs::read(self.directory(id)?.join("usage.json")){
+            Ok(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(None),
+            Err(e)=>Err(e)
+        }
+    }
+
+    pub fn owner(&self, id: &str) -> io::Result<Option<Value>> {
+        let dir = self.directory(id)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("writer.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(None),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Some(
+                fs::read(dir.join("owner.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_else(|| serde_json::json!({"surface":"acquiring"})),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+impl Registry {
+    /// The spool owns delivery receipts. The actual conversation remains in Pi.
+    pub fn enqueue(
+        &self,
+        session: &str,
+        key: &str,
+        source: &str,
+        entry: Option<&str>,
+        message: &str,
+    ) -> io::Result<()> {
+        self.enqueue_with(
+            session,
+            key,
+            source,
+            entry,
+            message,
+            serde_json::Value::Null,
+            false,
+        )
+    }
+
+    pub fn enqueue_with(
+        &self,
+        session: &str,
+        key: &str,
+        source: &str,
+        entry: Option<&str>,
+        message: &str,
+        delivery: Value,
+        held: bool,
+    ) -> io::Result<()> {
+        self.get(session)?;
+        let mut dir = self.directory(session)?.join("mail");
+        if held {
+            dir = dir.join("held");
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        if key.is_empty()
+            || key.len() > 180
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b))
+        {
+            return Err(io::Error::other("Invalid delivery key"));
+        }
+        let envelope = serde_json::json!({"version":1,"key":key,"source":source,"origin_entry":entry,"target":session,"text":message,"delivery":delivery});
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut file, &envelope)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(dir.join(format!("{key}.json"))) {
+            Ok(_) => File::open(dir)?.sync_all(),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e.error),
+        }
+    }
+}

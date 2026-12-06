@@ -10,7 +10,7 @@ if (process.env.TILLER_MCP_CANCELLABLE === "1") {
   process.stdin.unref?.();
 }
 
-const { sdk, credentials, root } = await piMcp();
+const { sdk, credentials, root, useAccount } = await piMcp();
 const [{ runMcpCommand }, { openBrowser }] = await Promise.all([
   import(new URL("extensions/mcp/cli.js", sdk)),
   import(new URL("utils/open-browser.js", sdk)),
@@ -23,6 +23,7 @@ const configPath = join(agentDir, "mcp.json");
 const config = JSON.parse(await readFile(configPath, "utf-8"));
 try {
   for (const [name, entry] of Object.entries(config.mcpServers)) {
+    useAccount(name, entry);
     config.mcpServers[name] = sandboxStdio(name, entry, root, entry.mounts);
   }
 } catch (error) {
@@ -30,12 +31,21 @@ try {
   process.exit(1);
 }
 await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
-process.exitCode = await runMcpCommand(args, {
+let failureCode;
+const result = await runMcpCommand(args, {
   cwd: join(root, "stdio"),
   agentDir,
   credentials,
   log: args[0] === "list" ? (line) => console.log(line) : () => {},
-  error: () => {},
+  error(line) {
+    // Only export stable categories. Provider diagnostics can contain credentials or full URLs.
+    if (/^Signed in, but/i.test(line)) failureCode = 86;
+    else if (/does not support dynamic client registration|does not support Client ID Metadata Documents/i.test(line)) failureCode = 81;
+    else if (/invalid.client|unauthorized.client/i.test(line)) failureCode = 82;
+    else if (/redirect.uri.mismatch|invalid.redirect.uri/i.test(line)) failureCode = 83;
+    else if (/cancelled or not completed within/i.test(line)) failureCode = 84;
+    else if (/failed to connect|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(line)) failureCode = 85;
+  },
   openUrl(target) {
     const url = new URL(target);
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -45,3 +55,5 @@ process.exitCode = await runMcpCommand(args, {
     openBrowser(url.href);
   },
 });
+
+process.exitCode = result === 0 ? 0 : (failureCode ?? result);

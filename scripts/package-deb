@@ -71,8 +71,8 @@ Section: devel
 Priority: optional
 Maintainer: Tiller contributors <68631069+elroykanye@users.noreply.github.com>
 Installed-Size: $size
-Depends: $shared_dependencies, bubblewrap, ca-certificates, git, libstdc++6, util-linux
-Recommends: poppler-utils
+Depends: $shared_dependencies, bubblewrap (>= 0.9.0), python3, ca-certificates, git, libstdc++6, util-linux
+Recommends: poppler-utils, libreoffice-writer
 Homepage: https://github.com/elroykanye/tiller
 Description: Local desktop workspace for Pi
  Tiller includes its desktop interface, Pi, and Node.js.

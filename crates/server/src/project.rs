@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, Read},
     os::unix::fs::MetadataExt,
@@ -38,14 +39,53 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub async fn register(path: &str) -> Result<PathBuf, String> {
+pub(super) struct PendingWorktree { pub path: PathBuf, root:PathBuf, published:bool }
+
+impl PendingWorktree {
+    pub fn publish(&mut self){self.published=true;}
+}
+impl Drop for PendingWorktree {
+    fn drop(&mut self){
+        if !self.published {
+            // Git refuses a dirty worktree. Never force removal after a failed launch.
+            let result=std::process::Command::new("git").env_clear().env("PATH",env::var_os("PATH").unwrap_or_default())
+                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
+                .args(["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","worktree","remove"])
+                .arg(&self.path).current_dir(&self.root).output();
+            if !result.is_ok_and(|out|out.status.success()) {eprintln!("Retained an unpublished agent worktree at {}",self.path.display());}
+        }
+    }
+}
+
+/// Create a private detached checkout of the committed tree. Never modify the source worktree.
+pub(super) async fn agent_worktree(root: &Path, runtime: &Path) -> Result<PendingWorktree,String> {
+    // The private profile is deliberately inaccessible to project tools. Keep the
+    // checkout beside the profile, outside both it and the user's working tree.
+    let parent=runtime.parent().filter(|path|!path.starts_with(root)).or_else(||root.parent())
+        .ok_or("No directory is available for an independent worktree.")?;
+    let staging=tempfile::Builder::new().prefix("tiller-worktree-").tempdir_in(parent)
+        .map_err(|e|format!("Cannot create the isolated worktree: {e}"))?;
+    let destination=staging.path().to_str().ok_or("The worktree path must be UTF-8.")?;
+    git(root,&["-c","core.fsmonitor=false","worktree","add","--detach",destination,"HEAD"]).await?;
+    Ok(PendingWorktree{path:staging.keep(),root:root.into(),published:false})
+}
+
+pub fn open_folder(path: &str) -> Result<PathBuf, String> {
     let requested = Path::new(path);
     if !requested.is_absolute() {
-        return Err("Enter an absolute path to a local Git checkout.".into());
+        return Err("Enter an absolute path to a local folder.".into());
     }
     let path = requested
         .canonicalize()
         .map_err(|_| "The project folder could not be opened.")?;
+    if !path.is_dir() {
+        return Err("Choose a folder to open as a project.".into());
+    }
+    Ok(path)
+}
+
+pub async fn register(path: &str) -> Result<PathBuf, String> {
+    let path = open_folder(path)?;
     let root = git(&path, &["rev-parse", "--show-toplevel"]).await?;
     let root = PathBuf::from(root.trim_end())
         .canonicalize()
@@ -63,6 +103,125 @@ pub async fn revision(dir: &Path, reference: &str) -> Result<String, String> {
     .await
     .map(|commit| commit.trim().into())
     .map_err(|_| "Enter a branch, tag, or commit from this repository.".into())
+}
+
+pub async fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .ok()
+        .map(|branch| branch.trim_end().to_owned())
+}
+
+async fn push_from_objects(
+    root: &Path,
+    head: &str,
+    branch: &str,
+    destination: &str,
+    credential: Option<&str>,
+) -> Result<(), String> {
+    use base64::Engine;
+    let reference = format!("refs/heads/{branch}");
+    git(root, &["check-ref-format", &reference]).await?;
+    let objects = git(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ],
+    )
+    .await?;
+    let objects = objects
+        .strip_suffix('\n')
+        .ok_or("Invalid Git object directory.")?;
+    if !Path::new(objects).is_absolute() || objects.contains(['\r', '\n']) {
+        return Err("Unsupported Git object directory.".into());
+    }
+    let transport =
+        tempfile::tempdir().map_err(|_| "Could not prepare a temporary Git repository.")?;
+    git(transport.path(), &["init", "--bare", "--template=", "."]).await?;
+    fs::write(
+        transport.path().join("objects/info/alternates"),
+        format!("{objects}\n"),
+    )
+    .map_err(|_| "Could not share the committed Git objects.")?;
+    let mut command = git_command();
+    command
+        .current_dir(transport.path())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(token) = credential {
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader")
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                format!("Authorization: Basic {encoded}"),
+            )
+            .args([
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.https.allow=always",
+                "-c",
+                "http.followRedirects=false",
+            ]);
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(90),
+        command
+            .args([
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--",
+                destination,
+                &format!("{head}:{reference}"),
+            ])
+            .output(),
+    )
+    .await
+    .map_err(|_| "Push timed out. Check the remote branch before retrying.")?
+    .map_err(|_| "Could not start Git push.")?;
+    if !output.status.success() {
+        return Err("Git rejected the push. Check branch protection, write access, and whether the remote branch has newer commits.".into());
+    }
+    Ok(())
+}
+
+pub async fn push_github_branch(
+    root: &Path,
+    head: &str,
+    branch: &str,
+    repository: &tiller_integrations::GitHubRepository,
+    token: &str,
+) -> Result<(), String> {
+    push_from_objects(
+        root,
+        head,
+        branch,
+        &format!("https://github.com/{}.git", repository.slug()),
+        Some(token),
+    )
+    .await
+}
+
+pub async fn commits_behind(dir: &Path, head: &str, target: &str) -> Result<u64, String> {
+    if git(dir, &["rev-parse", "--is-shallow-repository"])
+        .await?
+        .trim()
+        != "false"
+    {
+        return Err("Fetch full repository history to measure branch divergence.".into());
+    }
+    git(dir, &["rev-list", "--count", &format!("{head}..{target}")])
+        .await
+        .map_err(|_| "Fetch the target branch to compare its current remote commit.".to_string())?
+        .trim()
+        .parse()
+        .map_err(|_| "Git returned an invalid branch divergence count.".into())
 }
 
 pub async fn github_origin(root: &Path) -> Result<tiller_integrations::GitHubRepository, String> {
@@ -163,7 +322,7 @@ pub async fn prepare(source: &Path, dest: &Path, base: Option<&str>) -> Result<S
     Ok(base)
 }
 
-fn safe_name(path: &Path) -> bool {
+pub(super) fn safe_name(path: &Path) -> bool {
     !path.as_os_str().is_empty()
         && path.components().all(|part| match part {
             Component::Normal(value) => {
@@ -173,11 +332,17 @@ fn safe_name(path: &Path) -> bool {
                     ".git"
                         | ".pi"
                         | ".secrets"
+                        | ".elivo-secrets"
+                        | ".credentials"
                         | ".ssh"
                         | ".aws"
                         | ".gnupg"
                         | ".npmrc"
                         | ".netrc"
+                        | "auth.json"
+                        | "credentials.json"
+                        | ".credentials.json"
+                        | "credentials.db"
                         | "node_modules"
                         | ".env"
                 ) && !name.starts_with(".env.")
@@ -190,6 +355,48 @@ fn safe_name(path: &Path) -> bool {
 }
 
 async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
+    if !git(dir, &["rev-parse", "--show-toplevel"])
+        .await
+        .is_ok_and(|root| Path::new(root.trim_end()) == dir)
+    {
+        let dir = dir.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            let mut folders = vec![PathBuf::new()];
+            let mut seen = 0;
+            while let Some(folder) = folders.pop() {
+                let entries = match fs::read_dir(dir.join(&folder)) {
+                    Ok(entries) => entries,
+                    Err(_) if !folder.as_os_str().is_empty() => continue,
+                    Err(_) => return Err("The project folder could not be read.".into()),
+                };
+                for entry in entries.flatten() {
+                    if seen >= 20_000 || files.len() >= 4_000 {
+                        files.sort_unstable();
+                        return Ok(files);
+                    }
+                    seen += 1;
+                    let path = folder.join(entry.file_name());
+                    if !safe_name(&path) {
+                        continue;
+                    }
+                    if let Ok(kind) = entry.file_type() {
+                        if kind.is_dir() {
+                            folders.push(path);
+                        } else if kind.is_file()
+                            && let Some(path) = path.to_str()
+                        {
+                            files.push(path.to_owned());
+                        }
+                    }
+                }
+            }
+            files.sort_unstable();
+            Ok(files)
+        })
+        .await
+        .map_err(|_| "The project folder could not be read.".to_owned())?;
+    }
     let paths = git(
         dir,
         &[
@@ -210,7 +417,12 @@ pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, 
 }
 
 pub async fn committed_package(dir: &Path, revision: &str) -> Option<serde_json::Value> {
-    let path = format!("{revision}:package.json");
+    let text = committed_manifest(dir, revision, "package.json").await?;
+    serde_json::from_str(&text).ok()
+}
+
+async fn committed_manifest(dir: &Path, revision: &str, filename: &str) -> Option<String> {
+    let path = format!("{revision}:{filename}");
     let size = git(dir, &["cat-file", "-s", &path])
         .await
         .ok()?
@@ -220,8 +432,37 @@ pub async fn committed_package(dir: &Path, revision: &str) -> Option<serde_json:
     if size > 128_000 {
         return None;
     }
-    let text = git(dir, &["cat-file", "blob", &path]).await.ok()?;
-    serde_json::from_str(&text).ok()
+    git(dir, &["cat-file", "blob", &path]).await.ok()
+}
+
+pub async fn release_versions(dir: &Path, revision: &str) -> BTreeMap<String, String> {
+    let (node, rust, python) = tokio::join!(
+        committed_package(dir, revision),
+        committed_manifest(dir, revision, "Cargo.toml"),
+        committed_manifest(dir, revision, "pyproject.toml")
+    );
+    let mut versions = BTreeMap::new();
+    if let Some(version) = node.as_ref().and_then(|doc| doc["version"].as_str()) {
+        versions.insert("package.json · version".into(), version.into());
+    }
+    for (filename, text, fields) in [
+        ("Cargo.toml", rust, &["workspace.package", "package"][..]),
+        ("pyproject.toml", python, &["project", "tool.poetry"][..]),
+    ] {
+        let Some(doc) = text.and_then(|text| toml::from_str::<toml::Table>(&text).ok()) else {
+            continue;
+        };
+        for field in fields {
+            let mut table = Some(&doc);
+            for part in field.split('.') {
+                table = table.and_then(|t| t.get(part)?.as_table());
+            }
+            if let Some(version) = table.and_then(|t| t.get("version")?.as_str()) {
+                versions.insert(format!("{filename} · {field}.version"), version.into());
+            }
+        }
+    }
+    versions
 }
 
 fn normalize_paths(paths: &str) -> Vec<String> {
@@ -262,7 +503,7 @@ pub struct EditorFile {
     pub line_ending: &'static str,
 }
 
-fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     openat2(
         CWD,
@@ -451,10 +692,22 @@ pub async fn search(
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut hits = Vec::new();
-        for path in paths
-            .into_iter()
-            .filter(|path| path.to_lowercase().contains(&filter))
-        {
+        for path in paths.into_iter().filter(|path| {
+            let path = path.to_lowercase();
+            filter
+                .split_whitespace()
+                .all(|term| match term.strip_prefix("ext:") {
+                    Some(term) => {
+                        let extension = term.trim_start_matches('.');
+                        !extension.is_empty()
+                            && Path::new(&path)
+                                .extension()
+                                .and_then(|value| value.to_str())
+                                == Some(extension)
+                    }
+                    None => path.contains(term),
+                })
+        }) {
             let Ok(text) = preview(&dir, &path) else {
                 continue;
             };
@@ -522,7 +775,20 @@ pub(super) fn read_file(
     limit: u64,
     description: &str,
 ) -> Result<Vec<u8>, String> {
-    let file = open_readable_file(dir, requested, limit, description)?;
+    read_limited(open_readable_file(dir, requested, limit, description)?, limit, description)
+}
+
+pub(super) fn read_file_on_mount(
+    root: impl rustix::fd::AsFd,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<Vec<u8>, String> {
+    let file = open_readable_at(root, requested, limit, description, rustix::fs::ResolveFlags::NO_XDEV)?;
+    read_limited(file, limit, description)
+}
+
+fn read_limited(file: fs::File, limit: u64, description: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
@@ -539,18 +805,28 @@ fn open_readable_file(
     limit: u64,
     description: &str,
 ) -> Result<fs::File, String> {
+    let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
+    open_readable_at(root, requested, limit, description, rustix::fs::ResolveFlags::empty())
+}
+
+fn open_readable_at(
+    root: impl rustix::fd::AsFd,
+    requested: &str,
+    limit: u64,
+    description: &str,
+    extra_flags: rustix::fs::ResolveFlags,
+) -> Result<fs::File, String> {
     use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     let relative = Path::new(requested);
     if !safe_name(relative) {
         return Err("This file is outside the project browser.".into());
     }
-    let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
     let opened = openat2(
         root,
         relative,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | extra_flags,
     )
     .map_err(|_| "File not found or outside the project browser.")?;
     let file = fs::File::from(opened);
@@ -687,15 +963,196 @@ pub async fn file_patch(dir: &Path, path: &str) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|_| "Git returned an unreadable patch.".into())
 }
 
+pub async fn proposal_files(root: &Path, patch: &str) -> Result<BTreeMap<String, String>, String> {
+    if !patch.starts_with("diff --git ") || patch.len() > 2_000_000 {
+        return Err("Pi needs to return a Git unified diff of at most 2 MB.".into());
+    }
+    let mut starts = vec![0];
+    starts.extend(
+        patch
+            .match_indices("\ndiff --git ")
+            .map(|(offset, _)| offset + 1),
+    );
+    starts.push(patch.len());
+    if starts.len() > 201 {
+        return Err("A proposal can change at most 200 files.".into());
+    }
+    let mut files = BTreeMap::new();
+    for region in starts.windows(2) {
+        let diff = &patch[region[0]..region[1]];
+        if diff.chars().count() > 175_000
+            || diff.lines().any(|line| {
+                line.starts_with("rename ")
+                    || line.starts_with("copy ")
+                    || line.starts_with("GIT binary patch")
+                    || (line.contains("mode ")
+                        && !line.starts_with([' ', '+', '-'])
+                        && line
+                            .split_whitespace()
+                            .last()
+                            .is_some_and(|mode| matches!(mode, "120000" | "160000")))
+            })
+        {
+            return Err("Propose text file changes within the preview limit. Renames, binary files, symbolic links and submodules are unsupported.".into());
+        }
+        let stats = git_patch(root, diff, &["--numstat", "-z"]).await?;
+        let path = proposal_path(&stats)?;
+        let reverse = git_patch(root, diff, &["--reverse", "--numstat", "-z"]).await?;
+        let reverse_path = proposal_path(&reverse)?;
+        if reverse_path == "dev/null"
+            && diff.lines().any(|line| line == "--- /dev/null")
+            && !diff.lines().any(|line| line.starts_with("new file mode "))
+        {
+            return Err(format!(
+                "The proposed patch is malformed. The new file {path} is missing a new file mode header."
+            ));
+        }
+        if reverse_path != path
+            || !safe_name(Path::new(path))
+            || files.insert(path.to_owned(), diff.to_owned()).is_some()
+        {
+            return Err(
+                "The proposal contains an unsafe, renamed or duplicate project path.".into(),
+            );
+        }
+    }
+    Ok(files)
+}
+
+/// Fill in Git's regular-file mode for an unambiguous text creation.
+/// Leave other metadata and path layouts to Git and the proposal validator.
+pub fn normalize_new_file_headers(patch: &str) -> (String, usize) {
+    let mut lines = patch.split_inclusive('\n');
+    let mut normalized = String::with_capacity(patch.len());
+    let mut count = 0;
+    while let Some(line) = lines.next() {
+        normalized.push_str(line);
+        let Some((old, new)) = line
+            .trim_end_matches('\n')
+            .strip_prefix("diff --git a/")
+            .and_then(|paths| paths.split_once(" b/"))
+        else {
+            continue;
+        };
+        if old != new
+            || new
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\\'))
+            || !safe_name(Path::new(new))
+        {
+            continue;
+        }
+        let mut next = lines.clone();
+        if next.next() == Some("--- /dev/null\n")
+            && next
+                .next()
+                .and_then(|line| line.strip_prefix("+++ b/"))
+                .and_then(|path| path.strip_suffix('\n'))
+                == Some(new)
+            && next
+                .next()
+                .is_some_and(|line| line.starts_with("@@ -0,0 +"))
+        {
+            normalized.push_str("new file mode 100644\n");
+            count += 1;
+        }
+    }
+    (normalized, count)
+}
+
+/// Count the lines in each model-written hunk without changing its coordinates,
+/// file metadata, or body. Git still validates the result against the project.
+pub fn recount_proposal(patch: &str) -> (String, usize) {
+    fn range(input: &str) -> Option<(&str, usize)> {
+        let (start, count) = match input.split_once(',') {
+            Some((start, count)) => (start, count.parse().ok()?),
+            None => (input, 1),
+        };
+        start.parse::<usize>().ok()?;
+        Some((start, count))
+    }
+
+    fn hunk_header(line: &str) -> Option<(&str, usize, &str, usize, &str)> {
+        let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+        let (new, suffix) = rest.split_once(" @@")?;
+        let (old_start, old_count) = range(old)?;
+        let (new_start, new_count) = range(new)?;
+        Some((old_start, old_count, new_start, new_count, suffix))
+    }
+
+    let mut lines = patch.split_inclusive('\n').peekable();
+    let mut corrected = String::with_capacity(patch.len());
+    let mut changes = 0;
+    while let Some(line) = lines.next() {
+        let Some((old_start, old_count, new_start, new_count, suffix)) = hunk_header(line) else {
+            corrected.push_str(line);
+            continue;
+        };
+        let mut consumed = 0;
+        let mut produced = 0;
+        let mut body = Vec::new();
+        while let Some(next) = lines.peek() {
+            match next.as_bytes().first() {
+                Some(b' ') => {
+                    consumed += 1;
+                    produced += 1;
+                }
+                Some(b'-') => consumed += 1,
+                Some(b'+') => produced += 1,
+                Some(b'\\') if next.trim_end() == "\\ No newline at end of file" => {}
+                _ => break,
+            }
+            body.push(lines.next().expect("the hunk body line was peeked"));
+        }
+        if (consumed, produced) != (old_count, new_count) && (consumed != 0 || produced != 0) {
+            use std::fmt::Write;
+            let _ = write!(
+                corrected,
+                "@@ -{old_start},{consumed} +{new_start},{produced} @@{suffix}"
+            );
+            changes += 1;
+        } else {
+            corrected.push_str(line);
+        }
+        for line in body {
+            corrected.push_str(line);
+        }
+    }
+    (corrected, changes)
+}
+
+fn proposal_path(stats: &[u8]) -> Result<&str, String> {
+    let record = std::str::from_utf8(stats).map_err(|_| "The proposal has a non-UTF-8 path.")?;
+    let record = record
+        .strip_suffix('\0')
+        .ok_or("The proposal did not describe a file.")?;
+    let mut columns = record.splitn(3, '\t');
+    let count = |part: Option<&str>| part.is_some_and(|value| value.parse::<usize>().is_ok());
+    if !count(columns.next()) || !count(columns.next()) {
+        return Err("Only text changes can be proposed.".into());
+    }
+    let path = columns.next().ok_or("A patch is missing its path.")?;
+    if path.chars().any(char::is_control) {
+        return Err("The proposal contains an invalid project path.".into());
+    }
+    Ok(path)
+}
+
+pub async fn check_patch(root: &Path, patch: &str) -> Result<(), String> {
+    git_patch(root, patch, &["--check"]).await.map(|_| ())
+}
+
 pub async fn apply_patch(root: &Path, patch: String) -> Result<(), String> {
-    run_apply(root, &patch, false).await
+    git_patch(root, &patch, &[]).await.map(|_| ())
 }
 
 pub async fn verify_applied(root: &Path, patch: &str) -> bool {
-    run_apply(root, patch, true).await.is_ok()
+    git_patch(root, patch, &["--reverse", "--check"])
+        .await
+        .is_ok()
 }
 
-async fn run_apply(root: &Path, patch: &str, verify: bool) -> Result<(), String> {
+async fn git_patch(root: &Path, patch: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     if patch.is_empty() || patch.len() > 2_000_000 {
         return Err("Select changes totaling at most 2 MB.".into());
     }
@@ -703,13 +1160,11 @@ async fn run_apply(root: &Path, patch: &str, verify: bool) -> Result<(), String>
     command
         .current_dir(root)
         .args(["apply", "--binary", "--whitespace=nowarn"]);
-    if verify {
-        command.args(["--reverse", "--check"]);
-    }
+    command.args(args);
     let mut child = command
         .arg("-")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Could not start Git.")?;
@@ -735,11 +1190,29 @@ async fn run_apply(root: &Path, patch: &str, verify: bool) -> Result<(), String>
             .chars()
             .take(1000)
             .collect();
-        return Err(format!(
-            "Git could not apply the selection. Check for overlapping edits or changes already applied. {problem}"
-        ));
+        let detail = problem.trim();
+        if detail.contains("corrupt patch")
+            || detail.contains("patch fragment without header")
+            || detail.contains("unrecognized input")
+            || detail.contains("No valid patches")
+        {
+            return Err(format!(
+                "The proposed patch is malformed. Tiller could not validate it and did not apply changes. {detail}"
+            ));
+        }
+        if detail.contains("patch does not apply")
+            || detail.contains("already exists in working directory")
+            || detail.contains("does not exist in working directory")
+            || detail.contains(": No such file or directory")
+        {
+            return Err(format!(
+                "The patch does not match the working project. Review the affected files for changes before applying again. {detail}"
+            ));
+        }
+        return Err(format!("Git rejected the selected patch. {detail}"));
     }
-    written.map_err(|_| "Git did not read the complete patch.".into())
+    written.map_err(|_| "Git did not read the complete patch.")?;
+    Ok(output.stdout)
 }
 
 pub async fn command(
@@ -761,21 +1234,18 @@ pub async fn command(
     .await
 }
 
-pub async fn verification_command(
-    dir: &Path,
-    plan: &tiller_core::VerificationPlan,
-    bundled_node: Option<&Path>,
-) -> io::Result<(bool, String)> {
-    let timeout = if plan.setup.is_empty() { 90 } else { 180 };
-    sandbox_command(dir, plan, Duration::from_secs(timeout), bundled_node).await
+pub(super) fn shell_trap(command: &str) -> bool {
+    command.split([';', '|', '&', '\n']).any(|segment| {
+        let mut words = segment.split_ascii_whitespace();
+        words.any(|w| w.rsplit('/').next() == Some("pkill"))
+            && words.any(|flag| {
+                flag == "--full"
+                    || flag.starts_with('-') && !flag.starts_with("--") && flag.contains('f')
+            })
+    })
 }
 
-async fn sandbox_command(
-    dir: &Path,
-    plan: &tiller_core::VerificationPlan,
-    timeout: Duration,
-    bundled_node: Option<&Path>,
-) -> io::Result<(bool, String)> {
+pub(super) fn project_sandbox(dir: &Path, bundled_node: Option<&Path>) -> Command {
     let node = bundled_node
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -788,7 +1258,15 @@ async fn sandbox_command(
                 })
         })
         .and_then(|p| p.canonicalize().ok());
-    let mut sandbox = Command::new("bwrap");
+    let mut sandbox = Command::new("/usr/bin/python3");
+    sandbox
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            tiller_providers::PROJECT_MOUNTS,
+        ])
+        .arg(dir);
     sandbox.env_clear().kill_on_drop(true).args([
         "--die-with-parent",
         "--new-session",
@@ -826,24 +1304,31 @@ async fn sandbox_command(
     if let Some(node) = node {
         sandbox.arg("--ro-bind").arg(node).arg("/run/node");
     }
-    const STARTED: &str = "TILLER_SANDBOX_STARTED\n";
-    const RUNTIMES_READY: &str = "TILLER_RUNTIMES_READY\n";
-    const READY: &str = "TILLER_TEST_STARTED\n";
-    let output = tokio::time::timeout(
-        timeout,
-        sandbox
-            .arg("--ro-bind")
-            .arg(dir)
-            .arg("/work")
-            .args([
-                "--chdir",
-                "/work",
-                "/usr/bin/sh",
-                "-c",
-                r#"printf 'TILLER_SANDBOX_STARTED\n'
+    sandbox.arg("--tiller-project");
+    sandbox
+}
+
+pub(super) fn verification_sandbox(
+    dir: &Path,
+    plan: &tiller_core::VerificationPlan,
+    bundled_node: Option<&Path>,
+    markers: bool,
+) -> Command {
+    let mut sandbox = project_sandbox(dir, bundled_node);
+    sandbox.args([
+        "/usr/bin/timeout",
+        "--kill-after=2",
+        if plan.setup.is_empty() { "90" } else { "180" },
+    ]);
+    sandbox
+        .args([
+            "/usr/bin/sh",
+            "-c",
+            r#"markers=$3
+                [ "$markers" = on ] && printf 'TILLER_SANDBOX_STARTED\n'
                 test_command=$1
                 setup_command=$2
-                shift 2
+                shift 3
                 check_versions() {
                     while [ "$#" -ge 2 ]; do
                         case "$1" in node|npm|python3|cargo|rustc) ;; *) return 1 ;; esac
@@ -856,7 +1341,7 @@ async fn sandbox_command(
                     done
                 }
                 check_versions "$@" || exit 1
-                printf 'TILLER_RUNTIMES_READY\n'
+                [ "$markers" = on ] && printf 'TILLER_RUNTIMES_READY\n'
                 if [ -n "$setup_command" ]; then
                     export TILLER_DEPS=/tmp/tiller-deps
                     export PATH="$TILLER_DEPS/bin:$PATH"
@@ -866,41 +1351,73 @@ async fn sandbox_command(
                     /usr/bin/sh -c "$setup_command" >&2 || exit 1
                     check_versions "$@" || exit 1
                 fi
-                printf 'TILLER_TEST_STARTED\n'
+                [ "$markers" = on ] && printf 'TILLER_TEST_STARTED\n'
                 exec /usr/bin/sh -c "$test_command""#,
-                "tiller-verification",
-                plan.test.as_str(),
-                plan.setup.as_str(),
-            ])
-            .args(
-                plan.runtimes
-                    .iter()
-                    .flat_map(|(tool, version)| [tool, version]),
-            )
-            .output(),
+            "tiller-verification",
+            plan.test.as_str(),
+            plan.setup.as_str(),
+            if markers { "on" } else { "off" },
+        ])
+        .args(
+            plan.runtimes
+                .iter()
+                .flat_map(|(tool, version)| [tool, version]),
+        );
+    sandbox
+}
+
+async fn sandbox_command(
+    dir: &Path,
+    plan: &tiller_core::VerificationPlan,
+    timeout: Duration,
+    bundled_node: Option<&Path>,
+) -> io::Result<(bool, String)> {
+    if shell_trap(&plan.test) || shell_trap(&plan.setup) {
+        return Err(io::Error::other(
+            "The check can terminate its own shell. Target a process ID instead.",
+        ));
+    }
+    verification_output(
+        verification_sandbox(dir, plan, bundled_node, true),
+        plan,
+        timeout,
     )
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Isolated command timed out"))??;
+}
+pub(super) async fn verification_output(
+    mut sandbox: Command,
+    plan: &tiller_core::VerificationPlan,
+    timeout: Duration,
+) -> io::Result<(bool, String)> {
+    const STARTED: &str = "TILLER_SANDBOX_STARTED\n";
+    const RUNTIMES_READY: &str = "TILLER_RUNTIMES_READY\n";
+    const READY: &str = "TILLER_TEST_STARTED\n";
+    let output = tokio::time::timeout(timeout, sandbox.output())
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Isolated command timed out"))??;
     let stdout = String::from_utf8_lossy(&output.stdout);
+    fn display(s: &str, limit: usize) -> String {
+        if tiller_channel::private(s) {
+            "[private command output redacted]".into()
+        } else {
+            s.chars().take(limit).collect()
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let Some(stdout) = stdout.strip_prefix(STARTED) else {
-        return Err(io::Error::other(
-            "The isolated environment could not start. Check Bubblewrap in Connections.",
-        ));
+        return Err(io::Error::other(format!(
+            "The isolated command could not start. {}",
+            display(&stderr, 1200)
+        )));
     };
     let Some(stdout) = stdout.strip_prefix(RUNTIMES_READY) else {
-        let details: String = String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .take(1000)
-            .collect();
+        let details: String = display(&stderr, 1000);
         return Err(io::Error::other(format!(
             "Pinned runtime check failed. {details}"
         )));
     };
     let Some(stdout) = stdout.strip_prefix(READY) else {
-        let details: String = String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .take(4000)
-            .collect();
+        let details: String = display(&stderr, 4000);
         return Err(io::Error::other(format!(
             "Dependency setup failed. {details}"
         )));
@@ -910,8 +1427,8 @@ async fn sandbox_command(
     } else {
         "Dependency setup completed.\n".into()
     };
-    text.extend(stdout.chars().take(12000));
-    text.extend(String::from_utf8_lossy(&output.stderr).chars().take(6000));
+    text.push_str(&display(stdout, 12000));
+    text.push_str(&display(&stderr, 6000));
     Ok((output.status.success(), text))
 }
 
@@ -921,6 +1438,80 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[tokio::test]
+    async fn optional_agent_worktree_uses_committed_head_and_removes_unpublished_checkouts(){
+        let project=tempfile::tempdir().unwrap();
+        let runtime=tempfile::tempdir().unwrap();
+        git(project.path(), &["init","-q"]).await.unwrap();
+        fs::write(project.path().join("source"),"committed").unwrap();
+        git(project.path(), &["add","source"]).await.unwrap();
+        git(project.path(), &["-c","user.name=Tiller","-c","user.email=test@example.invalid","commit","-qm","setup"]).await.unwrap();
+        fs::write(project.path().join("source"),"unsaved change").unwrap();
+        let checkout=super::agent_worktree(project.path(),runtime.path()).await.unwrap();
+        assert_eq!(fs::read_to_string(checkout.path.join("source")).unwrap(),"committed");
+        assert!(!checkout.path.starts_with(runtime.path()));
+        let plan=tiller_core::VerificationPlan{setup:String::new(),test:"grep -qx committed source".into(),runtimes:Default::default()};
+        let mut sandbox=super::verification_sandbox(&checkout.path,&plan,None,true);
+        sandbox.env("TILLER_PRIVATE_ROOT",runtime.path());
+        assert!(super::verification_output(sandbox,&plan,std::time::Duration::from_secs(20)).await.unwrap().0);
+        let path=checkout.path.clone();
+        drop(checkout);
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(project.path().join("source")).unwrap(),"unsaved change");
+    }
+
+    #[tokio::test]
+    async fn plain_project_folder_supports_browsing_and_excludes_private_paths() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        fs::write(root.join("index.html"), "<h1>Hello</h1>").unwrap();
+        fs::write(root.join(".env.local"), "private").unwrap();
+        symlink("index.html", root.join("linked.html")).unwrap();
+        assert_eq!(super::open_folder(root.to_str().unwrap()).unwrap(), root);
+        assert_eq!(super::files(&root).await.unwrap(), ["index.html"]);
+        assert_eq!(
+            super::preview(&root, "index.html").unwrap(),
+            "<h1>Hello</h1>"
+        );
+        assert!(!root.join(".git").exists());
+    }
+
+    #[tokio::test]
+    async fn new_file_proposal_explains_missing_mode() {
+        let folder = tempfile::tempdir().unwrap();
+        let patch = "diff --git a/index.html b/index.html\n--- /dev/null\n+++ b/index.html\n@@ -0,0 +1 @@\n+Hello\n";
+        let error = super::proposal_files(folder.path(), patch)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("index.html is missing a new file mode header"),
+            "{error}"
+        );
+        assert!(!folder.path().join("index.html").exists());
+    }
+
+    #[tokio::test]
+    async fn normalizes_missing_header_on_an_unambiguous_new_text_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let raw = "diff --git a/index.html b/index.html\n--- /dev/null\n+++ b/index.html\n@@ -0,0 +1 @@\n+Hello\n";
+        let (patch, count) = super::normalize_new_file_headers(raw);
+        assert_eq!(count, 1);
+        assert_eq!(
+            super::normalize_new_file_headers(&patch),
+            (patch.clone(), 0)
+        );
+        super::proposal_files(folder.path(), &patch).await.unwrap();
+        super::check_patch(folder.path(), &patch).await.unwrap();
+        fs::write(folder.path().join("index.html"), "Keep").unwrap();
+        assert!(super::check_patch(folder.path(), &patch).await.is_err());
+        let rename = raw.replace("a/index.html", "a/other.html");
+        assert_eq!(
+            super::normalize_new_file_headers(&rename),
+            (rename.clone(), 0)
+        );
+    }
 
     #[test]
     fn file_reads_reject_a_symlink_in_the_project_root() {
@@ -1032,6 +1623,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn release_check_reads_versions_at_target_and_counts_missing_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        git(root, &["init", "-q"]).await.unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion='1.0.0'",
+        )
+        .unwrap();
+        git(root, &["add", "Cargo.toml"]).await.unwrap();
+        let commit = [
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-qm",
+            "fixture",
+        ];
+        git(root, &commit).await.unwrap();
+        let old = super::revision(root, "HEAD").await.unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion='2.0.0'",
+        )
+        .unwrap();
+        git(root, &["add", "Cargo.toml"]).await.unwrap();
+        git(root, &commit).await.unwrap();
+        let new = super::revision(root, "HEAD").await.unwrap();
+        assert_eq!(super::commits_behind(root, &old, &new).await.unwrap(), 1);
+        assert_eq!(super::commits_behind(root, &new, &old).await.unwrap(), 0);
+        assert_eq!(
+            super::release_versions(root, &old).await["Cargo.toml · workspace.package.version"],
+            "1.0.0"
+        );
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "--bare", "-q"]).await.unwrap();
+        let destination = remote.path().to_str().unwrap();
+        git(root, &["tag", "local-only"]).await.unwrap();
+        super::push_from_objects(root, &old, "release/demo", destination, None)
+            .await
+            .unwrap();
+        let target_ref = "refs/heads/release/demo";
+        assert_eq!(
+            super::revision(remote.path(), target_ref).await.unwrap(),
+            old
+        );
+        assert!(
+            super::revision(remote.path(), "refs/tags/local-only")
+                .await
+                .is_err()
+        );
+        super::push_from_objects(root, &new, "release/demo", destination, None)
+            .await
+            .unwrap();
+        assert!(
+            super::push_from_objects(root, &old, "release/demo", destination, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            super::revision(remote.path(), target_ref).await.unwrap(),
+            new
+        );
+    }
+
+    #[tokio::test]
     async fn github_origin_uses_the_registered_root_and_local_fetch_url() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -1109,11 +1767,14 @@ mod tests {
         fs::write(root.join("two.txt"), "local change\n").unwrap();
         let conflicting = file_patch(&run, "two.txt").await.unwrap();
         let new_file = file_patch(&run, "new file.txt").await.unwrap();
-        assert!(
-            apply_patch(&root, new_file.clone() + &conflicting)
-                .await
-                .is_err()
-        );
+        let conflict = apply_patch(&root, new_file.clone() + &conflicting)
+            .await
+            .unwrap_err();
+        assert!(conflict.contains("does not match the working project"));
+        let malformed = conflicting.replace("@@ -1 +1 @@", "@@ -1 +1,8 @@");
+        let problem = apply_patch(&root, malformed).await.unwrap_err();
+        assert!(problem.contains("proposed patch is malformed"));
+        assert!(!problem.contains("does not match"));
         assert!(!root.join("new file.txt").exists());
         assert_eq!(fs::read_to_string(root.join("one.txt")).unwrap(), "one\n");
         assert_eq!(
@@ -1136,5 +1797,17 @@ mod tests {
             "local change\n"
         );
         assert!(git(&root, &["diff", "--cached"]).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn recount_preserves_hunk_coordinates_markers_and_other_files() {
+        let incorrect = concat!(
+            "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -3,7 +3,2 @@ fn first()\n",
+            " context\n-old\n+new\n+another line\n\\ No newline at end of file\n",
+            "diff --git a/two b/two\n--- a/two\n+++ b/two\n@@ -8 +8 @@\n-old\n+new\n"
+        );
+        let expected = incorrect.replace("@@ -3,7 +3,2 @@", "@@ -3,2 +3,3 @@");
+        assert_eq!(super::recount_proposal(incorrect), (expected.clone(), 1));
+        assert_eq!(super::recount_proposal(&expected), (expected, 0));
     }
 }

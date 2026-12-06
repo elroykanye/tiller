@@ -169,6 +169,7 @@ impl Journal {
 }
 
 pub(super) struct WorkspaceSync {
+    ledger: Option<std::path::PathBuf>,
     journal: Mutex<Journal>,
     changes: watch::Sender<u64>,
 }
@@ -177,6 +178,7 @@ impl WorkspaceSync {
     pub fn new(initial: Value) -> Self {
         let (changes, _) = watch::channel(0);
         Self {
+            ledger: None,
             journal: Mutex::new(Journal {
                 latest: initial,
                 cursor: Cursor {
@@ -190,6 +192,11 @@ impl WorkspaceSync {
         }
     }
 
+    pub fn with_ledger(mut self, root: std::path::PathBuf) -> Self {
+        self.ledger = Some(root);
+        self
+    }
+
     pub fn record(&self, snapshot: Value) {
         let mut journal = self
             .journal
@@ -198,6 +205,56 @@ impl WorkspaceSync {
         let patch = differences(&journal.latest, &snapshot);
         if patch.is_empty() {
             return;
+        }
+        if let Some(root) = self.ledger.as_deref() {
+            let at = super::evidence_now();
+            let mut rows = Vec::new();
+            for (entity, changes) in &patch {
+                for row in &changes.create {
+                    rows.push(json!({"at":at,"entity":entity,"id":row["id"],"action":"created"}));
+                }
+                for edit in &changes.edit {
+                    let fields: Vec<_> = edit
+                        .set
+                        .keys()
+                        .chain(edit.splice.keys())
+                        .chain(&edit.remove)
+                        .collect();
+                    rows.push(json!({"at":at,"entity":entity,"id":edit.id,"action":"updated","fields":fields}));
+                }
+                for id in &changes.remove {
+                    rows.push(json!({"at":at,"entity":entity,"id":id,"action":"removed"}));
+                }
+            }
+            for row in &mut rows {
+                let collection = row["entity"].as_str().unwrap_or("");
+                let id = row["id"].as_str().unwrap_or("");
+                let source = if row["action"] == "removed" {
+                    &journal.latest
+                } else {
+                    &snapshot
+                };
+                if let Some(item) = source[collection]
+                    .as_array()
+                    .and_then(|items| items.iter().find(|i| i["id"] == id))
+                {
+                    let project = if collection == "projects" {
+                        item["id"].clone()
+                    } else {
+                        item["project_id"].clone()
+                    };
+                    let chat = if collection == "chats" {
+                        item["id"].clone()
+                    } else {
+                        item["chat_id"].clone()
+                    };
+                    row["project"] = project;
+                    row["chat"] = chat;
+                }
+            }
+            if let Err(e) = super::ledger::append(root, &rows) {
+                eprintln!("Tiller could not append workspace activity: {e}");
+            }
         }
         journal.latest = snapshot;
         journal.cursor.revision += 1;
@@ -342,7 +399,7 @@ mod tests {
         std::fs::create_dir(&runner.app.file).unwrap();
         let mut data = runner.app.data.lock().await;
         data.chats.push(new_chat("unwritten".into(), None));
-        assert!(persist(&runner.app, &data).is_err());
+        assert!(persist(&runner.app, &mut data).is_err());
         drop(data);
         let unchanged = sync.next(Some(&cursor), Duration::ZERO).await;
         assert_eq!(initial["cursor"], unchanged["cursor"]);

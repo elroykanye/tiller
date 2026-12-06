@@ -37,6 +37,15 @@ body { margin: 0; }
   background-color: color-mix(in srgb, var(--tiller-selection) 86%, var(--tiller-paper));
 }
 .file-tree { list-style: none; margin: 0; padding: 0; }
+.file-tree [data-file-tree-row] {
+  height: 24px;
+  padding-inline-end: var(--space-1);
+  cursor: pointer;
+  user-select: none;
+}
+.file-tree [data-file-tree-row]:hover, .file-tree [data-file-tree-row][data-tiller-indicator] { background: var(--gray-a4); }
+.file-tree-icon { display: inline-flex; flex-shrink: 0; color: var(--gray-11); }
+.radix-themes .file-tree-menu .rt-ContextMenuItem { min-height: 1.625rem; }
 .file-tree [role="treeitem"]:focus { outline: none; }
 .file-tree [role="treeitem"]:focus-visible > [data-file-tree-row] {
   outline: 2px solid var(--accent-9);
@@ -141,3 +150,65 @@ body { margin: 0; }
 .tiller-markdown-code code { white-space: inherit; overflow-wrap: inherit; }
 .tiller-markdown-table table { table-layout: fixed; width: 100%; }
 .tiller-markdown-table :is(th, td) { overflow-wrap: anywhere; white-space: normal; }
+
+
+.tiller-syntax :is(.tok-keyword,.tok-atom,.tok-heading,.tok-strong) { color: var(--violet-11); }
+.tiller-syntax :is(.tok-string,.tok-string2,.tok-emphasis,.tok-inserted) { color: var(--green-11); }
+.tiller-syntax :is(.tok-number,.tok-bool,.tok-macroName) { color: var(--amber-11); }
+.tiller-syntax :is(.tok-typeName,.tok-className,.tok-namespace) { color: var(--cyan-11); }
+.tiller-syntax :is(.tok-propertyName,.tok-link,.tok-url,.tok-variableName2) { color: var(--blue-11); }
+.tiller-syntax :is(.tok-comment,.tok-meta) { color: var(--gray-11); }
+.tiller-syntax :is(.tok-invalid,.tok-deleted) { color: var(--red-11); }
+
+:root { --tiller-menu-item-height: 2.125rem; --tiller-menu-gap: 0.375rem; }
+:root[data-tiller-menu-spacing="compact"] { --tiller-menu-item-height: 1.75rem; --tiller-menu-gap: 0.25rem; }
+:root[data-tiller-menu-spacing="roomy"] { --tiller-menu-item-height: 2.5rem; --tiller-menu-gap: 0.625rem; }
+.radix-themes .tiller-navigation { row-gap: var(--tiller-menu-gap); }
+.radix-themes .tiller-chat-row { min-height: var(--tiller-menu-item-height); }
+.radix-themes :is(.rt-SelectItem,.rt-DropdownMenuItem,.rt-ContextMenuItem,[role="menuitemcheckbox"],[role="menuitemradio"]) {
+  min-height: var(--tiller-menu-item-height);
+}
+
+/* Keep spacing on the actual controls. Radix size variants only size their inner widgets. */
+:root { --tiller-rail-gap: 0.75rem; --tiller-rail-target: 2.75rem; --tiller-session-row: 2.625rem; }
+:root[data-tiller-menu-spacing="compact"] { --tiller-rail-gap: 0.5rem; --tiller-rail-target: 2.5rem; --tiller-session-row: 2.25rem; }
+:root[data-tiller-menu-spacing="roomy"] { --tiller-rail-gap: 1rem; --tiller-rail-target: 3rem; --tiller-session-row: 3rem; }
+.radix-themes .tiller-navigation { row-gap: var(--tiller-rail-gap); }
+.radix-themes .tiller-navigation > .rt-IconButton {
+  flex-shrink: 0;
+  min-height: var(--tiller-rail-target);
+  min-width: var(--tiller-rail-target);
+  margin: 0;
+}
+.radix-themes .tiller-chat-row,
+.radix-themes .tiller-chat-row > button:first-child { min-height: var(--tiller-session-row); }
+.radix-themes .tiller-chat-row > button:first-child { padding-inline: var(--space-2); }
+.radix-themes[data-tiller-tone="editor"].dark {
+  --color-background: #1a1e25;
+  --color-panel-solid: #202630;
+  --color-panel-translucent: #202630;
+}
+.radix-themes[data-tiller-accent="blue"] { --tiller-selection: #4b79bc; }
+.radix-themes[data-tiller-accent="blue"].dark { --tiller-selection: #91baff; }
+.tiller-exchange {
+  width: min(42rem, 100%);
+  border: 1px solid var(--gray-a6);
+  border-inline-start: 3px solid var(--tiller-selection);
+  border-radius: var(--radius-3);
+  background: var(--gray-a2);
+}
+.tiller-session-record {
+  border-bottom: 1px solid var(--gray-a5);
+  padding: var(--space-2) var(--space-1);
+}
+
+@media (max-width: 1150px) {
+  [data-tiller-pane="toolbar"] { flex-wrap: wrap; height: auto; padding-block: var(--space-1); }
+  [data-tiller-pane="toolbar"] > div { flex-wrap: wrap; }
+}
+@media (max-width: 750px) {
+  [data-tiller-pane="toolbar"] { justify-content: flex-start; }
+  [data-tiller-pane="toolbar"] .rt-SelectTrigger { max-width: 10rem; }
+  .tiller-navigation { width: 46px; }
+  [data-tiller-pane="status"] { overflow-x: auto; }
+}

@@ -46,11 +46,12 @@ export function RunEvidencePanel({run}:{run:Run}) {
     ? 'Measured work · '+duration(total)+(measured.length<work.length?' · partial':'')
     : work.length?'Work duration unknown':run.status==='Queued'&&spans.length?'Waiting for a worker':'No timing recorded';
 
-  async function save(){
+  async function save(receipt:boolean){
+    const action=receipt?'export-receipt':'export-run';
     setWriting(true);setProblem('');setMessage('');
     try {
-      const result=await request<{saved:boolean}>('desktop/export-run',{run_id:run.id},{'x-tiller-desktop':'export-run'});
-      if(result.saved)setMessage('Run evidence saved.');
+      const result=await request<{saved:boolean}>('desktop/'+action,{run_id:run.id},{'x-tiller-desktop':action});
+      if(result.saved)setMessage(receipt?'Run receipt saved.':'Run evidence saved.');
     } catch(error){setProblem((error as Error).message);}
     finally{setWriting(false);}
   }
@@ -58,9 +59,9 @@ export function RunEvidencePanel({run}:{run:Run}) {
   return <Box px="3" py="2" role="region" aria-label="Run evidence" style={{borderBottom:'1px solid var(--gray-a5)'}}>
     <Flex align="center" justify="between" gap="2" wrap="wrap">
       <Text size="2" weight="medium">{headline}</Text>
-      {location.protocol==='tiller:'
-        ? <Button size="1" variant="soft" color="gray" disabled={writing} onClick={()=>void save()}><Download size={13}/> Export evidence</Button>
-        : <Button size="1" variant="soft" color="gray" asChild><a download href={'/api/runs/'+encodeURIComponent(run.id)+'/evidence'}><Download size={13}/> Export evidence</a></Button>}
+      <Flex gap="1" wrap="wrap">{(['receipt','evidence'] as const).map(kind=>location.protocol==='tiller:'
+        ? <Button key={kind} size="1" variant="soft" color="gray" disabled={writing} onClick={()=>void save(kind==='receipt')}><Download size={13}/> Export {kind}</Button>
+        : <Button key={kind} size="1" variant="soft" color="gray" asChild><a download href={'/api/runs/'+encodeURIComponent(run.id)+'/'+kind}><Download size={13}/> Export {kind}</a></Button>)}</Flex>
     </Flex>
     {evidence?.failure&&<Badge mt="2" color="amber">{failures[evidence.failure]}</Badge>}
     {spans.length>0&&<Box mt="2">

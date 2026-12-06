@@ -1,0 +1,1383 @@
+use super::{Engine, ResponseUsage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    io::{BufRead, Read},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompactionBudget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserve_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompactionOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserve_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_overrides: BTreeMap<String, CompactionBudget>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderRetry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_retry_delay_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct RetryOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_delay_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_agent_delay_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderRetry>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PiTransport {
+    Auto,
+    Sse,
+    Websocket,
+    WebsocketCached,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheWarming {
+    Off,
+    Streaming,
+    Idle,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct RuntimeOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_warming: Option<CacheWarming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<PiTransport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_idle_timeout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub websocket_connect_timeout_ms: Option<u32>,
+}
+
+impl RuntimeOptions {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(values) = &self.compaction {
+            let valid = |value: Option<u32>| value.is_none_or(|tokens| tokens <= 1_000_000);
+            if !valid(values.keep_recent_tokens)
+                || !valid(values.reserve_tokens)
+                || values.model_overrides.len() > 64
+                || values.model_overrides.iter().any(|(name, value)| {
+                    !name.split_once('/').is_some_and(|(provider, model)| {
+                        !provider.is_empty()
+                            && !model.is_empty()
+                            && name.len() <= 200
+                            && name.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || b"/_-.:".contains(&byte)
+                            })
+                            && !matches!(provider, "__proto__" | "constructor" | "prototype")
+                    }) || !valid(value.keep_recent_tokens)
+                        || !valid(value.reserve_tokens)
+                })
+            {
+                return Err(
+                    "Use valid provider/model IDs and compaction budgets of up to 1,000,000 tokens.",
+                );
+            }
+        }
+        if self.retry.as_ref().is_some_and(|retry| {
+            retry.max_retries.is_some_and(|count| count > 12)
+                || retry
+                    .provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.max_retries.is_some_and(|count| count > 12))
+        }) {
+            return Err("Pi retry limits must be between zero and twelve.");
+        }
+        for timeout in [self.http_idle_timeout_ms, self.websocket_connect_timeout_ms]
+            .into_iter()
+            .chain(
+                self.retry
+                    .iter()
+                    .flat_map(|retry| [retry.base_delay_ms, retry.max_agent_delay_ms]),
+            )
+            .chain(
+                self.retry
+                    .iter()
+                    .filter_map(|retry| retry.provider.as_ref())
+                    .flat_map(|retry| [retry.timeout_ms, retry.max_retry_delay_ms]),
+            )
+            .flatten()
+        {
+            if timeout > 3_600_000 {
+                return Err("Enter a Pi timeout or retry delay of at most 3,600,000 milliseconds.");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn load(directory: &Path) -> io::Result<RuntimeOptions> {
+    match fs::read(directory.join("tiller-pi-runtime.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(RuntimeOptions::default()),
+        Err(problem) => Err(problem),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PiResource {
+    pub kind: String,
+    pub name: Option<String>,
+    pub path: Option<String>,
+    pub scope: Option<String>,
+    pub origin: Option<String>,
+    pub status: String,
+    pub selected_path: Option<String>,
+    pub description: Option<String>,
+    pub package_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PiInventory {
+    #[serde(default)]
+    pub resources: Vec<PiResource>,
+    #[serde(default)]
+    pub diagnostics: Vec<PiResource>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub active_tools: Vec<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub observed_at: Option<u64>,
+    pub effective: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_activity: Option<PiCacheActivity>,
+    #[serde(skip)]
+    pub(super) cache_owner: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct PiCacheActivity {
+    pub requests: u64,
+    pub completed: u64,
+    pub unconfirmed: u64,
+    pub with_cache_reads: u64,
+    pub without_cache_reads: u64,
+    pub usage: ResponseUsage,
+}
+
+impl PiInventory {
+    pub(super) fn note_cache_event(&mut self, record: &str) {
+        if record.len() > 2048 {
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(record) else {
+            return;
+        };
+        if let Some(phase) = event["refresh"].as_str()
+            && matches!(phase, "started" | "completed" | "unconfirmed")
+        {
+            let activity = self
+                .cache_activity
+                .get_or_insert_with(PiCacheActivity::default);
+            match phase {
+                "started" => activity.requests = activity.requests.saturating_add(1),
+                "unconfirmed" => activity.unconfirmed = activity.unconfirmed.saturating_add(1),
+                "completed" => {
+                    activity.completed = activity.completed.saturating_add(1);
+                    if let Some(usage) = ResponseUsage::parse(&event) {
+                        if usage.cache_read > 0 {
+                            activity.with_cache_reads = activity.with_cache_reads.saturating_add(1);
+                        } else if usage.input > 0 || usage.cache_write > 0 {
+                            activity.without_cache_reads =
+                                activity.without_cache_reads.saturating_add(1);
+                        }
+                        activity.usage.add(usage);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
+        let Some(settings) = self.effective.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        let status = settings.entry("cache_status").or_insert_with(|| json!({}));
+        let Some(status) = status.as_object_mut() else {
+            return;
+        };
+        if event.get("state").is_some() {
+            status.clear();
+        }
+        for field in [
+            "state",
+            "reason",
+            "decision",
+            "phase",
+            "next_warm_at",
+            "extension_override",
+        ] {
+            if let Some(value) = event
+                .get(field)
+                .filter(|value| value.is_string() || value.is_u64() || value.is_boolean())
+            {
+                status.insert(field.into(), value.clone());
+            }
+        }
+    }
+}
+
+impl Engine {
+    pub fn runtime_options(&self) -> RuntimeOptions {
+        self.runtime_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn save_runtime_options(&self, value: RuntimeOptions) -> io::Result<()> {
+        value.validate().map_err(io::Error::other)?;
+        let mut current = self
+            .runtime_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let destination = self.assets.join("tiller-pi-runtime.json");
+        let temporary = destination.with_extension("tmp");
+        fs::write(&temporary, serde_json::to_vec_pretty(&value)?)?;
+        fs::rename(temporary, destination)?;
+        *current = value;
+        self.stop_idle_pi();
+        Ok(())
+    }
+
+    pub(super) fn track_pi_inventory(
+        &self,
+        directory: PathBuf,
+        generation: u64,
+    ) -> PiInventoryLease {
+        PiInventoryLease {
+            directory,
+            generation,
+            inventories: self.pi_inventories.clone(),
+            worker_ended: true,
+        }
+    }
+
+    pub fn has_native_runtime(&self) -> bool {
+        self.pi.as_ref().is_some_and(|pi| {
+            pi.sdk != pi.cli
+                && pi.sdk.is_file()
+                && pi.sdk.with_file_name("cli.js").is_file()
+                && fs::File::open(&pi.node)
+                    .and_then(|mut file| {
+                        let mut header = [0; 4];
+                        file.read_exact(&mut header)?;
+                        Ok(header == *b"\x7fELF")
+                    })
+                    .unwrap_or(false)
+        })
+    }
+
+    pub(super) fn prepare_runtime(&self, inventory: bool, options: &RuntimeOptions) -> Command {
+        let Some(pi) = &self.pi else {
+            return self.pi_command();
+        };
+        if !self.has_native_runtime() {
+            return self.pi_command();
+        }
+        let mut command = self.command(&pi.node);
+        command
+            .arg("--import")
+            .arg(self.assets.join("pi-runtime.mjs"))
+            .arg(pi.sdk.with_file_name("cli.js"))
+            .env("WORKBENCH_PI_SDK", &pi.sdk)
+            .env(
+                "TILLER_PI_OVERRIDES",
+                serde_json::to_string(options).expect("runtime options serialize"),
+            );
+        if inventory {
+            command.env("TILLER_PI_INVENTORY", "1");
+        }
+        command
+    }
+
+    pub(super) fn store_pi_inventory(&self, directory: PathBuf, mut inventory: PiInventory) {
+        inventory.observed_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|age| age.as_secs());
+        let mut snapshots = self
+            .pi_inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(current) = snapshots.get(&directory)
+            && current.cache_owner > inventory.cache_owner
+        {
+            return;
+        }
+        if snapshots.len() >= 64
+            && !snapshots.contains_key(&directory)
+            && let Some(oldest) = snapshots
+                .iter()
+                .min_by_key(|(_, item)| item.observed_at)
+                .map(|(path, _)| path.clone())
+        {
+            snapshots.remove(&oldest);
+        }
+        snapshots.insert(directory, inventory);
+    }
+
+    pub(super) fn persist_pi_inventories(&self) -> io::Result<()> {
+        let snapshots = self
+            .pi_inventories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut file = tempfile::NamedTempFile::new_in(&self.assets)?;
+        serde_json::to_writer(file.as_file_mut(), &*snapshots)?;
+        file.persist(self.assets.join("last-inventories.json"))?;
+        Ok(())
+    }
+
+    pub fn pi_diagnostic_summary(&self) -> Option<Value> {
+        let inventories = self
+            .pi_inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let inventory = inventories
+            .values()
+            .max_by_key(|inventory| inventory.observed_at)?;
+        let counts = |entries: &[PiResource]| {
+            let mut counts = BTreeMap::<&'static str, usize>::new();
+            for resource in entries {
+                let status = match resource.status.as_str() {
+                    "loaded" => "loaded",
+                    "failed" | "error" => "failed",
+                    "warning" => "warning",
+                    "shadowed" => "shadowed",
+                    "active" | "connected" => "active",
+                    "disabled" => "disabled",
+                    "skipped" => "skipped",
+                    "unavailable" => "unavailable",
+                    _ => "other",
+                };
+                *counts.entry(status).or_default() += 1;
+            }
+            counts
+        };
+        let effective = inventory.effective.as_ref();
+        let integer = |group: &str, field: &str| {
+            effective
+                .and_then(|settings| settings.get(group))
+                .and_then(|settings| settings.get(field))
+                .and_then(Value::as_u64)
+        };
+        let boolean = |group: &str, field: &str| {
+            effective
+                .and_then(|settings| settings.get(group))
+                .and_then(|settings| settings.get(field))
+                .and_then(Value::as_bool)
+        };
+        Some(json!({
+            "observed_at":inventory.observed_at,
+            "resources":counts(&inventory.resources),
+            "diagnostics":counts(&inventory.diagnostics),
+            "tool_count":inventory.active_tools.len(),
+            "truncated":inventory.truncated,
+            "effective":{
+                "compaction_enabled":boolean("compaction","enabled"),
+                "reserve_tokens":integer("model_compaction","reserveTokens").or_else(||integer("compaction","reserveTokens")),
+                "keep_recent_tokens":integer("model_compaction","keepRecentTokens").or_else(||integer("compaction","keepRecentTokens")),
+                "retry_enabled":boolean("retry","enabled"),
+                "max_retries":integer("retry","maxRetries")
+            }
+        }))
+    }
+
+    pub fn pi_inventory(&self, project: &Path) -> Option<PiInventory> {
+        let path = project.canonicalize().ok()?;
+        self.pi_inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&path)
+            .cloned()
+    }
+
+    pub fn pi_cache_report(&self, project: &Path) -> Option<Value> {
+        let path = project.canonicalize().ok()?;
+        let inventories = self
+            .pi_inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let snapshot = inventories.get(&path)?;
+        Some(json!({
+            "model":snapshot.model,
+            "provider":snapshot.provider,
+            "status":snapshot.effective.as_ref().and_then(|effective| effective.get("cache_status")),
+            "activity":snapshot.cache_activity,
+        }))
+    }
+
+    fn pi_history_file(&self, directory: &Path, session: &str) -> Option<PathBuf> {
+        let suffix = format!("_{session}.jsonl");
+        let managed = self.managed_directory(session, directory).ok()?;
+        let mut files = fs::read_dir(managed.as_ref().unwrap_or(&self.sessions))
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(&suffix))
+            });
+        let file = files.next()?;
+        if files.next().is_some() || file.metadata().ok()?.len() > 32 * 1024 * 1024 {
+            return None;
+        }
+        let path = file.path();
+        let mut lines = std::io::BufReader::new(fs::File::open(&path).ok()?).lines();
+        let entry = serde_json::from_str::<Value>(&lines.next()?.ok()?).ok()?;
+        (entry["id"] == session
+            && entry["type"] == "session"
+            && entry["cwd"]
+                .as_str()
+                .is_some_and(|cwd| Path::new(cwd) == directory)
+            && lines.next().is_some_and(|line| line.is_ok()))
+        .then_some(path)
+    }
+
+    pub fn has_pi_history(&self, directory: &Path, session: &str) -> bool {
+        self.pi_history_file(directory, session).is_some()
+    }
+
+    pub async fn session_history(
+        &self,
+        directory: &Path,
+        session: &str,
+        operation: Value,
+    ) -> Result<Value, String> {
+        self.session_history_for_worktree(directory,session,operation,None).await
+    }
+
+    pub async fn session_history_for_worktree(
+        &self, directory: &Path, session: &str, operation: Value, worktree: Option<&Path>,
+    ) -> Result<Value,String> {
+        let pi = self
+            .pi
+            .as_ref()
+            .filter(|_| self.has_native_runtime())
+            .ok_or("Bundled Pi is unavailable.")?;
+        let managed = self.managed_directory(session, directory)?;
+        let lease = if operation["action"] != "tree"
+            && !(managed.is_some() && operation["action"] == "fork")
+        {
+            Some(self.start_pi_session(session)?)
+        } else {
+            None
+        };
+        let path = self
+            .pi_history_file(directory, session)
+            .ok_or("This chat has no matching saved Pi session.")?;
+
+        if let Some(lease) = &lease {
+            self.discard_parked_pi(lease);
+        }
+        let mut cmd = self.command(&pi.node);
+        if let Some(target)=worktree {
+            if operation["action"]!="fork" || managed.is_none() {return Err("An isolated fork requires a managed Pi session.".into());}
+            cmd.env("TILLER_FORK_WORKTREE",target);
+        }
+        if let Some(dir) = managed {
+            cmd.current_dir(directory)
+                .env("TILLER_HISTORY_DIRECTORY", dir);
+        }
+        cmd.env("WORKBENCH_PI_SDK", &pi.sdk)
+            .arg(self.assets.join("pi-session.mjs"))
+            .arg(
+                path.parent()
+                    .ok_or("Pi history directory is unavailable.")?,
+            )
+            .arg(session)
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(|_| "Could not open the Pi session.")?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or("Could not write to the Pi session helper.")?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            stdin
+                .write_all(operation.to_string().as_bytes())
+                .await
+                .map_err(|_| "Could not pass the Pi session command.")?;
+            drop(stdin);
+            let result = child
+                .wait_with_output()
+                .await
+                .map_err(|_| "Could not read the Pi session.")?;
+            if !result.status.success() {
+                return Err("Pi could not perform the requested session operation.".into());
+            }
+            if operation["action"] == "label" {
+                return Ok(json!({"label":operation["label"]}));
+            }
+            serde_json::from_slice(&result.stdout)
+                .map_err(|_| "Pi returned an unreadable history.".into())
+        })
+        .await
+        .map_err(|_| "Pi session operation timed out.")?
+    }
+
+    pub async fn compact_pi(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        note: &str,
+    ) -> Result<Value, String> {
+        if !self.has_native_runtime() {
+            return Err("Native compaction requires the bundled Pi runtime.".into());
+        }
+        let lease = self.start_pi_session(session)?;
+        let directory = dir
+            .canonicalize()
+            .map_err(|_| "Could not open the project folder.")?;
+        let path = self
+            .pi_history_file(&directory, session)
+            .ok_or("This project has no matching saved Pi session.")?;
+        self.check_subscription(provider).await?;
+        self.discard_parked_pi(&lease);
+        let settings = self.settings();
+        let (namespace, name) = if provider == "Claude" {
+            (
+                "claude-code-cli",
+                settings
+                    .profiles
+                    .chat
+                    .claude_model
+                    .or(settings.claude_model),
+            )
+        } else {
+            (
+                "openai-codex",
+                settings.profiles.chat.gpt_model.or(settings.gpt_model),
+            )
+        };
+        let mut command = self.prepare_runtime(false, &self.runtime_options());
+        let managed = self.managed_directory(session, &directory)?;
+        if let Some(dir) = managed.as_ref() {
+            self.bind_managed(&mut command, dir, "desktop");
+        }
+        let model = name.unwrap_or_else(|| Self::default_model(provider));
+        command
+            .current_dir(&directory)
+            .args([
+                "--mode",
+                "rpc",
+                "--provider",
+                namespace,
+                "--model",
+                &model,
+                "--session",
+            ])
+            .arg(&path)
+            .arg("--session-dir")
+            .arg(managed.as_ref().unwrap_or(&self.sessions))
+            .args([
+                "--offline",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-themes",
+                "--no-context-files",
+                "--no-tools",
+            ]);
+        if let Some(flag) = self.project_resource_flag(&directory, settings.project_resources) {
+            command.arg(flag);
+        }
+        if provider == "Claude" {
+            command
+                .arg("--extension")
+                .arg(&self.claude_bridge)
+                .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
+                .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+        }
+        command
+            .env("TILLER_SELECTED_MODEL", model)
+            .env("TILLER_SELECTED_PROVIDER", namespace)
+            .arg("--extension")
+            .arg(self.assets.join("context.ts"));
+        if managed.is_some() {
+            command
+                .arg("--extension")
+                .arg(self.assets.join("guard.ts"))
+                .arg("--extension")
+                .arg(self.assets.join("native-owner.mjs"));
+        }
+        let mut rpc = PiRpc::spawn(command)?;
+        let state = rpc
+            .request("get_state", json!({}), Duration::from_secs(15))
+            .await?;
+        if state["sessionId"] != session
+            || state["sessionFile"].as_str().map(Path::new) != Some(path.as_path())
+        {
+            return Err("Pi opened a different session. Compaction was cancelled.".into());
+        }
+        // Await the compact response before closing stdin. EOF ends the RPC worker.
+        let result = rpc
+            .request(
+                "compact",
+                json!({"customInstructions": note}),
+                Duration::from_secs(180),
+            )
+            .await?;
+        let summary = result["summary"]
+            .as_str()
+            .ok_or("Pi did not return a compaction summary.")?;
+        Ok(json!({
+            "summary": summary,
+            "tokens_before": result["tokensBefore"].as_u64(),
+            "estimated_tokens_after": result["estimatedTokensAfter"].as_u64(),
+            "usage": ResponseUsage::parse(&result),
+        }))
+    }
+}
+
+pub(super) fn restore_inventories(
+    assets: &Path,
+) -> std::collections::HashMap<PathBuf, PiInventory> {
+    let mut saved: std::collections::HashMap<PathBuf, PiInventory> =
+        fs::File::open(assets.join("last-inventories.json"))
+            .ok()
+            .and_then(|f| serde_json::from_reader(f).ok())
+            .unwrap_or_default();
+    for snapshot in saved.values_mut() {
+        if let Some(settings) = snapshot.effective.as_mut().and_then(Value::as_object_mut) {
+            settings.insert(
+                "cache_status".into(),
+                json!({"state":"inactive","reason":"Previous desktop session ended."}),
+            );
+        }
+        if let Some(activity) = &mut snapshot.cache_activity {
+            activity.unconfirmed = activity
+                .unconfirmed
+                .max(activity.requests.saturating_sub(activity.completed));
+        }
+    }
+    saved
+}
+
+pub(super) struct PiInventoryLease {
+    directory: PathBuf,
+    generation: u64,
+    inventories: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PiInventory>>>,
+    worker_ended: bool,
+}
+
+impl PiInventoryLease {
+    pub(super) fn resume(mut self) {
+        self.worker_ended = false;
+    }
+
+    pub(super) fn record(&self, event: &str) {
+        let mut inventories = self
+            .inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(snapshot) = inventories
+            .get_mut(&self.directory)
+            .filter(|snapshot| snapshot.cache_owner == Some(self.generation))
+        {
+            snapshot.note_cache_event(event);
+        }
+    }
+}
+
+impl Drop for PiInventoryLease {
+    fn drop(&mut self) {
+        if !self.worker_ended {
+            return;
+        }
+        let mut inventories = self
+            .inventories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(snapshot) = inventories
+            .get_mut(&self.directory)
+            .filter(|snapshot| snapshot.cache_owner == Some(self.generation))
+        {
+            if let Some(activity) = &mut snapshot.cache_activity {
+                activity.unconfirmed = activity
+                    .requests
+                    .saturating_sub(activity.completed)
+                    .max(activity.unconfirmed);
+            }
+            if !snapshot
+                .effective
+                .as_ref()
+                .is_some_and(|settings| settings["cache_status"]["state"] == "inactive")
+            {
+                snapshot
+                    .note_cache_event(r#"{"state":"inactive","reason":"The Pi worker ended."}"#);
+            }
+        }
+    }
+}
+
+/// A disposable connection to Pi's native JSON-line RPC protocol.
+pub struct PiRpc {
+    _child: Child,
+    input: ChildStdin,
+    output: tokio::io::Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+}
+
+impl PiRpc {
+    pub fn spawn(mut command: Command) -> Result<Self, String> {
+        let mut child = command
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not start Pi RPC.")?;
+        let input = child.stdin.take().ok_or("Could not write to Pi RPC.")?;
+        let output = BufReader::new(child.stdout.take().ok_or("Could not read Pi RPC.")?).lines();
+        Ok(Self {
+            _child: child,
+            input,
+            output,
+            next_id: 0,
+        })
+    }
+
+    pub async fn request(
+        &mut self,
+        operation: &str,
+        options: Value,
+        wait: Duration,
+    ) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id.to_string();
+        let mut message = options
+            .as_object()
+            .cloned()
+            .ok_or("Invalid Pi RPC request.")?;
+        message.insert("id".into(), json!(id));
+        message.insert("type".into(), json!(operation));
+        tokio::time::timeout(wait, async {
+            let line =
+                serde_json::to_string(&message).map_err(|_| "Could not encode Pi RPC request.")?;
+            self.input
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|_| "Could not write to Pi RPC.")?;
+            self.input
+                .write_all(b"\n")
+                .await
+                .map_err(|_| "Could not write to Pi RPC.")?;
+            while let Some(line) = self
+                .output
+                .next_line()
+                .await
+                .map_err(|_| "Could not read Pi RPC.")?
+            {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if value["type"] == "response" && value["id"].as_str() == Some(&id) {
+                    return if value["success"] == true {
+                        Ok(value["data"].clone())
+                    } else {
+                        Err(value["error"]
+                            .as_str()
+                            .unwrap_or("Pi rejected the request.")
+                            .chars()
+                            .take(500)
+                            .collect())
+                    };
+                }
+            }
+            Err("Pi exited before replying.".into())
+        })
+        .await
+        .map_err(|_| "Pi RPC request timed out.")?
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectTrust {
+    #[default]
+    Inherit,
+    Deny,
+    Allow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PackageAction {
+    List,
+    Install { source: String },
+    Remove { source: String },
+    SetEnabled { source: String, enabled: bool },
+    Update { source: String },
+    ChangeVersion { source: String, target: String },
+    Rollback { source: String },
+}
+
+impl Engine {
+    pub(super) fn project_resource_flag(
+        &self,
+        directory: &Path,
+        enabled: bool,
+    ) -> Option<&'static str> {
+        if !enabled {
+            return Some("--no-approve");
+        }
+        match self.project_trust(directory) {
+            ProjectTrust::Inherit => None,
+            ProjectTrust::Deny => Some("--no-approve"),
+            ProjectTrust::Allow => Some("--approve"),
+        }
+    }
+
+    pub fn project_trust(&self, root: &Path) -> ProjectTrust {
+        let Ok(root) = root.canonicalize() else {
+            return ProjectTrust::Inherit;
+        };
+        self.pi_project_trust
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&root)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_project_trust(&self, root: &Path, trust: ProjectTrust) -> io::Result<()> {
+        let root = root.canonicalize()?;
+        let mut current = self
+            .pi_project_trust
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut next = current.clone();
+        if trust == ProjectTrust::Inherit {
+            next.remove(&root);
+        } else {
+            next.insert(root, trust);
+        }
+        let path = self.assets.join("tiller-pi-project-trust.json");
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, serde_json::to_vec_pretty(&next)?)?;
+        fs::rename(temporary, path)?;
+        *current = next;
+        self.stop_idle_pi();
+        Ok(())
+    }
+
+    pub async fn pi_packages(&self, root: &Path, action: PackageAction) -> Result<Value, String> {
+        let pi = self
+            .pi
+            .as_ref()
+            .filter(|_| self.has_native_runtime())
+            .ok_or("Native package management requires bundled Pi.")?;
+        let source = match &action {
+            PackageAction::List => None,
+            PackageAction::Install { source }
+            | PackageAction::Remove { source }
+            | PackageAction::SetEnabled { source, .. }
+            | PackageAction::Update { source }
+            | PackageAction::ChangeVersion { source, .. }
+            | PackageAction::Rollback { source } => Some(source),
+        };
+        let target = if let PackageAction::ChangeVersion { target, .. } = &action {
+            Some(target)
+        } else {
+            None
+        };
+        for source in source.into_iter().chain(target) {
+            if source.is_empty()
+                || source.len() > 512
+                || source.starts_with('-')
+                || source.chars().any(char::is_control)
+            {
+                return Err("Enter a valid Pi package source.".into());
+            }
+        }
+        let _package_job = self.pi_package_jobs.lock().await;
+        let config = root.join(".pi");
+        for path in [&config, &config.join("settings.json")] {
+            if path.symlink_metadata().is_ok_and(|metadata| {
+                metadata.file_type().is_symlink() || metadata.is_file() && metadata.nlink() > 1
+            }) {
+                return Err(
+                    "Pi’s project configuration points outside its normal location.".into(),
+                );
+            }
+        }
+        if self.project_trust(root) == ProjectTrust::Deny
+            && !matches!(
+                action,
+                PackageAction::List | PackageAction::SetEnabled { .. }
+            )
+        {
+            return Err("This project blocks Pi package execution.".into());
+        }
+        if !matches!(
+            action,
+            PackageAction::List | PackageAction::SetEnabled { .. }
+        ) {
+            for directory in [config.join("npm"), config.join("git")] {
+                check_managed_package_paths(&directory)?;
+            }
+        }
+        if !matches!(action, PackageAction::List) {
+            self.stop_idle_pi();
+        }
+        let mut child = self
+            .command(&pi.node)
+            .current_dir(root)
+            .arg(self.assets.join("pi-packages.mjs"))
+            .arg(self.assets.join("tiller-pi-package-history.json"))
+            .env("WORKBENCH_PI_SDK", &pi.sdk)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| "Could not start the Pi package manager.")?;
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or("Could not write to the Pi package manager.")?;
+        let payload =
+            serde_json::to_vec(&action).map_err(|_| "Could not encode the package operation.")?;
+        let output = tokio::time::timeout(Duration::from_secs(90), async {
+            input.write_all(&payload).await?;
+            drop(input);
+            child.wait_with_output().await
+        })
+        .await
+        .map_err(|_| "Pi package management timed out.")?
+        .map_err(|_| "Could not read the Pi package manager’s reply.")?;
+        let reply = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<Value>(line).ok())
+            .ok_or("Pi did not return a package report.")?;
+        if let Some(problem) = reply["error"].as_str() {
+            Err(problem.into())
+        } else {
+            Ok(reply)
+        }
+    }
+}
+
+fn check_managed_package_paths(root: &Path) -> Result<(), String> {
+    let Ok(metadata) = root.symlink_metadata() else {
+        return if root.try_exists().is_ok_and(|exists| !exists) {
+            Ok(())
+        } else {
+            Err("Could not inspect Pi’s package directory.".into())
+        };
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("Pi’s managed package directory must be inside this project.".into());
+    }
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let entries =
+            fs::read_dir(&directory).map_err(|_| "Could not inspect Pi’s package directory.")?;
+        for entry in entries {
+            let entry = entry.map_err(|_| "Could not inspect a managed package path.")?;
+            let file_type = entry
+                .file_type()
+                .map_err(|_| "Could not inspect a managed package path.")?;
+            if file_type.is_dir() {
+                directories.push(entry.path());
+            } else if file_type.is_symlink()
+                && !entry
+                    .path()
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(root))
+            {
+                return Err(
+                    "A managed Pi package path points outside its project package directory."
+                        .into(),
+                );
+            } else if entry.file_name() == ".git"
+                && !file_type.is_symlink()
+                && root.ends_with("git")
+            {
+                return Err("A managed Pi package git directory redirects its metadata.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub enum LivePiInput {
+    Steer(String),
+    FollowUp(String),
+    Tracked { request_id: String, text: String, follow_up: bool },
+    AbortRetry,
+}
+
+impl LivePiInput {
+    pub(super) fn rpc_message(&self, id: &str, retry_id: Option<&str>) -> Value {
+        match self {
+            Self::Steer(text) => json!({"id":id,"type":"steer","message":text}),
+            Self::FollowUp(text) => json!({"id":id,"type":"follow_up","message":text}),
+            Self::Tracked { request_id, text, follow_up } => json!({
+                "id":id,
+                "type":if *follow_up {"follow_up"} else {"steer"},
+                "message":format!("\0tiller:live:{request_id}:{text}"),
+            }),
+            Self::AbortRetry => {
+                let retry_id = retry_id.expect("a native retry operation has a scoped ID");
+                let message = format!("\0tiller:cancel-retry:{retry_id}");
+                json!({"id":id,"type":"steer","message":message})
+            }
+        }
+    }
+}
+
+use tokio::sync::{
+    mpsc::{self, Receiver, Sender},
+    oneshot,
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PiRetryStatus {
+    pub id: String,
+    pub attempt: u64,
+    pub max_attempts: u64,
+    pub next_attempt_at_ms: u64,
+    pub reason: &'static str,
+}
+
+pub(super) fn retry_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+impl PiRetryStatus {
+    pub(super) fn scheduled(event: &Value) -> Option<Self> {
+        let id = event["tillerRetryId"].as_str()?;
+        if id.len() != 36
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            return None;
+        }
+        let error = event["errorMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let reason = if ["429", "rate limit", "too many requests"]
+            .iter()
+            .any(|text| error.contains(text))
+        {
+            "rate_limited"
+        } else if ["timeout", "timed out"]
+            .iter()
+            .any(|text| error.contains(text))
+        {
+            "timeout"
+        } else if ["500", "502", "503", "504", "529", "overload", "unavailable"]
+            .iter()
+            .any(|text| error.contains(text))
+        {
+            "provider_unavailable"
+        } else if ["connection", "network", "socket", "terminated", "econn"]
+            .iter()
+            .any(|text| error.contains(text))
+        {
+            "connection"
+        } else {
+            "temporary_failure"
+        };
+        Some(Self {
+            id: id.to_owned(),
+            attempt: event["attempt"].as_u64()?,
+            max_attempts: event["maxAttempts"].as_u64()?,
+            next_attempt_at_ms: retry_clock_ms().saturating_add(event["delayMs"].as_u64()?),
+            reason,
+        })
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.next_attempt_at_ms > retry_clock_ms()
+    }
+}
+
+pub(super) struct LivePiRequest {
+    pub input: LivePiInput,
+    pub retry_id: Option<String>,
+    pub result: oneshot::Sender<Result<(), &'static str>>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct PiPendingInput {
+    pub(super) steering: usize,
+    pub(super) follow_up: usize,
+}
+
+pub(super) struct LivePiSlot {
+    pub sender: Sender<LivePiRequest>,
+    pub ready: Arc<AtomicBool>,
+    retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
+    pending: Arc<std::sync::Mutex<PiPendingInput>>,
+}
+
+pub(super) struct LivePiRegistration<'a> {
+    engine: &'a Engine,
+    session: &'a str,
+    sender: Sender<LivePiRequest>,
+    pub ready: Arc<AtomicBool>,
+    pub retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
+    pub pending: Arc<std::sync::Mutex<PiPendingInput>>,
+}
+
+impl Drop for LivePiRegistration<'_> {
+    fn drop(&mut self) {
+        let mut live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if live
+            .get(self.session)
+            .is_some_and(|slot| slot.sender.same_channel(&self.sender))
+        {
+            live.remove(self.session);
+        }
+    }
+}
+
+impl Engine {
+    pub(super) fn register_live_pi<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> (LivePiRegistration<'a>, Receiver<LivePiRequest>) {
+        let (sender, receiver) = mpsc::channel(8);
+        let ready = Arc::new(AtomicBool::new(false));
+        let retry = Arc::new(std::sync::Mutex::new(None));
+        let pending = Arc::new(std::sync::Mutex::new(PiPendingInput::default()));
+        self.live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                session.into(),
+                LivePiSlot {
+                    sender: sender.clone(),
+                    ready: Arc::clone(&ready),
+                    retry: Arc::clone(&retry),
+                    pending: Arc::clone(&pending),
+                },
+            );
+        (
+            LivePiRegistration {
+                engine: self,
+                session,
+                sender,
+                ready,
+                retry,
+                pending,
+            },
+            receiver,
+        )
+    }
+
+    pub fn pi_accepts_live_input(&self, session: &str) -> bool {
+        self.live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .is_some_and(|slot| slot.ready.load(Ordering::Acquire))
+    }
+
+    pub async fn live_pi_input(
+        &self,
+        session: &str,
+        input: LivePiInput,
+    ) -> Result<(), &'static str> {
+        self.submit_live_pi_input(session, input, None).await
+    }
+
+    pub fn pi_retry_status(&self, session: &str) -> Option<PiRetryStatus> {
+        let live = self
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        live.get(session)?
+            .retry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn pi_pending_input(&self, session: &str) -> Option<PiPendingInput> {
+        let live = self.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        Some(*live.get(session)?.pending.lock().unwrap_or_else(|error| error.into_inner()))
+    }
+
+    pub async fn cancel_pi_retry(
+        &self,
+        session: &str,
+        expected_retry: &str,
+    ) -> Result<(), &'static str> {
+        self.submit_live_pi_input(session, LivePiInput::AbortRetry, Some(expected_retry))
+            .await
+    }
+
+    async fn submit_live_pi_input(
+        &self,
+        session: &str,
+        input: LivePiInput,
+        expected_retry: Option<&str>,
+    ) -> Result<(), &'static str> {
+        if matches!(&input, LivePiInput::Steer(text) | LivePiInput::FollowUp(text) if text.contains('\0'))
+        {
+            return Err("Live instructions cannot contain a null character.");
+        }
+        let (result, reply) = oneshot::channel();
+        {
+            let live = self
+                .live_pi
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let slot = live
+                .get(session)
+                .filter(|slot| slot.ready.load(Ordering::Acquire))
+                .ok_or("Pi is not accepting live input for this turn.")?;
+            let retry_id = if matches!(input, LivePiInput::AbortRetry) {
+                let retry = slot.retry.lock().unwrap_or_else(|error| error.into_inner());
+                let waiting = retry
+                    .as_ref()
+                    .filter(|retry| {
+                        retry.waiting() && expected_retry.is_none_or(|id| id == retry.id)
+                    })
+                    .ok_or("Pi is not waiting to retry this request.")?;
+                Some(waiting.id.clone())
+            } else {
+                None
+            };
+            slot.sender
+                .try_send(LivePiRequest {
+                    input,
+                    retry_id,
+                    result,
+                })
+                .map_err(|_| "Pi’s live input queue is full or closed.")?;
+        }
+        tokio::time::timeout(Duration::from_secs(8), reply).await
+            .map_err(|_| "Pi has not confirmed the instruction. Check the activity before sending it again.")?
+            .map_err(|_| "The active Pi turn ended before confirming the instruction.")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_idle_cache_clears_next_refresh_only_for_its_inventory() {
+        let directory = PathBuf::from("/example-project");
+        let inventories = Arc::new(std::sync::Mutex::new(std::collections::HashMap::from([(
+            directory.clone(),
+            PiInventory {
+                cache_owner: Some(4),
+                cache_activity: Some(PiCacheActivity {
+                    requests: 3,
+                    completed: 1,
+                    unconfirmed: 1,
+                    ..PiCacheActivity::default()
+                }),
+                effective: Some(
+                    json!({"cache_status":{"state":"scheduled","next_warm_at":1000,"decision":"warm"}}),
+                ),
+                ..PiInventory::default()
+            },
+        )])));
+        let owner = |generation| PiInventoryLease {
+            directory: directory.clone(),
+            generation,
+            inventories: inventories.clone(),
+            worker_ended: true,
+        };
+        drop(owner(3));
+        owner(4).resume();
+        assert_eq!(
+            inventories.lock().unwrap()[&directory]
+                .effective
+                .as_ref()
+                .unwrap()["cache_status"]["state"],
+            "scheduled"
+        );
+        drop(owner(4));
+        let inventories = inventories.lock().unwrap();
+        let status = &inventories[&directory].effective.as_ref().unwrap()["cache_status"];
+        assert_eq!(status["state"], "inactive");
+        assert!(status.get("next_warm_at").is_none());
+        assert!(status.get("decision").is_none());
+        assert_eq!(
+            inventories[&directory]
+                .cache_activity
+                .as_ref()
+                .unwrap()
+                .unconfirmed,
+            2
+        );
+    }
+}

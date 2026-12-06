@@ -10,6 +10,14 @@ const waitFor = async (read, description, attempts = 100) => {
 
 const button = text => Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === text);
 const pressKey = (node,key) => node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+const settingsOptions=async (trigger,label)=>{
+  trigger.focus();
+  pressKey(trigger,'ArrowDown');
+  const item=await waitFor(()=>[...document.querySelectorAll('[role="option"]')].find(element=>element.textContent.trim()===label),'Missing settings option '+label);
+  item.focus();
+  pressKey(item,'Enter');
+  await waitFor(()=>trigger.textContent.trim()===label,'Could not select '+label);
+};
 const tabPanel = tab => document.getElementById(tab.getAttribute('aria-controls'));
 // WebKit reports SVG intrinsic dimensions multiplied by its page zoom.
 const fixtureSvgLoaded = alt => {
@@ -45,8 +53,11 @@ const inputValue = (element, value) => {
 const paneSize = (pane, dimension) => Math.round(document.querySelector(`[data-tiller-pane="${pane}"]`)?.getBoundingClientRect()[dimension]??0);
 const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
   const divider=await waitFor(()=>document.querySelector(`[role="separator"][aria-label="${label}"]`),`Missing ${label} divider`);
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   const bounds=divider.getBoundingClientRect();
   const before=paneSize(pane,dimension);
+  if(pane==='sidebar'&&before+distance>380)distance=-distance;
+  const growth=dimension==='height'||pane==='inspector'?-Math.sign(distance):Math.sign(distance);
   const pointer=(type,offset,buttons)=>divider.dispatchEvent(new PointerEvent(type,{
     bubbles:true,cancelable:true,pointerId:13,pointerType:'mouse',button:0,buttons,
     clientX:bounds.x+bounds.width/2+(dimension==='width'?offset:0),
@@ -61,9 +72,10 @@ const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
       pointer('pointermove',distance*step/8,1);
       await new Promise(resolve=>setTimeout(resolve,40));
     }
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     pointer('pointerup',distance,0);
   }finally{divider.setPointerCapture=capture;}
-  if(paneSize(pane,dimension)-before<Math.abs(distance)-7)throw Error(`${label} drag stopped after an intermediate pointer move`);
+  await waitFor(()=>growth*(paneSize(pane,dimension)-before)>=Math.abs(distance)-7, label+" drag did not reach the requested size (start "+before+", end "+paneSize(pane,dimension)+", movement "+distance+")");
   await waitFor(()=>Math.abs(JSON.parse(localStorage.getItem('tiller.layout'))[preference]-paneSize(pane,dimension))<=1,
     `The completed ${pane} size was not saved`);
 };
@@ -71,6 +83,77 @@ const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
 window.addEventListener('DOMContentLoaded', async () => {
   try {
     await waitFor(() => localStorage.getItem('tiller.layout'), 'Workspace did not hydrate');
+    const picker=document.querySelector('[aria-label="Choose how you work"]');
+    if(picker){
+      const developer=[...picker.querySelectorAll('button')].find(b=>b.textContent.trim()==='Developer');
+      if(!developer)throw Error('First-run workspace picker is missing Developer');
+      developer.click();
+      await waitFor(()=>!document.querySelector('[aria-label="Choose how you work"]'),'Workspace picker remained open');
+    }
+    if(window.verifyViews){
+      const post=async(path,data)=>{
+        const reply=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+        if(!reply.ok)throw Error(path+' returned '+reply.status+': '+await reply.text());
+        return reply.json();
+      };
+      const {id:project}=await post('projects',{path:window.testProject});
+      const lanes=[];
+      const names=['Portfolio manager','Portfolio layout','Portfolio content','Portfolio review'];
+      for(const role of ['Manager','Lane','Lane','Lane']){
+        const {id}=await post('chats',{project_id:project,model:'GPT'});
+        await post('chats/'+id,{action:'role',role});
+        await post('chats/'+id,{action:'rename',title:names[lanes.length]});
+        lanes.push(id);
+      }
+      for(const role of ['Developer','Student']){
+      if(role==='Student'){
+        window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',altKey:true,shiftKey:true,bubbles:true}));
+        await waitFor(()=>document.querySelector('.radix-themes')?.dataset.tillerTone==='light','Student light theme did not load');
+      }
+      for(const width of [1440,720,390]){
+        window.ipc.postMessage('WIDTH '+width);
+        await waitFor(()=>Math.abs(innerWidth-width)<5,'Window resize failed at '+width);
+        document.querySelector('button[aria-label="Command center"]').click();
+        const center=await waitFor(()=>{const d=document.querySelector('main section[aria-label="Command center"], [role="main"] section[aria-label="Command center"]');if(d?.querySelector('[role=alert]'))throw Error(d.textContent);return d?.textContent.includes('Available')&&d},'Live dispatch status missing');
+        if(document.querySelector('[role="dialog"]'))throw Error('Command center blocked workspace navigation');
+        if(center.scrollWidth>center.clientWidth+2)throw Error('Command center overflow at '+width);
+        center.querySelector('input[type="checkbox"]').click();
+        await waitFor(()=>center.textContent.includes('All projects'),'Project switch missing');
+        if(width===1440 && role==='Developer'){
+          inputValue(center.querySelector('[aria-label="Filter sessions and lanes"]'),'Portfolio');
+          await waitFor(()=>names.every(name=>center.textContent.includes(name)),'Live lane roster is incomplete');
+          await post('chats/'+lanes[1],{action:'rename',title:'Portfolio design'});
+          const start=performance.now();
+          await waitFor(()=>center.textContent.includes('Portfolio design'),'Renamed lane did not appear');
+          const elapsed=Math.round(performance.now()-start);
+          if(elapsed>=1000)throw Error('Lane update took '+elapsed+' ms');
+          window.ipc.postMessage('TRACE Manager + three lanes, live change visible after '+elapsed+' ms');
+          if(window.captureGuide){center.querySelector('input[type=checkbox]').focus();await new Promise(r=>setTimeout(r,400));window.ipc.postMessage('GUIDE command-center');}
+        }
+        [...center.querySelectorAll('button')].find(b=>b.textContent.includes('View')).click();
+        const queue=await waitFor(()=>{const d=document.querySelector('[role="dialog"]');return d?.querySelector('nav[aria-label="Decision state"]')&&d},'Decisions did not open from command center');
+        if(window.captureGuide && width===1440 && role==='Developer'){
+          window.ipc.postMessage('SAMPLE DECISION '+lanes[0]);
+          await waitFor(()=>queue.textContent.includes('Responsive grid'),'Fixture question missing');
+          queue.querySelector('input[type=radio]').focus();
+          await new Promise(resolve=>setTimeout(resolve,400));
+          window.ipc.postMessage('GUIDE decisions');
+        }
+        if(queue.scrollWidth>queue.clientWidth+2)throw Error('Decisions overflow at '+width);
+        button('Answered').click();
+        await waitFor(()=>queue.textContent.includes('No answered decisions'),'Answered history missing');
+        queue.querySelector('[aria-label="Close decisions"]').click();
+        await waitFor(()=>!document.querySelector('[role="dialog"]'),'Decisions did not close');
+        if(!center.isConnected)throw Error('Dismissing a decision lost the command center');
+        document.querySelector('button[aria-label="Session directory"]').click();
+        const directory=await waitFor(()=>document.querySelector('[role="main"] section[aria-label="Session directory"]'),'Directory did not replace the command center');
+        if(document.querySelector('[role="dialog"]')||center.isConnected)throw Error('Directory opened as an overlay');
+        directory.querySelector('[aria-label="Close session directory"]').click();
+        window.ipc.postMessage('TRACE Live Command Center and Decisions in '+role+' at '+width+'px');
+      }
+      }
+      window.ipc.postMessage('PASS');return;
+    }
     const rail=document.querySelector('[aria-label="Workspace views"]');
     if(rail.getBoundingClientRect().width<50||rail.querySelector('button').getBoundingClientRect().height<32)throw Error('The navigation targets were too small');
     const focusPane=(reverse=false)=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
@@ -107,6 +190,69 @@ window.addEventListener('DOMContentLoaded', async () => {
     toggleSidebar.click();
     await waitFor(()=>Math.abs(sidebarWidth()-resizedSidebar)<=1,'The reopened sidebar lost its resized width');
     window.ipc.postMessage('TRACE divider drag and saved pane width verified');
+    {
+      rail.querySelector('button[aria-label="Settings"]').click();
+      const settings=await waitFor(()=>document.querySelector('[aria-label="Settings workspace"]'),'Settings did not open from the workspace navigation');
+      await waitFor(()=>settings.querySelector('[aria-label="Theme"]'),'Tiller appearance options were missing');
+      const menuSpacing=settings.querySelector('[aria-label="Menu spacing"]');
+      const beforeGap=parseFloat(getComputedStyle(rail).rowGap);
+      await settingsOptions(menuSpacing,'Roomy');
+      await waitFor(()=>parseFloat(getComputedStyle(rail).rowGap)>beforeGap,'Roomy spacing did not separate navigation items');
+      if(JSON.parse(localStorage.getItem('tiller.layout')).menuSpacing!=='roomy')throw Error('Menu spacing did not persist');
+      await settingsOptions(menuSpacing,'Comfortable');
+      const autoStart=settings.querySelector('[aria-label="Auto-start tasks by default"]');
+      autoStart.click();
+      await waitFor(()=>JSON.parse(localStorage.getItem('tiller.layout')).autoRun===false,'Auto-start default did not save');
+      autoStart.click();
+      await waitFor(()=>JSON.parse(localStorage.getItem('tiller.layout')).autoRun===true,'Auto-start default did not restore');
+      if(!settings.querySelector('[aria-label="Sidebar width"]')||!settings.querySelector('[aria-label="Enter to send"]'))
+        throw Error('Expanded Tiller preferences were missing');
+      const piTab=await waitFor(()=>settings.querySelector('[role="tab"][aria-label="Pi"]'),'Pi tab was missing');
+      piTab.focus();
+      pressKey(piTab,'Enter');
+      const piSettings=await waitFor(()=>settings.querySelector('[aria-label="Pi settings"]'),'Pi settings did not open');
+      const contextSetting=await waitFor(()=>piSettings.querySelector('[aria-label="Instruction files"]'),'Pi settings did not load');
+      for(const name of ['Instruction files','Offline catalog refresh','Extended prompt cache']) {
+        const toggle=piSettings.querySelector('[aria-label="'+name+'"]');
+        const expected=name==='Instruction files'?'true':'false';
+        if(toggle?.getAttribute('aria-checked')!==expected)throw Error('Wrong bundled Pi default for '+name);
+      }
+      const catalog=await waitFor(()=>piSettings.querySelector('[aria-label="Bundled Pi settings catalog"]'),'Bundled Pi settings catalog did not load');
+      catalog.querySelector('summary').click();
+      if(!catalog.open||!catalog.textContent.includes('defaultThinkingLevel')||!piSettings.textContent.includes('--no-skills'))
+        throw Error('Pi settings omitted the bundled reference or the launch policy');
+      const claudeModel=await waitFor(()=>{const picker=piSettings.querySelector('[aria-label="Claude model"]');return picker?.textContent.includes('haiku')&&picker;},'The model picker did not load the Pi catalog');
+      claudeModel.focus();
+      pressKey(claudeModel,'ArrowDown');
+      const sonnet=await waitFor(()=>[...document.querySelectorAll('[role="option"]')].find(option=>option.textContent.trim()==='sonnet'),'Pi did not offer Sonnet');
+      sonnet.focus();
+      pressKey(sonnet,'Enter');
+      await waitFor(()=>claudeModel.textContent.trim()==='sonnet','Sonnet was not selected');
+      contextSetting.click();
+      (await waitFor(()=>{const save=button('Save Pi settings');return save&&!save.disabled&&save;},'Pi save did not enable after editing')).click();
+      await waitFor(()=>piSettings.querySelector('[role="status"]')?.textContent.includes('Saved for the next Pi turn'),'Pi settings did not save');
+      const savedPi=(await (await fetch('/api/settings/pi')).json()).settings;
+      if(savedPi.context_files!==false||savedPi.claude_model!=='sonnet')throw Error('Pi instruction or model setting did not persist');
+      contextSetting.click();
+      (await waitFor(()=>{const save=button('Save Pi settings');return save&&!save.disabled&&save;},'Pi save did not enable after editing')).click();
+      await waitFor(()=>piSettings.querySelector('[role="status"]')?.textContent.includes('Saved for the next Pi turn'),'Pi settings did not restore defaults');
+      if(!window.verifyRouting){
+        const runtimeTab=settings.querySelector('[role="tab"][aria-label="Pi runtime settings"]');
+        runtimeTab.focus();
+        pressKey(runtimeTab,'Enter');
+        const cacheMode=await waitFor(()=>settings.querySelector('[aria-label="Cache warming"]'),'The native cache mode picker did not appear');
+        for(const [label,expected] of [['Off','off'],['Inherit',undefined]]){
+          await settingsOptions(await waitFor(()=>{const el=settings.querySelector('[aria-label="Cache warming"]');return el&&!el.disabled&&el},'Cache picker unavailable'),label);
+          (await waitFor(()=>{const save=button('Save native Pi controls');return save&&!save.disabled&&save;},'The cache mode could not be saved')).click();
+          await waitFor(()=>settings.querySelector('[aria-label="Pi runtime controls"] [role="status"]')?.textContent.includes('Saved'),'Cache preferences could not be saved');
+          const result=await (await fetch('/api/settings/pi/runtime')).json();
+          if(result.overrides.cacheWarming!==expected)throw Error('The native cache mode did not persist');
+        }
+        window.ipc.postMessage('TRACE Native cache warming setting and opt-in reset verified');
+      }
+      settings.querySelector('button[aria-label="Close settings"]').click();
+      window.ipc.postMessage('TRACE Pi settings navigation, catalog, and saved override verified');
+    }
     (await waitFor(() => document.querySelector('button[aria-label="Add project"]'), 'Add project button')).click();
     const projectFolder=await waitFor(()=>document.querySelector('[role="dialog"] input#project-folder'),'Project dialog did not open');
     projectFolder.focus();
@@ -132,6 +278,252 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(() => heading('repo'), 'Project did not load');
     const registered=await (await fetch('/api/state')).json();
     if(registered.projects.find(project=>project.id==='sample-project')?.check!=='')throw Error('A project could not be added with no verification');
+    if(window.captureGuide){
+      const manage=await waitFor(()=>document.querySelector('button[aria-label="Manage projects"]'),'Manage projects missing');
+      manage.click();
+      const projectDialog=await waitFor(()=>document.querySelector('[role="dialog"]'),'Project projectDialog did not open');
+      const projectButton=[...projectDialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='repo');
+      if(projectButton)projectButton.click();
+      const apiPath=await waitFor(()=>projectDialog.querySelector('[aria-label="Project API or database path"]'),'Project inspector missing');
+      apiPath.closest('details').open=true;
+      inputValue(apiPath,'sample-api.json');
+      (await waitFor(()=>{const b=[...projectDialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='Inspect');return b&&!b.disabled&&b},'Inspect action missing')).click();
+      await waitFor(()=>projectDialog.textContent.includes('Student directory'),'API description did not render');
+      inputValue(apiPath,'sample.db');
+      (await waitFor(()=>{const b=[...projectDialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='Inspect');return b&&!b.disabled&&b},'Database inspect action missing')).click();
+      await settingsOptions(await waitFor(()=>projectDialog.querySelector('[aria-label="Database table"]'),'Missing table picker'),'courses');
+      await waitFor(()=>projectDialog.textContent.includes('Linear Algebra'),'Missing database preview row');
+      projectDialog.querySelector('button[aria-label="Close manage projects"]').click();
+      await waitFor(()=>!document.querySelector('[role="dialog"]'),'Project manager failed to close');
+      window.ipc.postMessage('TRACE Read-only explorers rendered the API description and a SQLite table row');
+      for(const role of ['Developer','Student','Researcher']){
+        if(role!=='Developer')window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',altKey:true,shiftKey:true,bubbles:true}));
+        await waitFor(()=>document.querySelector('[aria-label="Workspace layout"]')?.textContent.includes(role),'Missing '+role+' workspace');
+        if(role!=='Developer')await waitFor(()=>document.querySelector('[aria-label="Study question or reading"],[aria-label="New research claim"]'),'Role tools missing');
+        const enter = async (selector,text) => inputValue(await waitFor(()=>document.querySelector(selector),'Missing '+selector),text);
+        const click = async label => (await waitFor(()=>{const b=button(label);return b&&!b.disabled&&b;},'Unavailable '+label)).click();
+        if(role==='Student'){
+          await enter('input[placeholder="Choose or enter a path"]','review.pdf');
+          await click('Create recall exercise');
+          await waitFor(()=>button('Open notes · p. 1'),'PDF flashcard lost its page number');
+          await enter('textarea[aria-label="Your attempt"]','sunlight');
+          await click('Reveal explanation');
+          await click('Mark for review');
+          await waitFor(()=>document.querySelector('progress[aria-label="Saved practice grades"]')?.value===1,'The practice grade did not persist');
+          await click('Create source quiz');
+          await enter('textarea[aria-label="Your attempt"]','wrong');
+          await click('Check answer');
+          await waitFor(()=>document.querySelector('[aria-label="Practice"]').textContent.includes('Review again · Reviewed PDF'), 'Missing graded PDF explanation');
+          document.querySelector('input[aria-label="Review topic"]').closest('details').open=true;
+          await enter('input[aria-label="Review topic"]','Orbital motion');
+          const due=new Date(Date.now()+86400000);
+          await enter('input[type="datetime-local"]',new Date(due-due.getTimezoneOffset()*60000).toISOString().slice(0,16));
+          await click('Schedule reminder');
+          await waitFor(()=>{
+            const planner=document.querySelector('input[aria-label="Review topic"]').closest('details');
+            const status=planner.parentElement.querySelector('[role="status"]')?.textContent;
+            if(status&&!status.includes('Reminder saved for'))throw Error('Study planner: '+status);
+            return status?.includes('Reminder saved for');
+          }, 'Study reminder was not persisted within 30 seconds',300);
+          window.ipc.postMessage('TRACE Graded PDF practice and quiz, saved a one-time chat reminder');
+        }
+        if(role==='Researcher'){
+          await enter('input[aria-label="New research claim"]','Lavender needs sunlight');
+          await click('Add claim');
+          await enter('input[placeholder="Choose or enter a path"]','course.md');
+          await click('Import evidence');
+          const notebook=document.querySelector('[aria-label="Evidence notebook"]');
+          (await waitFor(()=>notebook.querySelector('tbody button'),'Source missing from evidence matrix')).click();
+          await click('Link passage to draft');
+          await waitFor(()=>notebook.textContent.includes('Passage linked'),'Citation was not saved');
+          await click('Open source');
+          await waitFor(()=>[...document.querySelectorAll('blockquote')].some(e=>e.textContent.includes('direct sunlight')),'Citation did not resolve');
+          await enter('input[aria-label="New research claim"]','Orbital evidence');
+          await click('Add claim');
+          await waitFor(()=>notebook.textContent.includes('Orbital evidence'),'Second claim not selected');
+          const transfer=new DataTransfer();
+          const bibliography=Array.from({length:6},(_,i)=>({id:'paper-'+i,type:'article-journal',title:i<5?'Orbital study '+(i+1):'Botanical study',author:[{family:'Tester'}]}));
+          transfer.items.add(new File([JSON.stringify(bibliography)],'papers.json',{type:'application/json'}));
+          const upload=document.querySelector('input[accept=".bib,.ris,.json"]');upload.files=transfer.files;upload.dispatchEvent(new Event('change',{bubbles:true}));
+          await enter('[aria-label="Search library records"]','Orbital');
+          await click('Import 5 matching papers');
+          await waitFor(()=>notebook.querySelectorAll('tbody button').length===5,'Five papers did not import');
+          for(const row of notebook.querySelectorAll('tbody button')){
+            row.click();
+            await click('Link passage to draft');
+            await waitFor(()=>notebook.textContent.includes('Passage linked'),'Missing citation');
+          }
+          await settingsOptions(document.querySelector('[aria-label="Claim assessment"]'),'Supported by cited evidence');
+          await enter('[aria-label="Synthesis draft"]','These five papers support the claim.');
+          await click('Save draft');
+          await waitFor(()=>document.querySelector('[aria-label="Project claims"]').textContent.includes('supported5'),'Missing assessed claim and five citations');
+          await click('Export research report…');
+          window.ipc.postMessage('TRACE Searched a local library, cited five papers, assessed the claim and exported a report');
+        }
+        for(const width of [390,720,1440]){
+          window.ipc.postMessage('WIDTH '+width);
+          await waitFor(()=>Math.abs(window.innerWidth-width)<=4,role+' failed to resize to '+width+'px');
+          if(document.documentElement.scrollWidth>window.innerWidth+2)throw Error(role+' has viewport overflow at '+width+'px');
+          const main=document.querySelector('[data-tiller-pane="workspace"]').getBoundingClientRect();
+          if(main.right>window.innerWidth+2||main.width<225)throw Error(role+' workspace clipped at '+width+'px');
+        }
+        await new Promise(resolve=>setTimeout(resolve,450));
+        window.ipc.postMessage('GUIDE '+role.toLowerCase());
+      }
+      const activeChat=()=>document.querySelector('[aria-label="Open chats"] [aria-selected="true"]')?.id;
+      (await waitFor(()=>document.querySelector('button[aria-label="Open new chat tab"]'),'Open new chat tab unavailable')).click();
+      const originalChat=await waitFor(activeChat,'A project conversation did not open');
+      async function openPaletteCommand(label){
+        document.querySelector('button[aria-label="Open command palette"]').click();
+        const search=await waitFor(()=>document.querySelector('[aria-label="Search commands"]'),'Missing palette');
+        inputValue(search,label);
+        await waitFor(()=>search.closest('[role="dialog"]').textContent.includes(label),'Missing command '+label);
+        pressKey(search,'Enter');
+      }
+      await openPaletteCommand('Stop all sessions…');
+      await waitFor(()=>button('Confirm stop all'),'Stop-all command must require confirmation');
+      document.querySelector('button[aria-label="Close command center"]').click();
+      await openPaletteCommand('Open session inbox');
+      await waitFor(()=>document.querySelector('[aria-label="Search session inbox"]'),'Palette failed to open inbox');
+      document.querySelector('button[aria-label="Close session directory"]').click();
+      window.ipc.postMessage('TRACE Palette opened the project inbox and the stop-all confirmation');
+
+      for(const role of ['Developer','Student','Researcher']){
+        const start=performance.now();
+        window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',altKey:true,shiftKey:true,bubbles:true}));
+        await waitFor(()=>document.querySelector('[aria-label="Workspace layout"]')?.textContent.includes(role),'Missing '+role);
+        const elapsed=Math.round(performance.now()-start);
+        if(activeChat()!==originalChat||elapsed>=300)throw Error(role+' switch changed conversation or exceeded 300 ms ('+elapsed+' ms)');
+        window.ipc.postMessage('TRACE '+role+' kept the open conversation in '+elapsed+' ms');
+        if(role==='Researcher')continue;
+        const control=async label=>(await waitFor(()=>document.querySelector('button[aria-label="'+label+'"]'),'Missing '+label)).click();
+        const dialog=()=>document.querySelector('[role="dialog"]');
+        const fit=async (label,element)=>{
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          if(!element || element.scrollWidth>element.clientWidth+2 || document.documentElement.scrollWidth>innerWidth+2)
+            throw Error(label+' overflow at '+innerWidth+'px in '+role);
+        };
+        for(const width of [1440,720,390]){
+          window.ipc.postMessage('WIDTH '+width);
+          await waitFor(()=>Math.abs(innerWidth-width)<5,'Resize to '+width);
+          await fit('Session',document.querySelector('[data-tiller-pane="workspace"]'));
+          await control('Session directory');
+          const directory=await waitFor(()=>document.querySelector('[role="main"] section[aria-label="Session directory"]'),'Missing directory');
+          for(const label of ['Inbox','Memory & handovers','Artifacts','Outbox']){
+            const tab=await waitFor(()=>[...directory.querySelectorAll('[role="tab"]')].find(t=>t.getAttribute('aria-label')===label || t.textContent.includes(label)),'Missing tab '+label);
+            tab.focus();pressKey(tab,'Enter');
+            await waitFor(()=>tab.getAttribute('aria-selected')==='true','Tab failed: '+label);
+            await fit(label,directory);
+          }
+          await control('Close session directory');
+          await control('Workspace operations');
+          const operations=await waitFor(dialog,'Missing operations');
+          for(const label of ['All schedules','Activity ledger']){
+            const summary=await waitFor(()=>[...operations.querySelectorAll('summary')].find(el=>el.textContent.startsWith(label)),label);
+            summary.click();
+            await fit(label,operations);
+            if(label==='Activity ledger' && width===1440 && role==='Developer'){
+              const records=await waitFor(()=>operations.querySelector('[aria-label="Activity records"]'),'Ledger records missing');
+              for(let page=0;Number(records.dataset.loadedEntries)<2000 && page<23;page++){
+                const count=Number(records.dataset.loadedEntries);
+                (await waitFor(()=>{const b=button('Older activity');return b&&!b.disabled&&b},'Missing older ledger page')).click();
+                await waitFor(()=>Number(records.dataset.loadedEntries)>count,'Ledger page did not append');
+              }
+              if(Number(records.dataset.loadedEntries)<2000)throw Error('Ledger lost fixture activity');
+              records.scrollTop=records.scrollHeight;
+              await waitFor(()=>records.querySelector('[data-index="1999"]'),'The last ledger page did not render');
+              if(records.querySelectorAll('[data-index]').length>60)throw Error('Ledger mounted the entire history');
+              window.ipc.postMessage('TRACE Scrolled through 2,000 ledger records with bounded mounted rows');
+              const frames=[];
+              let previous;
+              records.scrollTop=0;
+              for(let frame=0;frame<=120;frame++){
+                const at=await new Promise(resolve=>requestAnimationFrame(resolve));
+                if(previous!==undefined)frames.push(at-previous);
+                previous=at;
+                records.scrollTop+=24;
+              }
+              frames.sort((a,b)=>a-b);
+              const mean=frames.reduce((sum,value)=>sum+value,0)/frames.length;
+              window.ipc.postMessage('TRACE Ledger scroll, 120 rendered intervals: '+(1000/mean).toFixed(1)+' frames/sec; median '+frames[60].toFixed(1)+' ms, p95 '+frames[114].toFixed(1)+' ms');
+
+            }
+          }
+          await control('Close workspace operations');
+          await control('Background tasks');
+          await waitFor(()=>dialog()?.querySelector('[aria-label="Background command"]'),'Missing task panel');
+          await fit('Background tasks',dialog());
+          await control('Close background tasks');
+          await control('Settings');
+          await fit('Settings',await waitFor(()=>document.querySelector('[aria-label="Settings workspace"]'),'Missing Settings'));
+          await control('Integrations');
+          const board=await waitFor(()=>document.querySelector('[aria-label="Work board"]'),'Missing work board');
+          board.focus();pressKey(board,'Enter');
+          await waitFor(()=>board.getAttribute('aria-selected')==='true','Work board not active');
+          await fit('Work board',document.querySelector('[aria-label="Integrations workspace"]'));
+          (await waitFor(()=>button('Back to workspace'),'Missing workspace return')).click();
+          window.ipc.postMessage('TRACE Workspace screen matrix passed in '+role+' at '+width+'px');
+        }
+        window.ipc.postMessage('WIDTH 1440');
+        await waitFor(()=>Math.abs(innerWidth-1440)<5,'Restore desktop width');
+
+      }
+      const seedSession=async role=>{
+        const post=async(path,body)=>{
+          const res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+          if(!res.ok)throw Error('Session setup failed: '+res.status);
+          return res.json();
+        };
+        const chat=await post('chats',{project_id:'sample-project',model:'GPT'});
+        await post('chats/'+chat.id,{action:'role',role});
+        return chat.id;
+      };
+      const manager=await seedSession('Manager'),lane=await seedSession('Lane');
+      window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',altKey:true,shiftKey:true,bubbles:true}));
+      (await waitFor(()=>document.querySelector('button[aria-label="Integrations"]'),'Integrations missing')).click();
+      const board=await waitFor(()=>document.querySelector('[role="tab"][aria-label="Work board"]'),'Work board missing');
+      board.focus();pressKey(board,'Enter');
+      const ticket=await waitFor(()=>document.querySelector('[aria-label="Ticket key"]'),'Ticket assignment field missing');
+      ticket.closest('details').open=true;
+      inputValue(ticket,'TILLER-17');
+      inputValue(document.querySelector('[aria-label="Lane task"]'),'Read the project README and respond with its title. No edits.');
+      (await waitFor(()=>{const b=button('Assign ticket');return b&&!b.disabled&&b},'Ticket could not be assigned')).click();
+      await waitFor(()=>document.body.textContent.includes('TILLER-17 sent to'),'Missing assignment receipt');
+      const mail=await (await fetch('/api/v1/projects/sample-project/mail')).json();
+      if(!mail.messages.some(m=>m.from===manager&&m.to===lane&&m.question.includes('TILLER-17')))throw Error('Missing linked ticket in session inbox');
+      window.ipc.postMessage('TRACE Work board assigned TILLER-17 and linked both sessions in the inbox');
+      window.ipc.postMessage('PASS');return;
+    }
+    if(window.verifyBackground){
+      document.querySelector('button[aria-label="Open new chat tab"]').click();
+      (await waitFor(()=>document.querySelector('button[aria-label="Background tasks"]'),'Background tasks missing from the chat')).click();
+      const input=await waitFor(()=>document.querySelector('[aria-label="Background command"]'),'Background command field missing');
+      inputValue(input,"test -f README.md && printf native-task-ok");
+      button('Start task').click();
+      await waitFor(()=>document.querySelector('[role="dialog"]')?.textContent.includes('Exit 0'),'The command missed its project folder');
+      button('View output').click();
+      await waitFor(()=>document.querySelector('[role="dialog"] pre')?.textContent==='native-task-ok','The task output did not appear');
+      window.ipc.postMessage('TRACE Native background task launched in the project, exited 0 and showed its output');
+      window.ipc.postMessage('PASS');
+      return;
+    }
+    if(!window.verifyRouting){
+      rail.querySelector('button[aria-label="Settings"]').click();
+      const settings=await waitFor(()=>document.querySelector('[aria-label="Settings workspace"]'),'Project settings did not reopen');
+      const runtime=await waitFor(()=>settings.querySelector('[aria-label="Pi runtime settings"]'),'Runtime tab missing');
+      runtime.focus();
+      pressKey(runtime,'Enter');
+      const summary=await waitFor(()=>Array.from(settings.querySelectorAll('summary')).find(el=>el.textContent==='Edit project runtime settings'),'Registered project settings unavailable');
+      summary.click();
+      const value=await waitFor(()=>{const error=summary.parentElement.querySelector('[role="status"]');if(error)throw Error('Project settings read failed: '+error.textContent);const el=settings.querySelector('[aria-label="Project setting value"]');return el&&!el.disabled&&el;},'Project field did not load').catch(problem=>{throw Error(problem.message+'; '+JSON.stringify({connected:settings.isConnected, expanded:summary.parentElement.open, details:summary.parentElement.innerText.slice(0,500), controls:[...summary.parentElement.querySelectorAll('button')].map(el=>[el.getAttribute('aria-label'),el.disabled])}));});
+      await settingsOptions(value,'false');
+      button('Save project value').click();
+      await waitFor(()=>button('Reset field')&&!button('Reset field').disabled,'Project override failed to save');
+      button('Reset field').click();
+      await waitFor(()=>value.textContent.trim()==='Inherit'&&button('Reset field').disabled,'Project override failed to reset');
+      settings.querySelector('button[aria-label="Close settings"]').click();
+      window.ipc.postMessage('TRACE Open project Pi override save and reset verified');
+    }
     terminalToggle.click();
     await waitFor(()=>document.querySelector('[role="tab"][aria-label="Interactive shell"][aria-selected="true"]'),
       'Opening the terminal dock did not select the interactive shell');
@@ -153,6 +545,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const fileKey = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
     const tree = await waitFor(() => document.querySelector('[role="tree"][aria-label="Project files"]'), 'Project files have no accessible tree');
     const images = await waitFor(() => fileNode('images'), 'File tree did not expose its images folder');
+    if (fileRow('images').getBoundingClientRect().height > 26) throw Error('The explorer row is taller than the compact layout');
     const tabbable = () => Array.from(tree.querySelectorAll('[role="treeitem"][tabindex="0"]'));
     if (tabbable().length !== 1 || tabbable()[0] !== images) throw Error('The file tree must have one entry in the Tab order');
     images.focus();
@@ -176,8 +569,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     await waitFor(() => !fileNode('examples'), 'Left did not collapse the root folder');
     fileKey('End');
     if (document.activeElement !== fileNode('wide.txt')) throw Error('End did not focus the last visible file');
+    const previousVisibleFile=[...tree.querySelectorAll('[role="treeitem"]')].at(-2);
     fileKey('ArrowUp');
-    if (document.activeElement !== fileNode('review.pdf')) throw Error('Up did not focus the previous file');
+    if (document.activeElement !== previousVisibleFile) throw Error('Up did not focus the previous file');
     fileKey('i');
     if (document.activeElement !== images || tabbable().length !== 1) throw Error('Type-ahead did not move the file tree focus');
     fileKey(' ');
@@ -193,9 +587,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     folder.click();
     await waitFor(() => !fileRow('diagram test.svg'), 'Collapsing the folder did not hide its image');
     const fileFilter = document.querySelector('input[aria-label="Filter files"]');
-    inputValue(fileFilter,'diagram');
+    inputValue(fileFilter,'ext:svg diagram');
     await waitFor(() => fileNode('images')?.getAttribute('aria-expanded') === 'true' && fileRow('diagram test.svg'), 'Filtering did not reveal the matching file in its folder');
-    inputValue(fileFilter,'');
+    if(fileRow('README.md'))throw Error('The extension filter accepted a different file type');
+    (await waitFor(()=>document.querySelector('button[aria-label="Clear filter"]'),'Filter did not offer a clear action')).click();
     await waitFor(() => !fileRow('diagram test.svg'), 'Clearing the filter changed the folder expansion');
     folder.click();
     (await waitFor(() => fileRow('diagram test.svg'), 'The subfolder did not remember its expanded state')).click();
@@ -206,13 +601,17 @@ window.addEventListener('DOMContentLoaded', async () => {
     treeScroll.scrollTop = 100;
     await waitFor(() => treeScroll.scrollTop > 0, 'The tree did not scroll vertically');
     treeScroll.scrollTop = 0;
-    fileRow('more').click();
+    (await waitFor(()=>document.querySelector('button[aria-label="Collapse folders"]:not(:disabled)'),'The tree did not offer Collapse folders')).click();
+    await waitFor(() => !fileRow('diagram test.svg'), 'Collapse folders left a child visible');
     fileRow('long.md').click();
     await waitFor(() => heading('Long document'), 'The long Markdown file did not open');
     const previewScroll = document.querySelector('[aria-label="File preview"]');
     if (previewScroll.scrollHeight <= previewScroll.clientHeight) throw Error('The long Markdown preview did not have vertical overflow');
     previewScroll.scrollTop = 100;
     await waitFor(() => previewScroll.scrollTop > 0, 'The Markdown preview did not scroll vertically');
+    (await waitFor(()=>fileRow('math.mjs'),'JavaScript preview fixture was missing')).click();
+    const keyword=await waitFor(()=>document.querySelector('[aria-label="File preview"] .tok-keyword'),'JavaScript preview did not highlight syntax');
+    if(getComputedStyle(keyword).color===getComputedStyle(keyword.closest('pre')).color)throw Error('Syntax tokens have no contrasting color');
     fileRow('wide.txt').click();
     const wide=await waitFor(()=>document.querySelector('[aria-label="File preview"] pre')?.textContent.startsWith('aaaa')&&document.querySelector('[aria-label="File preview"]'),'The long-line source did not open');
     if(wide.scrollWidth>wide.clientWidth+1)throw Error('A long source line forced horizontal scrolling with wrapping on');
@@ -229,6 +628,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.ipc.postMessage('SNAPSHOT');
     button('Source').click();
     await waitFor(() => document.querySelector('pre')?.textContent.includes('# Desktop Markdown'), 'Source mode missing');
+    const sourceHeading=await waitFor(()=>document.querySelector('[aria-label="File preview"] .tok-heading:not(.tok-meta)'),'Markdown source did not highlight its heading');
+    if(getComputedStyle(sourceHeading).color===getComputedStyle(sourceHeading.closest('pre')).color)throw Error('Markdown source tokens have no color');
+
     const previewClose=document.querySelector('button[aria-label="Close file preview"]');
     const previewHeader=previewClose.parentElement;
     const previewPane=previewHeader.parentElement;
@@ -267,11 +669,34 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>editor.textContent.includes(text),'Editor did not accept typed text');
     };
     const readEditor = async path=>await (await fetch('/api/projects/sample-project/editor?path='+encodeURIComponent(path))).json();
-    const firstEditor=await openEditor('next.md');
+    const nextRow=await waitFor(()=>fileRow('next.md'),'Explorer did not expose next.md');
+    nextRow.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true,clientX:80,clientY:200}));
+    const editFromTree=await waitFor(()=>Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.includes('Edit file')),'Explorer context menu did not offer editing');
+    editFromTree.focus();
+    pressKey(editFromTree,'Enter');
+    const firstEditor=await waitFor(()=>document.querySelector('.cm-content[aria-label="Edit next.md"]'),'Context menu did not open the editor');
     await waitFor(()=>firstEditor.closest('.cm-editor').querySelector('.cm-lineNumbers'),'Editor did not show line numbers');
-    await waitFor(()=>firstEditor.querySelector('.cm-line span'),'Markdown syntax highlighting did not load inside the binary');
+    const editorHeading=await waitFor(()=>firstEditor.querySelector('.tok-heading:not(.tok-meta)'),'Markdown syntax highlighting did not load inside the binary');
+    if(getComputedStyle(editorHeading).color===getComputedStyle(firstEditor).color)throw Error('Markdown editor tokens have no color');
     await typeCode(firstEditor,' local editor draft');
-    const secondEditor=await openEditor('README.md');
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'F',ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+    const searchDraft=await waitFor(()=>document.querySelector('input[aria-label="Search file contents"]'),'Ctrl+Shift+F did not open project search');
+    inputValue(searchDraft,'Second Document');
+    inputValue(document.querySelector('input[aria-label="Filter paths"]'),'next ext:md');
+    button('Search').click();
+    (await waitFor(()=>document.querySelector('button[aria-label="Edit next.md at line 1"]'),'A search match did not offer direct editing')).click();
+    await waitFor(()=>firstEditor===document.querySelector('.cm-content[aria-label="Edit next.md"]')&&firstEditor.textContent.includes('local editor draft')&&!document.querySelector('[role="dialog"]'),
+      'Opening a search result replaced the unsaved editor');
+    await waitFor(()=>{
+      const anchor=window.getSelection()?.anchorNode;
+      const line=(anchor instanceof Element?anchor:anchor?.parentElement)?.closest('.cm-line');
+      return line?.textContent.includes('Second Document');
+    },'The search result did not move the editor cursor to the matching line');
+    window.ipc.postMessage('TRACE Compact explorer, direct editing, and draft-preserving search verified');
+    const readmeNode=fileNode('README.md');
+    readmeNode.focus();
+    readmeNode.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
+    const secondEditor=await waitFor(()=>document.querySelector('.cm-content[aria-label="Edit README.md"]'),'Ctrl+Enter did not open the focused file in the editor');
     if(firstEditor.getBoundingClientRect().height||!secondEditor.getBoundingClientRect().height)throw Error('Selecting an editor tab did not switch the visible file.');
     const fileTab=path=>Array.from(document.querySelectorAll('[aria-label="Open files"] [role="tab"]')).find(node=>node.title===path);
     const fileTabs=document.querySelector('[aria-label="Open files"]');
@@ -425,6 +850,34 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Open new chat tab"]').click();
     const send = await waitFor(() => document.querySelector('button[data-tiller-accent-fill="send"]:enabled'), 'The chat Send button was unavailable');
     if (getComputedStyle(send).backgroundColor !== 'rgb(140, 186, 154)') throw Error('The Send button did not use the fern accent');
+    (await waitFor(()=>button('Context comparison fixture'),'The context fixture was unavailable')).click();
+    (await waitFor(()=>[...document.querySelectorAll('[role="log"] button[aria-label="Inspect Pi context"]')].at(-1),
+      'The replies did not expose their retained context')).click();
+    (await waitFor(()=>button('Compare with previous turn'),'The reply offered no previous turn comparison')).click();
+    const ruleChange=await waitFor(()=>[...document.querySelectorAll('[aria-label="Pi request comparison"] summary')]
+      .find(item=>item.textContent==='Instruction text changed in AGENTS.md'),'An edited rule in the same file was not detected');
+    ruleChange.click();
+    if(!ruleChange.parentElement.open||!ruleChange.parentElement.textContent.includes('Original project instruction.')||
+        !ruleChange.parentElement.textContent.includes('Updated project instruction.')) throw Error('The comparison omitted either rule version');
+    document.querySelector('button[aria-label="Close pi request context"]').click();
+    await waitFor(()=>!document.querySelector('button[aria-label="Close pi request context"]'),'Context inspector did not close');
+    (await waitFor(()=>document.querySelector('button[aria-label="Session directory"]'),'No session directory control')).click();
+    const directory=await waitFor(()=>document.querySelector('[role="main"] section[aria-label="Session directory"]'),
+      'Session directory did not open after closing the inspector');
+    const inboxTab=await waitFor(()=>directory.querySelector('[role="tab"][aria-label="Inbox"]'), 'The session directory had no inbox');
+    inboxTab.focus();
+    pressKey(inboxTab,'Enter');
+    const sessionInbox=await waitFor(()=>document.querySelector('[aria-label="Session inbox"]'),'Session inbox did not open');
+    const inboxRows=sessionInbox.querySelectorAll('summary');
+    if(inboxRows.length!==1||!inboxRows[0].textContent.includes('What is on the delivered page?'))
+      throw Error('The inbox did not consolidate the sender and recipient cards.');
+    inboxRows[0].click();
+    if(!sessionInbox.textContent.includes('The page has a heading.')||!sessionInbox.textContent.includes('Context comparison fixture → Browser output fixture'))
+      throw Error('The inbox did not show the linked sessions and answer.');
+    document.querySelector('button[aria-label="Close session directory"]').click();
+    await waitFor(()=>!document.querySelector('button[aria-label="Close session directory"]'),'Session directory did not close');
+    document.querySelector('button[aria-label="Close Context comparison fixture"]').click();
+    window.ipc.postMessage('TRACE Pi context comparison and consolidated session inbox verified');
     (await waitFor(() => button('Message layout fixture'), 'The sample chat was unavailable')).click();
     const own = await waitFor(() => document.querySelector('[data-user-message]'), 'The user message did not have a separate bubble');
     const reply = own.closest('[role="log"]').querySelector('strong');
@@ -622,7 +1075,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     button('New run').click();
     const directTask=await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'The project did not expose a direct run dialog');
     const revision=await waitFor(()=>{
-      const revision=document.querySelector('#run-base')?.placeholder?.split(' · ')[1];
+      const revision=document.querySelector('[aria-label="Current project branch"]')?.textContent.split(' · ')[1];
       return revision?.length===8&&revision;
     },'The project run dialog did not show its Git revision');
     inputValue(directTask,'Read math.mjs, then fix double(value) so it returns twice the input. Leave the tests unchanged.');
@@ -647,7 +1100,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         if(run?.status==='Ready to apply'||run?.status==='Blocked')break;
         await new Promise(resolve=>setTimeout(resolve,1000));
       }
-      if(run?.status!=='Ready to apply'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('Verification skipped.')||
+      if(run?.status!=='Ready to apply'||run.model!=='Claude'||run.model_review!=='Passed'||!run.checks.includes('No project check command')||
         !run.events.some(event=>event.includes('Switched from GPT to Claude for review')))throw Error('Direct GPT build did not complete with Claude model review and skipped tests. '+(run?.events.at(-1)||''));
       if(!Object.values(run.tool_activity||{}).some(entry=>entry.model==='GPT'&&entry.tool==='read'&&entry.path==='math.mjs'&&entry.failed===false))throw Error('Live Pi run did not record the file it read');
       const buildContext=run.context_usage?.find(entry=>entry.provider==='openai-codex');
@@ -665,24 +1118,18 @@ window.addEventListener('DOMContentLoaded', async () => {
       const before=await (await fetch(endpoint)).json();
       if(!before.text.includes('=> value;'))throw Error('The run changed the working project before confirmation');
       const handoff=await waitFor(()=>Array.from(document.querySelectorAll('[aria-label="Run handoff"]')).find(node=>node.textContent.includes('math.mjs')),'The finished chat did not show its generated file');
-      if(!handoff.textContent.includes('Agent working folder')||!handoff.textContent.includes('In run checkout')||!handoff.textContent.includes('Working project'))throw Error('The output card omitted the two working locations');
+      if(!handoff.textContent.includes('Agent working folder')||!handoff.textContent.includes('Proposed change'))throw Error('The output card did not describe the working project proposal');
       const info=await (await fetch(`/api/runs/${run.id}/handoff`)).json();
-      if(!info.cwd.endsWith('/runs/'+run.id)||info.project!==window.testProject||info.outputs[0]?.matches_project!==false)throw Error('Reported output location did not match the real checkout');
-      (await waitFor(()=>Array.from(handoff.querySelectorAll('button')).find(node=>node.textContent.trim()==='math.mjs'),'The output was not openable')).click();
-      await waitFor(()=>document.querySelector('[aria-label="File preview"]')?.textContent.includes('double'),'The result file did not open in the native viewer');
-      document.querySelector('[aria-label="Close file preview"]').click();
-      const output=await (await fetch(endpoint+'&run_id='+run.id)).json();
-      const expectedExpression=output.text.match(/value\s*\*\s*2|2\s*\*\s*value|value\s*\+\s*value/)?.[0].replace(/\s+/g,'');
+      if(info.cwd!==window.testProject||info.project!==window.testProject||info.checkout_available||info.outputs[0]?.matches_project!==false)throw Error('Reported output location did not match the working project');
       const follow=await fetch(`/api/chats/${run.chat_id}/messages`,{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:'Where is it? Use the read tool to open the file, then tell me its filename, directory, and the exact expression returned by the function.',chat_model:'Claude',run_model:'Claude',auto:false,manual:false})});
+        body:JSON.stringify({text:'Where is it? Name the file, the destination folder, and tell me how to apply the proposal.',chat_model:'Claude',run_model:'Claude',auto:false,manual:false})});
       if(!follow.ok)throw Error('The linked chat did not accept a follow-up');
       let found=false;
       for(let attempt=0;attempt<120&&!found;attempt++){
         const current=await (await fetch('/api/state')).json();
         const chat=current.chats.find(entry=>entry.id===run.chat_id);
         const reply=chat.messages.at(-1);
-        found=!chat.busy&&reply.speaker==='Claude'&&reply.text.includes('math.mjs')&&reply.text.toLowerCase().includes('checkout')&&
-          (!expectedExpression||reply.text.replace(/\s+/g,'').includes(expectedExpression));
+        found=!chat.busy&&reply.speaker==='Claude'&&reply.text.includes('math.mjs')&&reply.text.toLowerCase().includes('apply');
         if(!found)await new Promise(resolve=>setTimeout(resolve,500));
       }
       if(!found)throw Error('The linked Claude turn did not locate the run output');
@@ -813,16 +1260,16 @@ window.addEventListener('DOMContentLoaded', async () => {
       if((await projectFile('hello-world.html')).ok||pending.verified_files?.length)throw Error('Review edits wrote the working project before approval');
       const findCard=()=>Array.from(document.querySelectorAll('[aria-label="Run handoff"]')).find(node=>node.textContent.includes('hello-world.html')&&node.textContent.includes(window.testProject));
       const firstCard=await waitFor(findCard,'The chat did not show the file and the working destination');
-      await checkHtmlOutput('hello-world.html', 'Run checkout');
+      if(!firstCard.textContent.includes('Proposed change'))throw Error('Review did not show the file as a proposal');
       Array.from(firstCard.querySelectorAll('button')).find(node=>node.textContent.trim()==='Request revision').click();
       inputValue(await waitFor(()=>document.querySelector('textarea[aria-label="Review feedback"]'),'Review feedback did not open'),
         'Keep the existing Hello World heading and set the HTML title to Tiller Verified.');
       button('Send revision').click();
       await waitFor(()=>!document.querySelector('[role="dialog"]'),'The revision request was not accepted');
       const revised=await waitRun(manualTask,'Ready to apply');
-      if(revised.id!==pending.id)throw Error('Review feedback left the original run checkout');
-      const revisedFile=await (await fetch('/api/projects/sample-project/files?path=hello-world.html&run_id='+revised.id)).json();
-      if(!revisedFile.text?.includes('<title>Tiller Verified</title>')||(await projectFile('hello-world.html')).ok)throw Error('The requested revision did not stay in the checkout');
+      if(revised.id!==pending.id)throw Error('Review feedback left the original run');
+      const revisedFile=await (await fetch(`/api/runs/${revised.id}/changes?path=hello-world.html`)).json();
+      if(!revisedFile.patch?.includes('<title>Tiller Verified</title>')||(await projectFile('hello-world.html')).ok)throw Error('The requested revision did not update the proposed patch');
       const card=await waitFor(findCard,'The revised delivery card did not return');
       Array.from(card.querySelectorAll('button')).find(node=>node.textContent.trim()==='Apply to project').click();
       await waitFor(()=>document.querySelector('[role="dialog"]')?.textContent.includes(window.testProject),'Apply dialog did not confirm the target');
@@ -847,7 +1294,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         const projectShell=await desktopTerminal(undefined);
         if(!projectShell.ok||(await projectShell.json()).cwd!==window.testProject)throw Error('Native terminal selected the wrong project folder');
         const checkoutShell=await desktopTerminal(manualDone.id);
-        if(!checkoutShell.ok||!(await checkoutShell.json()).cwd.endsWith('/runs/'+manualDone.id))throw Error('Native terminal selected the wrong run checkout');
+        if(!checkoutShell.ok||(await checkoutShell.json()).cwd!==window.testProject)throw Error('Native terminal selected the wrong working project');
       }
       document.querySelector('button[aria-label="Chats"]').click();
       (await waitFor(()=>button('Workspace review'),'Could not return to the original chat after delivery')).click();
@@ -882,7 +1329,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('button[aria-label="Connectors"]').click();
     await waitFor(()=>document.querySelector('nav[aria-label="MCP servers"] button'),
       'MCP management did not expose a dedicated server list');
-    (await waitFor(()=>button('Add MCP server'),'Connector settings did not open')).click();
+    (await waitFor(()=>document.querySelector('[aria-label="Set up Slack MCP"]'),'Slack was missing from the connector directory')).click();
+    await waitFor(()=>document.querySelector('[aria-label="Server preset"]')?.textContent==='Slack'&&[...document.querySelectorAll('input')].some(e=>e.value==='https://mcp.slack.com/mcp'),'The visible Slack preset did not populate the official server');
     const serverButton=name=>document.querySelector(`nav[aria-label="MCP servers"] button[aria-label="${name}"]`);
     const connectorLabel=name=>Array.from(document.querySelectorAll('div[aria-label="Connectors"] label')).find(label=>label.textContent.trim().startsWith(name));
     const choosePreset=async name=>{
@@ -986,14 +1434,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     connectorLabel('I trust this executable').querySelector('[role="checkbox"]').click();
     (await waitFor(()=>button('Add server')?.disabled===false&&button('Add server'),'Trusted MCP server could not be added')).click();
     (await waitFor(()=>serverButton('fixture'),'Saved MCP server did not appear')).click();
-    (await waitFor(()=>button('Check connection'),'The connector offered no connection check')).click();
+    (await waitFor(()=>{const b=button('Check connection');return b&&!b.disabled&&b;},'The connector offered no connection check')).click();
     const sendTool = await waitFor(()=>{
       const hub=document.querySelector('div[aria-label="Connectors"]');
       const problem=hub?.querySelector('[role="alert"]');
       if(problem)throw Error(problem.textContent);
       if(hub?.textContent.includes('failed'))throw Error('Connector probe failed: '+hub.textContent);
       return Array.from(hub?.querySelectorAll('label')||[]).find(item=>item.textContent.trim()==='send_message');
-    },'Pi did not discover the stdio tool');
+    },'Pi did not discover the stdio tool',450);
     const serverList = document.querySelector('nav[aria-label="MCP servers"]');
     if(!serverList.querySelector('[aria-current="true"]')?.textContent.includes('fixture'))
       throw Error('The server list did not identify the selected server');
@@ -1074,6 +1522,30 @@ window.addEventListener('DOMContentLoaded', async () => {
     const suppliedAnnouncement=await fetch(announcementPath,{method:'POST',
       headers:{'x-tiller-desktop':'announce-connector-approval'},body:'{"text":"custom message"}'});
     if(suppliedAnnouncement.status!==400)throw Error('The announcement route accepted arbitrary text');
+    if(window.managedMcp){
+      (await waitFor(()=>button('New chat'),'New chat action unavailable')).click();
+      const id=await waitFor(()=>{
+        const tab=document.querySelector('[aria-label="Open chats"] [aria-selected="true"]');
+        return /^tiller-chat-tab-[a-f0-9-]{36}$/.test(tab?.id)&&tab.id.slice('tiller-chat-tab-'.length);
+      },'A managed session was not selected');
+      for(const [allow,message] of [[false,'denied-garden'],[true,'approved-garden']]){
+        const result=await fetch('/api/chats/'+id+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({text:'Call the local test connector mcp__fixture__send_message exactly once with message "'+message+'". Report its result and stop, including after a denial.',chat_model:'GPT',run_model:'GPT',mode:'Build',delivery:'direct',auto:true,manual:false})});
+        if(!result.ok)throw Error('Managed prompt failed: '+await result.text());
+        const card=await waitFor(()=>[...document.querySelectorAll('[aria-label="Connector approvals"] article')].find(e=>e.querySelector('pre')?.textContent.includes(message)),'Managed Pi did not request the exact connector action',700);
+        [...card.querySelectorAll('button')].find(b=>b.textContent.trim()===(allow?'Allow once':'Deny')).click();
+        let verified=false;
+        for(let i=0;i<650&&!verified;i++){
+          const view=await (await fetch('/api/v1/projects/sample-project/sessions/'+id)).json();
+          const app=await (await fetch('/api/state')).json();
+          verified=!app.chats.find(c=>c.id===id).busy&&view.entries.some(e=>e.role==='toolResult'&&e.tool==='mcp__fixture__send_message'&&(allow?e.text.includes('RECEIPT-'+message):e.text.toLowerCase().includes('denied')));
+          if(!verified)await new Promise(r=>setTimeout(r,100));
+        }
+        if(!verified)throw Error('Managed Pi did not retain its connector decision: '+message);
+      }
+      window.ipc.postMessage('TRACE Managed Pi connector denial and approval verified in native history');
+      window.ipc.postMessage('PASS');return;
+    }
     if(window.mcpModel){
       const invoke=async (message,allow)=>{
         let status=document.querySelector(statusSelector);
@@ -1081,6 +1553,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         composer.focus();
         const pendingInputs=()=>document.querySelector('[aria-label="Connector approvals"] pre');
         let spokenRequests=0;
+        let speechResponse;
         let batchAnnouncements=0;
         let showConcurrentApprovals=false;
         const originalHasFocus=document.hasFocus;
@@ -1088,6 +1561,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         window.fetch=async(input,init)=>{
           const response=await originalFetch(input,init);
           if(input===announcementPath){
+            speechResponse=response.status;
             if(!response.ok)throw Error('The desktop could not deliver the native approval announcement');
             spokenRequests++;
             if(init.body==='{"multiple":true}')batchAnnouncements++;
@@ -1113,9 +1587,13 @@ window.addEventListener('DOMContentLoaded', async () => {
           if(!allow){
             if(spokenRequests!==0)throw Error('An approval interrupted another window');
             document.hasFocus=originalHasFocus;
+            window.ipc.postMessage('FOCUS_WEBVIEW');
+            await waitFor(()=>document.hasFocus(),'The test window did not regain native keyboard focus');
             window.dispatchEvent(new Event('focus'));
           }
-          await waitFor(()=>spokenRequests===1,'Pending approval did not send a native notification');
+          await waitFor(()=>spokenRequests===1,'Pending approval did not send a native notification').catch(error=>{
+            throw Error(error.message+' (focused='+document.hasFocus()+', HTTP='+String(speechResponse)+', live='+status?.getAttribute('aria-live')+', visible='+status?.textContent+')');
+          });
           if(document.activeElement!==composer)throw Error('The pending approval moved focus');
           await new Promise(resolve=>setTimeout(resolve,1000));
           if(spokenRequests!==1)throw Error('Repeated polls sent multiple notifications for the same approval');
@@ -1328,7 +1806,23 @@ window.addEventListener('DOMContentLoaded', async () => {
       document.querySelector('button[aria-label="Runs"]').click();
       (await waitFor(()=>document.querySelector('button[aria-label="Open run queue"]'),'Run queue control missing')).click();
       await waitFor(()=>document.querySelector('[aria-label="Run queue totals"]')?.textContent.includes('0 queued'),'Empty run queue did not render');
-      document.querySelector('button[aria-label="Close run queue"]').click();
+      const switchQueueTab=async label=>{
+        const tab=await waitFor(()=>document.querySelector(`[role="dialog"] [role="tab"][aria-label="${label}"]`),'Missing queue view '+label);
+        tab.focus();
+        pressKey(tab,'Enter');
+        await waitFor(()=>tab.getAttribute('aria-selected')==='true','Could not open queue view '+label);
+      };
+      await switchQueueTab('Needs attention');
+      if(!window.verifyPlanBuild)await waitFor(()=>button('Review plan'),'Pending plan was missing from the attention view');
+      await switchQueueTab('Results');
+      const filter=await waitFor(()=>document.querySelector('input[aria-label="Filter runs in queue"]'),'No run queue filter');
+      inputValue(filter,'rendered-hello.html');
+      await waitFor(()=>document.querySelector('[aria-label="Runs across projects"]')?.textContent.includes('rendered-hello.html'),'Completed artifact was missing from filtered results');
+      button('Open result').click();
+      await waitFor(()=>!document.querySelector('[role="dialog"]'),'Opening a result did not close the queue');
+      await waitFor(()=>document.querySelector('[aria-label="Run details"]')?.textContent.includes('Create an HTML page')||
+        document.querySelector('[aria-label="Run handoff"]')?.textContent.includes('rendered-hello.html'),'The result did not open its run');
+      window.ipc.postMessage('TRACE run queue attention, result filter, and artifact handoff verified');
     }
     document.querySelector('button[aria-label="Chats"]').click();
     (await waitFor(()=>button('Browser output fixture'),'The HTML fixture chat was unavailable')).click();
@@ -1604,22 +2098,16 @@ window.addEventListener('DOMContentLoaded', async () => {
       await choose('Run model','GPT');
       await choose('Model reviewer','Claude');
     }
-    const baseField=document.querySelector('#run-base');
-    inputValue(baseField,'missing-verification-revision');
     (await waitFor(()=>button('Check test setup'),'New run did not offer a test preflight')).click();
-    await waitFor(()=>[...document.querySelectorAll('[role=alert]')].some(item=>item.textContent.includes('Enter a branch, tag, or commit')),
-      'Preflight accepted an invalid Git revision');
-    inputValue(baseField,'');
-    (await waitFor(()=>button('Check test setup'),'Test setup could not be retried')).click();
     const testSetup=await waitFor(()=>document.querySelector('[aria-label="Test setup"]'),'Test setup did not show the selected commit');
     if(!testSetup.textContent.includes(revision)||!testSetup.textContent.includes('Test sandbox ready')||
       (!window.verifyRouting&&!/node v[0-9]/.test(testSetup.textContent)))
       throw Error('Preflight did not identify the selected commit or available runtimes');
     (await waitFor(() => button('Preview run input'), 'The run dialog offered no input preview')).click();
     const runPreview = await waitFor(() => document.querySelector('[aria-label="Prepared run input"]'), 'No run input preview was displayed');
-    if (!runPreview.textContent.includes('input-preview.html') || !runPreview.textContent.includes('README.md') ||
-        runPreview.textContent.includes('rendered-hello.html'))
-      throw Error('The preview did not use the task and committed file inventory.');
+    if (!runPreview.textContent.includes('input-preview.html') || !runPreview.textContent.includes('current working project') ||
+        !runPreview.textContent.includes('rendered-hello.html'))
+      throw Error('The preview omitted the task or the uncommitted file in the working project.');
     const projectRunRoute = '/api/projects/sample-project/runs';
     const post = (path, body) => fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const settings = {task: reviewedRun, mode:'Build', model:'GPT'};
@@ -1918,7 +2406,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>!document.querySelector('textarea[aria-label="Run task"]'),'Routing run submission did not close the dialog');
       const switched=await byGoal('ROUTING-LIMIT','Completed');
       if(switched.model!=='Claude'||switched.fallback_from!=='GPT'||switched.routing_tokens!==25||
-        !switched.events.some(x=>x.includes('Switching to Claude in the same run checkout.'))||
+        !switched.events.some(x=>x.includes('Switching to Claude in the same working project.'))||
         !switched.events.some(x=>x.includes('Plan finished with Claude.')))
         throw Error('Run did not record the fallback provider, result and usage');
       window.ipc.postMessage('TRACE routing plan switched providers');
@@ -1938,7 +2426,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       await waitFor(()=>document.querySelector('[aria-label="Run details"]')?.textContent.includes('Review with GPT'),'Resume did not show the assigned reviewer');
       (await waitFor(()=>button('Resume'),'Blocked run could not resume from the inspector')).click();
       const ready=await byGoal('ROUTING-BUDGET','Ready to apply');
-      if(ready.id!==blocked.id||ready.routing_tokens!==36||ready.model_review!=='Passed')
+      if(ready.id!==blocked.id||ready.routing_tokens!==38||ready.model_review!=='Passed')
         throw Error('Resume did not reuse the output or keep metering');
       window.ipc.postMessage('TRACE routing budget and resume');
 
@@ -2023,8 +2511,8 @@ window.addEventListener('DOMContentLoaded', async () => {
       const failure=await byGoal('ENV-SETUP-FAIL','Blocked');
       if(failure.evidence?.failure!=='verification_setup'||!failure.checks.includes('fixture-setup-failure')||
          failure.checks.includes('tests must not run')||
-         (await fetch('/api/projects/sample-project/files?path=environment-failed.html')).ok)
-        throw Error('A failing setup did not block tests and file delivery');
+         !(await fetch('/api/projects/sample-project/files?path=environment-failed.html')).ok)
+        throw Error('A failing setup did not block tests and completion after applying the patch');
       const mismatch=await post('/api/projects',{path:window.testProject,check:"echo test-phase-must-not-start",verification_setup:"echo setup-phase-must-not-start",
         verification_runtimes:{python3:'Python 0.0.0'}});
       if(!mismatch.ok)throw Error('Could not configure a mismatched runtime pin');
@@ -2100,6 +2588,121 @@ window.addEventListener('DOMContentLoaded', async () => {
           throw Error('The run did not use the exact reviewed record');
         window.ipc.postMessage('TRACE reviewed integration record delivered in chat and project run');
       } finally {window.fetch=beforeIntegration;}
+
+    }
+    if(window.verifyRouting){
+      const projectPicker=document.querySelector('[aria-label="Active project"]');
+      projectPicker.focus();
+      pressKey(projectPicker,'ArrowDown');
+      const fixture=await waitFor(()=>[...document.querySelectorAll('[role="option"]')].find(option=>option.textContent.trim()==='Calendar fixture'),'Calendar fixture was unavailable');
+      fixture.focus();
+      pressKey(fixture,'Enter');
+      await waitFor(()=>JSON.parse(localStorage.getItem('tiller.selection')).project==='','Could not open the fixture workspace');
+      document.querySelector('button[aria-label="Open new chat tab"]').click();
+      const message=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'No chat for the project destination check');
+      const task='build me a simple portfolio page';
+      inputValue(message,task);
+      pressKey(message,'Enter');
+      (await waitFor(()=>button('Choose project'),'An unscoped build did not offer its destination')).click();
+      const dialog=await waitFor(()=>document.querySelector('[role="dialog"]')?.textContent.includes('Choose a project for this build')&&document.querySelector('[role="dialog"]'),'The destination dialog did not open');
+      const sampleProject=(await (await fetch('/api/state')).json()).projects.find(project=>project.id==='sample-project');
+      const destination=[...dialog.querySelectorAll('button')].find(element=>element.textContent.trim()===sampleProject.name);
+      if(!destination)throw Error('The destination picker omitted the available project');
+      destination.click();
+      const taskField=await waitFor(()=>document.querySelector('textarea[aria-label="Run task"]'),'The destination did not open the build');
+      if(taskField.value!==task)throw Error('The project build did not carry the original request');
+      button('Cancel').click();
+      window.ipc.postMessage('TRACE natural-language build asked for its project and carried the original task');
+      const createNamedChat=async title=>{
+        const response=await post('/api/chats',{project_id:'sample-project'});
+        const {id}=await response.json();
+        if(!id)throw Error('Could not create a session messaging fixture');
+        const renamed=await post('/api/chats/'+id,{action:'rename',title});
+        if(!renamed.ok)throw Error('Could not name a session messaging fixture');
+        return id;
+      };
+      const claudePeer=await createNamedChat('Claude Peer');
+      const gptOrigin=await createNamedChat('GPT Origin');
+      const peerSeed=await post('/api/chats/'+claudePeer+'/messages',{
+        text:'CROSS-CHAT-SEED: Remember that we decided on cobalt.',
+        chat_model:'Claude',run_model:'Claude',auto:false,manual:false,
+      });
+      if(!peerSeed.ok)throw Error('Could not seed the Claude chat');
+      const readChat=async id=>(await (await fetch('/api/state')).json()).chats.find(chat=>chat.id===id);
+      for(let attempt=0;attempt<80;attempt++){
+        const peer=await readChat(claudePeer);
+        if(!peer.busy&&peer.messages.at(-1)?.text==='I remember the color.')break;
+        if(attempt===79)throw Error('Claude chat did not save the initial turn');
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      (await waitFor(()=>button('GPT Origin'),'The GPT chat was not visible')).click();
+      const originDraft=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The GPT composer did not open');
+      // Select GPT as the visible chat provider for the real submit path.
+      const providerPicker=document.querySelector('[aria-label="Chat model"]');
+      providerPicker.focus();
+      pressKey(providerPicker,'ArrowDown');
+      const gptOption=await waitFor(()=>[...document.querySelectorAll('[role="option"]')].find(option=>option.textContent.trim()==='GPT'),'No GPT provider choice');
+      gptOption.focus();pressKey(gptOption,'Enter');
+      await waitFor(()=>providerPicker.textContent.trim()==='GPT','GPT was not selected');
+      inputValue(originDraft,'CROSS-CHAT-SOURCE: Ask my Claude Peer chat which color we decided on and bring back the reply.');
+      pressKey(originDraft,'Enter');
+      await waitFor(()=>document.querySelector('[role="log"]')?.textContent.includes('Claude Peer says: The agreed color is cobalt.'),'The answer did not return to the GPT chat',200);
+      if(JSON.parse(localStorage.getItem('tiller.selection')).chat!==gptOrigin)throw Error('Cross-session messaging changed the selected tab');
+      const peer=await readChat(claudePeer);
+      if(!peer.messages.some(message=>message.related_chat===gptOrigin&&message.exchange?.incoming&&message.exchange?.status==='replied'&&message.exchange?.question.includes('Which color did we decide on?'))||
+        peer.messages.at(-1)?.text!=='The agreed color is cobalt.')throw Error('The existing Claude chat did not receive and answer the question');
+      const exchangeCard=await waitFor(()=>[...document.querySelectorAll('[aria-label="Session exchange"]')].find(card=>
+        card.textContent.includes('To Claude Peer')&&card.textContent.includes('Replied')),'The GPT chat omitted its linked exchange');
+      if(![...exchangeCard.querySelectorAll('button')].some(link=>link.textContent.includes('Open Claude Peer')))
+        throw Error('The exchange card did not link to the Claude chat');
+      (await waitFor(()=>document.querySelector('[aria-label="Ask another session"]'),'The manual session action was missing')).click();
+      (await waitFor(()=>document.querySelector('[aria-label="Ask Claude Peer"]'),'The directory did not list the Claude chat')).click();
+      const explicitQuestion=await waitFor(()=>document.querySelector('[aria-label="Question for this session"]'),'The directory did not open the question composer');
+      inputValue(explicitQuestion,'CROSS-CHAT-RECEIVE: Confirm the color from the directory.');
+      button('Send question').click();
+      await waitFor(()=>[...document.querySelectorAll('[aria-label="Session exchange"]')].find(card=>
+        card.textContent.includes('Confirm the color from the directory')&&card.textContent.includes('Replied')),
+        'The manual question did not return to its exchange card',200);
+      if(JSON.parse(localStorage.getItem('tiller.selection')).chat!==gptOrigin)throw Error('A directory question changed the selected chat');
+      await post('/api/chats/'+claudePeer+'/messages',{
+        text:'CROSS-CHAT-FAIL: Keep the original conversation and fail this turn.',
+        chat_model:'Claude',run_model:'Claude',auto:false,manual:false,
+      });
+      let unresolved;
+      for(let attempt=0;attempt<80;attempt++){
+        unresolved=await readChat(claudePeer);
+        if(!unresolved.busy&&unresolved.retry_message!==undefined)break;
+        if(attempt===79)throw Error('The Claude retry fixture did not fail');
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      inputValue(originDraft,'CROSS-CHAT-PENDING: Ask my Claude Peer chat again.');
+      pressKey(originDraft,'Enter');
+      await waitFor(()=>document.querySelector('[role="log"]')?.textContent.includes('Claude Peer needs to resolve its previous turn.'),'A target with a pending retry was not reported',200);
+      const preserved=await readChat(claudePeer);
+      if(preserved.retry_message!==unresolved.retry_message||preserved.reply_session!==unresolved.reply_session||
+        preserved.messages.length!==unresolved.messages.length)throw Error('Cross-session messaging consumed the Claude retry');
+      window.ipc.postMessage('TRACE GPT asked the existing Claude chat and returned the answer without switching tabs');
+      await post('/api/chats/'+gptOrigin+'/messages',{
+        text:'PI-COMPOSER-FIXTURE',chat_model:'GPT',run_model:'GPT',auto:false,manual:false,
+      });
+      await waitFor(()=>document.querySelector('[role="log"]')?.textContent.includes('Pi composer fixture ready.'),'Pi did not report fixture resources');
+      inputValue(originDraft,'/skill:till');
+      const option=await waitFor(()=>document.querySelector('[aria-label="Pi command suggestions"] [role="option"]'),'Pi did not autocomplete a discovered skill');
+      if(!option.textContent.includes('/skill:tiller-composer'))throw Error('Pi suggested the wrong skill');
+      pressKey(originDraft,'ArrowDown');
+      await waitFor(()=>option.getAttribute('aria-selected')==='true','The keyboard did not select the Pi suggestion');
+      pressKey(originDraft,'Tab');
+      await waitFor(()=>originDraft.value==='/skill:tiller-composer ','Pi did not insert the selected command');
+      (await waitFor(()=>document.querySelector('[aria-label="Pi skills and prompts"]'),'The Pi resource picker was missing')).click();
+      (await waitFor(()=>button('Preview'),'The resource picker did not offer a preview')).click();
+      await waitFor(()=>document.querySelector('[aria-label="Pi resource preview"]')?.textContent.includes('Verified skill preview body.'),
+        'The preview did not load the observed skill file');
+      const unreported=await post('/api/projects/sample-project/pi/resources/preview',{
+        kind:'skill',path:sampleProject.root+'/README.md',
+      });
+      if(unreported.status!==404)throw Error('The skill preview accepted a file Pi did not report');
+      window.ipc.postMessage('TRACE Pi composer completion, skill preview, and project inventory boundary verified');
+
 
     }
     window.ipc.postMessage('PASS');

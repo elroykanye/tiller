@@ -5,11 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
 
 const directory = process.env.TILLER_MCP_OPERATION;
-const { sdk, credentials, root } = await piMcp();
+const { sdk, credentials, root, useAccount } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
 const { servers, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
 const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
 for (const server of servers) {
+  useAccount(server.name, server.config);
   server.config = sandboxStdio(server.name, server.config, root, server.config.mounts);
 }
 delete process.env.TILLER_MCP_HOME;
@@ -21,22 +22,25 @@ async function approve(tool, input, connector) {
   const nonce = randomUUID();
   try {
     const payload = JSON.stringify({ nonce, tool, input });
-    if (Buffer.byteLength(payload) > 16384) return false;
+    if (Buffer.byteLength(payload) > 16384) return {reason:"Connector arguments exceed the 16 KiB approval limit."};
     await writeFile(request + ".tmp", connector ? JSON.stringify({ nonce, tool, input, connector }) : payload, { mode: 0o600 });
     await rename(request + ".tmp", request);
     const deadline = Date.now() + 75000;
     while (Date.now() < deadline) {
       try {
         const response = JSON.parse(await readFile(decision, "utf-8"));
-        return response.nonce === nonce && response.allow === true ? nonce : undefined;
+        if (response.nonce !== nonce) return {reason:"Connector approval belongs to another request."};
+        if (response.allow === true) return {nonce};
+        if (response.allow === false) return {reason:"The user denied this connector action.",denied:true};
+        return {reason:"The connector decision was invalid."};
       } catch (error) {
-        if (error.code !== "ENOENT") return false;
+        if (error.code !== "ENOENT") return {reason:"Tiller could not verify the connector decision."};
       }
       await delay(250);
     }
-    return false;
+    return {reason:"Connector approval expired after 75 seconds."};
   } catch {
-    return false;
+    return {reason:"Tiller could not create the connector approval request."};
   } finally {
     await rm(request, { force: true }).catch(() => {});
     await rm(decision, { force: true }).catch(() => {});
@@ -82,7 +86,9 @@ export default function configure(pi) {
     }
   });
   pi.on("tool_call", async ({ toolName, toolCallId, input }) => {
-    if (["read", "edit", "write"].includes(toolName)) return;
+    if (process.env.TILLER_NATIVE_SESSION_DIR && globalThis[Symbol.for('tiller.native.owner')]?.tools?.has(toolName)) return;
+    if (process.env.TILLER_CHAT_TOOLS && ["tiller_list_chats", "tiller_ask_chat","tiller_reply_peer", "tiller_start_task", "tiller_background_check","tiller_task_status","tiller_stop_task", "tiller_ask_user", "tiller_watch_file", "tiller_read_memory","tiller_save_memory", "tiller_pace_loop","tiller_spawn_agent","tiller_list_cluster","tiller_draft_outbound"].includes(toolName)) return;
+    if (["read", "edit", "write", "ls", "grep"].includes(toolName)) return;
     if (!toolName.startsWith("mcp__")) {
       return { block: true, reason: "This tool is outside the permissions for this turn." };
     }
@@ -92,8 +98,13 @@ export default function configure(pi) {
     const connector = identities.get(toolName);
     const pending = previous.then(() => approve(toolName, input, connector));
     previous = pending.catch(() => false);
-    const nonce = await pending;
-    if (!nonce) return { block: true, reason: "Tiller did not receive approval for this connector action." };
-    approved.set(toolCallId, nonce);
+    const outcome = await pending;
+    if (!outcome.nonce) {
+      if (outcome.denied && process.env.TILLER_NATIVE_SESSION_DIR) {
+        pi.appendEntry("tiller.permission-denied",{tool:toolName,call:toolCallId,reason:outcome.reason});
+      }
+      return {block:true,reason:outcome.reason};
+    }
+    approved.set(toolCallId,outcome.nonce);
   });
 }

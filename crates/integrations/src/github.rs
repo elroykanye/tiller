@@ -263,17 +263,68 @@ impl GitHub {
         repository_entries(&data, repository)
     }
 
-    async fn api(&self, source: Source, path: &str) -> Result<Value, String> {
-        let output = timeout(
-            Duration::from_secs(18),
+    pub(super) async fn read_resource(&self, path: &str) -> Result<Value, String> {
+        let source = self.connected_config().await?;
+        self.api(source, path).await
+    }
+
+    pub(super) async fn push_credential(&self) -> Result<String, String> {
+        let source = self.connected_config().await?;
+        let result = timeout(
+            Duration::from_secs(10),
             self.profile
                 .command(source)?
-                .args(["api", "--hostname", "github.com", path])
+                .args(["auth", "token", "--hostname", "github.com"])
                 .output(),
         )
         .await
+        .map_err(|_| "GitHub credential lookup timed out.")?
+        .map_err(|_| "Could not open GitHub CLI.")?;
+        let token = std::str::from_utf8(&result.stdout).unwrap_or("").trim();
+        if !result.status.success()
+            || token.is_empty()
+            || token.len() > 8192
+            || token.chars().any(char::is_control)
+        {
+            return Err("Reconnect GitHub to push this branch.".into());
+        }
+        Ok(token.into())
+    }
+
+    pub(super) async fn release_state(
+        &self,
+        branch: &str,
+        queue: &str,
+    ) -> Result<(Value, Value), String> {
+        let source = self.connected_config().await?;
+        tokio::try_join!(self.api(source, branch), self.api(source, queue))
+    }
+
+    async fn api(&self, source: Source, path: &str) -> Result<Value, String> {
+        self.api_request(source, path, None).await
+    }
+
+    pub(super) async fn create_resource(&self, path: &str, payload: &Value) -> Result<Value, String> {
+        self.api_request(self.connected_config().await?, path, Some(payload)).await
+    }
+
+    async fn api_request(&self, source: Source, path: &str, payload: Option<&Value>) -> Result<Value, String> {
+        use tokio::io::AsyncWriteExt;
+        let mut command = self.profile.command(source)?;
+        command.args(["api", "--hostname", "github.com", path]);
+        if payload.is_some() {
+            command.args(["--method", "POST", "--input", "-"]).stdin(Stdio::piped());
+        }
+        let output = timeout(Duration::from_secs(18), async {
+            let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            if let (Some(mut stdin), Some(payload)) = (child.stdin.take(), payload) {
+                stdin.write_all(&serde_json::to_vec(payload)?).await?;
+            }
+            child.wait_with_output().await
+        })
+        .await
         .map_err(|_| "GitHub request timed out.")?
-        .map_err(|_| "Could not start GitHub CLI.")?;
+        .map_err(|_| "Could not complete the GitHub CLI request.")?;
         if !output.status.success() || output.stdout.len() > 5 * 1024 * 1024 {
             return Err(
                 "GitHub could not return this view. Check that the signed-in account has access."

@@ -1,5 +1,6 @@
 'use client';
 
+import {workspaceRoles,roleFor} from './workbench-appearance/workspace-definitions';
 import type { Evidence } from './run-evidence';
 import { VerificationPreflight, type VerificationReport } from './verification-preflight';
 
@@ -9,19 +10,22 @@ import { AlertCircle, ArrowRight, Check, FolderOpen, X } from 'lucide-react';
 
 export type Provider = 'GPT' | 'Claude';
 export type Mode = 'Build' | 'Plan' | 'Review';
-export type DeliveryMode = 'review' | 'automatic';
+export type DeliveryMode = 'direct' | 'review' | 'automatic';
 export type ProjectRouting = { switch_on_limit:boolean; token_budget?:number };
-export type Project = { id: string; name: string; root: string; check: string; verification_setup?:string; verification_runtimes?:Record<string,string>; backup_folder?:string; archived?: boolean; run_limit?:number; routing?:ProjectRouting };
+export type VersionReservation = {id:string;version:string;ticket:string;reserved_at_ms:number;released_at_ms?:number};
+type ProjectRoot = {id:string;path:string;read:boolean;edit:boolean;command:boolean};
+export type Project = { version_reservations?:VersionReservation[]; id: string; name: string; root: string; extra_roots?:ProjectRoot[]; check: string; verification_setup?:string; verification_runtimes?:Record<string,string>; backup_folder?:string; archived?: boolean; run_limit?:number; routing?:ProjectRouting };
 export type TokenContext = {
   model:string;provider:string;context_window:number|null;context_tokens:number|null;resumed:boolean;compactions:number;
   stage?:Mode;
+  worker_reused?:boolean;
   capture_id?:string;
   turn_usage?:{input:number;output:number;cacheRead:number;cacheWrite:number}|null;
 };
 export type ReviewedReference = {path:string;start_line:number|null;end_line:number|null;version:string;image?:boolean};
 export type IntegrationReference = {integration:string;record_id:string;preview:string;version:string};
 export type ProjectReference = string | ReviewedReference | IntegrationReference;
-const integrationNames:Record<string,string>={github:'GitHub',slack:'Slack',jira:'Jira',gmail:'Gmail',calendar:'Calendar',linear:'Linear'};
+const integrationNames:Record<string,string>={github:'GitHub',slack:'Slack',jira:'Jira',gmail:'Gmail',calendar:'Calendar',linear:'Linear',figma:'Figma',confluence:'Confluence',bitbucket:'Bitbucket'};
 export function isIntegrationReference(value:unknown):value is IntegrationReference {
   return !!value&&typeof value==='object'&&'integration' in value&&typeof value.integration==='string'
     &&Object.hasOwn(integrationNames,value.integration)&&'record_id' in value&&typeof value.record_id==='string'
@@ -42,27 +46,35 @@ export function isProjectReference(value:unknown):value is ProjectReference{
     &&'start_line' in value&&(value.start_line===null||typeof value.start_line==='number')
     &&'end_line' in value&&(value.end_line===null||typeof value.end_line==='number'));
 }
-export type Message = { speaker: string; text: string; run_id?: string; references?: ProjectReference[]; reference_context?:string; saved?: boolean; request_id?:string;context_usage?:TokenContext };
-export type Chat = { id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; context_seed?:boolean; branch?: {chat_id:string;message_count:number} };
+export type SessionExchange = {id:string;notify_when_idle?:boolean;idle_notice_at_ms?:number;run_id?:string;run_event?:number;incoming:boolean;status:'held'|'queued'|'pending'|'replied'|'failed';reply?:string|null;question:string;peer_title:string;peer_model:Provider;sent_at_ms?:number;answered_at_ms?:number};
+export type Message = { idle_for_exchange?:string; speaker: string; text: string; run_id?: string; related_chat?:string; exchange?:SessionExchange; task_offer?:{goal:string;model:Provider}; references?: ProjectReference[]; reference_context?:string; saved?: boolean; request_id?:string;context_usage?:TokenContext };
+export type SessionRole = 'Independent' | 'Manager' | 'Lane';
+export type Chat = {agent_parent?:string;agent_kind?:string; role?:SessionRole;created_at_ms?:number; id: string; project_id?: string | null; title: string; model: Provider; busy: boolean; messages: Message[]; pinned?: boolean; archived?: boolean; retry_message?:number; context_seed?:boolean; branch?: {chat_id:string;message_count:number} };
 export type RunToolActivity = {
   tool: string; model: Provider; path?: string | null; offset?: number | null; limit?: number | null;
   started_at_ms?: number | null; finished_at_ms?: number | null; duration_ms?: number | null; failed?: boolean | null;
 };
-export type Run = { test_command?:string; verification_plan?:{setup:string;test:string;runtimes?:Record<string,string>}; routing_tokens?:number; fallback_from?:Provider; id: string; chat_id: string; project_id?: string | null; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; queue_order?:number; evidence?:Evidence; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;context_usage?:TokenContext[];reviewed_input?:string;delivery?:DeliveryMode;delivery_files?:Record<string,string>;verified_files?:string[] };
+export type ReviewReceipt = {criteria?:string;session_id:string;provider:string;head?:string|null;patch_sha256:string;finished_at_ms:number;verdict:string;findings:string};
+export type Run = {assigned_by?:string; test_command?:string; verification_plan?:{setup:string;test:string;runtimes?:Record<string,string>}; routing_tokens?:number; fallback_from?:Provider; id: string; chat_id: string; project_id?: string | null; workspace_root?:string; goal: string; model: Provider; mode?: Mode; base_revision?: string; status: string; queue_order?:number; evidence?:Evidence; events: string[]; tool_activity?: Record<number,RunToolActivity>; checks: string; before: string; after: string; patch?: string; accepting_input?: boolean; review_pending?: boolean; instructions?: string[]; plan?: string; source_plan?: string; model_review?: string;review_receipt?:ReviewReceipt;earlier_reviews?:ReviewReceipt[];context_usage?:TokenContext[];reviewed_input?:string;delivery?:DeliveryMode;delivery_files?:Record<string,string>;verified_files?:string[] };
 export type Workspace = { chats: Chat[]; runs: Run[]; projects: Project[] };
-export type ConnectionStatus = { gpt: boolean; claude: boolean };
+export type ConnectionStatus = { gpt: boolean; claude: boolean; problems?:Partial<Record<Provider,string|null>> };
 export type Login = { pending?: boolean; connected?: boolean; url?: string; error?: string };
 export type View = 'Run' | 'Plan' | 'Changes' | 'Checks' | 'Context';
 export type Preferences = {
-  theme: 'graphite' | 'midnight' | 'light'; density: 'dense' | 'compact' | 'relaxed';
-  accent: 'grass' | 'bronze' | 'brown'; font: number; navWidth: number; inspectWidth: number;
+  workspaceRole: string;
+  theme: 'graphite' | 'midnight' | 'light' | 'editor'; density: 'dense' | 'compact' | 'relaxed';
+  accent: 'grass' | 'bronze' | 'brown' | 'blue'; font: number; navWidth: number; inspectWidth: number;
   consoleHeight: number; sidebar: boolean; inspector: boolean; console: boolean;
+  menuSpacing: 'compact' | 'comfortable' | 'roomy';
+  runMode: Mode; runProvider: Provider | 'Chat'; autoRun: boolean; enterSends: boolean;
   dock: 'left' | 'right'; wrap: boolean; verboseRun: boolean; review: Provider | 'Off'; model: Provider; delivery:DeliveryMode;
 };
 
 export const defaults: Preferences = {
+  workspaceRole:'Developer',
   theme:'graphite', density:'compact', accent:'grass', font:14, navWidth:218, inspectWidth:395, consoleHeight:180,
-  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',delivery:'review',
+  menuSpacing:'comfortable', runMode:'Build', runProvider:'Chat', autoRun:true, enterSends:true,
+  sidebar:true, inspector:true, console:false, dock:'right', wrap:true, verboseRun:false, review:'Off', model:'Claude',delivery:'direct',
 };
 
 export async function request<T>(path: string, data?: object, headers?: Record<string,string>, signal?:AbortSignal): Promise<T> {
@@ -78,20 +90,20 @@ export async function request<T>(path: string, data?: object, headers?: Record<s
 
 export const running = (run: Run) => ['Queued','Running','Checking'].includes(run.status);
 export const resumable = (run: Run) => ['Paused','Blocked'].includes(run.status);
-export const deliveryChoices = [['review','Review edits'],['automatic','Apply edits automatically']] as const;
+export const deliveryChoices = [['direct','Edit files directly'],['review','Review patch before applying'],['automatic','Apply validated patch automatically']] as const;
 
 
-export function Choice<T extends string>({ label, value, items, onChange, size='1' }: {
-  label: string; value: T; items: readonly (readonly [T, string])[]; onChange: (value: T)=>void;size?:'1'|'2';
+export function Choice<T extends string>({ label, value, items, onChange, disabled, size='1' }: {
+  label: string; value: T; items: readonly (readonly [T, string])[]; onChange: (value: T)=>void;disabled?:boolean;size?:'1'|'2';
 }) {
-  return <Select.Root size={size} value={value} onValueChange={(value)=>onChange(value as T)}>
+  return <Select.Root disabled={disabled} size={size} value={value} onValueChange={(value)=>onChange(value as T)}>
     <Select.Trigger aria-label={label}/>
     <Select.Content>{items.map(([key,text])=><Select.Item key={key} value={key}>{text}</Select.Item>)}</Select.Content>
   </Select.Root>;
 }
 
-export function ProviderPicker({label,value,onChange,size}:{label:string;value:Provider;onChange:(provider:Provider)=>void;size?:'1'|'2'}) {
-  return <Choice size={size} label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
+export function ProviderPicker({label,value,onChange,size,disabled}:{disabled?:boolean;label:string;value:Provider;onChange:(provider:Provider)=>void;size?:'1'|'2'}) {
+  return <Choice disabled={disabled} size={size} label={label} value={value} items={[[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={onChange}/>;
 }
 
 export function Glyph({label,children,onClick,pressed,disabled,indicator,size='1',tabIndex}:{
@@ -118,6 +130,18 @@ export function RunStatus({run}:{run:Run}) {
   return <Badge color={color} variant="soft">{run.status==='Completed'&&<Check size={12}/>} {run.status}</Badge>;
 }
 
+export function WorkspaceSection({title,subtitle,onClose,children}:{title:string;subtitle?:string;onClose:()=>void;children:ReactNode}) {
+  return <section aria-label={title} style={{flex:'1 1 0%',minHeight:0,minWidth:0,overflow:'auto',containerType:'inline-size'}}>
+    <Box p={{initial:'2',sm:'4'}}>
+      <Flex justify="between" align="start" gap="2" mb="3">
+        <Box><Heading size="5">{title}</Heading>{subtitle&&<Text as="p" size="2" color="gray">{subtitle}</Text>}</Box>
+        <CloseControl label={'Close '+title.toLowerCase()} onClick={onClose}/>
+      </Flex>
+      {children}
+    </Box>
+  </section>;
+}
+
 export function Dialog({title,subtitle,children,onClose,onCloseAutoFocus,maxWidth='460px'}: {title:string;subtitle?:string;children:ReactNode;onClose:()=>void;onCloseAutoFocus?:(event:Event)=>void;maxWidth?:string}) {
   return <RadixDialog.Root open onOpenChange={(open)=>{if(!open)onClose();}}>
     <RadixDialog.Content maxWidth={maxWidth} onCloseAutoFocus={onCloseAutoFocus} aria-describedby={subtitle?'tiller-dialog-description':undefined}>
@@ -130,25 +154,58 @@ export function Dialog({title,subtitle,children,onClose,onCloseAutoFocus,maxWidt
   </RadixDialog.Root>;
 }
 
-function Setting({label,children}:{label:string;children:ReactNode}) {
-  return <Flex justify="between" align="center" gap="3" py="2"><Text size="2">{label}</Text>{children}</Flex>;
+export function Setting({label,description,children}:{label:string;description?:string;children:ReactNode}) {
+  return <Flex justify="between" align="center" gap="3" py="2" wrap="wrap">
+    <Box minWidth="0"><Text as="div" size="2" weight="medium">{label}</Text>
+      {description&&<Text as="div" size="1" color="gray">{description}</Text>}</Box>
+    {children}
+  </Flex>;
 }
 
-export function Appearance({prefs,update,reset,onClose}:{prefs:Preferences;update:(changes:Partial<Preferences>)=>void;reset:()=>void;onClose:()=>void}) {
+export type AppearanceProps={prefs:Preferences;update:(changes:Partial<Preferences>)=>void;reset:()=>void};
+
+export function Appearance({onClose,...settings}:AppearanceProps&{onClose:()=>void}) {
   return <Dialog title="Appearance" subtitle="Saved on this device" onClose={onClose}>
-    <Setting label="Theme"><Choice label="Theme" value={prefs.theme} items={[[ 'graphite','Dark' ],[ 'midnight','Dim' ],[ 'light','Light' ]]} onChange={(theme)=>update({theme})}/></Setting>
+    <AppearanceSettings {...settings} onDone={onClose}/>
+  </Dialog>;
+}
+
+export function AppearanceSettings({prefs,update,reset,onDone}:AppearanceProps&{onDone?:()=>void}) {
+  return <>
+    <Setting label="Workspace layout" description="Choose the starting actions and panes for your work.">
+      <Choice label="Workspace layout" value={prefs.workspaceRole} items={workspaceRoles.map(r=>[r.label,r.label])}
+        onChange={workspaceRole=>update({workspaceRole,sidebar:true,inspector:roleFor(workspaceRole).layout==='development',console:false})}/>
+    </Setting>
+    <Setting label="Theme"><Choice label="Theme" value={prefs.theme} items={[[ 'graphite','Dark' ],[ 'editor','Editor dark' ],[ 'midnight','Dim' ],[ 'light','Light' ]]} onChange={(theme)=>update({theme})}/></Setting>
     <Setting label="Density"><Choice label="Density" value={prefs.density} items={[[ 'dense','Dense' ],[ 'compact','Compact' ],[ 'relaxed','Relaxed' ]]} onChange={(density)=>update({density})}/></Setting>
+    <Setting label="Menu spacing" description="Adjusts navigation, session rows, and dropdown items.">
+      <Choice label="Menu spacing" value={prefs.menuSpacing} items={[[ 'compact','Compact' ],[ 'comfortable','Comfortable' ],[ 'roomy','Roomy' ]]} onChange={menuSpacing=>update({menuSpacing})}/>
+    </Setting>
     <Setting label={`Text size · ${prefs.font}px`}><Box width="115px"><Slider aria-label="Text size" size="1" min={12} max={18} step={1} value={[prefs.font]} onValueChange={([font])=>update({font})}/></Box></Setting>
-    <Setting label="Accent"><Choice label="Accent" value={prefs.accent} items={[[ 'grass','Fern' ],[ 'bronze','Clay' ],[ 'brown','Sand' ]]} onChange={(accent)=>update({accent})}/></Setting>
-    <Setting label="Layout"><Flex gap="1"><Button size="1" variant="soft" onClick={()=>update({sidebar:true,inspector:true,console:false,inspectWidth:395})}>Workspace</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:true,console:false,inspectWidth:620})}>Review</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:false,console:false})}>Focus</Button></Flex></Setting>
+    <Setting label="Accent"><Choice label="Accent" value={prefs.accent} items={[[ 'grass','Fern' ],[ 'bronze','Clay' ],[ 'brown','Sand' ],[ 'blue','Blue' ]]} onChange={(accent)=>update({accent})}/></Setting>
+    <Setting label="Layout"><Flex gap="1" wrap="wrap"><Button size="1" variant="soft" onClick={()=>update({theme:'editor',accent:'blue',sidebar:true,inspector:true,console:true,navWidth:248,inspectWidth:370})}>Editor</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:true,inspector:true,console:false,inspectWidth:395})}>Workspace</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:true,console:false,inspectWidth:620})}>Review</Button><Button size="1" variant="soft" onClick={()=>update({sidebar:false,inspector:false,console:false})}>Focus</Button></Flex></Setting>
     <Setting label="Inspector side"><Choice label="Inspector side" value={prefs.dock} items={[[ 'right','Right' ],[ 'left','Left' ]]} onChange={(dock)=>update({dock})}/></Setting>
     <Setting label="Wrap code and diffs"><Switch aria-label="Wrap code and diffs" size="1" checked={prefs.wrap} onCheckedChange={(wrap)=>update({wrap})}/></Setting>
-    <Separator size="4" my="2"/>
+    {onDone&&<Flex justify="between" mt="3"><Button size="1" color="gray" variant="soft" onClick={reset}>Reset appearance</Button><Button size="1" onClick={onDone}>Done</Button></Flex>}
+  </>;
+}
+
+export function ChatRunPreferences({prefs,update}:Pick<AppearanceProps,'prefs'|'update'>) {
+  return <>
     <Setting label="Default model"><ProviderPicker label="Default model" value={prefs.model} onChange={(model)=>update({model})}/></Setting>
     <Setting label="Build reviewer"><Choice label="Build reviewer" value={prefs.review} items={[[ 'Off','Finish run' ],[ 'Claude','Review with Claude' ],[ 'GPT','Review with GPT' ]]} onChange={(review)=>update({review})}/></Setting>
     <Setting label="Default edit delivery"><Choice label="Default edit delivery" value={prefs.delivery} items={deliveryChoices} onChange={delivery=>update({delivery})}/></Setting>
-    <Flex justify="between" mt="3"><Button size="1" color="gray" variant="soft" onClick={reset}>Reset</Button><Button size="1" onClick={onClose}>Done</Button></Flex>
-  </Dialog>;
+    <Setting label="Default run provider" description="Used when a chat has no run provider override.">
+      <Choice label="Default run provider" value={prefs.runProvider} items={[[ 'Chat','Use the chat provider' ],[ 'Claude','Claude' ],[ 'GPT','GPT' ]]} onChange={runProvider=>update({runProvider})}/>
+    </Setting>
+    <Setting label="Default run mode"><Choice label="Default run mode" value={prefs.runMode} items={[[ 'Build','Build' ],[ 'Plan','Plan only' ],[ 'Review','Review' ]]} onChange={runMode=>update({runMode})}/></Setting>
+    <Setting label="Agent tools" description="Let Pi work from chat using the selected project and edit mode.">
+      <Switch aria-label="Auto-start tasks by default" checked={prefs.autoRun} onCheckedChange={autoRun=>update({autoRun})}/>
+    </Setting>
+    <Setting label="Enter to send" description="Ctrl or Command + Enter sends with either setting.">
+      <Switch aria-label="Enter to send" checked={prefs.enterSends} onCheckedChange={enterSends=>update({enterSends})}/>
+    </Setting>
+  </>;
 }
 
 export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:ConnectionStatus;login?:{provider:Provider;progress:Login};onConnect:(provider:Provider)=>void;onRefresh:()=>void;onClose:()=>void}) {
@@ -164,7 +221,7 @@ export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:
   return <Dialog title="Subscription connections" subtitle="Sign in with your existing subscriptions" onClose={onClose}>
     <Flex direction="column" gap="3">
       {([['GPT','ChatGPT','Pi · OpenAI Codex',status?.gpt],['Claude','Claude','Pi · Claude Code bridge',status?.claude]] as const).map(([provider,name,engine,connected])=>
-        <Flex justify="between" align="center" key={provider}><Box><Text as="div" weight="medium">{name}</Text><Text size="1" color="gray">{engine}</Text></Box>
+        <Flex justify="between" align="center" key={provider}><Box><Text as="div" weight="medium">{name}</Text><Text size="1" color="gray">{engine}</Text>{status?.problems?.[provider]&&<Text as="div" size="1" color="amber">{status.problems[provider]}</Text>}</Box>
           {connected?<Badge color="green"><Check size={12}/> Connected</Badge>:<Button size="1" variant="soft" disabled={login?.provider===provider&&login.progress.pending} onClick={()=>onConnect(provider)}>Connect {name}</Button>}
         </Flex>)}
       {login?.progress.pending&&(login.progress.url?<Button asChild size="1" variant="soft"><a href={login.progress.url} target="_blank" rel="noreferrer">Continue with ChatGPT <ArrowRight size={13}/></a></Button>:<Text size="2" color="gray">{login.provider==='Claude'?'Finish in the browser Claude Code opened.':'Preparing browser sign-in…'}</Text>)}
@@ -190,7 +247,7 @@ export function Connections({status,login,onConnect,onRefresh,onClose}:{status?:
   </Dialog>;
 }
 
-export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSave:(path:string,check:string,setup:string,runtimes:Record<string,string>)=>Promise<void>;onClose:()=>void}) {
+export function ProjectSettings({project,onSave,onClose,onRootsChanged}:{project?:Project;onSave:(path:string,check:string,setup:string,runtimes:Record<string,string>)=>Promise<void>;onClose:()=>void;onRootsChanged?:()=>void}) {
   const [path,setPath]=useState(project?.root||'');
   const [check,setCheck]=useState(project?.check||'');
   const [setup,setSetup]=useState(project?.verification_setup||'');
@@ -199,14 +256,29 @@ export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSav
   const [error,setError]=useState('');
   const [native,setNative]=useState(false);
   const [picking,setPicking]=useState(false);
+  const [roots,setRoots]=useState(project?.extra_roots??[]);
+  const [folder,setFolder]=useState('');
+  const [editFolder,setEditFolder]=useState(false);
+  const [commandFolder,setCommandFolder]=useState(false);
   useEffect(()=>setNative(location.protocol==='tiller:'),[]);
-  async function browse(){
+  async function browse(setFolderPath:(path:string)=>void){
     setPicking(true);setError('');
     try {
       const chosen=await request<{path:string|null}>('desktop/pick-folder',{}, {'x-tiller-desktop':'pick-folder'});
-      if(chosen.path)setPath(chosen.path);
+      if(chosen.path)setFolderPath(chosen.path);
     } catch(failure){setError((failure as Error).message);}
     finally{setPicking(false);}
+  }
+  async function saveRoot(input:{path:string;read:boolean;edit:boolean;command:boolean}){
+    if(!project)return;
+    setBusy(true);setError('');
+    try {
+      const changed=await request<{projects:Project[]}>('projects/'+project.id,{action:'root_access',...input});
+      setRoots(changed.projects.find(item=>item.id===project.id)?.extra_roots??[]);
+      setFolder('');setEditFolder(false);setCommandFolder(false);
+      onRootsChanged?.();
+    }catch(failure){setError((failure as Error).message);}
+    finally{setBusy(false);}
   }
   async function save(event:FormEvent) {
     event.preventDefault();setBusy(true);setError('');
@@ -217,15 +289,43 @@ export function ProjectSettings({project,onSave,onClose}:{project?:Project;onSav
   return <Dialog title={project?'Project settings':'Add project'} onClose={onClose}>
     <form onSubmit={(event)=>void save(event)}>
       <Flex direction="column" gap="3">
-        <Box><Text as="label" htmlFor="project-folder" size="2">Local Git folder</Text>
+        <Box><Text as="label" htmlFor="project-folder" size="2">Local project folder</Text>
           <Flex mt="1" gap="2" align="center"><TextField.Root id="project-folder" style={{flex:1}} value={path} readOnly={!!project} onChange={(e)=>setPath(e.target.value)} required placeholder="/home/you/projects/app" autoFocus/>
-            {native&&!project&&<Button type="button" variant="soft" disabled={picking} onClick={()=>void browse()}><FolderOpen size={14}/> Browse</Button>}
+            {native&&!project&&<Button type="button" variant="soft" disabled={picking} onClick={()=>void browse(setPath)}><FolderOpen size={14}/> Browse</Button>}
           </Flex>
         </Box>
+        {project&&<Box asChild><details>
+          <summary>Additional folders</summary>
+          <Flex direction="column" gap="2" mt="2">
+            {roots.map(root=><Flex key={root.id} gap="2" align="center" wrap="wrap">
+              <Box style={{flex:'1 1 180px',minWidth:0}}>
+                <Text as="div" size="2" style={{overflowWrap:'anywhere'}}>{root.path}</Text>
+                <Text as="div" size="1" color="gray">Read{root.edit?', edit files':''}{root.command?', read in commands':''}</Text>
+              </Box>
+              <Button type="button" size="1" variant="ghost" disabled={busy}
+                onClick={()=>{setFolder(root.path);setEditFolder(root.edit);setCommandFolder(root.command);}}>Edit access</Button>
+              <Button type="button" size="1" variant="ghost" color="red" disabled={busy}
+                onClick={()=>void saveRoot({path:root.path,read:false,edit:false,command:false})}>Revoke</Button>
+            </Flex>)}
+            <Text as="label" htmlFor="additional-project-folder" size="2">Folder to grant</Text>
+            <Flex gap="2">
+              <TextField.Root id="additional-project-folder" style={{flex:1}} value={folder}
+                onChange={event=>setFolder(event.target.value)} placeholder="/home/you/worktrees/branch"/>
+              {native&&<Button type="button" variant="soft" disabled={busy||picking} onClick={()=>void browse(setFolder)}>Browse</Button>}
+            </Flex>
+            <Flex gap="3" wrap="wrap" align="center">
+              <Text size="2">Read access</Text>
+              <Text as="label" size="2"><input type="checkbox" checked={editFolder} onChange={event=>setEditFolder(event.target.checked)}/> Edit files</Text>
+              <Text as="label" size="2"><input type="checkbox" checked={commandFolder} onChange={event=>setCommandFolder(event.target.checked)}/> Read in commands</Text>
+              <Button type="button" size="1" variant="soft" disabled={busy||!folder.trim()}
+                onClick={()=>void saveRoot({path:folder,read:true,edit:editFolder,command:commandFolder})}>Save folder access</Button>
+            </Flex>
+          </Flex>
+        </details></Box>}
         <Box>
           <Text as="label" htmlFor="project-verification" size="2">Test command <Text color="gray">(optional)</Text></Text>
           <TextField.Root id="project-verification" mt="1" value={check} onChange={(e)=>setCheck(e.target.value)} placeholder="Example: node --test" maxLength={1024} aria-describedby="project-verification-help"/>
-          <Text as="div" id="project-verification-help" size="1" color="gray" mt="1">Tiller runs this after edits in an isolated checkout. Leave it blank to skip verification.</Text>
+          <Text as="div" id="project-verification-help" size="1" color="gray" mt="1">Tiller runs this after applying edits to the working project. Leave it blank to skip verification.</Text>
           <VerificationPreflight path={path} command={check} onSelect={setCheck} pins={runtimes}
             onPin={(tool,version)=>setRuntimes(previous=>{
               const next={...previous};

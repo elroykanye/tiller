@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tiller · Native session design review</title>
+<style>
+:root{color-scheme:light dark;font:15px/1.45 system-ui,sans-serif;color:CanvasText;background:Canvas;--line:color-mix(in srgb,CanvasText 19%,Canvas);--muted:color-mix(in srgb,CanvasText 68%,Canvas);--tint:color-mix(in srgb,#748e82 16%,Canvas)}
+body{margin:clamp(16px,3vw,48px) auto;padding-inline:20px;max-width:1500px}h1,h2,h3,p{margin:0 0 .6rem}h1{font-size:1.7rem}h2{font-size:1.15rem;margin-top:1.8rem}h3{font-size:1rem}small,figcaption{color:var(--muted)}figure{margin:0}img{width:100%;display:block;border:1px solid var(--line)}a{color:inherit}header,article,.strip{padding:14px;border-bottom:1px solid var(--line)}.homes,.screens{display:grid;gap:14px}.homes{grid-template-columns:repeat(3,minmax(0,1fr))}.screens{grid-template-columns:repeat(2,minmax(0,1fr))}.window{border:1px solid var(--line);border-radius:8px;overflow:hidden}.strip{background:var(--tint);font-size:.86rem}.columns{display:grid;grid-template-columns:28% 1fr}aside{padding:12px;border-right:1px solid var(--line)}aside a,aside span{display:block;padding:.4rem}.selected{background:var(--tint);border-radius:4px}.row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:10px 0;border-top:1px solid var(--line)}.action{display:inline-block;border:1px solid var(--line);padding:4px 9px;border-radius:5px}code{overflow-wrap:anywhere}.screens p{font-size:.9rem}figcaption{padding-top:5px}@media(max-width:850px){.screens,.homes{grid-template-columns:1fr}}@media(max-width:460px){.columns{grid-template-columns:1fr}aside{border:0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap}}
+</style>
+<h1>Native sessions in Tiller</h1><p>Design review · sample sessions and decisions. Each image opens at its original size.</p>
+<h2>Current installed workspaces</h2><section class="homes">
+<figure><a href="../../screenshots/developer.png"><img alt="Installed Developer workspace" src="../../screenshots/developer.png"></a><figcaption>Developer</figcaption></figure>
+<figure><a href="../../screenshots/student.png"><img alt="Installed Student workspace" src="../../screenshots/student.png"></a><figcaption>Student</figcaption></figure>
+<figure><a href="../../screenshots/researcher.png"><img alt="Installed Researcher workspace" src="../../screenshots/researcher.png"></a><figcaption>Researcher</figcaption></figure></section>
+<h2>Workspace designs inside the existing shell</h2><section class="homes">
+<figure><a href="developer.png"><img alt="Developer design showing project delivery tools" src="developer.png"></a><figcaption>Developer · edit, inspect a diff, verify the change.</figcaption></figure>
+<figure><a href="student.png"><img alt="Student design showing a practice activity" src="student.png"></a><figcaption>Student · answer, reveal a hint, schedule the next review.</figcaption></figure>
+<figure><a href="researcher.png"><img alt="Researcher design showing sources and claims" src="researcher.png"></a><figcaption>Researcher · connect a claim to a passage and cite it in a draft.</figcaption></figure></section>
+<h2>Proposed coordination views</h2><div class="screens">
+<figure><a href="../../../web/app/workbench-appearance/screenshots/command-center-1440.png"><img alt="Command Center design in Tiller" src="../../../web/app/workbench-appearance/screenshots/command-center-1440.png"></a><figcaption>Command Center · inspect lane ownership, pending work and links to the originating session.</figcaption></figure>
+<figure><a href="../../../web/app/workbench-appearance/screenshots/decisions-1440.png"><img alt="Decisions design in Tiller" src="../../../web/app/workbench-appearance/screenshots/decisions-1440.png"></a><figcaption>Decisions · inspect the exact proposal, answer and return to its source.</figcaption></figure>
+</div></html>

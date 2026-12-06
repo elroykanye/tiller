@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Badge, Button, Flex, ScrollArea, Text } from '@radix-ui/themes';
+import { Badge, Button, Flex, ScrollArea, Text, TextArea } from '@radix-ui/themes';
 import { Choice, Dialog, request, type ProjectReference, type Provider } from './workspace';
 
-type Prepared = { text: string; version: string; fresh: boolean };
+type Prepared = { text: string; version: string; fresh: boolean; native?:boolean };
 
 export function ChatInputPreview({ chatId, draft, model, references, onClose, onSent, onTrimmed }: {
   chatId: string; draft: string; model: Provider; references: ProjectReference[];
@@ -15,6 +15,8 @@ export function ChatInputPreview({ chatId, draft, model, references, onClose, on
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [trimming, setTrimming] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactionNote, setCompactionNote] = useState('');
   const [keep, setKeep] = useState('0');
   const [notice, setNotice] = useState('');
   const endpoint = `chats/${chatId}`;
@@ -32,6 +34,21 @@ export function ChatInputPreview({ chatId, draft, model, references, onClose, on
     });
     return () => { current = false; };
   }, [endpoint, text, model, references, refresh, key]);
+
+  async function compact() {
+    if(busy)return;
+    setBusy(true);
+    setProblem('');
+    try {
+      await request(`${endpoint}/context/compact`,{instructions:compactionNote.trim()});
+      onTrimmed();
+      onClose();
+    } catch(error) {
+      setProblem((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function trim() {
     if (busy) return;
@@ -90,12 +107,24 @@ export function ChatInputPreview({ chatId, draft, model, references, onClose, on
           <Button size="2" variant="ghost" color="gray" disabled={busy} onClick={() => setTrimming(false)}>Cancel trim</Button>
         </Flex>
       </Flex>}
+      {compacting&&<Flex direction="column" gap="2" role="region" aria-label="Native compaction">
+        <Text size="2">Pi summarizes its earlier history with the chat’s model. This can use subscription quota. Tiller keeps the visible transcript and posts the result in this chat.</Text>
+        <TextArea aria-label="Compaction instructions" placeholder="What should the summary remember? (optional)" value={compactionNote} maxLength={4000}
+          onChange={event=>setCompactionNote(event.target.value)}/>
+        <Flex gap="2">
+          <Button size="2" disabled={busy} onClick={()=>void compact()}>Compact with Pi</Button>
+          <Button size="2" variant="ghost" color="gray" disabled={busy} onClick={()=>setCompacting(false)}>Cancel compaction</Button>
+        </Flex>
+      </Flex>}
       {problem && <Text role="alert" color="red" size="2">{problem}</Text>}
       <Flex align="center" justify="between" gap="2" wrap="wrap">
-        {!trimming && <Button size="2" variant="soft" color="gray" disabled={busy} onClick={() => setTrimming(true)}>Trim to a fresh context</Button>}
+        {!trimming&&!compacting&&<Flex gap="2" wrap="wrap">
+          <Button size="2" variant="soft" color="gray" disabled={busy} onClick={() => setCompacting(true)}>Compact now</Button>
+          {prepared&&!prepared.native&&<Button size="2" variant="soft" color="gray" disabled={busy} onClick={() => setTrimming(true)}>Trim to a fresh context</Button>}
+        </Flex>}
         <Flex gap="2" ml="auto">
           {text && problem && <Button size="2" variant="soft" disabled={busy} onClick={() => { setProblem(''); setPrepared(undefined); setRefresh(value => value + 1); }}>Refresh preview</Button>}
-          <Button size="2" disabled={!prepared || busy || trimming} onClick={() => void send()}>Send as chat</Button>
+          <Button size="2" disabled={!prepared || busy || trimming || compacting} onClick={() => void send()}>Send as chat</Button>
         </Flex>
       </Flex>
     </Flex>

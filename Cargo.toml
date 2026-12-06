@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/providers", "crates/server", "crates/desktop", "crates/integrations", "crates/connectors", "crates/terminal"]
+members = ["crates/native-sessions", "crates/core", "crates/providers", "crates/server", "crates/desktop", "crates/integrations", "crates/connectors", "crates/terminal", "crates/scheduler", "crates/background-tasks", "crates/channel"]
 default-members = ["crates/core", "crates/providers", "crates/server"]
 resolver = "3"
 
@@ -7,3 +7,11 @@ resolver = "3"
 license = "MIT"
 version = "0.1.0"
 edition = "2024"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

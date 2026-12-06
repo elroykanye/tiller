@@ -3,9 +3,9 @@
 import { useState, type FormEvent } from 'react';
 import { Archive, ArchiveRestore, Ellipsis, Pencil, Pin, PinOff } from 'lucide-react';
 import { Button, Callout, DropdownMenu, Flex, IconButton, TextField } from '@radix-ui/themes';
-import { Dialog, type Chat } from './workspace';
+import { Dialog, type Chat, type SessionRole } from './workspace';
 
-export type ChatAction = {action:'rename';title:string} | {action:'pin';pinned:boolean} | {action:'archive';archived:boolean};
+export type ChatAction = {action:'role';role:SessionRole} | {action:'rename';title:string} | {action:'pin';pinned:boolean} | {action:'archive';archived:boolean};
 
 export function ChatActions({chat,rename,change}:{
   chat:Chat;
@@ -21,6 +21,12 @@ export function ChatActions({chat,rename,change}:{
       {!chat.archived&&<DropdownMenu.Item onSelect={()=>change({action:'pin',pinned:!chat.pinned})}>
         {chat.pinned?<PinOff size={13}/>:<Pin size={13}/>} {chat.pinned?'Unpin chat':'Pin chat'}
       </DropdownMenu.Item>}
+      {!chat.archived&&<DropdownMenu.Sub>
+        <DropdownMenu.SubTrigger>Session role</DropdownMenu.SubTrigger>
+        <DropdownMenu.SubContent><DropdownMenu.RadioGroup value={chat.role||'Independent'} onValueChange={role=>change({action:'role',role:role as SessionRole})}>
+          {(['Independent','Manager','Lane'] as const).map(role=><DropdownMenu.RadioItem key={role} value={role}>{role}</DropdownMenu.RadioItem>)}
+        </DropdownMenu.RadioGroup></DropdownMenu.SubContent>
+      </DropdownMenu.Sub>}
       <DropdownMenu.Separator/>
       <DropdownMenu.Item onSelect={()=>change({action:'archive',archived:!chat.archived})}>
         {chat.archived?<ArchiveRestore size={13}/>:<Archive size={13}/>} {chat.archived?'Restore chat':'Archive chat'}

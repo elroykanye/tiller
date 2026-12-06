@@ -60,7 +60,7 @@ if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
   window=
   for attempt in $(seq 1 30); do
     for candidate in $(xwininfo -root -tree | awk '/"Tiller"/ {print $1}'); do
-      if xwininfo -id "$candidate" | grep -F 'Map State: IsViewable' >/dev/null; then
+      if [ "$(xprop -id "$candidate" _NET_WM_PID 2>/dev/null | awk '{print $NF}')" = "$app_pid" ] && xwininfo -id "$candidate" | grep -F 'Map State: IsViewable' >/dev/null; then
         window=$candidate
         break
       fi

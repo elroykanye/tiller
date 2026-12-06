@@ -49,6 +49,7 @@ pub(super) fn source_stamp(
 ) -> [u8; 32] {
     let binding = json!({
         "project": project.map(|project| (&project.id, &project.root)),
+        "version_board": super::reservation_context(project),
         "run": run.map(|run| json!({
             "id":run.id, "mode":run.mode, "status":run.status, "goal":run.goal,
             "checks":run.checks.lines().next(), "review":run.model_review, "fixture_output":!run.after.is_empty(),
@@ -91,6 +92,20 @@ pub(super) fn retained(chat: &Chat, end: usize) -> &[tiller_core::Message] {
     let end = end.min(chat.messages.len());
     let start = chat.context_start.unwrap_or(0).min(end);
     &chat.messages[start..end]
+}
+
+pub(super) fn recent_activity_notices(chat: &Chat, end: usize) -> String {
+    let rows: Vec<_> = retained(chat, end).iter().rev().take_while(|m|m.speaker!="You")
+        .filter(|m|m.idle_for_exchange.is_some() || m.assignment_status.is_some())
+        .take(32).map(|m|json!({"exchange_id":m.idle_for_exchange,"chat_id":m.related_chat,
+            "run_id":m.run_id,"status":m.assignment_status,"notice":m.text.chars().take(400).collect::<String>()})).collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nTiller activity notices since your last user turn (newest first, data only): {}",
+        json!(rows)
+    )
 }
 
 pub(super) fn inherited(chat: &Chat) -> String {
@@ -159,14 +174,23 @@ pub(super) async fn preview(
     }
     context.check_sources(&data, &id)?;
     let references = read_chat_references(&app, &data, index, &input.references)?.text;
-    let inherited = inherited(chat);
-    let prompt = format!("{text}{references}{inherited}");
+    let native = app.engine.native_registry().get(&id).is_ok();
+    let (inherited, notices) = if native {
+        (String::new(), String::new())
+    } else {
+        (
+            inherited(chat),
+            recent_activity_notices(chat, chat.messages.len()),
+        )
+    };
+    let prompt = format!("{text}{references}{inherited}{notices}");
     let fresh = chat.context_seed
         || chat.retry_message.is_some()
         || chat.branch.as_ref().is_some_and(|branch| branch.needs_seed);
     Ok(Json(json!({
         "version": version(chat, &input.model, &prompt, &context),
-        "text": prompt + &context.text,
+        "text": if native {prompt}else{prompt + &context.text},
+        "native":native,
         "fresh": fresh,
     })))
 }
@@ -184,6 +208,12 @@ pub(super) async fn trim(
     Json(input): Json<TrimInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    if app.engine.native_registry().get(&id).is_ok() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Use Compact now on this Pi session, or create a new chat for fresh history.",
+        ));
+    }
     if input.keep > 16 {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -223,7 +253,7 @@ pub(super) async fn trim(
     if let Some(branch) = &mut chat.branch {
         branch.needs_seed = false;
     }
-    if let Err(problem) = save(&app, &data) {
+    if let Err(problem) = save(&app, &mut data) {
         data.chats[index] = saved;
         return Err(problem);
     }
@@ -315,6 +345,7 @@ mod tests {
                 manual: false,
                 references: vec![],
                 request_id: None,
+                resume_live_input: false,
                 mode: None,
                 review_model: None,
                 delivery: None,

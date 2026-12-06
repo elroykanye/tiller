@@ -103,7 +103,20 @@ impl Cache {
                 .await
                 .map_err(|_| "Could not open the PDF.")??;
         let text = self.text(bytes, digest).await?;
-        let mut excerpt = excerpt_from_text(text, range.0, range.1)?;
+        // Poppler terminates each page with a form feed. Keep notebook line
+        // numbers continuous while retaining the page containing the whole range.
+        let mut lines = Vec::new();
+        let mut page = None;
+        for (index, part) in text.split('\x0c').enumerate() {
+            let first = lines.len() + 1;
+            lines.extend(part.lines());
+            if let (Some(start), Some(end)) = range
+                && first <= start && end <= lines.len() {
+                page = Some(index + 1);
+            }
+        }
+        let mut excerpt = excerpt_from_text(lines.join("\n"), range.0, range.1)?;
+        excerpt.page = page;
         let binding = serde_json::to_vec(&(path, range, digest, &excerpt.text))
             .map_err(|_| "Could not prepare the PDF excerpt.")?;
         excerpt.version = format!("{:x}", Sha256::digest(binding));
@@ -287,7 +300,6 @@ async fn extract(bytes: Vec<u8>) -> Result<String, String> {
             "1",
             "-l",
             MAX_PAGES,
-            "-nopgbrk",
             "-",
             "-",
         ])

@@ -1,0 +1,330 @@
+//! Files shared with say.sh and hear.sh. Each message has a date and physical line number.
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use regex::Regex;
+use rustix::fs::{Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Write},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    sync::LazyLock,
+    time::SystemTime,
+};
+
+pub const KINDS: &[&str] = &[
+    "STATUS",
+    "ASK",
+    "BLOCKED",
+    "DONE",
+    "CLAIM",
+    "REVIEW-REQ",
+    "REVIEW-RESULT",
+    "HANDOFF",
+    "ANSWER",
+];
+static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)eyJ[A-Za-z0-9_-]{20,}|bearer\s+[A-Za-z0-9._-]{20,}|(client_secret|api[_-]?key|password|passwd|refresh_token|access_token|secret)[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}|xox[bpa]-|gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|GOCSPX-|ya29\.|1//0[A-Za-z0-9_-]{20,}|-----BEGIN|ATATT3"#).unwrap()
+});
+pub fn private(text: &str) -> bool {
+    PRIVATE.is_match(text)
+}
+fn agent(id: &str) -> bool {
+    matches!(
+        id,
+        "MGR" | "CM" | "S1" | "S2" | "S3" | "S4" | "S5" | "S6" | "S7" | "S8"
+    )
+}
+fn invalid(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Letter {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub ticket: String,
+    pub text: String,
+}
+impl Letter {
+    fn validate(&self) -> io::Result<()> {
+        if !agent(&self.from) || !(agent(&self.to) || matches!(self.to.as_str(), "ALL" | "ELROY")) {
+            return Err(invalid("Unknown channel sender or recipient."));
+        }
+        if !KINDS.contains(&self.kind.as_str()) {
+            return Err(invalid("Unknown message type."));
+        }
+        let ticket = &self.ticket;
+        let slug = ticket
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && ticket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if ticket.len() > 128
+            || !(ticket == "-"
+                || slug
+                || ticket
+                    .strip_prefix("SD-")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err(invalid("Invalid ticket or repository name."));
+        }
+        if self.text.trim().is_empty()
+            || self.text.chars().count() > 700
+            || self.text.chars().any(char::is_control)
+            || private(&self.text)
+            || private(ticket)
+        {
+            return Err(invalid(
+                "Use a single line of up to 700 characters without credentials.",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub time: String,
+    #[serde(flatten)]
+    pub letter: Letter,
+}
+pub struct Channel {
+    dir: File,
+    pub relative_path: &'static str,
+}
+impl Channel {
+    pub fn project(root: &Path, create: bool) -> io::Result<Self> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let base = openat2(
+            rustix::fs::CWD,
+            root,
+            flags,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )?;
+        let existing = "tasks/active/_SPRINT48-COMMS";
+        match openat2(
+            &base,
+            existing,
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(fd) => {
+                return Ok(Self {
+                    dir: fd.into(),
+                    relative_path: existing,
+                });
+            }
+            Err(rustix::io::Errno::NOENT) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut parent = base;
+        for name in [".tiller", "channel"] {
+            if create {
+                match mkdirat(&parent, name, Mode::RWXU) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            parent = openat(&parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?;
+        }
+        Ok(Self {
+            dir: parent.into(),
+            relative_path: ".tiller/channel",
+        })
+    }
+    fn file(&self, name: &str, flags: OFlags) -> io::Result<File> {
+        let file = File::from(openat(
+            &self.dir,
+            name,
+            flags | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(invalid("Expected a regular channel file."));
+        }
+        Ok(file)
+    }
+    pub fn send(&self, msg: &Letter) -> io::Result<()> {
+        msg.validate()?;
+        let lock = self.file(
+            ".chat.lock",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
+        )?;
+        lock.try_lock()
+            .map_err(|_| io::Error::other("The channel is busy. Retry the message."))?;
+        let now: DateTime<Utc> = SystemTime::now().into();
+        let mut out = self.file(
+            &format!("chat-{}.md", now.date_naive()),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
+        )?;
+        let line = format!(
+            "{} | {} -> {} | {} | {} | {}\n",
+            now.format("%H:%M:%SZ"),
+            msg.from,
+            msg.to,
+            msg.kind,
+            msg.ticket,
+            msg.text.replace('|', "/")
+        );
+        out.write_all(line.as_bytes())?;
+        out.sync_data()
+    }
+    pub fn inbox(&self, recipient: &str) -> io::Result<Vec<Entry>> {
+        if !agent(recipient) {
+            return Err(invalid("Unknown mailbox."));
+        }
+        let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+        let mut entries = std::collections::VecDeque::new();
+        for day in [today.pred_opt().unwrap(), today] {
+            let f = match self.file(&format!("chat-{day}.md"), OFlags::RDONLY) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if f.metadata()?.len() > 32 * 1024 * 1024 {
+                return Err(invalid("Daily channel file exceeds 32 MiB."));
+            }
+            for (i, line) in BufReader::new(f).lines().enumerate() {
+                if let Some(entry) = parse(day, i + 1, &line?, recipient) {
+                    if entries.len() == 500 {
+                        entries.pop_front();
+                    }
+                    entries.push_back(entry);
+                }
+            }
+        }
+        Ok(entries.into_iter().collect())
+    }
+}
+fn parse(day: NaiveDate, line: usize, raw: &str, reader: &str) -> Option<Entry> {
+    let mut fields = raw.splitn(5, " | ");
+    let time = fields.next()?;
+    NaiveTime::parse_from_str(time, "%H:%M:%SZ").ok()?;
+    let (from, to) = fields.next()?.split_once(" -> ")?;
+    if reader != "*" && to != reader && to != "ALL" && from != reader {
+        return None;
+    }
+    let letter = Letter {
+        from: from.into(),
+        to: to.into(),
+        kind: fields.next()?.into(),
+        ticket: fields.next()?.into(),
+        text: fields.next()?.into(),
+    };
+    letter.validate().ok()?;
+    Some(Entry {
+        id: format!("{day}:{line:012}"),
+        time: format!("{day}T{time}"),
+        letter,
+    })
+}
+
+impl Channel {
+    /// Read new physical lines with the same cursor files as the shell client.
+    pub fn hear(&self, reader: &str, mode: &str, output: &mut dyn Write) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        if !agent(reader) || !["", "--peek", "--all"].contains(&mode) {
+            return Err(invalid("Use hear ME [--peek|--all]."));
+        }
+        let lock = self.file(".chat.lock", OFlags::RDWR | OFlags::CREATE)?;
+        lock.lock()?;
+        match mkdirat(&self.dir, ".cursor", Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let cursor = Channel {
+            dir: openat(
+                &self.dir,
+                ".cursor",
+                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                Mode::empty(),
+            )?
+            .into(),
+            relative_path: ".cursor",
+        };
+        let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+        for day in [today.pred_opt().unwrap(), today] {
+            let file = match self.file(&format!("chat-{day}.md"), OFlags::RDONLY) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let name = format!("{reader}-{day}");
+            let mut value = String::new();
+            match cursor.file(&name, OFlags::RDONLY) {
+                Ok(f) => {
+                    f.take(64).read_to_string(&mut value)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+            let seen = if value.trim().is_empty() {
+                0
+            } else {
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| invalid("Invalid mailbox cursor."))?
+            };
+            let mut count = 0;
+            for raw in BufReader::new(file).lines() {
+                let line = raw?;
+                count += 1;
+                if count <= seen {
+                    continue;
+                }
+                if let Some(entry) = parse(
+                    day,
+                    count,
+                    &line,
+                    if mode == "--all" { "*" } else { reader },
+                ) && (mode == "--all" || entry.letter.to == reader || entry.letter.to == "ALL")
+                {
+                    writeln!(output, "{line}")?;
+                }
+            }
+            output.flush()?;
+            if mode != "--peek" && count != seen {
+                let mut f = cursor.file(&name, OFlags::CREATE | OFlags::WRONLY)?;
+                f.seek(SeekFrom::Start(0))?;
+                f.set_len(0)?;
+                writeln!(f, "{count}")?;
+                f.sync_all()?;
+            }
+        }
+        Ok(())
+    }
+}
+pub fn cli(project: &Path, args: &[String]) -> io::Result<()> {
+    match args {
+        [op, from, to, kind, ticket, text] if op == "say" => {
+            Channel::project(project, true)?.send(&Letter {
+                from: from.clone(),
+                to: to.clone(),
+                kind: kind.clone(),
+                ticket: ticket.clone(),
+                text: text.clone(),
+            })
+        }
+        [op, reader, ..] if op == "hear" && args.len() <= 3 => {
+            match Channel::project(project, false) {
+                Ok(channel) => channel.hear(
+                    reader,
+                    args.get(2).map(String::as_str).unwrap_or(""),
+                    &mut io::stdout().lock(),
+                ),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        _ => Err(invalid(
+            "Use tiller channel say FROM TO TYPE TICKET TEXT, or tiller channel hear ME [--peek|--all], in the project root.",
+        )),
+    }
+}

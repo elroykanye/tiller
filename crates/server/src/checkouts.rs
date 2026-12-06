@@ -533,6 +533,8 @@ mod tests {
             runtime.path(),
             "Completed",
             vec![Project {
+                extra_roots: Vec::new(),
+                version_reservations: Vec::new(),
                 id: "registered".into(),
                 name: "Registered".into(),
                 root: root.to_str().unwrap().into(),

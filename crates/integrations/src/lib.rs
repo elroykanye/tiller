@@ -1,4 +1,14 @@
+mod bitbucket;
+mod confluence;
 mod github;
+mod github_actions;
+pub mod public_page;
+pub mod npm_registry;
+mod jira;
+pub mod mobile;
+mod outbound;
+pub use jira::Transition as JiraTransition;
+pub use outbound::{Outbound, OutboundFile};
 mod keyring;
 mod oauth;
 
@@ -19,16 +29,22 @@ pub enum Tool {
     GitHub,
     Calendar,
     Linear,
+    Figma,
+    Confluence,
+    Bitbucket,
 }
 
 impl Tool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::GitHub,
         Self::Slack,
         Self::Jira,
         Self::Gmail,
         Self::Calendar,
         Self::Linear,
+        Self::Figma,
+        Self::Confluence,
+        Self::Bitbucket,
     ];
 }
 
@@ -101,6 +117,94 @@ impl Integrations {
         }
     }
 
+    async fn gmail_summaries(
+        &self,
+        base: &str,
+        token: &str,
+        data: &Value,
+    ) -> Result<Vec<Entry>, String> {
+        let ids = rows(data, "messages")
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .filter(|id| safe_id(id))
+            .take(15);
+        try_join_all(ids.map(|id| async move {
+            let detail = json(
+                self.client
+                    .get(format!("{base}/{id}"))
+                    .bearer_auth(token)
+                    .query(&[("format", "full"), ("fields", "snippet,payload(headers)")]),
+            )
+            .await?;
+            Ok(gmail_entry(id, &detail))
+        }))
+        .await
+    }
+    pub async fn search_messages(&self, tool: Tool, query: &str) -> Result<Vec<Entry>, String> {
+        if query.trim().is_empty() || query.len() > 512 || query.chars().any(char::is_control) {
+            return Err("Enter a search of up to 512 bytes.".into());
+        }
+        let token = self.oauth.access(tool).await?;
+        match tool {
+            Tool::Slack => {
+                let data = json(
+                    self.client
+                        .get("https://slack.com/api/search.messages")
+                        .bearer_auth(token.as_str())
+                        .query(&[("query", query), ("count", "30")]),
+                )
+                .await?;
+                if data["ok"] != true {
+                    return Err("Slack declined search. Check the search:read permission.".into());
+                }
+                Ok(rows(&data["messages"], "matches")
+                    .iter()
+                    .filter_map(|item| {
+                        let channel = item["channel"]["id"].as_str().filter(|s| safe_id(s))?;
+                        let ts = item["ts"].as_str().filter(|s| slack_time(s))?;
+                        Some(Entry {
+                            id: format!("{channel}|{ts}"),
+                            title: text(&item["channel"]["name"], channel),
+                            detail: text(&item["text"], "Attachment or event"),
+                            url: Some(format!(
+                                "https://app.slack.com/archives/{channel}/p{}",
+                                ts.replace('.', "")
+                            )),
+                        })
+                    })
+                    .collect())
+            }
+            Tool::Gmail => {
+                let base = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+                let data = json(
+                    self.client
+                        .get(base)
+                        .bearer_auth(token.as_str())
+                        .query(&[("q", query), ("maxResults", "15")]),
+                )
+                .await?;
+                self.gmail_summaries(base, token.as_str(), &data).await
+            }
+            _ => Err("Choose Slack or Gmail to search messages.".into()),
+        }
+    }
+    pub async fn slack_thread(&self, channel: &str, ts: &str) -> Result<Vec<Entry>, String> {
+        if !safe_id(channel) || !slack_time(ts) {
+            return Err("Choose a Slack thread.".into());
+        }
+        let token = self.oauth.access(Tool::Slack).await?;
+        let data = json(
+            self.client
+                .get("https://slack.com/api/conversations.replies")
+                .bearer_auth(token.as_str())
+                .query(&[("channel", channel), ("ts", ts), ("limit", "15")]),
+        )
+        .await?;
+        if data["ok"] != true {
+            return Err("Slack declined access to this thread.".into());
+        }
+        Ok(slack_entries(&data, Some(channel)))
+    }
     pub async fn list(&self, tool: Tool, channel: Option<&str>) -> Result<Vec<Entry>, String> {
         if tool == Tool::GitHub && !oauth::OAuth::available(tool) {
             return self.github.list().await;
@@ -177,22 +281,7 @@ impl Integrations {
                         .query(&[("labelIds", "INBOX"), ("maxResults", "15")]),
                 )
                 .await?;
-                let ids = rows(&data, "messages")
-                    .iter()
-                    .filter_map(|item| item["id"].as_str())
-                    .filter(|id| safe_id(id))
-                    .take(15);
-                try_join_all(ids.map(|id| async move {
-                    let detail = json(
-                        self.client
-                            .get(format!("{base}/{id}"))
-                            .bearer_auth(token)
-                            .query(&[("format", "full"), ("fields", "snippet,payload(headers)")]),
-                    )
-                    .await?;
-                    Ok(gmail_entry(id, &detail))
-                }))
-                .await
+                self.gmail_summaries(base, token, &data).await
             }
             Tool::Calendar => {
                 let now = time::OffsetDateTime::now_utc()
@@ -215,6 +304,64 @@ impl Integrations {
                     .filter_map(calendar_entry)
                     .collect())
             }
+            Tool::Bitbucket => self.bitbucket_list(token, channel).await,
+            Tool::Confluence => self.confluence_pages(token).await,
+            Tool::Figma => {
+                let Some(reference) = channel else {
+                    return Ok(vec![]);
+                };
+                let url = Url::parse(reference).ok().filter(|u| {
+                    u.scheme() == "https"
+                        && u.host_str()
+                            .is_some_and(|h| matches!(h, "figma.com" | "www.figma.com"))
+                });
+                let key = url
+                    .as_ref()
+                    .and_then(|u| {
+                        let mut parts = u.path_segments()?;
+                        matches!(parts.next()?, "design" | "file" | "board" | "slides")
+                            .then(|| parts.next())
+                            .flatten()
+                    })
+                    .unwrap_or(reference);
+                if key.is_empty()
+                    || key.len() > 120
+                    || !key.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    return Err("Enter a Figma file link or file key.".into());
+                }
+                let data = json(
+                    self.client
+                        .get(format!("https://api.figma.com/v1/files/{key}"))
+                        .query(&[("depth", "1")])
+                        .bearer_auth(token),
+                )
+                .await?;
+                let version = data["version"].as_str().unwrap_or("unknown");
+                let modified = data["lastModified"].as_str().unwrap_or("unknown");
+                Ok(data
+                    .pointer("/document/children")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|node| {
+                        let id = node["id"].as_str()?;
+                        let mut url =
+                            Url::parse(&format!("https://www.figma.com/design/{key}")).ok()?;
+                        url.query_pairs_mut().append_pair("node-id", id);
+                        Some(Entry {
+                            id: format!("{key}/{id}"),
+                            title: node["name"].as_str()?.into(),
+                            detail: format!(
+                                "{} · {} · version {version} · updated {modified}",
+                                data["name"].as_str().unwrap_or("Figma"),
+                                node["type"].as_str().unwrap_or("Page")
+                            ),
+                            url: Some(url.into()),
+                        })
+                    })
+                    .collect())
+            }
             Tool::Linear => {
                 let data = json(self.client.post("https://api.linear.app/graphql").bearer_auth(token)
                     .json(&serde_json::json!({"query":"query { viewer { assignedIssues(first: 25, filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) { nodes { id identifier title url state { name } } } } }"}))).await?;
@@ -228,6 +375,315 @@ impl Integrations {
             }
             Tool::GitHub => github::list_oauth(&self.client, token).await,
         }
+    }
+
+    pub async fn github_push_credential(&self) -> Result<String, String> {
+        if oauth::OAuth::available(Tool::GitHub) {
+            self.oauth.access(Tool::GitHub).await
+        } else {
+            self.github.push_credential().await
+        }
+    }
+
+    pub async fn github_release_state(
+        &self,
+        repository: &GitHubRepository,
+        target: &str,
+    ) -> Result<(String, u64), String> {
+        if target.is_empty()
+            || target.len() > 240
+            || target
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+            || !target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        {
+            return Err("Enter a target branch name.".into());
+        }
+        let slug = repository.slug();
+        let branch = format!("repos/{slug}/branches/{}", target.replace('/', "%2F"));
+        let queue = format!("repos/{slug}/actions/runs?status=queued&per_page=1");
+        let (branch, queue) = if oauth::OAuth::available(Tool::GitHub) {
+            let token = self.oauth.access(Tool::GitHub).await?;
+            let get = |path: &str| {
+                json(
+                    self.client
+                        .get(format!("https://api.github.com/{path}"))
+                        .bearer_auth(token.as_str()),
+                )
+            };
+            tokio::try_join!(get(&branch), get(&queue))?
+        } else {
+            self.github.release_state(&branch, &queue).await?
+        };
+        let head = branch
+            .pointer("/commit/sha")
+            .and_then(Value::as_str)
+            .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("GitHub did not return a target commit.")?;
+        let queued = queue["total_count"]
+            .as_u64()
+            .ok_or("GitHub did not return a workflow queue count.")?;
+        Ok((head.into(), queued))
+    }
+
+    pub async fn open_draft_pull(
+        &self,
+        repository: &GitHubRepository,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+        expected: &str,
+    ) -> Result<String, String> {
+        let token = if oauth::OAuth::available(Tool::GitHub) {
+            Some(self.oauth.access(Tool::GitHub).await?)
+        } else {
+            None
+        };
+        let slug = repository.slug();
+        let branch_path = format!("repos/{slug}/branches/{}", branch.replace('/', "%2F"));
+        let remote = match &token {
+            Some(token) => json(self.client.get(format!("https://api.github.com/{branch_path}")).bearer_auth(token)).await?,
+            None => self.github.read_resource(&branch_path).await?,
+        };
+        if remote.pointer("/commit/sha").and_then(Value::as_str) != Some(expected) {
+            return Err(
+                "Push the reviewed commit to the source branch before opening its pull request."
+                    .into(),
+            );
+        }
+        let payload =
+            serde_json::json!({"title":title,"body":body,"head":branch,"base":base,"draft":true});
+        let path = format!("repos/{slug}/pulls");
+        let response = match token {
+            Some(token) => json(self.client.post(format!("https://api.github.com/{path}")).bearer_auth(token).json(&payload)).await?,
+            None => self.github.create_resource(&path, &payload).await?,
+        };
+        let number = response["number"]
+            .as_u64()
+            .ok_or("GitHub did not return a pull request number. Refresh the repository view.")?;
+        if response.pointer("/head/sha").and_then(Value::as_str) != Some(expected) {
+            return Err(format!(
+                "Pull request #{number} opened while the source branch was changing. Refresh its verdict before review."
+            ));
+        }
+        Ok(format!("https://github.com/{slug}/pull/{number}"))
+    }
+
+    pub async fn dev_package_version(
+        &self,
+        repo: &GitHubRepository,
+        expected: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let token = if oauth::OAuth::available(Tool::GitHub) {
+            Some(self.oauth.access(Tool::GitHub).await?)
+        } else {
+            None
+        };
+        let get = |suffix: String| {
+            let token = token.as_deref();
+            let path = format!("repos/{}/{suffix}", repo.slug());
+            async move {
+                if let Some(token) = token {
+                    json(
+                        self.client
+                            .get(format!("https://api.github.com/{path}"))
+                            .bearer_auth(token),
+                    )
+                    .await
+                } else {
+                    self.github.read_resource(&path).await
+                }
+            }
+        };
+        let head = get("commits/dev".into()).await?;
+        let sha = head["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("The dev branch has no commit identifier.")?;
+        let data = get(format!("contents/package.json?ref={sha}")).await?;
+        let text = data["content"]
+            .as_str()
+            .filter(|v| v.len() <= 256000)
+            .ok_or("No readable package.json on dev.")?;
+        let manifest: Value = serde_json::from_slice(
+            &STANDARD
+                .decode(text.replace('\n', ""))
+                .map_err(|_| "Invalid file encoding.")?,
+        )
+        .map_err(|_| "Invalid package.json.")?;
+        if manifest["version"] != expected {
+            return Ok(None);
+        }
+        let time = head
+            .pointer("/commit/committer/date")
+            .and_then(Value::as_str)
+            .ok_or("GitHub did not return a commit timestamp.")?;
+        Ok(Some((
+            format!("package.json version {expected} present on dev at {sha}"),
+            time.into(),
+        )))
+    }
+
+    /// Only expose the event and its source time. Review bodies and job logs stay out of wakes.
+    pub async fn pull_checks(&self, repo: &GitHubRepository, number: u64) -> Result<Value, String> {
+        if number == 0 {
+            return Err("Choose a pull request number.".into());
+        }
+        let token = if oauth::OAuth::available(Tool::GitHub) {
+            Some(self.oauth.access(Tool::GitHub).await?)
+        } else {
+            None
+        };
+        let read = |path: String| {
+            let token = token.as_deref();
+            async move {
+                if let Some(token) = token {
+                    json(
+                        self.client
+                            .get(format!("https://api.github.com/{path}"))
+                            .bearer_auth(token),
+                    )
+                    .await
+                } else {
+                    self.github.read_resource(&path).await
+                }
+            }
+        };
+        let base = format!("repos/{}", repo.slug());
+        let pull = read(format!("{base}/pulls/{number}")).await?;
+        let head = pull["head"]["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("Pull request head unavailable.")?;
+        let data = read(format!("{base}/commits/{head}/check-runs?per_page=100")).await?;
+        let checks=rows(&data,"check_runs").iter().map(|c|serde_json::json!({"name":text(&c["name"],"Check"),"state":c["conclusion"].as_str().or(c["status"].as_str()).unwrap_or("unknown")})).collect::<Vec<_>>();
+        let mut reviews = Vec::new();
+        let mut reviews_truncated = false;
+        for page in 1..=10 {
+            let response = read(format!(
+                "{base}/pulls/{number}/reviews?per_page=100&page={page}"
+            ))
+            .await?;
+            let batch = response
+                .as_array()
+                .ok_or("Invalid review history from GitHub.")?;
+            reviews.extend(batch.iter().filter(|r| r["submitted_at"].is_string()).map(|r|
+                serde_json::json!({"id":r["id"],"reviewer":r["user"]["login"],"state":r["state"],"commit":r["commit_id"],"submitted":r["submitted_at"]})
+            ));
+            if batch.len() < 100 {
+                break;
+            }
+            reviews_truncated = page == 10;
+        }
+        reviews.reverse();
+        let reviewers = rows(&pull, "requested_reviewers")
+            .iter()
+            .filter_map(|u| u["login"].as_str())
+            .chain(
+                rows(&pull, "requested_teams")
+                    .iter()
+                    .filter_map(|t| t["slug"].as_str()),
+            )
+            .collect::<Vec<_>>();
+        Ok(
+            serde_json::json!({"head":head,"checks":checks,"total":data["total_count"],"reviewers":reviewers,"reviews":reviews,"reviews_truncated":reviews_truncated,"draft":pull["draft"],"state":pull["state"],"updated":pull["updated_at"]}),
+        )
+    }
+    pub async fn github_watch(
+        &self,
+        repo: &GitHubRepository,
+        number: u64,
+        review: bool,
+        since: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        if number == 0 {
+            return Err("Choose a positive PR or workflow run number.".into());
+        }
+        let base = format!("repos/{}", repo.slug());
+        let path = if review {
+            format!("{base}/issues/{number}/timeline?per_page=100&since={since}")
+        } else {
+            format!("{base}/actions/runs/{number}")
+        };
+        let token = if oauth::OAuth::available(Tool::GitHub) {
+            Some(self.oauth.access(Tool::GitHub).await?)
+        } else {
+            None
+        };
+        let read = |path: String| {
+            let token = token.as_deref();
+            async move {
+                if let Some(token) = token {
+                    json(
+                        self.client
+                            .get(format!("https://api.github.com/{path}"))
+                            .bearer_auth(token),
+                    )
+                    .await
+                } else {
+                    self.github.read_resource(&path).await
+                }
+            }
+        };
+        if review {
+            for page in 1..=100 {
+                let data = read(format!("{path}&page={page}")).await?;
+                let rows = data
+                    .as_array()
+                    .ok_or("GitHub returned an invalid timeline.")?;
+                for review in rows.iter().filter(|r| r["event"] == "reviewed") {
+                    let time = review["submitted_at"]
+                        .as_str()
+                        .or_else(|| review["created_at"].as_str());
+                    if let Some(time) = time.filter(|t| *t >= since) {
+                        return Ok(Some(("Pull request reviewed".into(), time.into())));
+                    }
+                }
+                if rows.len() < 100 {
+                    return Ok(None);
+                }
+            }
+            return Err("The timeline exceeded 10,000 events in this watch interval.".into());
+        }
+        let data = read(path).await?;
+        if data["status"] != "completed" {
+            return Ok(None);
+        }
+        Ok(Some((
+            format!(
+                "Workflow run completed ({})",
+                data["conclusion"].as_str().unwrap_or("unknown")
+            ),
+            data["updated_at"]
+                .as_str()
+                .ok_or("Workflow completion time unavailable.")?
+                .into(),
+        )))
+    }
+
+    pub async fn search_papers(&self, query: &str) -> Result<Vec<Value>, String> {
+        let data = json(self.client.get("https://api.crossref.org/works").query(&[
+            ("query.bibliographic", query),
+            ("rows", "12"),
+            ("select", "DOI,title,author,published,publisher"),
+        ]))
+        .await?;
+        let works = data
+            .pointer("/message/items")
+            .and_then(Value::as_array)
+            .ok_or("Crossref returned an invalid work list.")?;
+        Ok(works.iter().filter_map(|w|{
+            let doi=w["DOI"].as_str()?.to_lowercase();
+            if !doi.starts_with("10.") || doi.len()>256 || doi.chars().any(|c|c.is_whitespace()||c.is_control()){return None}
+            let title=w.pointer("/title/0")?.as_str()?.chars().take(500).collect::<String>();
+            let authors=w["author"].as_array().into_iter().flatten().take(12).filter_map(|a|a["family"].as_str()).collect::<Vec<_>>().join(", ");
+            let year=w.pointer("/published/date-parts/0/0").and_then(Value::as_i64);
+            Some(serde_json::json!({"doi":doi,"title":title,"authors":authors,"year":year,"publisher":w["publisher"]}))
+        }).collect())
     }
 
     pub async fn github_repository(
@@ -249,8 +705,9 @@ async fn json(request: RequestBuilder) -> Result<Value, String> {
         .await
         .map_err(|_| "The service could not be reached.")?;
     match response.status().as_u16() {
-        200 => (),
+        200 | 201 => (),
         401 | 403 => return Err("The credential expired or lacks permission for this view.".into()),
+        422 => return Err("The service rejected the request. Check the submitted values.".into()),
         429 => return Err("The service is rate limiting requests. Try again shortly.".into()),
         _ => return Err("The service could not return this view.".into()),
     }
@@ -353,6 +810,15 @@ fn text(value: &Value, fallback: &str) -> String {
         .chars()
         .take(3000)
         .collect()
+}
+
+fn slack_time(value: &str) -> bool {
+    value.split_once('.').is_some_and(|(s, us)| {
+        !s.is_empty()
+            && s.len() <= 12
+            && us.len() == 6
+            && s.bytes().chain(us.bytes()).all(|b| b.is_ascii_digit())
+    })
 }
 
 fn slack_entries(data: &Value, channel: Option<&str>) -> Vec<Entry> {

@@ -137,6 +137,8 @@ mod tests {
     #[test]
     fn dispatch_is_fifo_without_blocking_other_projects() {
         let project = |id: &str, run_limit| Project {
+            extra_roots: Vec::new(),
+            version_reservations: Vec::new(),
             id: id.into(),
             name: id.into(),
             root: format!("/tmp/{id}"),

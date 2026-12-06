@@ -45,25 +45,40 @@ pub(super) async fn preflight(
             "Choose a valid project folder, revision, and test command.",
         ));
     }
-    let root = project::register(path)
-        .await
-        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    if root.starts_with(&app.runtime) {
+    let folder =
+        project::open_folder(path).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    if folder.starts_with(&app.runtime) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Choose a working folder outside Tiller’s private runtime.",
         ));
     }
-    let revision = project::revision(&root, reference)
-        .await
-        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    let files = project::committed_files(&root, &revision)
-        .await
-        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    let package = if files.iter().any(|path| path == "package.json") {
-        project::committed_package(&root, &revision).await
-    } else {
-        None
+    let problem = |message| error(StatusCode::BAD_REQUEST, message);
+    let (revision, files, package) = match project::register(path).await {
+        Ok(root) if root == folder => {
+            let revision = project::revision(&root, reference).await.map_err(problem)?;
+            let files = project::committed_files(&root, &revision)
+                .await
+                .map_err(problem)?;
+            let package = project::committed_package(&root, &revision).await;
+            (Some(revision), files, package)
+        }
+        _ if input
+            .revision
+            .as_ref()
+            .is_none_or(|value| value.trim().is_empty()) =>
+        {
+            let files = project::files(&folder).await.map_err(problem)?;
+            let package = project::preview(&folder, "package.json")
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok());
+            (None, files, package)
+        }
+        _ => {
+            return Err(problem(
+                "This folder has no Git revision to inspect.".into(),
+            ));
+        }
     };
     // Run fixed tool version probes in an empty directory. Never evaluate a project command here.
     let sandbox = tempfile::tempdir_in(&app.runtime).map_err(|_| {

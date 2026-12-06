@@ -12,7 +12,34 @@ export async function piMcp() {
     import(new URL("core/auth-storage.js", sdk)),
   ]);
   const credentials = new McpOAuthCredentialStore(new FileAuthStorageBackend(join(root, "mcp-auth.json")), root);
-  return { sdk, credentials, root };
+  const piCredentials = new McpOAuthCredentialStore();
+  const [{getAgentDir},{loadMcpConfig}]=await Promise.all([
+    import(new URL("config.js",sdk)), import(new URL("extensions/mcp/config.js",sdk))
+  ]);
+  const shared = new Map();
+  function useAccount(name, config) {
+    if (config.piAccount === true && config.url && !config.command) {
+      const url = new URL(config.url).href;
+      const {servers} = loadMcpConfig({agentDir:getAgentDir(),cwd:process.cwd(),projectTrusted:false});
+      const matches = servers.filter(entry=>entry.config.url && new URL(entry.config.url).href===url);
+      const account = matches.find(entry=>entry.name===name) ?? (matches.length===1 ? matches[0] : undefined);
+      shared.set(name,{name:account?.name??name,url});
+      const oauth=account?.config.oauth;
+      if(oauth?.clientId && !oauth.clientSecret && !config.oauth?.clientId) {
+        config.oauth={clientId:oauth.clientId,callbackUrl:oauth.callbackUrl,callbackPort:oauth.callbackPort,scope:oauth.scope};
+      }
+    }
+    delete config.piAccount;
+  }
+  const dispatch = (operation,name,url) => {
+    const account=shared.get(name);
+    return account?.url===new URL(url).href ? piCredentials[operation](account.name,url) : credentials[operation](name,url);
+  };
+  return { sdk, root, useAccount, credentials: {
+    forServer: (name,url) => dispatch('forServer',name,url),
+    tokens: (name,url) => dispatch('tokens',name,url),
+    remove: (name,url) => dispatch('remove',name,url),
+  } };
 }
 
 

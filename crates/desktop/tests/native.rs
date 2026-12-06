@@ -28,16 +28,18 @@ fn main() {
         return;
     }
     let folder = tempfile::tempdir().unwrap();
-    if std::env::var_os("TILLER_VERIFY_GITHUB").is_some() {
+    let guide = std::env::var_os("TILLER_GUIDE_DIR").is_some() && std::env::var_os("TILLER_VERIFY_VIEWS").is_none();
+    if std::env::var_os("TILLER_VERIFY_GITHUB").is_some() || guide {
         // The desktop and its native webview must exit before reopening this same profile.
         let status = Command::new(std::env::current_exe().unwrap())
             .env(PROFILE, folder.path())
             .status()
             .unwrap();
-        assert!(status.success(), "GitHub desktop phase failed");
-        Runtime::new()
-            .unwrap()
-            .block_on(verify_github_restart(&folder.path().join("state")));
+        assert!(status.success(), "Desktop verification process failed");
+        let runtime = Runtime::new().unwrap();
+        let state = folder.path().join("state");
+        if guide { runtime.block_on(verify_study_restart(&state)); }
+        else { runtime.block_on(verify_github_restart(&state)); }
     } else {
         smoke(folder.path());
     }
@@ -49,10 +51,18 @@ fn smoke(folder: &std::path::Path) {
     let backup_file = folder.join("workspace-backup.json");
     let terminal_project = folder.join("terminal-fixture");
     fs::create_dir(&project).unwrap();
+    assert!(Command::new("/usr/bin/python3")
+        .args(["-I", "-S", "-c", "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE courses (name TEXT)'); db.execute('INSERT INTO courses VALUES (?)', ('Linear Algebra',)); db.commit(); db.close()"])
+        .arg(project.join("sample.db")).status().unwrap().success());
+    fs::write(project.join("sample-api.json"),r#"{"openapi":"3.1.0","paths":{"/students":{"get":{"summary":"Student directory"}}}}"#).unwrap();
+    fs::write(project.join("course.md"), "Lavender grows best in direct sunlight.\n").unwrap();
     fs::create_dir_all(project.join("images/examples")).unwrap();
     fs::write(project.join("images/examples/diagram test.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8" fill="green"/></svg>"#).unwrap();
     fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n\n| Name | Result |\n|---|---|\n| Tiller | Ready |\n\n- [x] Verified\n\n![Local diagram](images/examples/diagram%20test.svg)\n\n[Next document](next.md)\n").unwrap();
     fs::write(project.join("next.md"), "# Second Document\n").unwrap();
+    fs::create_dir_all(project.join(".pi/skills/tiller-composer")).unwrap();
+    fs::write(project.join(".pi/skills/tiller-composer/SKILL.md"),
+        "---\nname: tiller-composer\ndescription: Composer preview fixture.\n---\nVerified skill preview body.").unwrap();
     fs::write(
         project.join("reference.png"),
         [
@@ -63,7 +73,7 @@ fn smoke(folder: &std::path::Path) {
         ],
     )
     .unwrap();
-    let stream = "BT /F1 12 Tf 48 720 Td (Reviewed PDF fixture) Tj ET";
+    let stream = "BT /F1 12 Tf 48 720 Td (Reviewed PDF fixture explains orbital motion.) Tj ET";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -194,6 +204,35 @@ fn smoke(folder: &std::path::Path) {
         <script>document.body.textContent = 'Untrusted script executed';</script>"#;
     fs::write(html_output.join("rendered-hello.html"), sample_html).unwrap();
     fs::write(project.join("rendered-hello.html"), sample_html).unwrap();
+    let earlier_capture = "68d3af4b-769c-49fd-9a08-739f5764e6fb";
+    let later_capture = "fcb09fd6-44d9-4103-905c-450bc81646c2";
+    let captures = state_dir.join("pi-context");
+    fs::create_dir_all(&captures).unwrap();
+    for (id, model, text) in [
+        (
+            earlier_capture,
+            "gpt-fixture",
+            "Original project instruction.",
+        ),
+        (
+            later_capture,
+            "claude-fixture",
+            "Updated project instruction.",
+        ),
+    ] {
+        let request = serde_json::json!([{
+            "request":1,"model":model,"messages":[{"role":"system","text":text,"truncated":false}],
+            "omitted_messages":0,"observations":{
+                "rule_paths":["AGENTS.md"],"rule_text":[{"path":"AGENTS.md","text":text,"digest":id,"truncated":false}],
+                "advertised_skills":[],"read_skills":[],"active_tools":[],"completed_tools":[],"declared_tools":[],"called_tools":[],"failed_tools":[]
+            }
+        }]);
+        fs::write(
+            captures.join(format!("{id}.json")),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+    }
     let state = serde_json::json!({
         "projects": [{"id":"sample-project","name":"repo","root":project.canonicalize().unwrap(),"check":""}],
         "chats": [{
@@ -204,8 +243,22 @@ fn smoke(folder: &std::path::Path) {
                 {"speaker":"You","text":"Original-only follow-up."}
             ]
         },{
+            "id":"sample-context","project_id":"sample-project","title":"Context comparison fixture","model":"Claude","busy":false,
+            "messages":[
+                {"speaker":"GPT","text":"The original rule was loaded.","context_usage":{"model":"gpt-fixture","capture_id":earlier_capture}},
+                {"speaker":"Claude","text":"The updated rule was loaded.","context_usage":{"model":"claude-fixture","capture_id":later_capture}},
+                {"speaker":"Tiller","text":"Asked Browser output fixture","related_chat":"sample-html-chat","exchange":{
+                    "id":"sample-inbox-exchange","incoming":false,"status":"replied","reply":"The page has a heading.",
+                    "question":"What is on the delivered page?","peer_title":"Browser output fixture","peer_model":"GPT","sent_at_ms":1796212800000u64
+                }}
+            ]
+        },{
             "id":"sample-html-chat","project_id":"sample-project","title":"Browser output fixture","model":"GPT","busy":false,
-            "messages":[{"speaker":"Tiller","text":"Delivered the HTML page.","run_id":"sample-html"}]
+            "messages":[{"speaker":"Tiller","text":"Delivered the HTML page.","run_id":"sample-html"},
+                {"speaker":"Tiller","text":"Question from Context comparison fixture","related_chat":"sample-context","exchange":{
+                    "id":"sample-inbox-exchange","incoming":true,"status":"replied","reply":"The page has a heading.",
+                    "question":"What is on the delivered page?","peer_title":"Context comparison fixture","peer_model":"Claude","sent_at_ms":1796212800000u64
+                }}]
         }],
         "runs": [{
             "id":"sample-plan","chat_id":"sample-chat","project_id":"sample-project","mode":"Plan","model":"GPT","status":"Completed",
@@ -252,7 +305,17 @@ fn smoke(folder: &std::path::Path) {
         std::os::unix::fs::symlink(&pi.node, folder.join("routing-node")).unwrap();
         pi.node = routing_node;
     }
+    if std::env::var_os("TILLER_GUIDE_DIR").is_some() {
+        let mut ledger = std::io::BufWriter::new(fs::File::create(state_dir.join("activity.jsonl")).unwrap());
+        use std::io::Write;
+        for n in 0..2000 {
+            writeln!(ledger, "{}", serde_json::json!({"at":1_800_000_000_000_u64 + n as u64,"entity":"fixture","action":"Ledger layout fixture","id":format!("layout-{n}"),"project":"sample-project"})).unwrap();
+        }
+        ledger.flush().unwrap();
+    }
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
+    let managed_mcp = std::env::var_os("TILLER_VERIFY_MANAGED_MCP").is_some();
+    if managed_mcp { runtime.block_on(runner.start_queued()); }
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_default_size(1280, 800);
@@ -262,6 +325,8 @@ fn smoke(folder: &std::path::Path) {
     let response = Rc::clone(&result);
     let screenshot_path = std::env::var_os("TILLER_NATIVE_SCREENSHOT");
     let screenshot_window = window.clone();
+    let guide_dir = std::env::var_os("TILLER_GUIDE_DIR").map(std::path::PathBuf::from);
+    let guide = guide_dir.is_some();
     let verify_plan_build = std::env::var_os("TILLER_VERIFY_PLAN_BUILD").is_some();
     let verify_skip_checks = std::env::var_os("TILLER_VERIFY_SKIP_CHECKS").is_some();
     let verify_stream = std::env::var_os("TILLER_VERIFY_STREAM").is_some();
@@ -274,8 +339,10 @@ fn smoke(folder: &std::path::Path) {
     } else {
         1.0
     };
+    let verify_views = std::env::var_os("TILLER_VERIFY_VIEWS").is_some();
+    let verify_background = std::env::var_os("TILLER_VERIFY_BACKGROUND").is_some();
     let setup = format!(
-        "window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {verify_github}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
+        "window.managedMcp = {managed_mcp}; window.verifyViews = {verify_views}; window.captureGuide = {guide}; window.verifyBackground = {verify_background}; window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {verify_github}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
         project.to_str().unwrap(),
         terminal_project.to_str().unwrap(),
     );
@@ -290,10 +357,25 @@ fn smoke(folder: &std::path::Path) {
             next.run(request)
         },
     ));
+    let decision_fixture = state_dir.join("decisions.json");
     let image_fixture = project.join("reference.png");
+    let web_focus = Rc::new(RefCell::new(std::rc::Weak::<wry::WebView>::new()));
+    let focus_request = web_focus.clone();
     let view = webview(&mut context, &runtime, routes)
         .with_initialization_script(setup + include_str!("smoke.js"))
         .with_ipc_handler(move |request| {
+            if request.body() == "FOCUS_WEBVIEW" {
+                if let Some(web) = focus_request.borrow().upgrade() {
+                    web.focus().expect("return keyboard focus to the test webview");
+                }
+                return;
+            }
+            if verify_views && let Some(chat)=request.body().strip_prefix("SAMPLE DECISION ")
+                && chat.len()==36 && chat.bytes().all(|b|b.is_ascii_hexdigit() || b==b'-') {
+                let record=serde_json::json!([{"id":"15d2dece-4889-432b-b556-aa16bdd3f83a","chat":chat,"created":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(),"questions":[{"header":"Portfolio layout","question":"How should the project gallery arrange your portfolio pieces?","options":["Responsive grid","Vertical list"],"preview":"Grid shows two columns on desktop and one on mobile.","multiple":false}],"answered":null,"answers":null,"delivered":false}]);
+                fs::write(&decision_fixture,serde_json::to_vec(&record).unwrap()).unwrap();
+                return;
+            }
             if request.body() == "MUTATE_IMAGE_FIXTURE" {
                 let mut bytes = fs::read(&image_fixture).unwrap();
                 bytes.push(0);
@@ -302,6 +384,28 @@ fn smoke(folder: &std::path::Path) {
             }
             if request.body().starts_with("TRACE ") {
                 eprintln!("{}", request.body());
+                return;
+            }
+            if (guide || verify_views)
+                && let Some(width) = request
+                    .body()
+                    .strip_prefix("WIDTH ")
+                    .and_then(|w| w.parse::<i32>().ok())
+                && [390, 720, 1440].contains(&width)
+            {
+                screenshot_window.resize(width, 800);
+                return;
+            }
+            if let Some(role) = request.body().strip_prefix("GUIDE ")
+                && ["developer", "student", "researcher","command-center","decisions"].contains(&role)
+                && let Some(folder) = &guide_dir
+                && let Some(window) = screenshot_window.window()
+                && let Some(pixels) = window.pixbuf(0, 0, window.width(), window.height())
+            {
+                fs::create_dir_all(folder).unwrap();
+                pixels
+                    .savev(folder.join(format!("{role}.png")), "png", &[])
+                    .expect("capture native guide image");
                 return;
             }
             if request.body() == "SNAPSHOT" {
@@ -320,6 +424,8 @@ fn smoke(folder: &std::path::Path) {
         })
         .build_gtk(&container)
         .unwrap();
+    let view=Rc::new(view);
+    *web_focus.borrow_mut()=Rc::downgrade(&view);
     if zoom != 1.0 {
         view.zoom(zoom).expect("set native webview zoom to 125%");
     }
@@ -351,6 +457,23 @@ fn smoke(folder: &std::path::Path) {
                 }
                 chooser.set_current_folder(requested_export.parent().unwrap());
                 chooser.set_current_name("exported-run.json");
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+    let report_path = folder.join("research-report.md");
+    let requested_report = report_path.clone();
+    gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+        for window in gtk::Window::list_toplevels() {
+            if let Ok(dialog) = window.downcast::<gtk::FileChooserDialog>()
+                && dialog.title().as_deref() == Some("Save research notebook")
+            {
+                if dialog.filename().as_deref() == Some(requested_report.as_path()) {
+                    dialog.response(gtk::ResponseType::Accept);
+                    return gtk::glib::ControlFlow::Break;
+                }
+                dialog.set_current_folder(requested_report.parent().unwrap());
+                dialog.set_current_name("research-report.md");
             }
         }
         gtk::glib::ControlFlow::Continue
@@ -391,7 +514,7 @@ fn smoke(folder: &std::path::Path) {
                 || mcp_model.as_deref() == Some("GPT")
             {
                 240
-            } else if verify_plan_build || verify_stream || mcp_model.is_some() {
+            } else if guide || verify_plan_build || verify_stream || mcp_model.is_some() {
                 180
             } else {
                 65
@@ -413,6 +536,22 @@ fn smoke(folder: &std::path::Path) {
         );
     }
     assert_eq!(result.as_deref(), Some("PASS"));
+    if managed_mcp {
+        let log=fs::read_to_string(mcp_receipts).unwrap();
+        let calls:Vec<serde_json::Value>=log.lines().map(|line|serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(calls.len(),1);
+        assert_eq!(calls[0]["arguments"]["message"],"approved-garden");
+        return;
+    }
+    if guide && !verify_views {
+        let report = fs::read_to_string(report_path).unwrap();
+        assert!(report.contains("supported") && report.contains("Lavender needs sunlight"));
+        for i in 1..=5 { assert!(report.contains(&format!("Orbital study {i}"))); }
+        return;
+    }
+    if verify_views || verify_background {
+        return;
+    }
     let backup: serde_json::Value =
         serde_json::from_slice(&fs::read(backup_file).unwrap()).unwrap();
     assert_eq!(backup["format"], "tiller-workspace");
@@ -530,38 +669,122 @@ fn smoke(folder: &std::path::Path) {
     );
 }
 
-async fn verify_github_restart(state_dir: &std::path::Path) {
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::{Request, StatusCode},
-    };
-    use serde_json::{Value, json};
-    use tower::ServiceExt;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
 
-    async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, Value) {
-        let mut request = Request::builder().uri(path).header("origin", ORIGIN);
-        if data.is_some() {
-            request = request
-                .method("POST")
-                .header("content-type", "application/json");
+async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, Value) {
+    let mut request = Request::builder().uri(path).header("origin", ORIGIN);
+    if data.is_some() {
+        request = request
+            .method("POST")
+            .header("content-type", "application/json");
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            request
+                .body(data.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = response.status();
+    let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        code,
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{path} returned {code}: {e}")),
+    )
+}
+
+async fn verify_study_restart(state_dir: &std::path::Path) {
+    let runner = Runner::open_with_pi(
+        state_dir,
+        ORIGIN.into(),
+        Some(install_pi(state_dir).unwrap()),
+    )
+    .unwrap();
+    let router = runner.router();
+    let (status, book) = call(
+        &router,
+        "/api/projects/sample-project/notebook",
+        Some(json!({"action":"list"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(book["practice_history"].as_array().unwrap().len(), 2);
+    assert_eq!(book["review_cards"].as_object().unwrap().len(), 2);
+    let (_, state) = call(&router, "/api/state", None).await;
+    let mut reminders = 0;
+    for chat in state["chats"].as_array().unwrap() {
+        let (_, schedule) = call(
+            &router,
+            &format!("/api/chats/{}/schedules", chat["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+        for job in schedule["jobs"].as_array().into_iter().flatten() {
+            if job["prompt"] == "Study reminder: Orbital motion" {
+                assert_eq!(job["recurring"], false);
+                reminders += 1;
+            }
         }
+    }
+    assert_eq!(reminders, 1, "expected one restored study reminder");
+    for format in ["tex", "pdf", "docx", "bib", "ris", "csl"] {
+        let path = format!("/api/projects/sample-project/research-report?format={format}");
         let response = router
             .clone()
-            .oneshot(
-                request
-                    .body(data.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-                    .unwrap(),
-            )
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let code = response.status();
-        let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        assert_eq!(response.status(), StatusCode::OK, "export {format}");
+        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
             .await
             .unwrap();
-        (code, serde_json::from_slice(&bytes).unwrap())
+        let output = state_dir.join(format!("report.{format}"));
+        fs::write(&output, &bytes).unwrap();
+        let text = match format {
+            "pdf" | "docx" => {
+                let extracted = if format == "pdf" {
+                    Command::new("pdftotext")
+                        .arg(&output)
+                        .arg("-")
+                        .output()
+                        .unwrap()
+                } else {
+                    Command::new("unzip")
+                        .arg("-p")
+                        .arg(&output)
+                        .arg("word/document.xml")
+                        .output()
+                        .unwrap()
+                };
+                assert!(extracted.status.success());
+                String::from_utf8(extracted.stdout).unwrap()
+            }
+            _ => String::from_utf8(bytes.to_vec()).unwrap(),
+        };
+        assert!(
+            text.contains("Orbital study 5"),
+            "{format} is missing paper 5"
+        );
+        if matches!(format, "pdf" | "docx" | "tex") {
+            assert!(
+                text.contains("supported") && text.contains("These five papers"),
+                "{format} omitted the claim assessment or synthesis"
+            );
+        }
     }
+}
 
+async fn verify_github_restart(state_dir: &std::path::Path) {
     let choice = state_dir.join("github-connection");
     assert_eq!(fs::read_to_string(&choice).unwrap(), "external\n");
     let restarted = Runner::open(state_dir, ORIGIN.into()).expect("reopen verified GitHub profile");

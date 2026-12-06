@@ -3,9 +3,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Callout, Flex, ScrollArea, Separator, Switch, Text, TextField } from '@radix-ui/themes';
 import { ArrowDown, ArrowUp, FolderOpen } from 'lucide-react';
+import { ProjectInspector } from './project-inspector';
+import { TicketGate } from './ticket-gate';
 import { Choice, Dialog, Glyph, request, type Project, type ProjectRouting } from './workspace';
 
-type ProjectAction={action:'rename';name:string}|{action:'relocate';path:string}|{action:'link_backup';project_id:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'}|{action:'run_limit';limit:number}|{action:'routing';routing:ProjectRouting};
+type ProjectAction={action:'reserve_version';version:string;ticket:string}|{action:'release_version';reservation_id:string}|{action:'rename';name:string}|{action:'relocate';path:string}|{action:'link_backup';project_id:string}|{action:'archive';archived:boolean}|{action:'move';direction:'up'|'down'}|{action:'run_limit';limit:number}|{action:'routing';routing:ProjectRouting};
 
 export function ProjectManager({projects,active,onUpdate,onClose}:{
   projects:Project[];active:string;onUpdate:(projects:Project[])=>void;onClose:()=>void;
@@ -48,6 +50,33 @@ export function ProjectManager({projects,active,onUpdate,onClose}:{
       {error&&<Callout.Root size="1" color="red" role="alert"><Callout.Text>{error}</Callout.Text></Callout.Root>}
     </Flex>
   </Dialog>;
+}
+
+function VersionBoard({project,busy,update}:{
+  project:Project;busy:boolean;update:(action:ProjectAction)=>Promise<void>;
+}) {
+  const [version,setVersion]=useState('');
+  const [ticket,setTicket]=useState('');
+  const reservations=project.version_reservations??[];
+  const active=reservations.filter(entry=>!entry.released_at_ms);
+  const history=reservations.filter(entry=>entry.released_at_ms).reverse();
+  return <details>
+    <summary>Version reservations · {active.length}</summary>
+    <Flex direction="column" gap="2" my="2">
+      {active.map(entry=><Flex key={entry.id} align="center" justify="between" gap="2">
+        <Text size="2" style={{overflowWrap:'anywhere'}}>{entry.version} · {entry.ticket}</Text>
+        <Button size="1" color="gray" variant="soft" disabled={busy} onClick={()=>void update({action:'release_version',reservation_id:entry.id})}>Release</Button>
+      </Flex>)}
+      <form onSubmit={event=>{event.preventDefault();void update({action:'reserve_version',version,ticket});}}>
+        <Flex gap="2" wrap="wrap">
+          <TextField.Root size="1" aria-label="Version to reserve" placeholder="1.2.3" value={version} maxLength={96} onChange={event=>setVersion(event.target.value)} style={{width:105}}/>
+          <TextField.Root size="1" aria-label="Reservation ticket or task" placeholder="Ticket or task" value={ticket} maxLength={160} onChange={event=>setTicket(event.target.value)} style={{flex:1}}/>
+          <Button size="1" variant="soft" disabled={busy||!version.trim()||!ticket.trim()}>Reserve</Button>
+        </Flex>
+      </form>
+      {history.length>0&&<details><summary>Released · {history.length}</summary>{history.map(entry=><Text as="div" key={entry.id} size="1" color="gray">{entry.version} · {entry.ticket} · {new Date(entry.released_at_ms!).toLocaleString()}</Text>)}</details>}
+    </Flex>
+  </details>;
 }
 
 function ProjectEditor({project,activeProjects,busy,update,report}:{
@@ -105,7 +134,10 @@ function ProjectEditor({project,activeProjects,busy,update,report}:{
     </Flex>}
     {project.backup_folder===undefined&&<RoutingSettings key={project.id+JSON.stringify(project.routing)} routing={project.routing}
       busy={busy} onSave={routing=>void update({action:'routing',routing})}/>}
-    {missing&&<Text size="1" color="amber">Tiller could not read the Git folder. Browse to its current location.</Text>}
+    {project.backup_folder===undefined&&<VersionBoard project={project} busy={busy} update={update}/>}
+    {project.backup_folder===undefined&&<ProjectInspector key={project.id} project={project.id}/>}
+    {project.backup_folder===undefined&&<details><summary>Ticket verdicts</summary><TicketGate projectId={project.id}/></details>}
+    {missing&&<Text size="1" color="gray">Git information is unavailable. Use direct edits to work in this folder without Git.</Text>}
     {project.backup_folder===undefined&&<Flex align="center" gap="2">
       {archive?<><Text size="1">Remove this project from the picker and keep its chats and runs?</Text>
         <Button size="1" variant="soft" color="gray" onClick={()=>setArchive(false)}>Cancel</Button>
@@ -116,7 +148,7 @@ function ProjectEditor({project,activeProjects,busy,update,report}:{
 }
 
 
-function RoutingSettings({routing,busy,onSave}:{routing?:ProjectRouting;busy:boolean;onSave:(routing:ProjectRouting)=>void}) {
+export function RoutingSettings({routing,busy,onSave}:{routing?:ProjectRouting;busy:boolean;onSave:(routing:ProjectRouting)=>void}) {
   const [fallback,setFallback]=useState(routing?.switch_on_limit??false);
   const [budget,setBudget]=useState(String(routing?.token_budget??''));
   const validBudget=budget===''||(/^\d+$/.test(budget)&&Number(budget)>=1&&Number(budget)<=100_000_000);
