@@ -134,6 +134,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [view, setView] = useState<View>('chat');
   const [panel, setPanel] = useState<PanelKey>('changes');
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const overlayRef = useRef<Overlay>(null);
+  overlayRef.current = overlay;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
@@ -189,20 +191,24 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
         const t = workspace.tasks[Number(e.key) - 1];
-        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); }
-      } else if (e.key === 'Escape') { setOverlay(null); }
+        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
+      } else if (e.key === 'Escape') { if (overlayRef.current) setOverlay(null); else setLaneId(null); }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [workspace.tasks]);
 
   const commands = useMemo(() => [
-    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); } })),
+    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     { id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') },
+    ...(team ? [
+      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
+      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
+    ] : []),
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
     ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => setPanel(p.key) })),
-  ], [workspace.tasks, theme, chooseTheme]);
+  ], [workspace.tasks, theme, chooseTheme, team]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);

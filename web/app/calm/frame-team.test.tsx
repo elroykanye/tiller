@@ -56,3 +56,50 @@ describe('the board in the frame', () => {
     expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data: nothing was sent.');
   });
 });
+
+describe('the keyboard on the board', () => {
+  it('opens the board and a new team from the command menu (Ctrl K)', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    await user.keyboard('{Control>}k{/Control}');
+    await user.keyboard('Board{Enter}');
+    expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
+    await user.keyboard('{Control>}k{/Control}');
+    await user.keyboard('New team{Enter}');
+    expect(screen.getByRole('dialog', { name: 'New team' })).toBeInTheDocument();
+  });
+
+  it('opens New team from the command menu over the board, even from a task', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    await user.keyboard('{Control>}k{/Control}');
+    await user.keyboard('New team{Enter}');
+    expect(screen.getByRole('dialog', { name: 'New team' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Board/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('leaves the board for the task when you jump to one with Ctrl and a digit', async () => {
+    const user = await openBoard();
+    await user.keyboard('{Control>}1{/Control}');
+    expect(within(screen.getByRole('main')).queryByRole('region', { name: 'Lane Platform' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Board/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('closes the lane panel with Esc', async () => {
+    const user = await openBoard();
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    expect(screen.getByRole('complementary', { name: 'Lane Data settings' })).toBeInTheDocument();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('complementary', { name: 'Lane Data settings' })).not.toBeInTheDocument();
+  });
+
+  it('offers no New team or Board command when there is no team data', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} />);
+    await user.keyboard('{Control>}k{/Control}');
+    const results = screen.getByRole('listbox', { name: 'Results' });
+    expect(within(results).queryByText('New team')).not.toBeInTheDocument();
+    expect(within(results).queryByText(/^Show the board/)).not.toBeInTheDocument();
+  });
+});
