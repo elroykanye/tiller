@@ -2,7 +2,7 @@
 // for the real snapshot is mechanical.
 import { describe, expect, it } from 'vitest';
 import type { Snapshot } from '../../lib/teams-api';
-import { conversationsFromSnapshot, workspaceFromSnapshot, formatTokens } from './teams-adapter';
+import { changesFromSnapshot, conversationsFromSnapshot, workspaceFromSnapshot, formatTokens } from './teams-adapter';
 import { mockSnapshot } from './teams-mock';
 
 const team = () => structuredClone(mockSnapshot.teams[0]);
@@ -188,5 +188,46 @@ describe('the permission a task runs under', () => {
     lane.mode = 'allow_edits';
     const conv = conversationsFromSnapshot(snap(t), { 's-platform': { version: 1, session: 's-platform', revision: 'r', entries: [] } });
     expect(conv.restore.policy).toEqual({ mode: 'allow_edits', lane: lane.name, laneId: 'ln-platform', teamId: t.id });
+  });
+});
+
+describe('each task sees only its own part of a shared lane session', () => {
+  // Audit (4a4824d): "Give tasks separate attributable entry sets ... A task review must show only its own changes."
+  const say = (entry: string) => ({ entry, type: 'message', role: 'assistant', text: 'Output ' + entry, model: null, tool: null, error: false, calls: [] });
+  const edit = (entry: string, path: string) => ({ entry, type: 'message', role: 'toolResult', text: '', model: null, tool: 'edit', error: false, calls: [],
+    verified: { cwd: '/w', path, sha256: 'h', patch: `@@ -1,1 +1,1 @@\n-a\n+${entry}\n` } });
+  const setup = () => {
+    const t = team();
+    const lane = t.lanes.find((l) => l.id === 'ln-platform')!;
+    const base = t.tasks[0];
+    t.tasks = [
+      { ...base, id: 'a', laneId: lane.id, state: 'complete', checkpoint: { entryId: 'e2', commit: null, cwd: '/w', sessionId: 's-platform' } },
+      { ...base, id: 'b', laneId: lane.id, state: 'ready_for_review', checkpoint: { entryId: 'e4', commit: null, cwd: '/w', sessionId: 's-platform' } },
+      { ...base, id: 'c', laneId: lane.id, state: 'running', checkpoint: null },
+      { ...base, id: 'd', laneId: lane.id, state: 'queued', checkpoint: null },
+    ];
+    lane.taskId = 'c';
+    for (const i of t.inbox) i.status = 'answered';
+    const native = { version: 1, session: 's-platform', revision: 'r', entries: [say('e1'), edit('e2', 'a.txt'), say('e3'), edit('e4', 'b.txt'), say('e5'), edit('e6', 'c.txt')] };
+    return { snap: { ...snap(t), pendingEdits: [] } as Snapshot, natives: { 's-platform': native } as unknown as Parameters<typeof conversationsFromSnapshot>[1] };
+  };
+
+  it('splits the conversation at each task checkpoint, and the running task gets what follows the last one', () => {
+    const { snap: s, natives } = setup();
+    const conv = conversationsFromSnapshot(s, natives);
+    const said = (id: string) => conv[id]?.entries.filter((e) => e.kind === 'say').map((e) => (e as { text: string }).text) ?? [];
+    expect(said('a')).toEqual(['Output e1']);
+    expect(said('b')).toEqual(['Output e3']);
+    expect(said('c')).toEqual(['Output e5']);
+    expect(said('d')).toEqual([]);
+  });
+
+  it('shows each task only the edits it made in Changes', () => {
+    const { snap: s, natives } = setup();
+    const changes = changesFromSnapshot(s, natives);
+    expect(changes.a.files.map((f) => f.path)).toEqual(['a.txt']);
+    expect(changes.b.files.map((f) => f.path)).toEqual(['b.txt']);
+    expect(changes.c.files.map((f) => f.path)).toEqual(['c.txt']);
+    expect(changes.d?.files ?? []).toEqual([]);
   });
 });

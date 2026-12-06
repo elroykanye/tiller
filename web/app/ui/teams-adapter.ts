@@ -77,6 +77,28 @@ export function sessionRefs(snapshot: Snapshot): SessionRef[] {
 }
 
 /**
+ * The part of a shared lane session that belongs to one task. A lane reuses its session across tasks, so each task
+ * owns the entries after the previous task's checkpoint up to its own; the task the lane holds now owns what follows
+ * the last checkpoint. A checkpoint missing from the session read leaves the whole session, as before.
+ */
+export function taskSlice(team: Team, task: Task, native: NativeConversation): NativeConversation {
+  const entries = native.entries ?? [];
+  const at = (id: string | undefined) => (id ? entries.findIndex((e) => e.entry === id) : -1);
+  const marks = team.tasks.filter((t) => t.checkpoint?.sessionId === native.session).map((t) => at(t.checkpoint?.entryId))
+    .filter((i) => i >= 0).sort((a, b) => a - b);
+  const own = task.checkpoint?.sessionId === native.session ? at(task.checkpoint.entryId) : -1;
+  if (own >= 0) {
+    const before = marks.filter((i) => i < own).pop() ?? -1;
+    return { ...native, entries: entries.slice(before + 1, own + 1) };
+  }
+  if (team.lanes.some((l) => l.taskId === task.id)) {
+    const last = marks.length ? marks[marks.length - 1] : -1;
+    return { ...native, entries: entries.slice(last + 1) };
+  }
+  return native;
+}
+
+/**
  * Each task's conversation: its session (sessionFor) with its pending edits, plus the commands waiting in the team
  * inbox for that task.
  */
@@ -87,7 +109,7 @@ export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<st
     const native = ref ? natives[ref.sessionId] : undefined;
     const commands = team.inbox.filter((i) => i.taskId === task.id && i.kind === 'cmd' && i.status === 'pending');
     if (!native && !commands.length) continue;
-    const session: NativeConversation = native ?? { version: 1, session: ref?.sessionId ?? '', revision: '', entries: [] };
+    const session: NativeConversation = native ? taskSlice(team, task, native) : { version: 1, session: ref?.sessionId ?? '', revision: '', entries: [] };
     const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) : undefined;
     out[task.id] = { ...conversationFromNative(session, snapshot.pendingEdits ?? [], { commands }),
       policy: lane ? { mode: lane.mode, lane: lane.name, laneId: lane.id, teamId: team.id } : null };
@@ -101,7 +123,7 @@ export function changesFromSnapshot(snapshot: Snapshot, natives: Record<string, 
   for (const team of snapshot.teams) for (const task of team.tasks) {
     const ref = sessionFor(team, task);
     const native = ref ? natives[ref.sessionId] : undefined;
-    if (native) out[task.id] = changesFromNative(native);
+    if (native) out[task.id] = changesFromNative(taskSlice(team, task, native));
   }
   return out;
 }
