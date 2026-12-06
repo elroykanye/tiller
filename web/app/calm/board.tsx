@@ -313,12 +313,12 @@ export function TeamBoard(props: TeamBoardProps) {
           <span className="c-team-sub">· manager and {team.lanes.length} lane{team.lanes.length === 1 ? '' : 's'}</span>
         </h1>
         <div className="c-team-row">
-          <div className="c-chips">
+          <div className="c-team-info"><div className="c-chips">
             <span className="c-chip"><Icon name="layers" />Manager · {team.managerModel.id}</span>
             <button type="button" className="c-chip" title="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
             <span className="c-chip">{slotsText(team)}</span>
             <span className="c-chip"><Budget b={team.budget} label="today" className="c-team-bud" /></span>
-          </div>
+          </div></div>
           <div className="c-team-btns">
             <button type="button" className="c-btn" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
               {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</button>
@@ -341,7 +341,7 @@ export function TeamBoard(props: TeamBoardProps) {
           </div>
         )}
       </div>
-      <div className="c-tb">
+      <div className="c-board-body">
         <div className="c-lanes">
           <section className="c-lane c-lane-mgr" aria-label="Manager">
             <div className="c-lh"><LaneState state={mst} label={MANAGER_LABEL[mst]} /><span className="c-lname">Manager</span></div>
