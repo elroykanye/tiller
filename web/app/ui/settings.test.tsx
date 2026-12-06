@@ -27,7 +27,7 @@ describe('Settings sections', () => {
   it('groups the sections under Pi and Tiller, with no section that sends you elsewhere', () => {
     expect(SETTINGS_GROUPS).toEqual([
       { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
-      { label: 'Tiller', sections: ['Harness', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
+      { label: 'Tiller', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
     ]);
     serve();
     render(<CalmSettings theme="light" onTheme={() => {}} />);

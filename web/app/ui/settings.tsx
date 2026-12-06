@@ -16,10 +16,11 @@ import { SchedulesSettings } from './schedules-settings';
 import { PiProjectOptions } from './pi-project-options';
 import { BackgroundSettings } from './background-settings';
 import { PiLaunchSettings } from './pi-launch-settings';
+import { WorkspaceOperations } from './workspace-operations';
 
 export const SETTINGS_GROUPS = [
   { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
-  { label: 'Tiller', sections: ['Harness', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
+  { label: 'Tiller', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
@@ -167,6 +168,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
             <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
           </div>
         )}
+        {section === 'Operations' && <WorkspaceOperations />}
         {section === 'Background tasks' && <BackgroundSettings />}
         {section === 'Schedules' && <SchedulesSettings />}
         {section === 'Harness' && <HarnessSettings />}
