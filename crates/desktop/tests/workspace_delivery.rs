@@ -1052,7 +1052,8 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         .clone();
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"goal","text":"Build a hello world page"});
-    spec["jobs"] = json!([]);
+    // The manager proposes an unassigned task. Enable pickup by the idle build lane.
+    spec["jobs"] = json!(["idle"]);
     spec["lanes"].as_array_mut().unwrap().truncate(1);
     let lane = &mut spec["lanes"][0];
     lane["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
