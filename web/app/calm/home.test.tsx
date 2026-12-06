@@ -98,3 +98,17 @@ describe('the Calm home page', () => {
     expect(navigate).toHaveBeenCalledWith('/classic?panel=command-center');
   });
 });
+
+describe('with no project yet', () => {
+  it('New task is disabled and says why, Ctrl N does nothing, and the project chip says Choose project', async () => {
+    const user = userEvent.setup();
+    render(<CalmHome readProjects={async () => []} search="" selection={null} client={client()} pollMs={0} />);
+    await screen.findByRole('heading', { name: 'No project yet' });
+    const add = screen.getByRole('button', { name: /^New task/ });
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription('Add a project first.');
+    await user.keyboard('{Control>}n{/Control}');
+    expect(screen.queryByRole('dialog', { name: /New task/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Choose project' })).toHaveTextContent('Choose project');
+  });
+});

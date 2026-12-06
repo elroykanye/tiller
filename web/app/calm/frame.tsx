@@ -139,6 +139,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
   const [view, setView] = useState<View>('chat');
   const [panel, setPanel] = useState<PanelKey>('changes');
+  const hasProject = workspace.project !== '';
   const [overlay, setOverlay] = useState<Overlay>(null);
   const overlayRef = useRef<Overlay>(null);
   overlayRef.current = overlay;
@@ -192,7 +193,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
-      else if (mod && k === 'n') { e.preventDefault(); setOverlay('newtask'); }
+      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) setOverlay('newtask'); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
       else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
@@ -202,11 +203,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [workspace.tasks]);
+  }, [workspace.tasks, hasProject]);
 
   const commands = useMemo(() => [
     ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
-    { id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') },
+    ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') }] : []),
     ...(team ? [
       { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
       { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
@@ -215,7 +216,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
     ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => setPanel(p.key) })),
     ...links.map((l) => ({ id: `link:${l.id}`, label: l.label, hint: l.hint, run: () => navigate(l.href) })),
-  ], [workspace.tasks, theme, chooseTheme, team, links, navigate]);
+  ], [workspace.tasks, theme, chooseTheme, team, links, navigate, hasProject]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
@@ -226,7 +227,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     <div className="calm" data-calm-root data-theme={theme}>
       <header className="c-titlebar" role="banner">
         <div className="c-brand"><TillerMark />Tiller</div>
-        <button type="button" className="c-proj" aria-label={`Project ${workspace.project}`}><Folder size={15} aria-hidden="true" /><span>{workspace.project}</span><ChevronDown size={14} aria-hidden="true" /></button>
+        <button type="button" className="c-proj" aria-label={hasProject ? `Project ${workspace.project}` : 'Choose project'}><Folder size={15} aria-hidden="true" /><span>{hasProject ? workspace.project : 'Choose project'}</span><ChevronDown size={14} aria-hidden="true" /></button>
         <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </button>
@@ -245,7 +246,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       <div className="c-workspace">
         <nav className="c-side" aria-label="Tasks">
-          <button type="button" className="c-newtask" onClick={() => setOverlay('newtask')}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
+          <button type="button" className="c-newtask" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} title={hasProject ? undefined : 'Add a project first.'} onClick={() => setOverlay('newtask')}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
+          {!hasProject && <span id="c-newtask-why" className="c-sr">Add a project first.</span>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           <div className="c-side-list">
