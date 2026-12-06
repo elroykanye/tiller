@@ -34,7 +34,8 @@ export interface TeamSpec {
   limits: Limits;
   lanes: LaneSpec[];
 }
-export interface Template { id: Id; name: string; spec: TeamSpec }
+/** builtin marks the engine's own starters; a template a user saved has none. */
+export interface Template { id: Id; name: string; builtin?: boolean; spec: TeamSpec }
 export interface Session {
   projectId?: Id; id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
   entryId: Id | null; lastError: string | null;

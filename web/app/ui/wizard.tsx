@@ -1,6 +1,6 @@
 // New team and Team settings (prototype.html: newTeam, saveTeam, authTable, deleteTeam). The sheet collects a TeamSpec and
 // submits `create`; in settings it submits only what changed (configure, remove_lane, add_lane, edit_lane). Templates
-// come from the engine snapshot; the only built-in choice is "Start empty", so nothing here is sample data.
+// come from the engine snapshot, its own starters marked built in; Start empty is offered once, so nothing here is sample data.
 import { useEffect, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template } from '../../lib/teams-api';
 import { Icon } from './team-icons';
@@ -196,10 +196,11 @@ export function TeamWizard(props: TeamWizardProps) {
       case 0: return (<>
         <h3>Start from</h3><p>A template fills in the lanes. You can change everything on the next steps.</p>
         <div className="c-tpl" role="radiogroup" aria-label="Start from">
-          {templates.map((t) => (
+          {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
+          {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
               onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), tpl: t.id })); }}>
-              <b>{t.name}</b>Saved template · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
+              <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
               <span role="button" tabIndex={0} className="c-btn c-btn-primary" style={{ marginTop: 9, display: 'inline-flex', alignItems: 'center', gap: 6 }}
                 onClick={(e) => { e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); }}

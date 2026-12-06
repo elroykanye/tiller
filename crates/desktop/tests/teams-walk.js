@@ -62,6 +62,9 @@ async function teamsWalk() {
   // C2: templates come from the engine.
   const options = [...wizard.querySelectorAll('[aria-label="Start from"] [role="radio"]')].map(r => r.querySelector('b')?.textContent);
   trace('C2 Start from offers: ' + options.join(', '));
+  // Audit #1 and #17: neutral starters only, and one Start empty.
+  if (options.filter(o => o === 'Start empty').length !== 1) throw Error('Start from offers Start empty ' + options.filter(o => o === 'Start empty').length + ' times');
+  if (options.some(o => /elivo|\bivo\b/i.test(o))) throw Error('Start from offers a branded starter: ' + options.join(', '));
   await frame('c2-start-from');
   [...wizard.querySelectorAll('[aria-label="Start from"] [role="radio"]')].find(r => r.textContent.includes('Just the manager')).click();
   await walkClick('Next', wizard);

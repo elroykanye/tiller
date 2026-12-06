@@ -24,7 +24,7 @@ const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` 
 describe('TeamBoard header', () => {
   it('names the team, its manager model, who decides, slots and the team budget from the snapshot', () => {
     setup();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Elivo sprint');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Release sprint');
     expect(screen.getByText('· manager and 4 lanes')).toBeTruthy();
     expect(screen.getByText('Manager · claude-opus')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Who decides · 6 ask you/ })).toBeTruthy();

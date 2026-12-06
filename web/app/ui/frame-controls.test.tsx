@@ -1,4 +1,4 @@
-// No visible control may do nothing when clicked (Elroy, 6 Dec: "i click stuff and it doesnt work"). The bell opens
+// No visible control may do nothing when clicked (a user, 6 Dec: "i click stuff and it doesnt work"). The bell opens
 // what needs you; a control that cannot act yet says why in visible text, not only in a tooltip; Start task sends the
 // task to the team, or says what is missing.
 import { describe, expect, it, vi } from 'vitest';

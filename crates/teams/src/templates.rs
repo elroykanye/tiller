@@ -1,27 +1,13 @@
 use crate::Rules;
 use serde_json::{Value, json};
 
-/// Configuration starters. Presets never create sessions or dispatch work.
+/// Configuration starters, marked `builtin` so the UI can tell them from templates a user saved. Presets never create
+/// sessions or dispatch work.
 pub(crate) fn builtins() -> Vec<Value> {
     let gpt = json!({"provider":"openai-codex","id":"gpt-5-codex"});
     let claude = json!({"provider":"claude-code-cli","id":"sonnet"});
     let opposite = json!({"strategy":"opposite_vendor"});
     let sets: Vec<(&str, &str, Vec<(&str, &str, &Value)>)> = vec![
-        (
-            "elivo",
-            "My Elivo lanes",
-            vec![
-                (
-                    "Platform",
-                    "infra-gitops, release manifests and pipelines",
-                    &gpt,
-                ),
-                ("Data", "Consumers, workers and storage", &claude),
-                ("Frontend", "Admin frontend", &claude),
-                ("Ivo", "Agent service", &gpt),
-                ("Test", "k6 and Cypress", &claude),
-            ],
-        ),
         (
             "two",
             "Manager and two lanes",
@@ -39,6 +25,25 @@ pub(crate) fn builtins() -> Vec<Value> {
     ];
     sets.into_iter().map(|(id,name,configs)|{
  let lanes:Vec<_>=configs.into_iter().map(|(name,scope,model)|json!({"name":name,"scope":scope,"model":model,"environment":"worktree","mode":"ask_edits","dailyTokens":400000,"deadline":null,"showStatus":true})).collect();
- json!({"id":id,"name":name,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"picked","taskIds":[]},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"slots":3,"dailyTokens":2000000,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
+ json!({"id":id,"name":name,"builtin":true,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"picked","taskIds":[]},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"slots":3,"dailyTokens":2000000,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
  }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::builtins;
+
+    // Audit 4a4824d #1: "A fresh profile has neutral starters. Distinguish built-in and user-saved templates."
+    #[test]
+    fn built_in_starters_are_neutral_and_marked_built_in() {
+        for t in builtins() {
+            let text = t.to_string().to_lowercase();
+            assert!(
+                !text.contains("elivo") && !text.contains("\"ivo\""),
+                "not neutral: {}",
+                t["name"]
+            );
+            assert_eq!(t["builtin"], true, "{} is not marked built-in", t["name"]);
+        }
+    }
 }

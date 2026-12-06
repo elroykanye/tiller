@@ -1,5 +1,5 @@
 // Sample data in the engine's wire shape (lib/teams-api.ts, contract v1 at engine commit 1c6a983). It mirrors the
-// prototype's "Elivo sprint" board. Shown on screen only with the "Sample data" label.
+// prototype's sprint board. Shown on screen only with the "Sample data" label.
 import type { EditPrompt, Budget, Lane, LaneSpec, Rules, Session, Snapshot, Team } from '../../lib/teams-api';
 
 const day = '2026-12-06';
@@ -32,7 +32,7 @@ const lanes: Lane[] = [
 ];
 
 const team: Team = {
-  id: 'team-sprint', projectId: 'pi-workbench', revision: 7, name: 'Elivo sprint', state: 'active',
+  id: 'team-sprint', projectId: 'pi-workbench', revision: 7, name: 'Release sprint', state: 'active',
   managerModel: { provider: 'anthropic', id: 'claude-opus' }, manager: session('s-manager', 'anthropic', 'claude-opus', 'working'),
   source: { kind: 'jira', query: 'assignee = currentUser() AND sprint in openSprints()' }, jobs: ['hourly', 'idle', 'handover'],
   rules: sampleRules,

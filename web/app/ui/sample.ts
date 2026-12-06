@@ -40,6 +40,6 @@ export const sampleWorkspace: CalmWorkspace = {
     { id: 'icon', title: 'Desktop icon fallback', state: 'review', note: 'review agent left 2 notes', project: 'pi-workbench', lane: 'Review', added: 31, removed: 4 },
     { id: 'term', title: 'Terminal tab title', state: 'review', note: 'ready since 14:20', project: 'admin-frontend', lane: 'Frontend', added: 9, removed: 3 },
     { id: 'png', title: 'Bundle PNG icon', state: 'done', note: 'merged today', project: 'pi-workbench', lane: 'Platform' },
-    { id: 'docs', title: 'Install guide for Fedora', state: 'queued', note: 'waits for a free slot', project: 'elivo-workspace', lane: null },
+    { id: 'docs', title: 'Install guide for Fedora', state: 'queued', note: 'waits for a free slot', project: 'docs-site', lane: null },
   ],
 };

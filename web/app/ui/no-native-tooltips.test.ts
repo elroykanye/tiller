@@ -1,5 +1,5 @@
 // No native tooltips. In the desktop build a title attribute becomes a separate GTK tooltip window over the page; on
-// Elroy's desktop a click landing on it while it shows or fades out never reaches the page (6 Dec: the rail's "Files"
+// a Cinnamon desktop a click landing on it while it shows or fades out never reaches the page (6 Dec: the rail's "Files"
 // tooltip sat over Search and swallowed the click). Hints are data-tip, drawn inside the page and never clickable.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';

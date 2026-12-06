@@ -35,6 +35,11 @@ fn agent(id: &str) -> bool {
         "MGR" | "CM" | "S1" | "S2" | "S3" | "S4" | "S5" | "S6" | "S7" | "S8"
     )
 }
+/// The person reading the channel. "ELROY" is an older alias that still reaches the same recipient.
+pub const HUMAN: &str = "HUMAN";
+fn recipient(to: &str) -> &str {
+    if to == "ELROY" { HUMAN } else { to }
+}
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
@@ -48,7 +53,8 @@ pub struct Letter {
 }
 impl Letter {
     fn validate(&self) -> io::Result<()> {
-        if !agent(&self.from) || !(agent(&self.to) || matches!(self.to.as_str(), "ALL" | "ELROY")) {
+        if !agent(&self.from) || !(agent(&self.to) || matches!(recipient(&self.to), "ALL" | HUMAN))
+        {
             return Err(invalid("Unknown channel sender or recipient."));
         }
         if !KINDS.contains(&self.kind.as_str()) {
@@ -167,7 +173,7 @@ impl Channel {
             "{} | {} -> {} | {} | {} | {}\n",
             now.format("%H:%M:%SZ"),
             msg.from,
-            msg.to,
+            recipient(&msg.to),
             msg.kind,
             msg.ticket,
             msg.text.replace('|', "/")
@@ -212,7 +218,7 @@ fn parse(day: NaiveDate, line: usize, raw: &str, reader: &str) -> Option<Entry> 
     }
     let letter = Letter {
         from: from.into(),
-        to: to.into(),
+        to: recipient(to).into(),
         kind: fields.next()?.into(),
         ticket: fields.next()?.into(),
         text: fields.next()?.into(),
@@ -326,5 +332,58 @@ pub fn cli(project: &Path, args: &[String]) -> io::Result<()> {
         _ => Err(invalid(
             "Use tiller channel say FROM TO TYPE TICKET TEXT, or tiller channel hear ME [--peek|--all], in the project root.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod human_recipient {
+    use super::*;
+
+    fn letter(to: &str) -> Letter {
+        Letter {
+            from: "MGR".into(),
+            to: to.into(),
+            kind: "ASK".into(),
+            ticket: "-".into(),
+            text: "Need a yes".into(),
+        }
+    }
+
+    // A product must not name one person as its only human address (audit 4a4824d #1): HUMAN is the address, and the
+    // old ELROY still reaches the same recipient so existing senders keep working.
+    #[test]
+    fn human_and_the_old_alias_reach_the_same_recipient() {
+        let root =
+            std::env::temp_dir().join(format!("tiller-channel-human-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let channel = Channel::project(&root, true).unwrap();
+        channel.send(&letter("HUMAN")).unwrap();
+        channel.send(&letter("ELROY")).unwrap();
+        let day = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+        let text =
+            std::fs::read_to_string(root.join(".tiller/channel").join(format!("chat-{day}.md")))
+                .unwrap();
+        let to: Vec<_> = text
+            .lines()
+            .filter_map(|l| parse(day, 1, l, "*"))
+            .map(|e| e.letter.to)
+            .collect();
+        assert_eq!(to, ["HUMAN", "HUMAN"]);
+        assert!(text.lines().all(|l| l.contains("MGR -> HUMAN |")), "{text}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_line_written_to_the_old_alias_reads_back_as_human() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let entry = parse(
+            day,
+            1,
+            "10:00:00Z | MGR -> ELROY | ASK | - | Need a yes",
+            "*",
+        )
+        .unwrap();
+        assert_eq!(entry.letter.to, "HUMAN");
     }
 }

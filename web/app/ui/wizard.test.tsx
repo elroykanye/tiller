@@ -12,7 +12,7 @@ const five: Template = { id: 'tpl-5', name: 'My lanes', spec: {
   name: 'My lanes', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship it' },
   jobs: ['hourly'], rules: { ...team().rules, cmd: 'manager' },
   limits: { slots: 2, dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'UTC' },
-  lanes: ['Platform', 'Data', 'Frontend', 'Ivo', 'Test'].map((name) => ({ name, model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'worktree' as const, mode: 'ask_edits' as const, dailyTokens: 400_000, deadline: null, showStatus: false })),
+  lanes: ['Platform', 'Data', 'Frontend', 'Docs', 'Test'].map((name) => ({ name, model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'worktree' as const, mode: 'ask_edits' as const, dailyTokens: 400_000, deadline: null, showStatus: false })),
 } };
 
 function setup(over: Partial<TeamWizardProps> = {}) {
@@ -77,7 +77,7 @@ describe('New team', () => {
   it('a template fills the lanes; a saved template can start in one click', async () => {
     const p = setup();
     const tpl = screen.getByRole('radio', { name: /My lanes/ });
-    expect(within(tpl).getAllByText(/Manager|Platform|Data|Frontend|Ivo|Test/).map((x) => x.textContent)).toEqual(['Manager', 'Platform', 'Data', 'Frontend', 'Ivo', 'Test']);
+    expect(within(tpl).getAllByText(/Manager|Platform|Data|Frontend|Docs|Test/).map((x) => x.textContent)).toEqual(['Manager', 'Platform', 'Data', 'Frontend', 'Docs', 'Test']);
     await userEvent.click(within(tpl).getByRole('button', { name: 'Start now' }));
     expect(sent(p)).toEqual([{ kind: 'create', spec: five.spec }]);
   });
@@ -138,7 +138,7 @@ describe('Team settings', () => {
   it('opens on Manager, and saves only what changed', async () => {
     const t = team();
     const p = setup({ mode: 'edit', team: t });
-    expect(screen.getByRole('heading', { name: 'Team settings · Elivo sprint' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Team settings · Release sprint' })).toBeTruthy();
     expect(within(screen.getByRole('navigation', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent))
       .toEqual(['1Manager', '2Lanes', '3Who decides', '4Limits']);
     await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
@@ -176,9 +176,9 @@ describe('Team settings', () => {
   it('saves as a template and deletes the team after confirmation', async () => {
     const p = setup({ mode: 'edit', team: team() });
     await userEvent.click(screen.getByRole('button', { name: 'Save as a template' }));
-    expect(sent(p)).toEqual([{ kind: 'save_template', name: 'Elivo sprint' }]);
+    expect(sent(p)).toEqual([{ kind: 'save_template', name: 'Release sprint' }]);
     await userEvent.click(screen.getByRole('button', { name: 'Delete team' }));
-    const sheet = screen.getByRole('dialog', { name: 'Delete Elivo sprint?' });
+    const sheet = screen.getByRole('dialog', { name: 'Delete Release sprint?' });
     expect(within(sheet).getByText(/The manager and its 4 lane sessions end, and 1 running task is stopped/)).toBeTruthy();
     await userEvent.click(within(sheet).getByRole('button', { name: 'Delete team' }));
     expect(sent(p).at(-1)).toEqual({ kind: 'delete_team' });
@@ -198,5 +198,27 @@ describe('one primary button per sheet', () => {
     const foot = document.querySelector('.c-sheet-foot') as HTMLElement;
     const primaries = within(foot).getAllByRole('button').filter((b) => b.classList.contains('c-btn-primary'));
     expect(primaries.map((b) => b.textContent)).toEqual(['Next']);
+  });
+});
+
+describe('Start from (audit #1 and #17)', () => {
+  // Audit (4a4824d) #1: "Distinguish built-in and user-saved templates." #17: "One empty-team choice with one keyboard
+  // selection and a clear distinction between configure and launch."
+  const lane = five.spec.lanes[0];
+  const builtin = (id: string, name: string, lanes: number): Template => ({ id, name, builtin: true, spec: { ...five.spec, name, lanes: Array.from({ length: lanes }, (_, i) => ({ ...lane, name: `Lane ${i + 1}` })) } });
+  const engine = [builtin('two', 'Manager and two lanes', 2), builtin('review', 'Builder and reviewer', 2), builtin('empty', 'Start empty', 0)];
+
+  it('labels the engine starters as built in and a template the user saved as saved', () => {
+    setup({ templates: [...engine, five] });
+    expect(screen.getByRole('radio', { name: /Manager and two lanes/ })).toHaveTextContent('Built-in starter');
+    expect(screen.getByRole('radio', { name: /Manager and two lanes/ })).not.toHaveTextContent('Saved template');
+    expect(screen.getByRole('radio', { name: /My lanes/ })).toHaveTextContent('Saved template');
+  });
+
+  it('offers exactly one Start empty, which configures rather than launches', () => {
+    setup({ templates: [...engine, five] });
+    const empties = screen.getAllByRole('radio', { name: /Start empty/ });
+    expect(empties).toHaveLength(1);
+    expect(within(empties[0]).queryByRole('button', { name: 'Start now' })).toBeNull();
   });
 });

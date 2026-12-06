@@ -19,11 +19,21 @@ fn command(
         1_800_000_000_000,
     )
 }
+/// A built-in starter by its id; the list order is not part of the contract.
+fn starter(store: &Store, project: &str, id: &str) -> Value {
+    store.snapshot(project).unwrap()["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap()["spec"]
+        .clone()
+}
 #[test]
 fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let spec = starter(&store, "project", "two");
     let create = json!({"kind":"create","spec":spec});
     let a = command(&store, "request", None, None, create.clone()).unwrap();
     drop(store);
@@ -51,7 +61,7 @@ fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
 fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let mut spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let mut spec = starter(&store, "project", "two");
     spec["limits"]["slots"] = json!(1);
     let res = command(
         &store,
@@ -180,7 +190,7 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
 fn pause_and_resume_before_a_plan_returns_to_planning() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let spec = starter(&store, "project", "two");
     let created = command(
         &store,
         "new",
@@ -234,7 +244,7 @@ fn overdue_clock_collapses_a_repeated_local_hour() {
 fn removing_idle_lane_returns_unfinished_work_and_keeps_its_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let spec = starter(&store, "project", "two");
     let created = command(
         &store,
         "new",
@@ -288,7 +298,7 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
     };
     let before = time("2026-12-04T23:30:00Z");
     let after = time("2026-12-05T00:15:00Z");
-    let spec = store.snapshot("p").unwrap()["templates"][1]["spec"].clone();
+    let spec = starter(&store, "p", "two");
     let created = store
         .execute(
             "p",
@@ -367,7 +377,7 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
 fn two_teams_can_record_the_same_day_boundary_and_replay_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let spec = starter(&store, "project", "two");
     let mut receipts = Vec::new();
     for key in ["first", "second"] {
         let created = command(
@@ -412,7 +422,7 @@ fn two_teams_can_record_the_same_day_boundary_and_replay_after_restart() {
 fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let mut spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let mut spec = starter(&store, "project", "two");
     spec["lanes"][0]["environment"] = json!("project");
     let created = command(
         &store,
@@ -492,7 +502,7 @@ fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
 fn a_plan_generated_before_a_lane_scope_change_cannot_enter_review() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
-    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let spec = starter(&store, "project", "two");
     let created = command(
         &store,
         "new-team",
