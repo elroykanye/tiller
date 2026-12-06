@@ -1,6 +1,6 @@
 // Sample data in the engine's wire shape (lib/teams-api.ts, contract v1 at engine commit 1c6a983). It mirrors the
 // prototype's "Elivo sprint" board. Shown on screen only with the "Sample data" label.
-import type { Budget, Lane, LaneSpec, Rules, Session, Snapshot, Team } from '../../lib/teams-api';
+import type { EditPrompt, Budget, Lane, LaneSpec, Rules, Session, Snapshot, Team } from '../../lib/teams-api';
 
 const day = '2026-12-06';
 const budget = (used: number, limit: number): Budget => ({ day, used, limit, estimated: false });
@@ -44,8 +44,9 @@ const team: Team = {
     { id: 'cal', title: 'Calendar export', sourceRef: 'TIL-15', laneId: 'ln-frontend', state: 'blocked', checkpoint: null },
     { id: 'tests', title: 'Write restore tests', sourceRef: 'TIL-13', laneId: 'ln-platform', state: 'queued', checkpoint: null },
     { id: 'rev-icon', title: 'Review: Desktop icon fallback', sourceRef: null, laneId: 'ln-review', state: 'running', checkpoint: null },
-    { id: 'icon', title: 'Desktop icon fallback', sourceRef: 'TIL-9', laneId: 'ln-review', state: 'complete', checkpoint: null },
-    { id: 'png', title: 'Bundle PNG icon', sourceRef: 'TIL-8', laneId: 'ln-platform', state: 'complete', checkpoint: null },
+    { id: 'icon', title: 'Desktop icon fallback', sourceRef: 'TIL-9', laneId: 'ln-review', state: 'ready_for_review', checkpoint: null,
+      progress: 'Finished: falls back to the bundled PNG when the theme icon is missing', branch: 'task/icon', changes: { added: 31, removed: 4, files: 2 } },
+    { id: 'png', title: 'Bundle PNG icon', sourceRef: 'TIL-8', laneId: 'ln-platform', state: 'complete', checkpoint: null, branch: 'task/png', changes: { added: 6, removed: 0, files: 1 } },
     { id: 'docs', title: 'Install guide for Fedora', sourceRef: 'TIL-20', laneId: null, state: 'backlog', checkpoint: null },
   ],
   inbox: [
@@ -64,4 +65,21 @@ const team: Team = {
   ],
 };
 
-export const mockSnapshot: Snapshot = { cursor: 42, teams: [team], templates: [] };
+export const RESTORE_PATCH = `diff --git a/crates/desktop/src/session.rs b/crates/desktop/src/session.rs
+--- a/crates/desktop/src/session.rs
++++ b/crates/desktop/src/session.rs
+@@ -44,4 +44,5 @@ pub fn restore_after_load(state: &mut AppState) -> Result<()> {
+         state.tabs.open(tab.clone());
+     }
+-    state.active = saved.first().map(|t| t.id);
++    let wanted = saved_active(&state.project);
++    state.active = saved.iter().find(|t| Some(t.id) == wanted).map(|t| t.id);
+     state.mark_restored();
+`;
+
+const pendingEdits: EditPrompt[] = [
+  { id: 'ed-restore', teamId: 'team-sprint', laneId: 'ln-platform', sessionId: 's-platform', projectId: 'pi-workbench',
+    entryId: 'a2', epoch: 'ep-1', atMs: Date.parse('2026-12-06T15:58:00+01:00'), path: 'crates/desktop/src/session.rs', patch: RESTORE_PATCH },
+];
+
+export const mockSnapshot: Snapshot = { cursor: 42, teams: [team], templates: [], pendingEdits };

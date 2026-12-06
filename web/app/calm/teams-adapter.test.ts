@@ -2,7 +2,7 @@
 // for the real snapshot is mechanical.
 import { describe, expect, it } from 'vitest';
 import type { Snapshot } from '../../lib/teams-api';
-import { workspaceFromSnapshot, formatTokens } from './teams-adapter';
+import { conversationsFromSnapshot, workspaceFromSnapshot, formatTokens } from './teams-adapter';
 import { mockSnapshot } from './teams-mock';
 
 const team = () => structuredClone(mockSnapshot.teams[0]);
@@ -57,15 +57,50 @@ describe('workspaceFromSnapshot', () => {
     expect(formatTokens(1_500_000)).toBe('1.5M');
   });
 
-  it('carries no diff counts the contract does not supply', () => {
+  it('carries no diff counts for tasks the engine has not measured', () => {
     const ws = workspaceFromSnapshot(snap(), { project: 'p', sample: true });
     expect(ws.tasks).toHaveLength(mockSnapshot.teams[0].tasks.length);
-    expect(ws.tasks.every((x) => x.added === undefined && x.removed === undefined)).toBe(true);
+    const unmeasured = mockSnapshot.teams[0].tasks.filter((t) => !t.changes).map((t) => t.id);
+    expect(unmeasured.length).toBeGreaterThan(0);
+    expect(ws.tasks.filter((x) => unmeasured.includes(x.id)).every((x) => x.added === undefined && x.removed === undefined)).toBe(true);
   });
 
   it('keeps the sample label from the caller', () => {
     expect(workspaceFromSnapshot(snap(), { project: 'p', sample: true })).toMatchObject({ sample: true, project: 'p' });
     expect(workspaceFromSnapshot(snap(), { project: 'p', sample: true }).tasks.length).toBeGreaterThan(0);
     expect(workspaceFromSnapshot(snap(), { project: 'p', sample: false }).sample).toBe(false);
+  });
+});
+
+describe('the fields the engine added for HP (contract at 7e0e8a5)', () => {
+  const ws = (edit: (t: ReturnType<typeof team>) => void) => { const t = team(); for (const i of t.inbox) i.status = 'answered'; edit(t); return workspaceFromSnapshot(snap(t), { project: 'p', sample: true }); };
+
+  it('shows a task the lane finished as ready to review', () => {
+    expect(task(ws((t) => { t.tasks.find((x) => x.id === 'icon')!.state = 'ready_for_review'; }), 'icon').state).toBe('review');
+  });
+
+  it('carries applied-edit totals and the branch when the engine has them, and nothing when it does not', () => {
+    const w = ws((t) => { Object.assign(t.tasks.find((x) => x.id === 'icon')!, { changes: { added: 31, removed: 4, files: 2 }, branch: 'task/icon' }); });
+    expect(task(w, 'icon')).toMatchObject({ added: 31, removed: 4, files: 2, branch: 'task/icon' });
+    const bare = task(w, 'docs');
+    expect([bare.added, bare.removed, bare.files, bare.branch]).toEqual([undefined, undefined, undefined, null]);
+  });
+
+  it('uses the task progress line as its note, ahead of the lane status and the source reference', () => {
+    const w = ws((t) => { t.tasks.find((x) => x.id === 'restore')!.progress = 'Edit applied; running the restore tests'; t.tasks.find((x) => x.id === 'docs')!.progress = 'Drafted the dnf steps'; });
+    expect(task(w, 'restore').note).toBe('Edit applied; running the restore tests');
+    expect(task(w, 'docs').note).toBe('Drafted the dnf steps');
+  });
+});
+
+describe('conversationsFromSnapshot', () => {
+  it('gives each task the native conversation of the lane session working on it, with its pending edits', () => {
+    const s = snap();
+    const lane = s.teams[0].lanes.find((l) => l.taskId === 'restore')!;
+    const natives = { [lane.session!.id]: { version: 1 as const, session: lane.session!.id, revision: 'r', entries: [] } };
+    const pendingEdits = [{ id: 'ed1', teamId: s.teams[0].id, laneId: lane.id, sessionId: lane.session!.id, projectId: 'p', entryId: 'none', epoch: 'e', atMs: 1, path: 'a.rs', patch: 'diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-a\n+b\n' }];
+    const out = conversationsFromSnapshot({ ...s, pendingEdits }, natives);
+    expect(Object.keys(out)).toEqual(['restore']);
+    expect(out.restore.entries.map((e) => [e.kind, e.id])).toEqual([['ask-edit', 'ed1']]);
   });
 });

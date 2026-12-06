@@ -26,12 +26,11 @@ describe('the Conversation tab', () => {
     render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} />);
     await user.click(task(/Fix session restore/));
     await user.click(screen.getByRole('button', { name: 'Allow ↵' }));
-    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'then the tests{Alt>}{Enter}{/Alt}');
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'then the tests{Enter}');
     await user.click(task(/Bundle PNG icon/));
     await user.click(task(/Fix session restore/));
     const feed = screen.getByRole('log', { name: 'Conversation' });
     expect(within(feed).getByRole('group', { name: /Edit crates/ })).toHaveTextContent('Allowed');
     expect(within(feed).getByText('then the tests')).toBeInTheDocument();
-    expect(within(feed).getByText('queued')).toBeInTheDocument();
   });
 });

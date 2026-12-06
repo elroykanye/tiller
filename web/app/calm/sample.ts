@@ -13,6 +13,10 @@ export interface CalmTask {
   lane: string | null;
   added?: number;
   removed?: number;
+  /** Distinct paths with applied edits, when the engine measured them. */
+  files?: number;
+  /** Git branch observed at settlement; null when unknown, never made up from the task id. */
+  branch?: string | null;
 }
 
 export interface CalmWorkspace {

@@ -1,6 +1,7 @@
 // One adapter from the engine contract (lib/teams-api.ts) to the frame's view model. When the real snapshot replaces the
 // mock, only the caller's data source changes.
-import type { Snapshot, Task, Team } from '../../lib/teams-api';
+import type { NativeConversation, Snapshot, Task, Team } from '../../lib/teams-api';
+import { conversationFromNative, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
 export function formatTokens(n: number): string {
@@ -10,17 +11,20 @@ export function formatTokens(n: number): string {
 }
 
 const STATE: Record<Task['state'], TaskState> = {
-  backlog: 'backlog', queued: 'queued', running: 'running', blocked: 'blocked', complete: 'done', stopped: 'stopped',
+  backlog: 'backlog', queued: 'queued', running: 'running', blocked: 'blocked', ready_for_review: 'review', complete: 'done', stopped: 'stopped',
 };
 
 function taskView(team: Team, task: Task): CalmTask {
   const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) ?? null : null;
+  // Applied-edit totals and the branch come from the engine at settlement; absent stays absent (no zero standing in).
+  const measured = task.changes ? { added: task.changes.added, removed: task.changes.removed, files: task.changes.files } : {};
+  const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, ...measured };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
-  if (asking) return { id: task.id, title: task.title, state: 'needs', note: asking.title, project: team.projectId, lane: lane?.name ?? null };
-  const state = STATE[task.state];
-  // The lane's status line describes the task it is working on; other tasks have no progress line in the contract.
-  const note = lane && lane.taskId === task.id && lane.status ? lane.status : task.sourceRef ?? '';
-  return { id: task.id, title: task.title, state, note, project: team.projectId, lane: lane?.name ?? null };
+  if (asking) return { ...base, state: 'needs', note: asking.title };
+  // The task's own progress line first; else the lane's status while it works on this task; else the source reference.
+  const laneNote = lane && lane.taskId === task.id && lane.status ? lane.status : null;
+  const note = task.progress || laneNote || task.sourceRef || '';
+  return { ...base, state: STATE[task.state], note };
 }
 
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }): CalmWorkspace {
@@ -30,4 +34,14 @@ export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: strin
   const estimated = snapshot.teams.some((t) => t.budget.estimated);
   const spendToday = snapshot.teams.length ? `${estimated ? '~' : ''}${formatTokens(used)} / ${formatTokens(limit)} tokens` : '';
   return { sample: opts.sample, project: opts.project, tasks, spendToday };
+}
+
+/** Each task's conversation: the native session of the lane working on it (TEAMS-API.md, request 4), with its pending edits. */
+export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<string, NativeConversation>): Record<string, Conversation> {
+  const out: Record<string, Conversation> = {};
+  for (const team of snapshot.teams) for (const lane of team.lanes) {
+    const native = lane.taskId && lane.session ? natives[lane.session.id] : undefined;
+    if (lane.taskId && native) out[lane.taskId] = conversationFromNative(native, snapshot.pendingEdits ?? []);
+  }
+  return out;
 }

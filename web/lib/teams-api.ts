@@ -35,7 +35,7 @@ export interface TeamSpec {
 }
 export interface Template { id: Id; name: string; spec: TeamSpec }
 export interface Session {
-  id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
+  projectId?: Id; id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
   entryId: Id | null; lastError: string | null;
 }
 export interface Budget { day: string; used: number; limit: number; estimated: boolean }
@@ -46,12 +46,13 @@ export interface Lane extends LaneSpec {
 }
 export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;
-  state: 'backlog' | 'queued' | 'running' | 'blocked' | 'complete' | 'stopped';
+  state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
+  progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
   checkpoint: { entryId: Id; commit: string | null; cwd: string } | null;
 }
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
-  proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
+  at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
   status: 'pending' | 'answered' | 'expired'; answer: string | null;
 }
 export interface Letter {
@@ -63,7 +64,7 @@ export interface Team {
   state: 'planning' | 'awaiting_approval' | 'active' | 'paused' | 'stopped';
   managerModel: Model; manager: Session | null; source: Source; jobs: Job[];
   rules: Rules; limits: Limits; budget: Budget; lanes: Lane[];
-  plan: { revision: number; text: string; approved: boolean } | null;
+  plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
 }
 export type Command =
@@ -77,6 +78,7 @@ export type Command =
   | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
   | { kind: 'stop_provider'; provider: string }
   | { kind: 'add_task'; title: string; sourceRef: string | null }
+  | { kind: 'review_task'; taskId: Id; accepted: boolean }
   | { kind: 'move_task'; taskId: Id; laneId: Id | null }
   | { kind: 'answer'; itemId: Id; choiceId: string; note?: string }
   | { kind: 'message'; to: Id | 'team'; text: string };
@@ -84,5 +86,23 @@ export interface CommandRequest { requestId: Id; teamId: Id | null; revision: nu
 export interface Receipt { requestId: Id; teamId: Id; revision: number; cursor: number }
 export type EventKind = 'team' | 'plan' | 'lane' | 'task' | 'session' | 'budget' | 'inbox' | 'channel' | 'template' | 'deleted';
 export interface TeamEvent { seq: number; teamId: Id; revision: number; kind: EventKind; entityId: Id; at: string }
-export interface Snapshot { cursor: number; teams: Team[]; templates: Template[] }
+export interface Snapshot { cursor: number; teams: Team[]; templates: Template[]; pendingEdits?: EditPrompt[]; soloTasks?: SoloTask[]; archivedTasks?: ArchivedTask[] }
 export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean }
+
+/** Added/removed sum verified edits during this assignment. Files are distinct paths. */
+export interface AppliedEditCounts { added: number; removed: number; files: number }
+export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean }
+export interface ArchivedTask { teamId: Id; teamName: string; task: Task }
+export interface EditPrompt {
+  id: Id; teamId: Id; laneId: Id | null; sessionId: Id; projectId: Id;
+  entryId: Id; epoch: string; atMs: number; path: string; patch: string;
+}
+export interface EditAnswer { epoch: string; approved: boolean }
+export interface NativeEntry {
+  entry: Id; type: string; role: string | null; text: string; model: string | null;
+  tool: string | null; error: boolean | null; calls: { name: string; path: string | null }[];
+  verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
+}
+export interface NativeConversation {
+  version: 1; session: Id; revision: string; entries?: NativeEntry[];
+}

@@ -1,6 +1,6 @@
 // The conversation view model for the Calm chat. It is read from the 0.1.0 run API shapes (Chat and Run in
 // app/workspace.tsx) through conversationFromRun, so a later engine route for chat only needs a new adapter.
-import type { LaneSpec } from '../../lib/teams-api';
+import type { EditPrompt, LaneSpec, NativeConversation } from '../../lib/teams-api';
 import type { Chat, Run } from '../workspace';
 
 export type PermissionMode = LaneSpec['mode'];
@@ -108,4 +108,40 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   const contextPercent = usage && usage.context_window && usage.context_tokens != null
     ? Math.round((usage.context_tokens / usage.context_window) * 100) : null;
   return { running: !!latest && ACTIVE.includes(latest.status), contextPercent, entries };
+}
+
+/**
+ * The conversation from the engine's native session (NativeConversation) and the snapshot's pending edit prompts.
+ * The native session carries no run state or context usage in the typed contract, so running is false and context
+ * is unmeasured rather than guessed.
+ */
+export function conversationFromNative(native: NativeConversation, pendingEdits: EditPrompt[]): Conversation {
+  const entries: ChatEntry[] = [];
+  const open: Extract<ChatEntry, { kind: 'tool' }>[] = [];
+  const asks = pendingEdits.filter((p) => p.sessionId === native.session);
+  const placed = new Set<string>();
+  const askFor = (p: EditPrompt) => {
+    placed.add(p.id);
+    parseUnifiedDiff(p.patch).forEach((file, i, all) => entries.push({ kind: 'ask-edit', id: all.length > 1 ? `${p.id}:${file.path}` : p.id, file, answer: null }));
+  };
+  for (const n of native.entries ?? []) {
+    if (n.type === 'custom_message') {
+      if (n.text) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: n.text });
+    } else if (n.role === 'user') {
+      if (n.text) entries.push({ kind: 'you', id: n.entry, text: n.text });
+    } else if (n.role === 'assistant') {
+      if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
+      n.calls.forEach((c, i) => {
+        const tool: Extract<ChatEntry, { kind: 'tool' }> = { kind: 'tool', id: `${n.entry}:c${i}`, tool: toolName(c.name), target: c.path ?? '', running: false, failed: false };
+        entries.push(tool);
+        open.push(tool);
+      });
+    } else if (n.role === 'toolResult') {
+      const i = open.findIndex((t) => t.tool === toolName(n.tool ?? ''));
+      if (i >= 0) { const [t] = open.splice(i, 1); t.failed = !!n.error; }
+    }
+    for (const p of asks) if (p.entryId === n.entry && !placed.has(p.id)) askFor(p);
+  }
+  for (const p of asks) if (!placed.has(p.id)) askFor(p);
+  return { running: false, contextPercent: null, entries };
 }
