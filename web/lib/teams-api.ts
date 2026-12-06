@@ -84,6 +84,7 @@ export type Command =
   | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
   | { kind: 'retry_plan' }
+  | { kind: 'reopen_pull'; actionId: Id }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }
   | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }
@@ -179,7 +180,7 @@ export interface TeamPullCheck {
 export interface TeamMergeReceipt { number: number; merged: true; head: string; mergeCommit: string }
 
 export interface TeamPullAction {
-  id: Id; taskId: Id; entryId: Id; decisionId: Id | null; at: string; sentAt?: string;
+  id: Id; taskId: Id; entryId: Id; decisionId: Id | null; at: string; sentAt?: string; reopenedAt?: string;
   rule: 'pr' | 'merge'; authority: 'manager' | 'ask'; input: TeamPullRequest;
   status: 'awaiting_approval' | 'denied' | 'ready' | 'dispatching' | 'confirmed' | 'needs_reconciliation' | 'expired';
   result?: Record<string, unknown>;

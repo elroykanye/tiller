@@ -1111,9 +1111,28 @@ mod fallback_tests {
         let decision = team["inbox"][0]["id"].clone();
         crate::commands::apply(
             &mut team,
-            &json!({"kind":"answer","choiceId":"allow","itemId":decision}),
+            &json!({"kind":"answer","choiceId":"deny","itemId":decision}),
             0,
             "now",
+        )
+        .unwrap();
+        assert!(apply(&mut team, claim(), 0, "now").is_err());
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"reopen_pull","actionId":"key"}),
+            0,
+            "later",
+        )
+        .unwrap();
+        assert_eq!(team["inbox"][0]["answer"], "deny");
+        let reconsidered = team["inbox"][1]["id"].clone();
+        assert_ne!(decision, reconsidered);
+        assert_eq!(team["inbox"][1]["pullInput"], proposed);
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","choiceId":"allow","itemId":reconsidered}),
+            0,
+            "later",
         )
         .unwrap();
         apply(&mut team, claim(), 0, "now").unwrap();
@@ -1130,6 +1149,15 @@ mod fallback_tests {
         )
         .unwrap();
         assert_eq!(team["pullActions"][0]["status"], "confirmed");
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"reopen_pull","actionId":"key"}),
+                0,
+                "later"
+            )
+            .is_err()
+        );
     }
     #[test]
     fn only_the_interrupted_assignment_with_a_requested_fallback_is_requeued() {

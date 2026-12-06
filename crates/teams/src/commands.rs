@@ -614,6 +614,73 @@ pub(crate) fn apply(
                 note(team, "human", to, field(c, "text", 8000)?, at, None),
             ))
         }
+        "reopen_pull" => {
+            let key = field(c, "actionId", 128)?;
+            let action = find(team, "pullActions", key)?.clone();
+            if team["state"] != "active"
+                || !matches!(action["status"].as_str(), Some("denied" | "expired"))
+                || !action["sentAt"].is_null()
+            {
+                return Err(conflict(
+                    "Only a previously denied or expired, unsent proposal can be reopened on an active team",
+                ));
+            }
+            let authority = team["rules"][field(&action, "rule", 32)?].clone();
+            if !matches!(authority.as_str(), Some("ask" | "manager")) {
+                return Err(conflict("Current team rules forbid this action"));
+            }
+            let task = find(team, "tasks", field(&action, "taskId", 128)?)?;
+            if !matches!(
+                task["state"].as_str(),
+                Some("ready_for_review" | "complete")
+            ) || task["checkpoint"]["entryId"] != action["input"]["entryId"]
+                || task["checkpoint"]["commit"] != action["input"]["branch"]["head"]
+            {
+                return Err(conflict(
+                    "The task changed. Request a proposal for the new checkpoint.",
+                ));
+            }
+            let decision = if authority == "ask" {
+                let prior = team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|i| i["pullActionId"] == key);
+                let new_id = id();
+                let item = json!({"id":new_id,"kind":action["rule"],"sessionId":team["manager"]["id"],"entryId":action["entryId"],
+                    "taskId":action["taskId"],"laneId":null,"pullActionId":key,"pullInput":action["input"],"at":at,
+                    "status":"pending","title":"Reconsider the pull request operation","proposed":action["input"].to_string(),
+                    "tried":prior.map(|i|&i["tried"]).unwrap_or(&Value::Null).as_str().unwrap_or("The earlier proposal expired before dispatch."),
+                    "recommendation":prior.and_then(|i|i["recommendation"].as_str()).unwrap_or("Review the exact operation before allowing it."),
+                    "choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]});
+                team["inbox"].as_array_mut().unwrap().push(item);
+                Some(new_id)
+            } else {
+                let manager = field(&team["manager"], "id", 128)?.to_owned();
+                note(
+                    team,
+                    "human",
+                    &manager,
+                    &format!(
+                        "I reopened pull action {key}. Continue it with team_pull using its saved id."
+                    ),
+                    at,
+                    action["taskId"].as_str(),
+                );
+                None
+            };
+            let record = find(team, "pullActions", key)?;
+            record["status"] = json!(if decision.is_some() {
+                "awaiting_approval"
+            } else {
+                "ready"
+            });
+            record["authority"] = authority;
+            record["decisionId"] = json!(decision);
+            record["reopenedAt"] = json!(at);
+            Ok(("task", field(&action, "taskId", 128)?.to_owned()))
+        }
         "answer" => {
             let key = field(c, "itemId", 128)?;
             let choice = field(c, "choiceId", 128)?;
