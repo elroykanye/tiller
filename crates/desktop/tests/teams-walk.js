@@ -173,8 +173,14 @@ async function teamsWalk() {
   await walkClick('Checker menu');
   (await menuItem('Hand over and stop', 'The Checker menu has no Hand over and stop')).click();
   await walkWait(async () => (await teams()).teams.find(t => t.id === created.id).lanes.find(l => l.name === 'Checker').state === 'stopped', 'Hand over and stop did not reach the engine');
+  // Audit #8: the card claims a handover only if the engine holds one for the lane; an idle lane wrote none.
+  const checker = (await teams()).teams.find(t => t.id === created.id).lanes.find(l => l.name === 'Checker');
+  const card = await walkWait(() => document.querySelector('section[aria-label="Lane Checker"]'), 'No Checker lane on the board');
+  const expected = checker.handover?.trim() ? 'Stopped. Its last handover: ' + checker.handover.trim() : 'Stopped. It wrote no handover.';
+  await walkWait(() => card.textContent.includes(expected), 'The stopped Checker card does not say "' + expected + '"; it says: ' + card.textContent.slice(0, 200));
+  if (card.textContent.includes('handover is in the channel')) throw Error('The stopped Checker card still claims a handover in the channel');
   await frame('c8-checker-handed-over');
-  trace(`C8 Checker "Hand over and stop" from its menu: "${beforeHandover}" became "${await stateOf()}" (no turn was running, so it stopped at once)`);
+  trace(`C8 Checker "Hand over and stop" from its menu: "${beforeHandover}" became "${await stateOf()}" (no turn was running, so it stopped at once); its card says "${expected}"`);
   const beforeStop = await stateOf();
   await walkClick('Stop');
   (await menuItem('Stop every lane', 'The Stop menu has no Stop every lane')).click();

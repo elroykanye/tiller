@@ -278,7 +278,9 @@ export function TeamBoard(props: TeamBoardProps) {
     const waitingN = openInbox(team).filter((i) => i.laneId === l.id).length + edits.filter((e) => e.laneId === l.id).length;
     const capUsed = l.budget.limit > 0 && l.budget.used >= l.budget.limit;
     const empty = ds === 'paused' ? (capUsed ? 'Paused: its daily token cap is used up.' : 'Paused. Resume to continue.')
-      : ds === 'stopped' ? 'Stopped. Its handover is in the channel.' : 'Idle. The manager gives it the next backlog item.';
+      // The handover is the text the engine kept on the lane (written when a turn ends on a stop); none means none was written.
+      : ds === 'stopped' ? (l.handover?.trim() ? `Stopped. Its last handover: ${l.handover.trim()}` : 'Stopped. It wrote no handover.')
+      : 'Idle. The manager gives it the next backlog item.';
     const status = l.status && l.status.toLowerCase() !== STATE_LABEL[ds] ? l.status : '';
     return (
       <section key={l.id} className="c-lane" aria-label={`Lane ${l.name}`} data-state={ds}

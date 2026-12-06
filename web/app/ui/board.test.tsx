@@ -303,3 +303,30 @@ describe('an edit waiting on the board', () => {
     expect(onOpenTask).toHaveBeenCalledWith('restore');
   });
 });
+
+describe('a stopped lane says what it handed over (audit #8)', () => {
+  // Audit (4a4824d) #8: "Show a link to the actual handover entry, or explain that the idle lane stopped without
+  // producing one. Assert the entry exists before claiming delivery."
+  const stoppedLane = (handover: string | null) => {
+    const t = team();
+    const lane = t.lanes.find((l) => l.id === 'ln-frontend')!;
+    lane.state = 'stopped'; lane.taskId = null; lane.handover = handover;
+    t.tasks = t.tasks.filter((x) => x.laneId !== lane.id);
+    t.inbox = t.inbox.filter((i) => i.laneId !== lane.id);
+    return t;
+  };
+
+  it('shows the handover the lane wrote', () => {
+    setup({ team: stoppedLane('Calendar export done; ics tests open; next: wire the button.') });
+    const lane = screen.getByRole('region', { name: 'Lane Frontend' });
+    expect(lane).toHaveTextContent('Calendar export done; ics tests open; next: wire the button.');
+    expect(lane).not.toHaveTextContent(/in the channel/);
+  });
+
+  it('says plainly that no handover was written when there is none', () => {
+    setup({ team: stoppedLane(null) });
+    const lane = screen.getByRole('region', { name: 'Lane Frontend' });
+    expect(lane).toHaveTextContent('Stopped. It wrote no handover.');
+    expect(lane).not.toHaveTextContent(/handover is in the channel/);
+  });
+});
