@@ -26,7 +26,7 @@ const body = () => screen.getByRole('tabpanel');
 describe('Settings sections', () => {
   it('groups the sections under Pi and Tiller, with no section that sends you elsewhere', () => {
     expect(SETTINGS_GROUPS).toEqual([
-      { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
+      { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
       { label: 'Tiller', sections: ['Harness', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
     ]);
     serve();
@@ -135,4 +135,12 @@ describe('a section with no controls', () => {
       unmount();
     }
   });
+});
+
+it('filters settings sections by name', async () => {
+  serve();
+  const user = open('Models');
+  await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'mcp');
+  expect(screen.getByRole('tab', { name: 'MCP servers' })).toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: 'Models' })).not.toBeInTheDocument();
 });

@@ -15,9 +15,10 @@ import { PiPackages } from './pi-packages';
 import { SchedulesSettings } from './schedules-settings';
 import { PiProjectOptions } from './pi-project-options';
 import { BackgroundSettings } from './background-settings';
+import { PiLaunchSettings } from './pi-launch-settings';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
   { label: 'Tiller', sections: ['Harness', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
@@ -122,30 +123,36 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
   theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; onClose?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initial);
+  const [search, setSearch] = useState('');
+  const visible = ALL.filter((item) => item.toLowerCase().includes(search.trim().toLowerCase()));
   const step = (e: KeyboardEvent<HTMLDivElement>) => {
     const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
     if (!d) return;
     e.preventDefault();
-    const next = ALL[(ALL.indexOf(section) + d + ALL.length) % ALL.length];
+    if (visible.length === 0) return;
+    const next = visible[(visible.indexOf(section) + d + visible.length) % visible.length];
     setSection(next);
     (e.currentTarget.querySelector(`[data-section="${next}"]`) as HTMLElement | null)?.focus();
   };
   return (
     <div className="c-settings">
+      <div><input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => item.toLowerCase().includes(value.trim().toLowerCase())); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
       <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={step}>
-        {SETTINGS_GROUPS.map((g) => (
+        {SETTINGS_GROUPS.filter((g) => g.sections.some((item) => visible.includes(item))).map((g) => (
           <Fragment key={g.label}>
             <h2 className="c-group-label" role="presentation">{g.label}</h2>
-            {g.sections.map((s) => (
+            {g.sections.filter((item) => visible.includes(item)).map((s) => (
               <button key={s} type="button" role="tab" data-section={s} aria-selected={section === s} tabIndex={section === s ? 0 : -1}
                 onClick={() => setSection(s)}>{s}</button>
             ))}
           </Fragment>
         ))}
       </div>
+      {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}</div>
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
+        {section === 'Pi launch' && <PiLaunchSettings />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
         {section === 'Project overrides' && <PiProjectOptions />}
         {section === 'Project resources' && <PiResources />}

@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 type Resource = { kind: string; name?: string | null; path?: string | null; scope?: string | null; status: string; description?: string | null; selected_path?: string | null };
 type Inventory = { resources: Resource[]; diagnostics: Resource[]; active_tools: string[]; truncated: boolean; provider?: string | null; model?: string | null; observed_at?: number | null };
@@ -20,6 +22,7 @@ export function PiResources() {
   const [round, setRound] = useState(0);
   const [trust, setTrust] = useState<'inherit' | 'allow' | 'deny'>('inherit');
   const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState<{ path: string; content: string; truncated: boolean } | null>(null);
   const [cache, setCache] = useState<Cache | null | undefined>(undefined);
   useEffect(() => {
     let live = true;
@@ -30,7 +33,7 @@ export function PiResources() {
   useEffect(() => {
     if (!project) { setInventory(null); setLoaded(false); return; }
     let live = true;
-    setLoaded(false); setError(null); setInventory(null); setCache(undefined);
+    setLoaded(false); setError(null); setInventory(null); setCache(undefined); setPreview(null);
     void request<{ inventory: Inventory | null; trust: 'inherit' | 'allow' | 'deny' }>(`projects/${encodeURIComponent(project)}/pi/resources`)
       .then((result) => { if (live) { setInventory(result.inventory); setTrust(result.trust); setLoaded(true); } })
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
@@ -63,8 +66,11 @@ export function PiResources() {
       {inventory.resources.filter(matches).length === 0 && <p className="c-meta">No matching resources reported.</p>}
       <ul>{inventory.resources.filter(matches).map((item, index) => <li key={`${item.path ?? item.name}:${index}`}>
         <b>{item.name ?? item.kind}</b> · {item.kind} · <span>{item.status}</span>{item.scope && <> · {item.scope}</>}
-        {item.path && <div><code>{item.path}</code></div>}{item.description && <p className="c-meta">{item.description}</p>}
+        {item.path && <div><code>{item.path}</code></div>}
+        {item.path && item.status === 'loaded' && (item.kind === 'skill' || item.kind === 'prompt') && <button className="c-btn" type="button" onClick={() => { void request<{ path: string; content: string; truncated: boolean }>(`projects/${encodeURIComponent(project)}/pi/resources/preview`, { kind: item.kind, path: item.path }).then((result) => { if (currentProject.current === project) setPreview(result); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Preview</button>}
+        {item.description && <p className="c-meta">{item.description}</p>}
       </li>)}</ul>
+      {preview && <section aria-label="Resource preview"><h3>{preview.path}</h3><div className="c-diff-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content}</ReactMarkdown></div>{preview.truncated && <p className="c-meta">Preview truncated.</p>}<button className="c-btn" type="button" onClick={() => setPreview(null)}>Close preview</button></section>}
       {inventory.diagnostics.length > 0 && <><h3 className="c-group-label">Diagnostics</h3><ul>{inventory.diagnostics.map((item, index) => <li key={index}>{item.status} · {item.path ?? item.name ?? item.kind} {item.description}</li>)}</ul></>}
       {inventory.truncated && <p className="c-meta">Pi reported a truncated inventory.</p>}
       <h3 className="c-group-label">Active tools</h3><p>{inventory.active_tools.join(', ') || 'No active tools reported.'}</p>
