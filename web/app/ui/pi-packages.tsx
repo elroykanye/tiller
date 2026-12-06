@@ -32,10 +32,10 @@ export function PiPackages() {
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { live = false; };
   }, [project]);
-  const act = async (body: object) => {
+  const act = async (body: { action: string } & Record<string, unknown>) => {
     if (!project || busy) return;
     setBusy(true); setError(null); setMessage(null);
-    try { const reply = await request<Reply>(`projects/${encodeURIComponent(project)}/pi/packages`, body); setPackages(reply.packages); setMessage(reply.message ?? null); setSource(''); }
+    try { const reply = await request<Reply>(`projects/${encodeURIComponent(project)}/pi/packages`, body); setPackages(reply.packages); setMessage(reply.message ?? null); if (body.action === 'install') setSource(''); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); setRemoving(null); }
   };

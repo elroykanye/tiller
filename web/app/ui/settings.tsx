@@ -25,6 +25,19 @@ export const SETTINGS_GROUPS = [
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
+const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
+  Models: 'model gpt claude chat build review thinking', Permissions: 'team permissions',
+  'Pi launch': 'skills extensions instructions tools prompts mcp themes',
+  'Compaction and retries': 'compact retry cache warming tokens delay',
+  'Project overrides': 'project compaction retry transport', 'Project resources': 'rules skills extensions prompts tools cache inventory',
+  Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export',
+  'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
+  Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
+  Schedules: 'cron recurring loop', Appearance: 'theme dark light', 'Workspace backup': 'export import restore', Keyboard: 'shortcuts',
+};
+function matchesSettings(section: SettingsSection, query: string) {
+  return `${section} ${SETTINGS_KEYWORDS[section] ?? ''}`.toLowerCase().includes(query.trim().toLowerCase());
+}
 
 export const KEYS: [string, string][] = [
   ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New task'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
@@ -125,7 +138,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
 }) {
   const [section, setSection] = useState<SettingsSection>(initial);
   const [search, setSearch] = useState('');
-  const visible = ALL.filter((item) => item.toLowerCase().includes(search.trim().toLowerCase()));
+  const visible = ALL.filter((item) => matchesSettings(item, search));
   const step = (e: KeyboardEvent<HTMLDivElement>) => {
     const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
     if (!d) return;
@@ -137,7 +150,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
   };
   return (
     <div className="c-settings">
-      <div><input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => item.toLowerCase().includes(value.trim().toLowerCase())); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
+      <div><input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => matchesSettings(item, value)); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
       <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={step}>
         {SETTINGS_GROUPS.filter((g) => g.sections.some((item) => visible.includes(item))).map((g) => (
           <Fragment key={g.label}>

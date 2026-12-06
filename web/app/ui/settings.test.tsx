@@ -144,3 +144,10 @@ it('filters settings sections by name', async () => {
   expect(screen.getByRole('tab', { name: 'MCP servers' })).toBeInTheDocument();
   expect(screen.queryByRole('tab', { name: 'Models' })).not.toBeInTheDocument();
 });
+
+it('finds a section from the name of a control inside it', async () => {
+  serve();
+  const user = open('Models');
+  await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'warming');
+  expect(screen.getByRole('tab', { name: 'Compaction and retries' })).toBeInTheDocument();
+});
