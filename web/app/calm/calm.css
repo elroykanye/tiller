@@ -1,4 +1,4 @@
-/* Calm, the Tiller 0.2 look. Every value comes from tasks/active/_HARNESS/tiller-redesign/DESIGN.md; Light and Dark share
+/* Calm, the new Tiller look. Every value comes from tasks/active/_HARNESS/tiller-redesign/DESIGN.md; Light and Dark share
    every shape and size, only the tokens change. Geist and Geist Mono are bundled (OFL, public/fonts/GEIST-OFL.txt). */
 @font-face { font-family: 'Geist'; src: url('/fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: 'Geist Mono'; src: url('/fonts/GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }

@@ -1,5 +1,5 @@
 'use client';
-// Tiller 0.2 Calm UI, on its own route while it is built. The current page at / keeps every working 0.1.0 surface until
+// The Calm UI, on its own route while it is built. The current page at / keeps every existing surface until
 // each one has a home here. /calm?project=<id> reads the engine (LiveCalm); without a project it shows the labelled
 // sample, read through the same adapters.
 import './calm.css';
