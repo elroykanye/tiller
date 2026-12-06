@@ -1,0 +1,326 @@
+'use client';
+// The Calm frame (DESIGN.md, Layout): a 42px title bar, the workspace (sidebar, main pane, side panel with its icon strip)
+// and a 26px status bar. Light and Dark share every shape; only the tokens in calm.css change.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Activity, BarChart3, Bell, CalendarClock, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History,
+  Kanban, ListChecks, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X,
+} from 'lucide-react';
+import type { CalmTask, CalmWorkspace, TaskState } from './sample';
+
+export type Theme = 'light' | 'dark';
+type Grouping = 'status' | 'project' | 'lane';
+type View = 'chat' | 'changes' | 'code';
+type Overlay = null | 'palette' | 'newtask' | 'settings';
+
+const THEME_KEY = 'tiller.theme';
+
+/** The side panels. The second group holds 0.1.0 surfaces the prototype does not show, so none of them disappears. */
+export const PANELS = [
+  { key: 'files', label: 'Files', icon: Folder },
+  { key: 'search', label: 'Search', icon: Search },
+  { key: 'changes', label: 'Changes', icon: GitBranch },
+  { key: 'comments', label: 'Comments', icon: MessageSquare },
+  { key: 'history', label: 'History', icon: History },
+  { key: 'term', label: 'Terminal', icon: SquareTerminal },
+  { key: 'context', label: 'Context', icon: Gauge },
+  { key: 'usage', label: 'Usage', icon: BarChart3 },
+  { key: 'preview', label: 'Preview', icon: Globe },
+  { key: 'background', label: 'Background tasks', icon: ListChecks, legacy: true },
+  { key: 'schedules', label: 'Schedules', icon: CalendarClock, legacy: true },
+  { key: 'ledger', label: 'Activity ledger', icon: Activity, legacy: true },
+] as const;
+type PanelKey = (typeof PANELS)[number]['key'];
+
+/** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
+export const SETTINGS_SECTIONS = ['Models', 'Appearance', 'Connectors', 'MCP servers', 'GitHub watches', 'Harness'] as const;
+type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+const STATE_WORD: Record<TaskState, string> = {
+  needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
+  paused: 'paused', stopped: 'stopped',
+};
+const STATUS_GROUPS: { state: TaskState; label: string }[] = [
+  { state: 'needs', label: 'Needs you' }, { state: 'running', label: 'Running' }, { state: 'review', label: 'Ready to review' },
+  { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
+  { state: 'done', label: 'Done' },
+];
+
+function readTheme(): Theme {
+  try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
+}
+
+export function TillerMark({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3v6M12 15v6M3 12h6M15 12h6M5.6 5.6l4.3 4.3M14.1 14.1l4.3 4.3M5.6 18.4l4.3-4.3M14.1 9.9l4.3-4.3" />
+    </svg>
+  );
+}
+
+/** A drawn state symbol (DESIGN.md, Shapes); always paired with its word. */
+export function StateSymbol({ state }: { state: TaskState }) {
+  return <span className={`c-sym c-sym-${state}`} aria-hidden="true" />;
+}
+
+export function Kbd({ children }: { children: ReactNode }) {
+  return <kbd className="c-kbd">{children}</kbd>;
+}
+
+function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: CalmTask[] }[] {
+  if (by === 'status') {
+    return STATUS_GROUPS.map((g) => ({ label: g.label, tasks: tasks.filter((t) => t.state === g.state) })).filter((g) => g.tasks.length);
+  }
+  const key = (t: CalmTask) => (by === 'project' ? t.project : t.lane ?? 'No lane');
+  const order: string[] = [];
+  for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
+  return order.map((label) => ({ label, tasks: tasks.filter((t) => key(t) === label) }));
+}
+
+function Dialog({ label, onClose, children, wide }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // A field first, then the selected tab, and only then any button: Close is never the first stop.
+    const root = ref.current;
+    const first = root?.querySelector<HTMLElement>('input, textarea')
+      ?? root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?? root?.querySelector<HTMLElement>('button');
+    first?.focus();
+  }, []);
+  return (
+    <div className="c-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
+        <div className="c-sheet-head">
+          <h2 className="c-title">{label}</h2>
+          <button type="button" className="c-ib" aria-label="Close" onClick={onClose}><X size={15} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Segmented<T extends string>({ label, options, value, onChange }: {
+  label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
+}) {
+  return (
+    <div className="c-seg" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className="c-seg-opt" onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function CalmFrame({ workspace }: { workspace: CalmWorkspace }) {
+  const [theme, setTheme] = useState<Theme>('light');
+  const [grouping, setGrouping] = useState<Grouping>('status');
+  const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
+  const [view, setView] = useState<View>('chat');
+  const [panel, setPanel] = useState<PanelKey>('changes');
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
+  const [query, setQuery] = useState('');
+
+  useEffect(() => { setTheme(readTheme()); }, []);
+  const chooseTheme = useCallback((next: Theme) => {
+    setTheme(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* the choice still applies for this session */ }
+  }, []);
+
+  const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  const needs = workspace.tasks.filter((t) => t.state === 'needs').length;
+  const running = workspace.tasks.filter((t) => t.state === 'running').length;
+  const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  const changed = (current?.added ?? 0) + (current?.removed ?? 0);
+
+  const openSettings = useCallback((section?: SettingsSection) => {
+    if (section) setSettingsSection(section);
+    setOverlay('settings');
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
+      else if (mod && k === 'n') { e.preventDefault(); setOverlay('newtask'); }
+      else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
+      else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
+      else if (mod && /^[1-9]$/.test(e.key)) {
+        const t = workspace.tasks[Number(e.key) - 1];
+        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); }
+      } else if (e.key === 'Escape') { setOverlay(null); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [workspace.tasks]);
+
+  const commands = useMemo(() => [
+    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); } })),
+    { id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') },
+    { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
+    { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => setPanel(p.key) })),
+  ], [workspace.tasks, theme, chooseTheme]);
+  const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const [cursor, setCursor] = useState(0);
+  useEffect(() => { setCursor(0); }, [query, overlay]);
+
+  const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
+
+  return (
+    <div className="calm" data-calm-root data-theme={theme}>
+      <header className="c-titlebar" role="banner">
+        <div className="c-brand"><TillerMark />Tiller</div>
+        <button type="button" className="c-proj" aria-label={`Project ${workspace.project}`}><Folder size={15} aria-hidden="true" /><span>{workspace.project}</span><ChevronDown size={14} aria-hidden="true" /></button>
+        <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
+          <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
+        </button>
+        <div className="c-tb-right">
+          <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes"><Kanban size={15} aria-hidden="true" /><span>Board</span></button>
+          <span className="c-meter" title="Spend today across subscriptions">{workspace.spendToday}</span>
+          <button type="button" className="c-ib" aria-label={`${needs} need you`}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
+          <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+          </button>
+          <button type="button" className="c-ib" aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></button>
+        </div>
+      </header>
+
+      <div className="c-workspace">
+        <nav className="c-side" aria-label="Tasks">
+          <button type="button" className="c-newtask" onClick={() => setOverlay('newtask')}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
+          <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
+            options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
+          <div className="c-side-list">
+            {groups.map((g) => (
+              <section key={g.label} className="c-group">
+                <h2 className="c-group-label"><span>{g.label}</span> <span className="c-count">{g.tasks.length}</span></h2>
+                {g.tasks.map((t) => (
+                  <button key={t.id} type="button" data-task={t.id} className="c-task" aria-current={t.id === current?.id ? 'true' : undefined}
+                    onClick={() => { setCurrentId(t.id); setView('chat'); }}>
+                    <span className="c-task-title"><StateSymbol state={t.state} />{t.title}</span>
+                    <span className="c-task-note">
+                      <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
+                      <span className="c-task-note-text">{t.note}</span>
+                      {(t.added || t.removed) ? <span className="c-diffstat">+{t.added ?? 0} −{t.removed ?? 0}</span> : null}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            ))}
+          </div>
+        </nav>
+
+        <main className="c-main">
+          {current && (
+            <>
+              <div className="c-main-head">
+                <h1 className="c-headline">{current.title}</h1>
+                <div className="c-chips">
+                  <span className="c-chip"><StateSymbol state={current.state} />{STATE_WORD[current.state]}</span>
+                  {current.lane && <span className="c-chip">{current.lane}</span>}
+                  <span className="c-chip"><GitBranch size={13} aria-hidden="true" />task/{current.id}</span>
+                </div>
+                <div className="c-views" role="tablist" aria-label="Task views">
+                  <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
+                  <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}</button>
+                  <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>
+                </div>
+              </div>
+              <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
+                <p className="c-empty">{current.note}</p>
+              </div>
+            </>
+          )}
+        </main>
+
+        <aside className="c-right" aria-label="Side panel">
+          <div className="c-panel">
+            <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
+            <div className="c-panel-body">
+              {panel === 'changes' && current && changed > 0
+                ? <p className="c-meta">task/{current.id}: +{current.added ?? 0} −{current.removed ?? 0}</p>
+                : <p className="c-meta">Nothing here yet.</p>}
+            </div>
+          </div>
+          <div className="c-strip" role="toolbar" aria-label="Panels" aria-orientation="vertical">
+            {PANELS.map((p, n) => (
+              <span key={p.key} className="c-strip-item">
+                {(n === 6 || n === 9) && <span className="c-strip-sep" aria-hidden="true" />}
+                <button type="button" aria-label={p.label} title={p.label} aria-pressed={panel === p.key} onClick={() => setPanel(p.key)}>
+                  <p.icon size={16} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        </aside>
+      </div>
+
+      <footer className="c-status" role="contentinfo">
+        {workspace.sample && <span className="c-muted">Sample data</span>}
+        {current && <span><GitBranch size={12} aria-hidden="true" /> task/{current.id}</span>}
+        {current && changed > 0 && <span>{changed} lines changed</span>}
+        <span className="c-status-right">
+          {needs > 0 && <span className="c-status-needs"><Bell size={12} aria-hidden="true" /> {needs} needs you</span>}
+          <span>{running} running</span>
+          <span>Today {workspace.spendToday}</span>
+        </span>
+      </footer>
+
+      {overlay === 'palette' && (
+        <Dialog label="Command menu" onClose={() => setOverlay(null)}>
+          <input className="c-field c-palette-input" aria-label="Search files, tasks and commands" value={query} placeholder="Search files, tasks and commands"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(c + 1, shown.length - 1)); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(c - 1, 0)); }
+              else if (e.key === 'Enter' && shown[cursor]) { e.preventDefault(); setOverlay(null); shown[cursor].run(); }
+            }} />
+          <ul className="c-palette-list" role="listbox" aria-label="Results">
+            {shown.map((c, i) => (
+              <li key={c.id} role="option" aria-selected={i === cursor} className="c-palette-item" onMouseDown={(e) => { e.preventDefault(); setOverlay(null); c.run(); }}>
+                <span>{c.label}</span><span className="c-meta">{c.hint}</span>
+              </li>
+            ))}
+            {shown.length === 0 && <li className="c-meta c-palette-none">No match</li>}
+          </ul>
+        </Dialog>
+      )}
+
+      {overlay === 'newtask' && (
+        <Dialog label="New task" onClose={() => setOverlay(null)}>
+          <label className="c-label" htmlFor="c-newtask-text">What should the agent do?</label>
+          <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} />
+          <div className="c-sheet-foot"><button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button><button type="button" className="c-btn c-btn-primary">Start task</button></div>
+        </Dialog>
+      )}
+
+      {overlay === 'settings' && (
+        <Dialog label="Settings" onClose={() => setOverlay(null)} wide>
+          <div className="c-settings">
+            <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+              {SETTINGS_SECTIONS.map((s) => (
+                <button key={s} type="button" role="tab" aria-selected={settingsSection === s} onClick={() => setSettingsSection(s)}>{s}</button>
+              ))}
+            </div>
+            <div className="c-settings-body" role="tabpanel" aria-label={settingsSection}>
+              {settingsSection === 'Appearance' ? (
+                <div className="c-field-row">
+                  <span className="c-label">Theme</span>
+                  <Segmented label="Theme" value={theme} onChange={chooseTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
+                </div>
+              ) : (
+                <p className="c-meta">{settingsSection} settings are on the current page until they move here.</p>
+              )}
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,134 @@
+// The Calm frame (DESIGN.md "Layout"): title bar, sidebar, main pane, right panel with its icon strip, status bar; Light and
+// Dark; and the global keys the prototype has (Ctrl K, Ctrl N, Ctrl ,, Ctrl \, Esc).
+import { describe, expect, it } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { CalmFrame } from './frame';
+import { sampleWorkspace } from './sample';
+
+const setup = () => {
+  const user = userEvent.setup();
+  const view = render(<CalmFrame workspace={sampleWorkspace} />);
+  return { user, root: view.container.querySelector('[data-calm-root]') as HTMLElement };
+};
+
+describe('the Calm frame', () => {
+  it('has the five regions of the layout', () => {
+    setup();
+    expect(screen.getByRole('banner')).toHaveTextContent('Tiller');
+    expect(screen.getByRole('navigation', { name: 'Tasks' })).toBeInTheDocument();
+    expect(screen.getByRole('main')).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Side panel' })).toBeInTheDocument();
+    expect(screen.getByRole('contentinfo')).toBeInTheDocument();
+  });
+
+  it('labels sample data while the frame runs on mocks', () => {
+    setup();
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data');
+  });
+
+  it('offers search with its key and New task with its key', () => {
+    setup();
+    const search = screen.getByRole('button', { name: /Search files, tasks and commands/ });
+    expect(search).toHaveTextContent('Ctrl K');
+    expect(screen.getByRole('button', { name: /New task/ })).toHaveTextContent('Ctrl N');
+  });
+
+  it('groups the sidebar by Status, Project or Lane with a segmented control', async () => {
+    const { user } = setup();
+    const group = screen.getByRole('radiogroup', { name: 'Group tasks by' });
+    const status = within(group).getByRole('radio', { name: 'Status' });
+    expect(status).toBeChecked();
+    await user.click(within(group).getByRole('radio', { name: 'Lane' }));
+    expect(within(group).getByRole('radio', { name: 'Lane' })).toBeChecked();
+    expect(status).not.toBeChecked();
+  });
+
+  it('lists tasks under group labels that carry a count, waiting work first', () => {
+    setup();
+    const nav = screen.getByRole('navigation', { name: 'Tasks' });
+    const labels = within(nav).getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(labels[0]).toMatch(/^Needs you\s*\d+$/);
+    expect(labels).toEqual(expect.arrayContaining([expect.stringMatching(/^Running\s*\d+$/)]));
+  });
+
+  it('pairs every task state with a word, never colour alone', () => {
+    setup();
+    const nav = screen.getByRole('navigation', { name: 'Tasks' });
+    for (const row of within(nav).getAllByRole('button', { name: /./ }).filter((b) => b.hasAttribute('data-task'))) {
+      expect(row.querySelector('[data-state-word]')?.textContent?.trim()).toBeTruthy();
+    }
+  });
+
+  it('starts in Light and switches to Dark from the title bar, and remembers it', async () => {
+    const { user, root } = setup();
+    expect(root).toHaveAttribute('data-theme', 'light');
+    await user.click(screen.getByRole('button', { name: 'Switch to Dark' }));
+    expect(root).toHaveAttribute('data-theme', 'dark');
+    expect(localStorage.getItem('tiller.theme')).toBe('dark');
+  });
+
+  it('opens the command menu with Ctrl K and closes it with Esc', async () => {
+    const { user } = setup();
+    await user.keyboard('{Control>}k{/Control}');
+    expect(screen.getByRole('dialog', { name: 'Command menu' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Command menu' })).not.toBeInTheDocument();
+  });
+
+  it('puts the caret in the search field when the command menu opens, and runs a result with Enter', async () => {
+    const { user } = setup();
+    await user.keyboard('{Control>}k{/Control}');
+    expect(screen.getByRole('textbox', { name: 'Search files, tasks and commands' })).toHaveFocus();
+    await user.keyboard('Write restore{Enter}');
+    expect(screen.queryByRole('dialog', { name: 'Command menu' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Write restore tests');
+  });
+
+  it('opens New task with Ctrl N and Settings with Ctrl ,', async () => {
+    const { user } = setup();
+    await user.keyboard('{Control>}n{/Control}');
+    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.keyboard('{Control>},{/Control}');
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+  });
+
+  it('toggles Conversation and Code with Ctrl \\', async () => {
+    const { user } = setup();
+    const tabs = screen.getByRole('tablist', { name: 'Task views' });
+    expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Control>}\\{/Control}');
+    expect(within(tabs).getByRole('tab', { name: /Code/ })).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Control>}\\{/Control}');
+    expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('switches the side panel from its icon strip', async () => {
+    const { user } = setup();
+    const strip = screen.getByRole('toolbar', { name: 'Panels' });
+    await user.click(within(strip).getByRole('button', { name: 'Terminal' }));
+    expect(within(strip).getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('complementary', { name: 'Side panel' })).toHaveTextContent('Terminal');
+  });
+
+  it('gives every working 0.1.0 surface a home in the icon strip or Settings', async () => {
+    const { user } = setup();
+    const strip = screen.getByRole('toolbar', { name: 'Panels' });
+    for (const name of ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Background tasks', 'Schedules', 'Activity ledger']) {
+      expect(within(strip).getByRole('button', { name })).toBeInTheDocument();
+    }
+    await user.keyboard('{Control>},{/Control}');
+    const settings = screen.getByRole('dialog', { name: 'Settings' });
+    for (const name of ['Models', 'Connectors', 'MCP servers', 'GitHub watches', 'Harness', 'Appearance']) {
+      expect(within(settings).getByRole('tab', { name })).toBeInTheDocument();
+    }
+  });
+
+  it('jumps to the nth task with Ctrl and a digit', async () => {
+    const { user } = setup();
+    await user.keyboard('{Control>}2{/Control}');
+    const second = sampleWorkspace.tasks[1];
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(second.title);
+  });
+});

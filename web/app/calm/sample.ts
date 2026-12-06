@@ -1,0 +1,39 @@
+// Sample data for the Calm frame until the engine's typed contract (web/lib/teams-api.ts) lands. Labelled "Sample data" on
+// screen wherever it is shown. These shapes are the frame's own view model, not the engine contract.
+
+export type TaskState = 'needs' | 'running' | 'review' | 'done' | 'queued' | 'paused' | 'stopped';
+
+export interface CalmTask {
+  id: string;
+  title: string;
+  state: TaskState;
+  /** The muted second line: what the task is doing or waiting for. */
+  note: string;
+  project: string;
+  lane: string | null;
+  added?: number;
+  removed?: number;
+}
+
+export interface CalmWorkspace {
+  sample: boolean;
+  project: string;
+  tasks: CalmTask[];
+  spendToday: string;
+}
+
+export const sampleWorkspace: CalmWorkspace = {
+  sample: true,
+  project: 'pi-workbench',
+  spendToday: '$4.12',
+  tasks: [
+    { id: 'restore', title: 'Fix session restore', state: 'needs', note: 'Waiting: apply edit to session.rs', project: 'pi-workbench', lane: 'Platform', added: 5, removed: 1 },
+    { id: 'cal', title: 'Calendar export', state: 'needs', note: 'Allow npm install ics?', project: 'pi-workbench', lane: 'Frontend', added: 12, removed: 0 },
+    { id: 'tests', title: 'Write restore tests', state: 'running', note: 'Docker · turn 2', project: 'pi-workbench', lane: 'Platform', added: 90, removed: 2 },
+    { id: 'rev-icon', title: 'Review: Desktop icon fallback', state: 'running', note: 'reading the diff', project: 'pi-workbench', lane: 'Review' },
+    { id: 'icon', title: 'Desktop icon fallback', state: 'review', note: 'review agent left 2 notes', project: 'pi-workbench', lane: 'Review', added: 31, removed: 4 },
+    { id: 'term', title: 'Terminal tab title', state: 'review', note: 'ready since 14:20', project: 'admin-frontend', lane: 'Frontend', added: 9, removed: 3 },
+    { id: 'png', title: 'Bundle PNG icon', state: 'done', note: 'merged today', project: 'pi-workbench', lane: 'Platform' },
+    { id: 'docs', title: 'Install guide for Fedora', state: 'queued', note: 'waits for a free slot', project: 'elivo-workspace', lane: null },
+  ],
+};
