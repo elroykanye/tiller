@@ -25,3 +25,10 @@ it('records an answer against the current attempt and displays the source explan
   expect(screen.getByText(/notes.pdf · Lines 1–2/)).toBeInTheDocument();
   await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'grade', attempt: 'attempt', card: 'card', assessment: 'got-it', answer: 'blue' }));
 });
+
+it('shows saved answers and explanations in study history', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: null, attempt: '', grades: [], practice_history: [{ question: 'The sky is ____', answer: 'blue', explanation: 'The sky is blue.', assessment: 'got-it', reviewDate: '2027-01-01' }] });
+  render(<StudentDesk project="p" />);
+  expect(await screen.findByText('Your answer: blue')).toBeInTheDocument();
+  expect(screen.getByText('Source explanation: The sky is blue.')).toBeInTheDocument();
+});
