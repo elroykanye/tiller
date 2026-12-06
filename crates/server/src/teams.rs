@@ -16,7 +16,7 @@ fn failure(e: Error) -> (StatusCode, Json<Value>) {
     };
     error(code, message)
 }
-async fn access(app: &App, project: &str) -> Result<(), (StatusCode, Json<Value>)> {
+pub(super) async fn access(app: &App, project: &str) -> Result<(), (StatusCode, Json<Value>)> {
     if app
         .data
         .lock()
@@ -1009,7 +1009,8 @@ pub(super) struct DraftOrigin {
 fn check_outbound_rules(rules: &Value, action: &str) -> Result<(), String> {
     let category = match action {
         "slack_post" | "slack_react" | "gmail_send" | "gmail_draft" => "msg",
-        "jira_comment" | "jira_attach" => "ticket",
+        "jira_comment" => "msg",
+        "jira_attach" => "ticket",
         "confluence_create" | "confluence_update" => "product",
         _ => return Err("Unsupported team connector action".into()),
     };
@@ -2259,7 +2260,7 @@ mod outbound_policy_tests {
             ("slack_react", "msg"),
             ("gmail_send", "msg"),
             ("gmail_draft", "msg"),
-            ("jira_comment", "ticket"),
+            ("jira_comment", "msg"),
             ("jira_attach", "ticket"),
             ("confluence_update", "product"),
             ("confluence_create", "product"),

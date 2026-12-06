@@ -36,6 +36,7 @@ mod run_inputs;
 mod run_queue;
 mod session_schedules;
 mod teams;
+mod team_pulls;
 mod shell;
 mod verification;
 mod watchers;
@@ -3999,6 +4000,11 @@ async fn push_release_branch(
     headers: HeaderMap,
     Json(input): Json<PushReleaseBranch>,
 ) -> ResultJson {
+    push_release_checked(app,id,headers,input, |_| Ok(())).await
+}
+
+async fn push_release_checked(app:Arc<App>,id:String,headers:HeaderMap,input:PushReleaseBranch,
+    authorize:impl FnOnce(&App) -> Result<(), (StatusCode,Json<Value>)>) -> ResultJson {
     origin(&app, &headers)?;
     operations::gate(&app)?;
     let _serial = app.release_push.lock().await;
@@ -4047,6 +4053,8 @@ async fn push_release_branch(
         ));
     }
     let versions = project::release_versions(&root, &target_head).await;
+    operations::gate(&app)?;
+    authorize(&app)?;
     project::push_github_branch(&root, &input.head, &input.branch, &repository, &token)
         .await
         .map_err(problem)?;
@@ -6368,6 +6376,7 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/teams",get(teams::snapshot))
                 .route("/api/v1/projects/{pid}/teams/events",get(teams::events))
                 .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))
+                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",post(team_pulls::handle))
                 .route("/api/v1/command-center", get(native_sessions::overview))
                 .route(
                     "/api/v1/projects/{pid}/sessions/{id}/mail/{key}",

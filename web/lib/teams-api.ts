@@ -157,3 +157,17 @@ export interface OutboundDraft {
   files: { path: string; filename: string; size: number; sha256: string; inline: boolean }[];
   before: Record<string, unknown> | null;
 }
+
+export interface ReleaseBranch {
+  repository: string; branch: string; head: string; target: string; target_head: string;
+}
+export type TeamPullRequest = { entryId: Id; ticket: string } & (
+  | { action: 'check'; target: string }
+  | { action: 'push'; branch: ReleaseBranch }
+  | { action: 'open'; branch: ReleaseBranch; title: string; body: string }
+);
+export interface TeamPullCheck {
+  projectId: Id; entryId: Id; verdictPassed: boolean;
+  check: ReleaseBranch & { queued: number; behind: number; queue_limit: number;
+    ready: boolean; checked_at_ms: number; versions: Record<string,string> };
+}

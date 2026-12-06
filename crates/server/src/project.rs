@@ -107,6 +107,10 @@ pub async fn register(path: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+pub async fn clean_checkout(dir: &Path) -> Result<bool, String> {
+    Ok(git(dir, &["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"]).await?.is_empty())
+}
+
 pub async fn revision(dir: &Path, reference: &str) -> Result<String, String> {
     let revision = format!("{reference}^{{commit}}");
     git(
