@@ -4,8 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Activity, BarChart3, Bell, CalendarClock, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History,
-  Kanban, ListChecks, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X,
-} from 'lucide-react';
+  Kanban, ListChecks, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X, KeyRound, Mail } from 'lucide-react';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
@@ -33,6 +32,8 @@ export const PANELS = [
   { key: 'background', label: 'Background tasks', icon: ListChecks, legacy: true },
   { key: 'schedules', label: 'Schedules', icon: CalendarClock, legacy: true },
   { key: 'ledger', label: 'Activity ledger', icon: Activity, legacy: true },
+  { key: 'leases', label: 'Session leases', icon: KeyRound, legacy: true },
+  { key: 'mail', label: 'Mail', icon: Mail, legacy: true },
 ] as const;
 type PanelKey = (typeof PANELS)[number]['key'];
 
@@ -128,6 +129,9 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
   const changed = (current?.added ?? 0) + (current?.removed ?? 0);
+  // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
+  const applied = current && current.added != null && current.removed != null
+    ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
 
   const openSettings = useCallback((section?: SettingsSection) => {
     if (section) setSettingsSection(section);
@@ -216,7 +220,7 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
                 <div className="c-chips">
                   <span className="c-chip"><StateSymbol state={current.state} />{STATE_WORD[current.state]}</span>
                   {current.lane && <span className="c-chip">{current.lane}</span>}
-                  <span className="c-chip"><GitBranch size={13} aria-hidden="true" />task/{current.id}</span>
+                  {current.branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{current.branch}</span>}
                 </div>
                 <div className="c-views" role="tablist" aria-label="Task views">
                   <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
@@ -243,7 +247,7 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
             <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
             <div className="c-panel-body">
               {panel === 'changes' && current && changed > 0
-                ? <p className="c-meta">task/{current.id}: +{current.added ?? 0} −{current.removed ?? 0}</p>
+                ? <p className="c-meta">{applied}</p>
                 : <p className="c-meta">Nothing here yet.</p>}
             </div>
           </div>
@@ -262,8 +266,8 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
 
       <footer className="c-status" role="contentinfo">
         {workspace.sample && <span className="c-muted">Sample data</span>}
-        {current && <span><GitBranch size={12} aria-hidden="true" /> task/{current.id}</span>}
-        {current && changed > 0 && <span>{changed} lines changed</span>}
+        {current?.branch && <span><GitBranch size={12} aria-hidden="true" /> {current.branch}</span>}
+        {applied && <span>{applied}</span>}
         <span className="c-status-right">
           {needs > 0 && <span className="c-status-needs"><Bell size={12} aria-hidden="true" /> {needs} needs you</span>}
           <span>{running} running</span>

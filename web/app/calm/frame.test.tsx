@@ -115,7 +115,7 @@ describe('the Calm frame', () => {
   it('gives every working 0.1.0 surface a home in the icon strip or Settings', async () => {
     const { user } = setup();
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
-    for (const name of ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Background tasks', 'Schedules', 'Activity ledger']) {
+    for (const name of ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Background tasks', 'Schedules', 'Activity ledger', 'Session leases', 'Mail']) {
       expect(within(strip).getByRole('button', { name })).toBeInTheDocument();
     }
     await user.keyboard('{Control>},{/Control}');
