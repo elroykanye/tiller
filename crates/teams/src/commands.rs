@@ -354,7 +354,9 @@ pub(crate) fn apply(
                         if l["teamPause"] == true
                             && matches!(l["state"].as_str(), Some("paused" | "pausing"))
                         {
-                            resume(l)?;
+                            if l["budget"]["used"].as_u64() < l["budget"]["limit"].as_u64() {
+                                resume(l)?;
+                            }
                             l["teamPause"] = Value::Null;
                         }
                     }

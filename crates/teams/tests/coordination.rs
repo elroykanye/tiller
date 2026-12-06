@@ -274,3 +274,89 @@ fn removing_idle_lane_returns_unfinished_work_and_keeps_its_identity() {
     assert!(board["tasks"][0]["laneId"].is_null());
     assert_eq!(board["removedLanes"][0]["id"], lane);
 }
+
+#[test]
+fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let time = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let before = time("2026-12-04T23:30:00Z");
+    let after = time("2026-12-05T00:15:00Z");
+    let spec = store.snapshot("p").unwrap()["templates"][1]["spec"].clone();
+    let created = store
+        .execute(
+            "p",
+            &Request {
+                team_id: None,
+                revision: None,
+                request_id: "new".into(),
+                command: json!({"kind":"create","spec":spec}),
+            },
+            before,
+        )
+        .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let lane = store.team("p", id).unwrap()["lanes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .record(
+            "p",
+            id,
+            "bind",
+            RuntimeEvent::SessionReady {
+                lane_id: Some(lane),
+                session_id: "lane-1".into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            before,
+        )
+        .unwrap();
+    for (key, ms, tokens) in [("early", before, 100), ("late", after, 25)] {
+        store
+            .record(
+                "p",
+                id,
+                key,
+                RuntimeEvent::Usage {
+                    session_id: "lane-1".into(),
+                    entry_id: key.into(),
+                    tokens,
+                    estimated: false,
+                },
+                ms,
+            )
+            .unwrap();
+    }
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let item = store.team("p", id).unwrap();
+    assert_eq!(item["budget"]["used"], 25);
+    let mut limits = item["limits"].clone();
+    limits["timezone"] = json!("America/Los_Angeles");
+    store
+        .execute(
+            "p",
+            &Request {
+                team_id: Some(id.into()),
+                revision: item["revision"].as_u64(),
+                request_id: "switch-zone".into(),
+                command: json!({"kind":"configure","changes":{"limits":limits}}),
+            },
+            after,
+        )
+        .unwrap();
+    let item = store.team("p", id).unwrap();
+    assert_eq!(item["budget"]["day"], "2026-12-04");
+    assert_eq!(item["budget"]["used"], 125);
+    assert_eq!(item["lanes"][0]["budget"]["used"], 125);
+}

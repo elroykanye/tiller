@@ -61,3 +61,9 @@ A team snapshot exposes `capacity.occupied` and `capacity.limit`. When the cap i
 Removing an idle lane returns its queued tasks to the backlog and expires its pending decisions. Historical reviews and messages retain their IDs, and `removedLanes` supplies the former name and session. Returning a reviewed task whose lane was removed puts it in the backlog.
 
 After an assignment settles, its checkpoint identifies the source Pi session, claim, entry and working directory. The next assigned lane can use `team_handover` to inspect verified edits from that turn, including paginated patch text when captured. This tool reads the original history and grants no access to other folders.
+
+## Budget changes and interactive turns
+
+Changing a team's time zone recalculates the current local day's token count from timestamped Pi usage receipts. Changing a limit applies to the next dispatch and provider request. The service preserves an operator pause. Resuming a team leaves any individually exhausted lanes paused.
+
+The Pi writer checks the team budget before each provider request. A chat turn in an idle lane also reserves a slot, including when started from the terminal. An in-flight provider request may still return billable usage after a limit changes. The manager and lane counts use the usage Pi reports.

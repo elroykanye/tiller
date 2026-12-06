@@ -205,6 +205,29 @@ export function installMail(pi,lease){
     watcher=watch(messages,(_,name)=>{if(name==='.wake'||name?.endsWith('.json'))startDrain();});
     setImmediate(startDrain);
   });
+  if(existsSync(join(lease.dir,'team-binding.json'))){
+    let turnSlot;
+    pi.on('agent_settled',async(_,context)=>{
+      if(!turnSlot)return;
+      const key=turnSlot;
+      try{
+        await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),'chat_slot_settled',{key},'release-'+key);
+        if(turnSlot===key)turnSlot=undefined;
+      }catch(error){reportError(error);}
+    });
+    pi.on('before_provider_request',async(_,context)=>{
+      try{
+        const entry=context.sessionManager.getLeafId();
+        const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{},'provider-'+entry);
+        if(decision.allowed){turnSlot=decision.turnSlot??turnSlot;return;}
+        context.abort();
+        context.ui.notify(decision.reason,'warning');
+      }catch(error){
+        context.abort();
+        reportError(error);
+      }
+    });
+  }
   pi.on('turn_end',async event=>{
     if(existsSync(join(lease.dir,'team-binding.json')) && event.message?.usage){
       const message=[...ctx.sessionManager.getBranch()].reverse().find(e=>e.type==='message'&&e.message?.role==='assistant');

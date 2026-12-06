@@ -160,7 +160,7 @@ fn conflict(s: &str) -> Error {
 fn forbidden(s: &str) -> Error {
     Error::Forbidden(s.into())
 }
-fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
+pub(crate) fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
     let day =
         budget_day(ms, team["limits"]["timezone"].as_str().unwrap()).map_err(Error::Invalid)?;
     fn rollover(b: &mut Value, day: &str) {
@@ -220,6 +220,35 @@ pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
 }
 fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
+}
+pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
+    let pause_team = team["state"] == "active"
+        && team["limits"]["exhaustion"] == "pause"
+        && consumed(&team["budget"]);
+    for lane in team["lanes"].as_array_mut().unwrap() {
+        if !matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
+            continue;
+        }
+        if pause_team || consumed(&lane["budget"]) {
+            if pause_team {
+                lane["teamPause"] = json!(true);
+            }
+            let busy = lane["taskId"].is_string() || lane["mailSlot"].is_object();
+            lane["state"] = json!(if busy { "pausing" } else { "paused" });
+        }
+    }
+    if pause_team {
+        team["beforePause"] = json!("active");
+        team["state"] = json!("paused");
+        note(
+            team,
+            "service",
+            "team",
+            "Daily token budget reached. New work is paused.",
+            at,
+            None,
+        );
+    }
 }
 fn charge(b: &mut Value, tokens: u64, estimated: bool) {
     b["used"] = json!(b["used"].as_u64().unwrap_or(0).saturating_add(tokens));
@@ -729,35 +758,9 @@ pub(crate) fn apply(
                     .find(|l| l["session"]["id"] == session_id)
                     .ok_or_else(|| forbidden("Unknown lane session"))?;
                 charge(&mut l["budget"], tokens, estimated);
-                if consumed(&l["budget"]) && l["state"] == "running" {
-                    l["state"] = json!("pausing");
-                }
             }
             charge(&mut team["budget"], tokens, estimated);
-            if consumed(&team["budget"])
-                && team["limits"]["exhaustion"] == "pause"
-                && team["state"] == "active"
-            {
-                team["state"] = json!("paused");
-                for lane in team["lanes"].as_array_mut().unwrap() {
-                    if matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
-                        lane["teamPause"] = json!(true);
-                        lane["state"] = json!(if lane["taskId"].is_null() {
-                            "paused"
-                        } else {
-                            "pausing"
-                        });
-                    }
-                }
-                note(
-                    team,
-                    "service",
-                    "team",
-                    "Daily token budget reached. Running turns are pausing.",
-                    at,
-                    None,
-                );
-            }
+            enforce_limits(team, at);
             Ok(("budget", session_id))
         }
         RuntimeEvent::Settled {

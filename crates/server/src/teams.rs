@@ -1200,6 +1200,7 @@ pub(super) async fn native(
     operation: &str,
     args: &Value,
     request_id: &str,
+    epoch: &str,
     active_delivery: Option<&Value>,
 ) -> Result<Value, String> {
     let reg = app.engine.native_registry();
@@ -1207,7 +1208,7 @@ pub(super) async fn native(
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
     if !matches!(
         operation,
-        "team_usage" | "team_status" | "team_finish" | "team_boundary"
+        "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request"
     ) {
         if let Some(reason) = operations::held(app) {
             return Err(reason);
@@ -1361,6 +1362,84 @@ pub(super) async fn native(
                 task_id: args["taskId"].as_str().map(str::to_owned),
             },
         ),
+        "team_request" => {
+            if let Some(reason) = operations::held(app) {
+                return Ok(json!({"allowed":false,"reason":reason}));
+            }
+            let full = team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let Some(id) = binding.lane.as_deref() else {
+                let allowed =
+                    !full && !matches!(team["state"].as_str(), Some("paused" | "stopped"));
+                return Ok(
+                    json!({"allowed":allowed,"reason":"The manager is paused or has reached the daily budget"}),
+                );
+            };
+            let lane = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["id"] == id)
+                .ok_or("Lane removed")?;
+            let model = &lane["session"]["model"];
+            let fallback = team["limits"]["exhaustion"] == "smaller"
+                && model["provider"]
+                    .as_str()
+                    .is_some_and(|p| team["limits"]["smallerModels"][p] == *model);
+            if (full && !fallback)
+                || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
+            {
+                return Ok(json!({"allowed":false,"reason":"The daily token budget was reached"}));
+            }
+            let key = active_delivery.and_then(|d| d["details"]["key"].as_str());
+            let handover = lane["stopRequested"] == "handover"
+                && key.is_some_and(|k| {
+                    team["tasks"].as_array().unwrap().iter().any(|t| {
+                        t["id"] == lane["taskId"]
+                            && t["claim"].as_str() == k.strip_prefix("peer:")
+                            && k.starts_with("peer:")
+                    })
+                });
+            let ready = team["state"] == "active"
+                && !matches!(
+                    lane["state"].as_str(),
+                    Some("paused" | "pausing" | "stopped" | "interrupted" | "needs_you")
+                );
+            if !ready && !handover {
+                return Ok(json!({"allowed":false,"reason":"This lane is on hold"}));
+            }
+            if lane["taskId"].is_string() {
+                return Ok(json!({"allowed":true}));
+            }
+            if lane["mailSlot"].is_object() {
+                let current = lane["mailSlot"]["epoch"] == epoch;
+                let interactive = lane["mailSlot"]["key"]
+                    .as_str()
+                    .filter(|k| k.starts_with("chat-"));
+                return Ok(
+                    json!({"allowed":current,"turnSlot":interactive,"reason":"Another Pi writer owns this lane slot"}),
+                );
+            }
+            let key = format!("chat-{entry}");
+            let digest = format!("{:x}", Sha256::digest(format!("{session}/{epoch}/{key}")));
+            let event = tiller_teams::RuntimeEvent::MailStarted {
+                lane_id: id.into(),
+                key: key.clone(),
+                epoch: epoch.into(),
+            };
+            match store.record(
+                &binding.project,
+                &binding.team,
+                &format!("chat-slot-{digest}"),
+                event,
+                evidence_now() as i64,
+            ) {
+                Ok(_) => Ok(json!({"allowed":true,"turnSlot":key})),
+                Err(Error::Conflict(_)) => Ok(
+                    json!({"allowed":false,"reason":"All team slots are occupied. Retry this turn when a slot is free."}),
+                ),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        }
         "team_boundary" => {
             let Some(lane) = team["lanes"]
                 .as_array()

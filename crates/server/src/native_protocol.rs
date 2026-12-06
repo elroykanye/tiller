@@ -660,13 +660,17 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     };
     let op = call.operation.as_str();
     let args = &call.args;
+    if op=="chat_slot_settled" {
+        let key=args["key"].as_str().filter(|s|s.starts_with("chat-")&&s.len()<=140).ok_or("Missing lane turn slot")?;
+        return super::teams::board_settled(app,source,key,&call.epoch);
+    }
     if op=="board_settled"{
         let key=active_delivery.and_then(|d|d["details"]["key"].as_str()).filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")).ok_or("Missing addressed team delivery")?;
         return super::teams::board_settled(app,source,key,&call.epoch);
     }
     if op.starts_with("team_"){
-        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"){return Err("This writer has read-only access".into());}
-        return super::teams::native(app,source,&call.entry,op,args,&call.request,active_delivery).await;
+        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"){return Err("This writer has read-only access".into());}
+        return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
     }
     if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {
         if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}

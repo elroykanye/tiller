@@ -79,6 +79,58 @@ fn rows(c: &Connection, sql: &str, project: &str) -> Result<Vec<Value>> {
     Ok(values)
 }
 
+/// A time-zone change can move recorded turns into or out of today's budget.
+/// The original Pi usage receipt and its event timestamp remain authoritative.
+fn rebase_budgets(conn: &Connection, project: &str, team: &mut Value, ms: i64) -> Result<()> {
+    let zone = team["limits"]["timezone"].as_str().unwrap();
+    let today = budget_day(ms, zone).map_err(Error::Invalid)?;
+    let mut totals = std::collections::HashMap::<String, (u64, bool)>::new();
+    let mut overall = (0u64, false);
+    let mut stmt=conn.prepare("SELECT r.payload,e.data FROM receipts r JOIN events e ON e.seq=json_extract(r.result,'$.cursor') AND e.project=r.project WHERE r.project=? AND json_extract(r.payload,'$.teamId')=? AND json_extract(r.payload,'$.command.kind')='usage'")?;
+    for row in stmt.query_map(params![project, team["id"].as_str().unwrap()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (payload, event) = row?;
+        let event: Value = serde_json::from_str(&event)?;
+        let at = event["at"]
+            .as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .ok_or_else(|| Error::Storage("Invalid timestamp on a recorded usage event".into()))?;
+        if budget_day(at.timestamp_millis(), zone).map_err(Error::Invalid)? != today {
+            continue;
+        }
+        let request: Request = serde_json::from_str(&payload)?;
+        let cmd = request.command;
+        let id = cmd["sessionId"]
+            .as_str()
+            .ok_or_else(|| Error::Storage("Usage receipt missing session".into()))?;
+        let tokens = cmd["tokens"]
+            .as_u64()
+            .ok_or_else(|| Error::Storage("Usage receipt missing token count".into()))?;
+        let estimated = cmd["estimated"] == true;
+        let total = totals.entry(id.into()).or_default();
+        total.0 = total.0.saturating_add(tokens);
+        total.1 |= estimated;
+        overall.0 = overall.0.saturating_add(tokens);
+        overall.1 |= estimated;
+    }
+    let set = |budget: &mut Value, (used, estimated): (u64, bool)| {
+        budget["used"] = json!(used);
+        budget["day"] = json!(today);
+        budget["estimated"] = json!(estimated);
+    };
+    set(&mut team["budget"], overall);
+    for lane in team["lanes"].as_array_mut().unwrap() {
+        let usage = lane["session"]["id"]
+            .as_str()
+            .and_then(|id| totals.get(id))
+            .copied()
+            .unwrap_or_default();
+        set(&mut lane["budget"], usage);
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(private_root: &Path) -> Result<Self> {
         fs::create_dir_all(private_root).map_err(|e| Error::Storage(e.to_string()))?;
@@ -89,6 +141,7 @@ impl Store {
    CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, data TEXT NOT NULL);
    CREATE INDEX IF NOT EXISTS events_project ON events(project,seq);
    CREATE TABLE IF NOT EXISTS receipts(project TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(project,request));
+   CREATE INDEX IF NOT EXISTS usage_by_team ON receipts(project,json_extract(payload,'$.teamId')) WHERE json_extract(payload,'$.command.kind')='usage';
    CREATE TABLE IF NOT EXISTS archived_teams(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));
    CREATE TABLE IF NOT EXISTS templates(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));")?;
         Ok(store)
@@ -269,11 +322,21 @@ impl Store {
         };
         let team_id = team["id"].as_str().unwrap().to_owned();
         let at = instant(ms)?;
+        let previous_zone = team["limits"]["timezone"].clone();
+        if !runtime {
+            crate::runtime::refresh_days(&mut team, ms)?;
+        }
         let (kind, entity) = if runtime {
             crate::runtime::apply(&mut team, serde_json::from_value(cmd.clone())?, ms, &at)?
         } else {
             crate::commands::apply(&mut team, cmd, ms, &at)?
         };
+        if previous_zone != team["limits"]["timezone"] {
+            rebase_budgets(&tx, project, &mut team, ms)?;
+        }
+        if !runtime {
+            crate::runtime::enforce_limits(&mut team, &at);
+        }
         let revision = team["revision"].as_u64().unwrap() + 1;
         team["revision"] = json!(revision);
         if kind == "template" {
