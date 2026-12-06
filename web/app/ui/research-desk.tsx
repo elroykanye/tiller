@@ -82,6 +82,8 @@ export function ResearchDesk({ project }: { project: string }) {
       <label className="c-field-row">Assessment <select className="c-field" value={claim.assessment || 'unverified'} disabled={busy} onChange={(event) => void act({ action: 'assess', id: claim.id, revision: claim.revision, assessment: event.target.value })}>
         <option value="unverified">Unverified</option><option value="supported">Supported</option><option value="contested">Contested</option>
       </select></label>
+      <h3>Linked citations</h3>
+      {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title} · {citation.locator.span}</li>)}</ul>}
       <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label>
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>

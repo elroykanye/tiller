@@ -54,3 +54,11 @@ it('adds a manual bibliographic reference to the selected claim', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Add reference' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'import_library', id: 'c', revision: 'r', records: [{ title: 'My source', author: 'A. Author', year: '', doi: '' }] }));
 });
+
+it('shows citations actually linked to the claim', async () => {
+  const citation = { documentId: 'paper', version: 'v1', title: 'Paper', file: 'paper.pdf', excerpt: 'Evidence', locator: { span: 'Lines 1–2' } };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ claims: [{ id: 'c', revision: 'r', title: 'A claim', draft: '', assessment: 'supported', sources: [], citations: [citation] }] });
+  render(<ResearchDesk project="p" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'A claim' }));
+  expect(screen.getByText('Paper · Lines 1–2')).toBeInTheDocument();
+});
