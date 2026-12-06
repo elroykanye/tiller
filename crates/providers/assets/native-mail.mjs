@@ -288,7 +288,22 @@ export function installMail(pi,lease){
   lease.tools.add('continue_lane');
   pi.on('agent_before_settle',async(event,context)=>{
     const step=nextStep;nextStep=undefined;
-    if(!step||event.outcome!=='completed'||!event.context.canContinue)return;
+    if(event.outcome!=='completed'||!event.context.canContinue)return;
+    if(existsSync(join(lease.dir,'team-binding.json'))){
+      const branch=context.sessionManager.getBranch();
+      const task=[...branch].reverse().find(e=>e.type==='custom_message'&&e.customType==='tiller.delivery'||e.type==='message'&&e.message.role==='user');
+      if(task?.details?.delivery?.teamTaskId){
+        const leaf=context.sessionManager.getLeafId();
+        const boundary=await service(lease,context.sessionManager.getSessionId(),leaf,'team_boundary',{},'boundary-'+leaf);
+        if(boundary.handover && !branch.some(e=>e.customType==='tiller.lane-continuation' && e.details?.handover && e.details.key===boundary.key)){
+          return {continue:true,entries:[{type:'custom_message',customType:'tiller.lane-continuation',
+            content:'The operator requested a handover. Call team_finish with outcome handover for task '+boundary.taskId+'. Summarize verified edits, outstanding work and the next step.',
+            display:true,details:{key:boundary.key,handover:true}}]};
+        }
+        if(!boundary.continue)return;
+      }
+    }
+    if(!step)return;
     const gate=await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),'delivery_gate',{},'continue-'+step.key);
     if(gate.allowed)return {continue:true,entries:[{type:'custom_message',customType:'tiller.lane-continuation',content:step.step,display:true,details:{key:step.key}}]};
   });

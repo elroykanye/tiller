@@ -923,6 +923,7 @@ pub(super) fn effect(
         if team["state"] != "active"
             || lane["state"] != "running"
             || lane["stopRequested"].is_string()
+            || task["handoverRequested"] == true
             || active.is_none_or(|a| {
                 a["details"]["key"] != key
                     || a["details"]["source"] != binding.team
@@ -1204,7 +1205,10 @@ pub(super) async fn native(
     let reg = app.engine.native_registry();
     let (binding, team) = member(app, session)?;
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
-    if !matches!(operation, "team_usage" | "team_status" | "team_finish") {
+    if !matches!(
+        operation,
+        "team_usage" | "team_status" | "team_finish" | "team_boundary"
+    ) {
         if let Some(reason) = operations::held(app) {
             return Err(reason);
         }
@@ -1357,6 +1361,40 @@ pub(super) async fn native(
                 task_id: args["taskId"].as_str().map(str::to_owned),
             },
         ),
+        "team_boundary" => {
+            let Some(lane) = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["id"] == session)
+            else {
+                return Ok(json!({"continue":false}));
+            };
+            let Some(task) = team["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == lane["taskId"] && t["claim"].is_string())
+            else {
+                return Ok(json!({"continue":false}));
+            };
+            let key = format!("peer:{}", task["claim"].as_str().unwrap());
+            if operations::held(app).is_some()
+                || active_delivery.is_none_or(|d| {
+                    d["details"]["key"] != key || d["details"]["source"] != binding.team
+                })
+                || lane["stopRequested"] == "immediate"
+            {
+                return Ok(json!({"continue":false}));
+            }
+            let limit_reached = lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
+                || team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let handover = task["handoverRequested"] == true || lane["stopRequested"] == "handover";
+            Ok(
+                json!({"continue":!limit_reached && team["state"]=="active" && lane["state"]=="running" && !handover,
+                "handover":handover && !limit_reached && task["report"]["outcome"]!="handover","key":key,"taskId":task["id"]}),
+            )
+        }
         "team_handover" => {
             let lane = binding
                 .lane
