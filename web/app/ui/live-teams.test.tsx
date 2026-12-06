@@ -163,3 +163,55 @@ describe('team commands in order (board handoff caller duty)', () => {
     await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'claude-opus' }]));
   });
 });
+
+describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached a running team)', () => {
+  // Runtime events bump the team revision while lanes work, so the revision the UI last read is often stale. The
+  // engine refuses a stale revision ("Team changed; reload and retry"); a stop must still land.
+  const moving = (c: ReturnType<typeof fake>, bumps: number) => {
+    let current = team.revision;
+    c.snapshot.mockImplementation(async () => ({ ...mockSnapshot, teams: [{ ...team, revision: current }] }));
+    let left = bumps;
+    c.command.mockImplementation(async (_p: string, r: CommandRequest) => {
+      if (left > 0) { left--; current += 3; throw new Error('Team changed; reload and retry'); }
+      if (r.revision !== current) throw new Error('Team changed; reload and retry');
+      return { requestId: r.requestId, teamId: team.id, revision: current + 1, cursor: 1 };
+    });
+  };
+
+  it('re-reads the team and sends Stop every lane again with the current revision and a new request id', async () => {
+    const c = fake();
+    moving(c, 2);
+    const { result } = await live(c);
+    await act(async () => { await result.current.routes.onTeamCommand(team.id, { kind: 'stop_team' }); });
+    const calls = c.command.mock.calls.map(([, r]) => r);
+    expect(calls).toHaveLength(3);
+    expect(calls.map((r) => r.command.kind)).toEqual(['stop_team', 'stop_team', 'stop_team']);
+    expect(new Set(calls.map((r) => r.requestId)).size).toBe(3);
+    expect(calls[2].revision).toBe(team.revision + 6);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('does the same for a lane stop and a pause', async () => {
+    for (const cmd of [{ kind: 'stop_lane', laneId: 'ln-platform' }, { kind: 'pause_team' }] as const) {
+      const c = fake();
+      moving(c, 1);
+      const { result } = await live(c);
+      await act(async () => { await result.current.routes.onTeamCommand(team.id, cmd); });
+      expect(c.command).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('does not resend an ordinary change made against a team that moved: it says so and keeps saying so', async () => {
+    const c = fake();
+    moving(c, 1);
+    const { result } = await live(c);
+    await act(async () => { await Promise.resolve(result.current.routes.onTeamCommand(team.id, { kind: 'edit_lane', laneId: 'ln-platform', changes: { scope: 'x' } })).catch(() => {}); });
+    expect(c.command).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Team changed; reload and retry');
+    // A later successful read does not wipe the failed action from the status line.
+    const reads = c.snapshot.mock.calls.length;
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
+    expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+});

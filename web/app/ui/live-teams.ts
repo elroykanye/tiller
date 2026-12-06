@@ -12,6 +12,8 @@ import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs
 import { newRequestId, type TeamsClient } from './teams-client';
 
 const ALLOW_ALL = 'Allowed, and edits allowed for this task';
+/** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
+const RESENT_ON_MOVE = new Set<Command['kind']>(['stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
 export type LiveTeams = {
   status: 'loading' | 'live' | 'error'; error: string | null;
@@ -28,7 +30,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const pollMs = opts.pollMs ?? 2000;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? readError;
   const state = useRef({ snapshot, natives });
   state.current = { snapshot, natives };
   const [models, setModels] = useState<Model[]>([]);
@@ -76,20 +80,35 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   };
   const sendOne = (teamId: string | null, cmd: Command) => {
     const run = queue.current.catch(() => {}).then(async () => {
-      const known = teamId ? state.current.snapshot?.teams.find((t) => t.id === teamId)?.revision ?? null : null;
-      const revision = teamId ? Math.max(revisions.current[teamId] ?? -Infinity, known ?? -Infinity) : null;
-      const receipt = await client.command(project, { requestId: newRequestId(), teamId, revision: revision === -Infinity ? null : revision, command: cmd });
-      if (receipt?.teamId) revisions.current[receipt.teamId] = receipt.revision;
+      // Runtime events move the team revision while lanes work. A stop or pause expresses the same intent at any
+      // revision, so on "Team changed" it re-reads the team and is sent again; other changes are not resent.
+      for (let attempt = 0; ; attempt++) {
+        const known = teamId ? state.current.snapshot?.teams.find((t) => t.id === teamId)?.revision ?? null : null;
+        const revision = teamId ? Math.max(revisions.current[teamId] ?? -Infinity, known ?? -Infinity) : null;
+        try {
+          const receipt = await client.command(project, { requestId: newRequestId(), teamId, revision: revision === -Infinity ? null : revision, command: cmd });
+          if (receipt?.teamId) revisions.current[receipt.teamId] = receipt.revision;
+          return;
+        } catch (err) {
+          const moved = err instanceof Error && /^Team changed/.test(err.message);
+          if (!moved || !teamId || !RESENT_ON_MOVE.has(cmd.kind) || attempt >= 4) throw err;
+          const fresh = await client.snapshot(project);
+          state.current.snapshot = fresh;
+          const latest = fresh.teams.find((t) => t.id === teamId)?.revision;
+          if (latest != null) revisions.current[teamId] = latest;
+        }
+      }
     });
     queue.current = run;
     return run;
   };
   const command = (team: Team, cmd: Command) => sendOne(team.id, cmd);
-  // A failed post shows its error and rethrows, so the frame keeps the card unanswered.
-  const post = (fn: () => Promise<unknown>) => fn().then(refresh, (err: unknown) => {
-    setError(err instanceof Error ? err.message : String(err));
+  // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
+  // action, so a later successful read does not wipe it from the status line.
+  const post = (fn: () => Promise<unknown>) => { setActionError(null); return fn().then(refresh, (err: unknown) => {
+    setActionError(err instanceof Error ? err.message : String(err));
     throw err;
-  });
+  }); };
 
   // One answer path for an edit prompt, from the chat card or the board card: its own epoch, approved unless rejected,
   // and Allow all edits also sets the lane to allow edits.
