@@ -129,7 +129,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
   useEffect(() => { setChats(conversations); }, [conversations]);
-  const [mode, setMode] = useState<PermissionMode>('ask_edits');
+  // A permission asked of the engine per task, shown as pending until the engine's snapshot reports it.
+  const [modeAsked, setModeAsked] = useState<Record<string, PermissionMode>>({});
   const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
   const [theme, setTheme] = useState<Theme>('light');
   const [grouping, setGrouping] = useState<Grouping>('status');
@@ -335,7 +336,19 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               </div>
               <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
                 {view === 'chat' && chats[current.id] ? (
-                  <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
+                  <ChatView conversation={chats[current.id]} model={model}
+                    modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
+                    onModeChange={(next) => {
+                      const policy = chats[current.id].policy;
+                      if (!policy) return;
+                      if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
+                      const task = current.id;
+                      setModeAsked((all) => ({ ...all, [task]: next }));
+                      setLocalNotice(null);
+                      // A refused change clears the pending label; the live source keeps the error in the status line.
+                      void Promise.resolve(routes.onTeamCommand(policy.teamId, { kind: 'edit_lane', laneId: policy.laneId, changes: { mode: next } }))
+                        .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
+                    }}
                     onAnswer={(id, answer) => {
                       const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
                       // With an engine route the card shows the answer only once the engine accepted it.

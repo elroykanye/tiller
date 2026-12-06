@@ -14,7 +14,7 @@ import {
 } from './team-model';
 
 /** The answers an edit prompt takes, the same strings the chat card sends. */
-export type EditAnswerLabel = 'Allowed' | 'Rejected' | 'Allowed, and edits allowed for this task';
+export type EditAnswerLabel = 'Allowed' | 'Rejected' | 'Allowed, and this lane edits without asking';
 
 export interface TeamBoardProps {
   /** The team to draw, from snapshot.teams; null shows the empty board. */
@@ -235,7 +235,7 @@ export function TeamBoard(props: TeamBoardProps) {
         <div className="c-inb-acts">
           {onAnswerEdit && <>
             <button type="button" className="c-btn c-btn-primary" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</button>
-            <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Allowed, and edits allowed for this task')}>Allow all edits</button>
+            {lane && <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow, and let {lane.name} edit without asking</button>}
             <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</button>
           </>}
           {lane?.taskId && <button type="button" className={`c-btn${onAnswerEdit ? ' c-btn-ghost' : ' c-btn-primary'}`} onClick={() => onOpenTask(lane.taskId!)}>Open the task</button>}

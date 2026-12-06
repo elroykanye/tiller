@@ -15,7 +15,7 @@ type Theme_ = 'light' | 'dark';
 
 export const KEYS: [string, string][] = [
   ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New task'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
-  ['Ctrl 1–9', 'Jump to a task'], ['↵', 'Send, or answer the waiting card'], ['Alt ↵', 'Queue a follow-up'],
+  ['Ctrl 1–9', 'Jump to a task'], ['↵', 'Send the message you are typing'], ['Alt ↵', 'Queue a follow-up'],
   ['Shift Tab', 'Change the permission mode'], ['Esc', 'Stop the agent, or close'],
 ];
 

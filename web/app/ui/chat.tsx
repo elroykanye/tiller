@@ -3,13 +3,14 @@
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
-import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode } from './conversation';
+import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
 import { Kbd } from './frame-parts';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean };
-const EDIT_ANSWERS: Answer[] = [
+// Allowing every later edit changes the lane's permission, so it names the lane and appears only when the lane is known.
+const editAnswers = (policy: Policy | null | undefined): Answer[] => [
   { label: 'Reject', answer: 'Rejected', ghost: true },
-  { label: 'Allow all edits', answer: 'Allowed, and edits allowed for this task' },
+  ...(policy ? [{ label: `Allow, and let ${policy.lane} edit without asking`, answer: 'Allowed, and this lane edits without asking' }] : []),
   { label: 'Allow', answer: 'Allowed', primary: true },
 ];
 const COMMAND_ANSWERS: Answer[] = [
@@ -22,8 +23,8 @@ const PLAN_ANSWERS: Answer[] = [
   { label: 'Approve plan', answer: 'Approved', primary: true },
 ];
 // An inbox command carries its own choices: the first is the recommended one and sits on the right as the primary.
-const answersFor = (e: ChatEntry): Answer[] =>
-  e.kind === 'ask-edit' ? EDIT_ANSWERS
+const answersFor = (e: ChatEntry, policy?: Policy | null): Answer[] =>
+  e.kind === 'ask-edit' ? editAnswers(policy)
   : e.kind === 'ask-command' ? (e.choices?.length ? e.choices.map((c, i) => ({ label: c.label, answer: c.label, primary: i === 0, ghost: i > 0 })).reverse() : COMMAND_ANSWERS)
   : e.kind === 'ask-plan' ? PLAN_ANSWERS : [];
 export const NOT_CONNECTED = 'Not connected yet: the engine has no route for this.';
@@ -31,14 +32,14 @@ const isAsk = (e: ChatEntry): e is Extract<ChatEntry, { answer: string | null }>
 
 const TOOL_ICON: Record<string, typeof FileText> = { Read: FileText, Search, Run: SquareTerminal, Edit: Pencil, Write: Pencil };
 
-function CardFoot({ question, entry, onAnswer }: { question: string; entry: Extract<ChatEntry, { answer: string | null }>; onAnswer: (id: string, a: string) => void }) {
+function CardFoot({ question, entry, onAnswer, policy }: { question: string; entry: Extract<ChatEntry, { answer: string | null }>; onAnswer: (id: string, a: string) => void; policy?: Policy | null }) {
   if (entry.answer) return null;
   return (
     <div className="c-card-foot">
       <span className="c-card-q">{question}</span>
-      {answersFor(entry).map((a) => (
+      {answersFor(entry, policy).map((a) => (
         <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}${a.ghost ? ' c-btn-ghost' : ''}`} onClick={() => onAnswer(entry.id, a.answer)}>
-          {a.label}{a.primary && <> <Kbd>↵</Kbd></>}
+          {a.label}
         </button>
       ))}
     </div>
@@ -69,7 +70,7 @@ export function Diff({ file }: { file: DiffFile }) {
   );
 }
 
-function Entry({ e, onAnswer }: { e: ChatEntry; onAnswer: (id: string, a: string) => void }) {
+function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a: string) => void; policy?: Policy | null }) {
   switch (e.kind) {
     case 'you':
       return <div className="c-you">{e.text}{e.tag && <span className="c-chip c-chip-sm">{e.tag}</span>}</div>;
@@ -91,7 +92,7 @@ function Entry({ e, onAnswer }: { e: ChatEntry; onAnswer: (id: string, a: string
         <Card label={`${verb} ${e.file.path}`} icon={<Pencil size={14} aria-hidden="true" />} asking={!e.answer}
           right={e.answer ?? <><span className="c-add">+{e.file.added}</span> <span className="c-rem">−{e.file.removed}</span></>}>
           <Diff file={e.file} />
-          <CardFoot question="Apply this edit?" entry={e} onAnswer={onAnswer} />
+          <CardFoot question="Apply this edit?" entry={e} onAnswer={onAnswer} policy={policy} />
         </Card>
       );
     }
@@ -116,35 +117,26 @@ function Entry({ e, onAnswer }: { e: ChatEntry; onAnswer: (id: string, a: string
  * onSend (also steers while the agent runs), onQueue and onStop are given only when the engine has a route for them.
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
-export function ChatView({ conversation, model, mode, onModeChange, onSend, onQueue, onStop, onAnswer }: {
-  conversation: Conversation; model: string; mode: PermissionMode; onModeChange: (m: PermissionMode) => void;
+export function ChatView({ conversation, model, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer }: {
+  conversation: Conversation; model: string;
+  /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
+  modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
   onSend?: (text: string) => void; onQueue?: (text: string) => void; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [text, setText] = useState('');
   const feedRef = useRef<HTMLDivElement>(null);
-  const waiting = conversation.entries.find((e) => isAsk(e) && !e.answer);
-  const modeLabel = PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+  const policy = conversation.policy ?? null;
+  const label = (m: PermissionMode) => PERMISSION_MODES.find((x) => x.value === m)?.label ?? m;
+  const canChange = !!policy && !!onModeChange && !modePending;
   const nextMode = () => {
-    const i = PERMISSION_MODES.findIndex((m) => m.value === mode);
+    if (!canChange) return;
+    const i = PERMISSION_MODES.findIndex((m) => m.value === policy.mode);
     onModeChange(PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length].value);
   };
 
   useEffect(() => { feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length]);
 
-  // Enter, when you are not typing anywhere, gives the waiting card its primary answer (the prototype's flow).
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Enter' || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-      const el = document.activeElement;
-      const typing = el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName));
-      if (typing || !waiting || !isAsk(waiting)) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      const primary = answersFor(waiting).find((a) => a.primary);
-      if (primary) { ev.preventDefault(); onAnswer(waiting.id, primary.answer); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [waiting, onAnswer]);
+  // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
   const submit = (to: ((t: string) => void) | undefined) => {
     const value = text.trim();
@@ -157,7 +149,7 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onQu
   return (
     <div className="c-chat">
       <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation">
-        <div className="c-col">{conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} />)}</div>
+        <div className="c-col">{conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}</div>
       </div>
       <div className="c-composer">
         <div className="c-cbox">
@@ -171,9 +163,11 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onQu
               else if (ev.key === 'Escape' && conversation.running && onStop) { onStop(); }
             }} />
           <div className="c-crow">
-            <button type="button" className="c-chip c-chip-mode" aria-label={`Permission mode: ${modeLabel}. Change`} onClick={nextMode}>
-              <span className={`c-dot c-dot-${mode}`} aria-hidden="true" />{modeLabel}
-            </button>
+            {policy && onModeChange ? (
+              <button type="button" className="c-chip c-chip-mode" aria-label={`Permission mode for ${policy.lane}: ${label(policy.mode)}. Change`} disabled={!!modePending} onClick={nextMode}>
+                <span className={`c-dot c-dot-${modePending ?? policy.mode}`} aria-hidden="true" />{modePending ? `Changing to ${label(modePending)}…` : label(policy.mode)}
+              </button>
+            ) : <span className="c-chip c-chip-mode">{policy ? label(policy.mode) : 'Permission not reported'}</span>}
             <span className="c-chip">{model}</span>
             <span className="c-crow-fill" />
             <button type="button" className="c-send" aria-label="Send" disabled={!onSend} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
@@ -182,7 +176,7 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onQu
           </div>
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
-          {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', true], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
+          {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
             <span key={word} data-unavailable={ok ? 'false' : 'true'} data-tip={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
           ))}
           {conversation.contextPercent != null && <span className="c-hints-right">{conversation.contextPercent}% of context used</span>}

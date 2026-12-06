@@ -39,3 +39,10 @@ describe('hints without native tooltips', () => {
     expect(rule).toMatch(/top:\s*50%/);
   });
 });
+
+describe('the shortcut list', () => {
+  // Audit (4a4824d): a bare Enter must never authorize work, so the list must not promise it answers a card.
+  it('does not say Enter answers a waiting card', () => {
+    expect(css('settings.tsx')).not.toMatch(/answer the waiting card/i);
+  });
+});

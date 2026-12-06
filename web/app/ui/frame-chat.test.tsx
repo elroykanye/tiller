@@ -1,6 +1,6 @@
 // The Conversation tab of the Calm frame shows the selected task's chat; a task without one keeps its note, and answers
 // stay with their task when you switch away and back.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
@@ -25,7 +25,7 @@ describe('the Conversation tab', () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} />);
     await user.click(task(/Fix session restore/));
-    await user.click(screen.getByRole('button', { name: 'Allow ↵' }));
+    await user.click(screen.getByRole('button', { name: 'Allow' }));
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     await user.click(task(/Bundle PNG icon/));
     await user.click(task(/Fix session restore/));
@@ -40,5 +40,42 @@ it('shows the command waiting in the team inbox on its task, with the item choic
   await user.click(task(/Calendar export/));
   const card = within(screen.getByRole('log', { name: 'Conversation' })).getByRole('group', { name: /Run a command/ });
   expect(card).toHaveTextContent('npm install ics@3.8');
-  expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Deny', 'Allow once ↵']);
+  expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Deny', 'Allow once']);
+});
+
+describe('changing the permission from the conversation', () => {
+  // Audit (4a4824d): "Read the active session policy and confirm an engine receipt before showing it changed. Switch
+  // between differently configured tasks and verify each label."
+  const first = sampleWorkspace.tasks.find((t) => sampleConversations[t.id])!;
+  const withPolicy = (mode: 'ask_edits' | 'allow_edits') => ({
+    ...sampleConversations,
+    [first.id]: { ...sampleConversations[first.id], policy: { mode, lane: 'Platform', laneId: 'ln-platform', teamId: 'team-sprint' } },
+  });
+
+  it('sends the lane change to the engine and shows it only once the engine reports it', async () => {
+    const user = userEvent.setup();
+    const onTeamCommand = vi.fn();
+    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('ask_edits')} routes={{ onTeamCommand }} />);
+    await user.click(task(new RegExp(first.title)));
+    await user.click(screen.getByRole('button', { name: /Permission mode/ }));
+    expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } });
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Allow edits…');
+    rerender(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('allow_edits')} routes={{ onTeamCommand }} />);
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+  });
+
+  it('shows each task its own lane permission, not one shared value', async () => {
+    const user = userEvent.setup();
+    const [a, b] = sampleWorkspace.tasks.filter((t) => sampleConversations[t.id]);
+    const conversations = {
+      ...sampleConversations,
+      [a.id]: { ...sampleConversations[a.id], policy: { mode: 'allow_edits' as const, lane: 'Platform', laneId: 'l1', teamId: 't' } },
+      [b.id]: { ...sampleConversations[b.id], policy: { mode: 'plan_first' as const, lane: 'Docs', laneId: 'l2', teamId: 't' } },
+    };
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} routes={{ onTeamCommand: vi.fn() }} />);
+    await user.click(task(new RegExp(a.title)));
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+    await user.click(task(new RegExp(b.title)));
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Plan first');
+  });
 });

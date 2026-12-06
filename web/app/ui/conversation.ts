@@ -22,8 +22,13 @@ export type ChatEntry =
   | { kind: 'ask-command'; id: string; command: string; why: string; answer: string | null; choices?: { id: string; label: string }[] }
   | { kind: 'ask-plan'; id: string; by: string; steps: string[]; answer: string | null };
 
+/** The permission a task runs under: the mode of the lane it is on, as the engine reports it. */
+export interface Policy { mode: PermissionMode; lane: string; laneId: string; teamId: string }
+
 export interface Conversation {
   running: boolean;
+  /** Null or absent when no lane reports one (sample data, a solo run): never assumed. */
+  policy?: Policy | null;
   /** Share of the context window in use, or null when the run reported no usage: never estimated. */
   contextPercent: number | null;
   entries: ChatEntry[];

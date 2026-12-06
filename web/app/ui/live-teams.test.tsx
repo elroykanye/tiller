@@ -83,7 +83,7 @@ describe('useLiveTeams', () => {
   it('allows all edits for a lane by approving the edit and setting the lane to Allow edits', async () => {
     const c = fake();
     const { result } = await live(c);
-    await act(() => result.current.routes.onAnswer!('restore', 'ed-restore', 'Allowed, and edits allowed for this task'));
+    await act(() => result.current.routes.onAnswer!('restore', 'ed-restore', 'Allowed, and this lane edits without asking'));
     expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', expect.objectContaining({ approved: true }));
     expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
   });
@@ -95,8 +95,18 @@ describe('useLiveTeams', () => {
     expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', { epoch: 'ep-1', approved: true });
     await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Rejected'));
     expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', { epoch: 'ep-1', approved: false });
-    await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Allowed, and edits allowed for this task'));
+    await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Allowed, and this lane edits without asking'));
     expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
+  });
+
+  // Audit: "report each outcome if the mode change fails after the edit was approved."
+  it('reports both outcomes when the edit was allowed but the lane change failed', async () => {
+    const c = fake();
+    c.command.mockRejectedValueOnce(new Error('Lane is busy'));
+    const { result } = await live(c);
+    await act(async () => { await Promise.resolve(result.current.routes.onAnswerEdit('ed-restore', 'Allowed, and this lane edits without asking')).catch(() => {}); });
+    expect(c.answerEdit).toHaveBeenCalledWith('pi-workbench', 's-platform', 'ed-restore', expect.objectContaining({ approved: true }));
+    expect(result.current.error).toBe('The edit was allowed, but Platform still asks before edits: Lane is busy');
   });
 
   it('starts a solo task through the project run route and reads the snapshot again', async () => {

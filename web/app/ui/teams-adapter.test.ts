@@ -180,3 +180,13 @@ describe('a task whose lane waits on an edit', () => {
       .toMatchObject({ state: 'needs', note: 'Apply edit to crates/desktop/src/session.rs' });
   });
 });
+
+describe('the permission a task runs under', () => {
+  it('is the mode of the lane the task is on, read from the engine', () => {
+    const t = team();
+    const lane = t.lanes.find((l) => l.id === 'ln-platform')!;
+    lane.mode = 'allow_edits';
+    const conv = conversationsFromSnapshot(snap(t), { 's-platform': { version: 1, session: 's-platform', revision: 'r', entries: [] } });
+    expect(conv.restore.policy).toEqual({ mode: 'allow_edits', lane: lane.name, laneId: 'ln-platform', teamId: t.id });
+  });
+});

@@ -19,6 +19,7 @@ const file = parseUnifiedDiff(`diff --git a/crates/desktop/src/session.rs b/crat
 
 const base = (over: Partial<Conversation> = {}): Conversation => ({
   running: false,
+  policy,
   contextPercent: 24,
   entries: [
     { kind: 'you', id: 'm0', text: 'Restore should reopen the tab I had open.' },
@@ -29,13 +30,14 @@ const base = (over: Partial<Conversation> = {}): Conversation => ({
   ...over,
 });
 
-function Harness({ start, onSend, onQueue, onStop }: {
+const policy = { mode: 'ask_edits' as PermissionMode, lane: 'Platform', laneId: 'ln-platform', teamId: 'team-sprint' };
+function Harness({ start, onSend, onQueue, onStop, onModeChange, pending = null }: {
   start: Conversation; onSend?: (t: string) => void; onQueue?: (t: string) => void; onStop?: () => void;
+  onModeChange?: (m: PermissionMode) => void; pending?: PermissionMode | null;
 }) {
   const [c, setC] = useState(start);
-  const [mode, setMode] = useState<PermissionMode>('ask_edits');
   return (
-    <ChatView conversation={c} model="GPT-5 Codex" mode={mode} onModeChange={setMode} onSend={onSend} onQueue={onQueue} onStop={onStop}
+    <ChatView conversation={c} model="GPT-5 Codex" modePending={pending} onModeChange={onModeChange} onSend={onSend} onQueue={onQueue} onStop={onStop}
       onAnswer={(id, answer) => setC((x) => ({ ...x, entries: x.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))} />
   );
 }
@@ -63,19 +65,39 @@ describe('the conversation feed', () => {
     const user = userEvent.setup();
     render(<Harness start={base()} />);
     const card = screen.getByRole('group', { name: /Edit crates/ });
-    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Reject', 'Allow all edits', 'Allow ↵']);
-    await user.click(within(card).getByRole('button', { name: 'Allow ↵' }));
+    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Reject', 'Allow, and let Platform edit without asking', 'Allow']);
+    await user.click(within(card).getByRole('button', { name: 'Allow' }));
     expect(card).toHaveAttribute('data-asking', 'false');
     expect(card).toHaveTextContent('Allowed');
     expect(within(card).queryAllByRole('button')).toHaveLength(0);
   });
 
-  it('allows the waiting edit with Enter when you are not typing', async () => {
+  // Audit (4a4824d): "With focus on the transcript or page background it must never authorize work."
+  it('never answers a waiting card with a bare Enter on the page or the transcript', async () => {
     const user = userEvent.setup();
     render(<Harness start={base()} />);
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard('{Enter}');
+    screen.getByRole('log', { name: 'Conversation' }).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('group', { name: /Edit crates/ })).toHaveAttribute('data-asking', 'true');
+  });
+
+  it('answers only through a decision you focused yourself', async () => {
+    const user = userEvent.setup();
+    render(<Harness start={base()} />);
+    screen.getByRole('button', { name: 'Allow' }).focus();
+    await user.keyboard('{Enter}');
     expect(screen.getByRole('group', { name: /Edit crates/ })).toHaveTextContent('Allowed');
+  });
+
+  // Audit: "Display the exact scope before approval".
+  it('names the lane before allowing all its edits, and offers it only when the lane is known', () => {
+    const { unmount } = render(<Harness start={base()} />);
+    expect(screen.getByRole('button', { name: 'Allow, and let Platform edit without asking' })).toBeInTheDocument();
+    unmount();
+    render(<Harness start={base({ policy: null })} />);
+    expect(screen.queryByRole('button', { name: /edit without asking|Allow all/ })).toBeNull();
   });
 
   it('asks before running a command, with Deny, Always allow and Allow once', async () => {
@@ -120,20 +142,36 @@ describe('the composer', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it('cycles the permission mode with Shift Tab and with the mode chip', async () => {
+  // Audit: "Read the active session policy and confirm an engine receipt before showing it changed."
+  it('shows the lane\'s real permission and asks for the next one with Shift Tab or the chip, without claiming it', async () => {
     const user = userEvent.setup();
-    render(<Harness start={base()} />);
+    const onModeChange = vi.fn();
+    render(<Harness start={base()} onModeChange={onModeChange} />);
     const chip = screen.getByRole('button', { name: /Permission mode/ });
     expect(chip).toHaveTextContent('Ask before edits');
     await user.click(screen.getByRole('textbox', { name: 'Message' }));
     await user.keyboard('{Shift>}{Tab}{/Shift}');
-    expect(chip).toHaveTextContent('Allow edits');
+    expect(onModeChange).toHaveBeenLastCalledWith('allow_edits');
+    expect(chip).toHaveTextContent('Ask before edits');
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
     await user.click(chip);
-    expect(chip).toHaveTextContent('Plan first');
-    await user.click(chip);
-    await user.click(chip);
-    expect(chip).toHaveTextContent('Ask before edits');
+    expect(onModeChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('says a change is pending until the engine reports the new permission', () => {
+    const { rerender } = render(<ChatView conversation={base()} model="m" modePending="allow_edits" onModeChange={vi.fn()} onAnswer={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Allow edits…');
+    rerender(<ChatView conversation={base({ policy: { ...policy, mode: 'allow_edits' } })} model="m" modePending={null} onModeChange={vi.fn()} onAnswer={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+  });
+
+  it('does not offer a permission change it cannot make, and says the permission was not reported', async () => {
+    const user = userEvent.setup();
+    render(<Harness start={base({ policy: null })} onModeChange={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /Permission mode/ })).toBeNull();
+    expect(screen.getByText('Permission not reported')).toBeInTheDocument();
+    await user.click(screen.getByRole('textbox', { name: 'Message' }));
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
 
   it('stops the agent with Esc while it runs, and not when idle', async () => {
@@ -200,7 +238,7 @@ describe('a command card with the inbox item own choices', () => {
     render(<Harness start={base({ entries: [{ kind: 'ask-command', id: 'c1', command: 'npm install ics', why: 'Small package.', answer: null,
       choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }] })} />);
     const card = screen.getByRole('group', { name: /Run a command/ });
-    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Deny', 'Allow once ↵']);
+    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Deny', 'Allow once']);
     await user.click(within(card).getByRole('button', { name: 'Deny' }));
     expect(card).toHaveTextContent('Deny');
     expect(within(card).queryAllByRole('button')).toHaveLength(0);

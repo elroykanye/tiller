@@ -11,7 +11,7 @@ import type { CalmWorkspace } from './sample';
 import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
 import { newRequestId, type TeamsClient } from './teams-client';
 
-const ALLOW_ALL = 'Allowed, and edits allowed for this task';
+const ALLOW_ALL = 'Allowed, and this lane edits without asking';
 /** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
 const RESENT_ON_MOVE = new Set<Command['kind']>(['stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
@@ -117,7 +117,14 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     if (!edit) throw new Error('This edit is no longer pending.');
     await client.answerEdit(edit.projectId, edit.sessionId, edit.id, { epoch: edit.epoch, approved: answer !== 'Rejected' });
     const team = state.current.snapshot?.teams.find((t) => t.id === edit.teamId);
-    if (answer === ALLOW_ALL && edit.laneId && team) await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });
+    if (answer !== ALLOW_ALL || !edit.laneId || !team) return;
+    // Two writes: the edit is already allowed when the lane change is sent, so a failure says both outcomes.
+    try {
+      await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });
+    } catch (err) {
+      const lane = team.lanes.find((l) => l.id === edit.laneId)?.name ?? 'the lane';
+      throw new Error(`The edit was allowed, but ${lane} still asks before edits: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const routes: Required<ChatRoutes> = {

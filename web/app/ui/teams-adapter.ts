@@ -88,7 +88,9 @@ export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<st
     const commands = team.inbox.filter((i) => i.taskId === task.id && i.kind === 'cmd' && i.status === 'pending');
     if (!native && !commands.length) continue;
     const session: NativeConversation = native ?? { version: 1, session: ref?.sessionId ?? '', revision: '', entries: [] };
-    out[task.id] = conversationFromNative(session, snapshot.pendingEdits ?? [], { commands });
+    const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) : undefined;
+    out[task.id] = { ...conversationFromNative(session, snapshot.pendingEdits ?? [], { commands }),
+      policy: lane ? { mode: lane.mode, lane: lane.name, laneId: lane.id, teamId: team.id } : null };
   }
   return out;
 }
