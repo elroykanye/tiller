@@ -1,0 +1,13 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { HarnessSettings } from './harness-settings';
+vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
+import { request } from '../../lib/runner';
+it('saves edited instructions without dropping other harness settings', async () => {
+  const values = { routing_mode: 'conversation', routing_provider: 'GPT', system_prompt: 'Original', cross_chat: true };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: values, defaults: values }).mockResolvedValueOnce({});
+  render(<HarnessSettings />);
+  fireEvent.change(await screen.findByLabelText('System instructions'), { target: { value: 'New instructions' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save harness settings' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('settings/harness', { ...values, system_prompt: 'New instructions' }));
+});

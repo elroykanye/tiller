@@ -7,10 +7,14 @@ import { Kbd, Segmented } from './frame-parts';
 import { PiRuntimeSettings } from './pi-runtime-settings';
 import { McpSettings } from './mcp-settings';
 import { PiModelProfiles } from './pi-model-profiles';
+import { BackupSettings } from './backup-settings';
+import { HarnessSettings } from './harness-settings';
+import { PiResources } from './pi-resources';
+import { PiDiagnostics } from './pi-diagnostics';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'MCP servers', 'Accounts'] },
-  { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Project resources', 'Diagnostics', 'MCP servers', 'Accounts'] },
+  { label: 'Tiller', sections: ['Harness', 'Appearance', 'Workspace backup', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
@@ -139,6 +143,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
+        {section === 'Project resources' && <PiResources />}
+        {section === 'Diagnostics' && <PiDiagnostics />}
         {section === 'MCP servers' && <McpSettings />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
@@ -148,6 +154,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
             <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
           </div>
         )}
+        {section === 'Harness' && <HarnessSettings />}
+        {section === 'Workspace backup' && <BackupSettings />}
         {section === 'Keyboard' && KEYS.map(([k, what]) => <Row key={k} label={what}><Kbd>{k}</Kbd></Row>)}
       </div>
     </div>

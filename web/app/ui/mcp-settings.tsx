@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { McpApprovals } from './mcp-approvals';
 
 type Server = { name: string; type: 'http' | 'stdio'; url?: string; command?: string };
 type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; error?: string };
@@ -71,6 +72,7 @@ export function McpSettings() {
   };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem ?? 'Reading MCP servers…'}</p>;
   return <section aria-label="MCP servers">
+    <McpApprovals />
     {problem && <p className="c-meta" role="alert">{problem}</p>}
     {Object.values(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added.</p>}
     {Object.values(catalog.servers).map((server) => {

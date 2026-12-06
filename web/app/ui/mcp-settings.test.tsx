@@ -6,8 +6,11 @@ import { request } from '../../lib/runner';
 
 it('inspects a configured server and shows its real tools', async () => {
   vi.mocked(request).mockReset();
-  vi.mocked(request).mockResolvedValueOnce({ servers: { demo: { name: 'demo', type: 'http', url: 'https://example.com/mcp' } }, sign_in: {} })
-    .mockResolvedValueOnce({ state: 'connected', tools: ['find_issue'] });
+  vi.mocked(request).mockImplementation(async (path) => {
+    if (path === 'connectors') return { servers: { demo: { name: 'demo', type: 'http', url: 'https://example.com/mcp' } }, sign_in: {} } as never;
+    if (path === 'connectors/approvals') return { approvals: [] } as never;
+    return { state: 'connected', tools: ['find_issue'] } as never;
+  });
   render(<McpSettings />);
   fireEvent.click(await screen.findByRole('button', { name: 'Inspect demo' }));
   expect(await screen.findByText('find_issue')).toBeInTheDocument();
