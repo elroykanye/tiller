@@ -1,7 +1,7 @@
 // New team and Team settings (prototype.html: newTeam, saveTeam, authTable, deleteTeam). The sheet collects a TeamSpec and
 // submits `create`; in settings it submits only what changed (configure, remove_lane, add_lane, edit_lane). Templates
 // come from the engine snapshot; the only built-in choice is "Start empty", so nothing here is sample data.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
@@ -79,6 +79,9 @@ export function TeamWizard(props: TeamWizardProps) {
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const up = (patch: Partial<WState>) => setW((x) => ({ ...x, ...patch }));
+  // The models load after the sheet can open: until one is chosen, the manager takes the first that arrives.
+  const firstModel = props.models[0];
+  useEffect(() => { if (firstModel) setW((x) => (x.managerModel ? x : { ...x, managerModel: firstModel })); }, [firstModel]);
   const upLane = (n: number, patch: Partial<WLane>) => setW((x) => ({ ...x, lanes: x.lanes.map((l, i) => (i === n ? { ...l, ...patch } : l)) }));
   const go = (step: number) => { setError(null); up({ step }); };
   const ask = Object.values(w.rules).filter((v) => v === 'ask').length;

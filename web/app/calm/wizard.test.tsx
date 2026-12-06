@@ -24,6 +24,19 @@ const sent = (p: TeamWizardProps): Command[] => (p.dispatch as ReturnType<typeof
 const next = () => userEvent.click(screen.getByRole('button', { name: 'Next' }));
 
 describe('New team', () => {
+  it('takes the first model as manager when the models arrive after the wizard opened', async () => {
+    const props: TeamWizardProps = { mode: 'create', templates: [five], models: [], dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos' };
+    const { rerender } = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next();
+    expect(screen.getByText(/No models are available/)).toBeTruthy();
+    rerender(<TeamWizard {...props} models={models} />);
+    expect((screen.getByLabelText('Manager model') as HTMLSelectElement).value).toBe('openai/gpt-5-codex');
+    for (let i = 0; i < 3; i++) await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(props)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openai', id: 'gpt-5-codex' } } });
+  });
+
   it('walks the five steps and creates exactly the team shown', async () => {
     const p = setup();
     expect(screen.getByRole('heading', { name: 'New team' })).toBeTruthy();
