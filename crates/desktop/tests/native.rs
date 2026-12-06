@@ -68,6 +68,8 @@ fn smoke(folder: &std::path::Path) {
     let response = Rc::clone(&result);
     let frame_window = window.clone();
     let point_window = window.clone();
+    let tooltip_failures: Rc<RefCell<Vec<String>>> = Default::default();
+    let tooltips_seen = Rc::clone(&tooltip_failures);
     let frames = std::env::var_os("TILLER_NATIVE_FRAMES")
         .or_else(|| std::env::var_os("TILLER_TEAMS_FRAMES"))
         .map(std::path::PathBuf::from);
@@ -89,6 +91,26 @@ fn smoke(folder: &std::path::Path) {
             }
             // POINT <x> <y> clicks at that point of the page with real pointer input: the X server moves the pointer and
             // presses and releases button 1 (XTest), as a mouse would. The page checks what received the click.
+            // HOVER <x> <y> only moves the pointer there and leaves it resting, as a person reading a control would.
+            if let Some(point) = body.strip_prefix("HOVER ") {
+                let mut xy = point.split(' ').map(|n| n.parse::<i32>().expect("HOVER x y"));
+                let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
+                let (_, left, top) = point_window.window().expect("a realized window").origin();
+                std::thread::spawn(move || real_move(left + x, top + y));
+                return;
+            }
+            // NOTOOLTIP <label>: no native tooltip window may be showing (it sits over the page and can take a click).
+            if let Some(label) = body.strip_prefix("NOTOOLTIP ") {
+                let shown: Vec<_> = gtk::Window::list_toplevels().into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .filter(|w| w.is_visible() && w.type_hint() == gtk::gdk::WindowTypeHint::Tooltip)
+                    .collect();
+                eprintln!("TRACE Native tooltip windows after {label}: {}", shown.len());
+                if !shown.is_empty() {
+                    tooltip_failures.borrow_mut().push(label.to_owned());
+                }
+                return;
+            }
             if let Some(point) = body.strip_prefix("POINT ") {
                 let mut xy = point.split(' ').map(|n| n.parse::<i32>().expect("POINT x y"));
                 let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
@@ -142,6 +164,7 @@ fn smoke(folder: &std::path::Path) {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
+    assert!(tooltips_seen.borrow().is_empty(), "a native tooltip window showed over the page after: {:?}", tooltips_seen.borrow());
     if verify_teams {
         if verify_teams_live {
             // C11: an edit allowed from the board card lands as a file, in the project or a lane's worktree.
@@ -161,6 +184,20 @@ fn smoke(folder: &std::path::Path) {
         assert!(roots.iter().any(|r| std::path::Path::new(r) == root), "{} was not registered: {roots:?}", root.display());
     }
     println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Integrations, Settings with the bundled Pi, project switch and dark theme passed.");
+}
+
+/// Moves the pointer to a root-window point through XTest and leaves it there.
+fn real_move(x: i32, y: i32) {
+    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
+    let xlib = Xlib::open().expect("libX11 for real pointer input");
+    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        assert!(!display.is_null(), "real pointer input needs an X11 display");
+        (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
+        (xlib.XFlush)(display);
+        (xlib.XCloseDisplay)(display);
+    }
 }
 
 /// One left click at a root-window point through XTest, the way the X server injects a real mouse: move, press, release.

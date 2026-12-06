@@ -90,6 +90,13 @@ async function realInput() {
   // A rail button and Settings.
   await realClick(panelButton('Files'), 'the Files rail button');
   await waitFor(() => panelButton('Files').getAttribute('aria-pressed') === 'true', 'The Files rail button did not open Files on a real click');
+  // Resting on a rail icon must not raise a native tooltip window over the next icon; the next icon takes the click.
+  const filesRect = panelButton('Files').getBoundingClientRect();
+  window.ipc.postMessage(`HOVER ${Math.round(filesRect.left + filesRect.width / 2)} ${Math.round(filesRect.top + filesRect.height / 2)}`);
+  await pause(1500);
+  window.ipc.postMessage('NOTOOLTIP resting on the Files rail icon');
+  await realClick(panelButton('Search'), 'the Search rail button after resting on Files');
+  await waitFor(() => panelButton('Search').getAttribute('aria-pressed') === 'true', 'Search did not open after resting on Files');
   await realClick(settingsButton(), 'Settings');
   dialog = await waitFor(() => sheet('Settings'), 'Settings did not open on a real click');
   await realClick(named(dialog, 'button', 'Close'), 'Close on Settings');
