@@ -7,6 +7,10 @@ import {
   Kanban, ListChecks, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X,
 } from 'lucide-react';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
+import { Kbd, StateSymbol, TillerMark } from './frame-parts';
+import { ChatView } from './chat';
+import type { Conversation, PermissionMode } from './conversation';
+export { Kbd, StateSymbol, TillerMark };
 
 export type Theme = 'light' | 'dark';
 type Grouping = 'status' | 'project' | 'lane';
@@ -48,24 +52,6 @@ const STATUS_GROUPS: { state: TaskState; label: string }[] = [
 
 function readTheme(): Theme {
   try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
-}
-
-export function TillerMark({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 3v6M12 15v6M3 12h6M15 12h6M5.6 5.6l4.3 4.3M14.1 14.1l4.3 4.3M5.6 18.4l4.3-4.3M14.1 9.9l4.3-4.3" />
-    </svg>
-  );
-}
-
-/** A drawn state symbol (DESIGN.md, Shapes); always paired with its word. */
-export function StateSymbol({ state }: { state: TaskState }) {
-  return <span className={`c-sym c-sym-${state}`} aria-hidden="true" />;
-}
-
-export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="c-kbd">{children}</kbd>;
 }
 
 function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: CalmTask[] }[] {
@@ -115,7 +101,13 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-export function CalmFrame({ workspace }: { workspace: CalmWorkspace }) {
+export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex' }: {
+  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; model?: string;
+}) {
+  // Conversations are held per task here until the engine serves them; answers and sends change only local state.
+  const [chats, setChats] = useState(conversations);
+  const [mode, setMode] = useState<PermissionMode>('ask_edits');
+  const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
   const [theme, setTheme] = useState<Theme>('light');
   const [grouping, setGrouping] = useState<Grouping>('status');
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
@@ -233,7 +225,14 @@ export function CalmFrame({ workspace }: { workspace: CalmWorkspace }) {
                 </div>
               </div>
               <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
-                <p className="c-empty">{current.note}</p>
+                {view === 'chat' && chats[current.id] ? (
+                  <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
+                    onAnswer={(id, answer) => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))}
+                    onSend={(text, { queue }) => updateChat(current.id, (c) => ({ ...c, entries: [...c.entries, { kind: 'you', id: `local-${c.entries.length}`, text, tag: queue ? 'queued' : c.running ? 'steering' : undefined }] }))}
+                    onStop={() => updateChat(current.id, (c) => ({ ...c, running: false }))} />
+                ) : (
+                  <p className="c-empty">{current.note}</p>
+                )}
               </div>
             </>
           )}
