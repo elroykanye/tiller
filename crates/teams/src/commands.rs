@@ -62,6 +62,20 @@ pub(crate) fn find<'a>(team: &'a mut Value, key: &str, id: &str) -> Result<&'a m
         .find(|l| l["id"] == id)
         .ok_or_else(|| Error::Missing(format!("{key} entry not found")))
 }
+pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value> {
+    let lane = find(team, "lanes", field(command, "laneId", 128)?)?;
+    let mut before =
+        json!({"laneName":lane["name"],"laneState":lane["state"],"laneTask":lane["taskId"]});
+    match command["kind"].as_str() {
+        Some("move_task") => {
+            let task = find(team, "tasks", field(command, "taskId", 128)?)?;
+            before["task"] = json!({"state":task["state"],"laneId":task["laneId"],"claim":task["claim"],"pendingLaneId":task["pendingLaneId"],"title":task["title"]});
+        }
+        Some("pause_lane") => {}
+        _ => return Err(invalid("Unknown decision operation")),
+    }
+    Ok(before)
+}
 fn has_work(l: &Value) -> bool {
     !l["taskId"].is_null() || matches!(l["state"].as_str(), Some("running" | "pausing"))
 }
@@ -367,7 +381,21 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid decision note"));
             }
             item["answerNote"] = c["note"].clone();
+            let intent = item["command"].clone();
+            let before = item["before"].clone();
+            let rule = item["kind"].clone();
             let lane = item["laneId"].as_str().map(str::to_owned);
+            if !intent.is_null() && choice == "allow" {
+                if team["state"] != "active"
+                    || rule.as_str().is_none_or(|k| team["rules"][k] != "ask")
+                    || before != decision_target(team, &intent)?
+                {
+                    return Err(conflict(
+                        "The proposed action or its authority changed. Request a new decision",
+                    ));
+                }
+                apply(team, &intent, ms, at)?;
+            }
             if let Some(lane) = lane {
                 if !team["inbox"]
                     .as_array()

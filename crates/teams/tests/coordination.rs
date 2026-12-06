@@ -145,3 +145,57 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
         Err(Error::Conflict(_))
     ));
 }
+
+#[test]
+fn pause_and_resume_before_a_plan_returns_to_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str();
+    let paused = command(
+        &store,
+        "pause",
+        id,
+        created["revision"].as_u64(),
+        json!({"kind":"pause_team"}),
+    )
+    .unwrap();
+    command(
+        &store,
+        "resume",
+        id,
+        paused["revision"].as_u64(),
+        json!({"kind":"resume_team"}),
+    )
+    .unwrap();
+    assert_eq!(
+        store.snapshot("project").unwrap()["teams"][0]["state"],
+        "planning"
+    );
+    assert_eq!(store.events("project", u64::MAX).unwrap()["reset"], true);
+}
+
+#[test]
+fn overdue_clock_collapses_a_repeated_local_hour() {
+    use std::collections::BTreeSet;
+    use tiller_teams::{Job, standing_jobs};
+    let jobs = BTreeSet::from([Job::Hourly, Job::Morning]);
+    let slot = |iso: &str| {
+        let now = chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .timestamp_millis();
+        standing_jobs(now, "America/New_York", &jobs).unwrap()
+    };
+    let first = slot("2026-11-01T01:30:00-04:00");
+    assert_eq!(first, slot("2026-11-01T01:30:00-05:00"));
+    assert_eq!(first.len(), 1);
+    assert_eq!(slot("2026-11-01T08:00:00-05:00").len(), 2);
+}

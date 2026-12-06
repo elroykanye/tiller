@@ -432,9 +432,11 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         }
         chat.model.clone()
     };
+    let (ready,allow_edits)=super::teams::headless_access(app,id).ok()?;
+    if !ready{return None;}
     let mut command = app
         .engine
-        .terminal_session(&session.cwd, id, &provider, false, None)
+        .terminal_session(&session.cwd, id, &provider, allow_edits, None)
         .ok()?;
     command
         .args(["--mode", "rpc"])

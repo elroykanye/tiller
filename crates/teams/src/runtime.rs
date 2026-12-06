@@ -28,6 +28,13 @@ pub enum RuntimeEvent {
         text: String,
         entry_id: String,
     },
+    ClaimInterrupted {
+        lane_id: String,
+        task_id: String,
+        claim: String,
+        detail: String,
+        received_entry: Option<String>,
+    },
     Report {
         lane_id: String,
         session_id: String,
@@ -66,6 +73,8 @@ pub enum RuntimeEvent {
         session_id: String,
         entry_id: String,
         operation: ManagerOperation,
+        tried: Option<String>,
+        recommendation: Option<String>,
         lane_id: String,
         task_id: Option<String>,
     },
@@ -177,6 +186,46 @@ pub(crate) fn apply(
                 json!(entry_id);
             team["channel"].as_array_mut().unwrap().last_mut().unwrap()["reply"] = json!(reply);
             Ok(("channel", key))
+        }
+        RuntimeEvent::ClaimInterrupted {
+            lane_id,
+            task_id,
+            claim,
+            detail,
+            received_entry,
+        } => {
+            let l = find(team, "lanes", &lane_id)?;
+            if l["taskId"] != task_id {
+                return Err(conflict("This lane no longer owns the interrupted task"));
+            }
+            let stopping = l["stopRequested"].is_string();
+            let paused = l["state"] == "pausing";
+            l["taskId"] = Value::Null;
+            l["stopRequested"] = Value::Null;
+            l["state"] = json!(if stopping {
+                "stopped"
+            } else if paused {
+                "paused"
+            } else {
+                "interrupted"
+            });
+            l["session"]["status"] = json!("interrupted");
+            l["status"] = json!(detail);
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim {
+                return Err(conflict("This interruption belongs to an older claim"));
+            }
+            task["claim"] = Value::Null;
+            task["progress"] = json!(detail);
+            task["lastReceivedEntryId"] = json!(received_entry);
+            task["state"] = json!("stopped");
+            if task["handoverRequested"] == true {
+                task["laneId"] = task["pendingLaneId"].take();
+                task["handoverRequested"] = json!(false);
+                task["state"] = json!("queued");
+            }
+            note(team, "service", &lane_id, &detail, at, Some(&task_id));
+            Ok(("task", task_id))
         }
         RuntimeEvent::Report {
             lane_id,
@@ -378,6 +427,8 @@ pub(crate) fn apply(
             session_id,
             entry_id,
             operation,
+            tried,
+            recommendation,
             lane_id,
             task_id,
         } => {
@@ -412,10 +463,32 @@ pub(crate) fn apply(
                 }
             };
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
-            if rules.authority(action) != Authority::Manager {
-                return Err(forbidden(
-                    "The operator's rule does not delegate this action to the manager",
-                ));
+            match rules.authority(action) {
+                Authority::Never => {
+                    return Err(forbidden("This team rule prohibits the requested action"));
+                }
+                Authority::Ask => {
+                    let tried = tried
+                        .filter(|s| text(s, 4000))
+                        .ok_or_else(|| conflict("Describe what was tried before asking"))?;
+                    let recommendation = recommendation
+                        .filter(|s| text(s, 4000))
+                        .ok_or_else(|| conflict("Supply a recommendation for the operator"))?;
+                    let before = crate::commands::decision_target(team, &command)?;
+                    if team["inbox"].as_array().unwrap().iter().any(|i| {
+                        i["status"] == "pending" && i["command"] == command && i["before"] == before
+                    }) {
+                        return Err(conflict("This exact change is already awaiting a decision"));
+                    }
+                    let key = id();
+                    let proposed = format!(
+                        "{operation:?} · {}",
+                        before["laneName"].as_str().unwrap_or(&lane_id)
+                    );
+                    team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"kind":action,"status":"pending","at":at,"entryId":entry_id,"sessionId":session_id,"laneId":lane_id,"taskId":task_id,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"command":command,"before":before,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}],"answer":null}));
+                    return Ok(("inbox", key));
+                }
+                Authority::Manager => {}
             }
             let result = crate::commands::apply(team, &command, ms, at)?;
             note(
