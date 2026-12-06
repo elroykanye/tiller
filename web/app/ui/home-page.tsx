@@ -1,0 +1,54 @@
+'use client';
+// The app: the frame on the open or last project, or the empty state with Add project when there is none. Picking or
+// adding a project switches in place and is remembered for the next start.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Project, Workspace } from '../../lib/runner';
+import { CalmFrame, type ProjectChoice } from './frame';
+import { SELECTION_KEY, resolveProject } from './home';
+import { LiveCalm } from './live-calm';
+import type { TeamsClient } from './teams-client';
+
+async function readStateProjects(): Promise<Project[]> {
+  const reply = await fetch('/api/state');
+  if (!reply.ok) throw new Error(`The engine returned HTTP ${reply.status}.`);
+  return ((await reply.json()) as Workspace).projects ?? [];
+}
+
+const NO_PROJECT = { sample: false, project: '', tasks: [], spendToday: '' };
+
+function remember(id: string) {
+  try { localStorage.setItem(SELECTION_KEY, JSON.stringify({ project: id })); } catch { /* the pick still applies now */ }
+  const url = new URL(window.location.href);
+  url.searchParams.set('project', id);
+  window.history.replaceState(null, '', url);
+}
+
+export function CalmHome({ readProjects = readStateProjects, search, selection, client, pollMs }: {
+  readProjects?: () => Promise<Project[]>; search: string; selection: string | null; client?: TeamsClient; pollMs?: number;
+}) {
+  const [read, setRead] = useState<{ projects: Project[]; project: string | null } | { error: string } | null>(null);
+  const load = useCallback((choose?: string) => {
+    readProjects()
+      .then((projects) => setRead({ projects, project: choose && projects.some((p) => p.id === choose) ? choose : resolveProject(search, selection, projects) }))
+      .catch((e: unknown) => setRead({ error: e instanceof Error ? e.message : String(e) }));
+  }, [readProjects, search, selection]);
+  useEffect(() => { load(); }, [load]);
+
+  const choice = useMemo<ProjectChoice | undefined>(() => {
+    if (!read || 'error' in read) return undefined;
+    return {
+      list: read.projects.filter((p) => !p.archived).map((p) => ({ id: p.id, name: p.name })),
+      current: read.project,
+      pick: (id) => { remember(id); setRead({ ...read, project: id }); },
+      added: (id) => { remember(id); load(id); },
+    };
+  }, [read, load]);
+
+  if (read && 'project' in read && read.project) {
+    return <LiveCalm key={read.project} project={read.project} client={client} pollMs={pollMs} projects={choice} />;
+  }
+  const empty = !read ? { title: 'Reading your projects…' }
+    : 'error' in read ? { title: 'Projects can’t be read', detail: read.error, onRetry: () => load() }
+    : { title: 'No project yet', detail: 'Add a project folder to start a task or a team.', addProject: true };
+  return <CalmFrame workspace={NO_PROJECT} empty={empty} projects={choice} />;
+}

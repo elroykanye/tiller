@@ -80,17 +80,13 @@ async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>
     response(StatusCode::NOT_FOUND, "text/plain", Vec::new())
 }
 
-/// The exported UI file for a path. A route without an extension also tries its exported `.html` page, so links such as
-/// `/classic` work the same in the desktop as in the dev server.
+/// The exported UI file for a path: the app's one page at `/`, and its assets.
 fn ui_asset(path: &str) -> Option<&'static include_dir::File<'static>> {
     let asset = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
     if asset.split('/').any(|part| part == ".." || part.is_empty()) {
         return None;
     }
-    UI.get_file(asset).or_else(|| {
-        let last = asset.rsplit('/').next().unwrap_or(asset);
-        (!last.contains('.')).then(|| UI.get_file(format!("{asset}.html"))).flatten()
-    })
+    UI.get_file(asset)
 }
 
 fn response(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
@@ -659,12 +655,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn export_routes_resolve_without_their_html_suffix() {
+    fn the_app_is_served_from_its_one_page() {
         let name = |path: &str| ui_asset(path).map(|file| file.path().to_string_lossy().into_owned());
         assert_eq!(name("/").as_deref(), Some("index.html"));
-        assert_eq!(name("/classic").as_deref(), Some("classic.html"));
-        assert_eq!(name("/classic.html").as_deref(), Some("classic.html"));
-        assert_eq!(name("/calm").as_deref(), Some("calm.html"));
+        assert_eq!(name("/index.html").as_deref(), Some("index.html"));
         assert_eq!(name("/no-such-page"), None);
         assert_eq!(name("/../Cargo.toml"), None);
     }

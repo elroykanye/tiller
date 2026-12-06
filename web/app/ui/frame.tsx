@@ -1,0 +1,450 @@
+'use client';
+// The Calm frame (DESIGN.md, Layout): a 42px title bar, the workspace (sidebar, main pane, side panel with its icon strip)
+// and a 26px status bar. Light and Dark share every shape; only the tokens in look.css change.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Bell, Blocks, ChevronDown, Code2, FileStack, Folder, GitBranch, Kanban, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun,
+  SquareTerminal, X } from 'lucide-react';
+import type { CalmTask, CalmWorkspace, TaskState } from './sample';
+import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
+import { ChatView } from './chat';
+import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
+import { TeamBoard } from './board';
+import { LanePanel } from './lane-panel';
+import { TeamWizard } from './wizard';
+import { TeamMenu } from './team-overlays';
+import { AddProjectForm } from './add-project';
+import { FilesPanel, IntegrationsPanel, SearchPanel, TerminalPanel } from './panels';
+import { CalmSettings, type SettingsSection } from './settings';
+import type { TaskChanges } from './changes';
+import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
+import type { Conversation, PermissionMode } from './conversation';
+export { Kbd, StateSymbol, TillerMark };
+
+export type Theme = 'light' | 'dark';
+type Grouping = 'status' | 'project' | 'lane';
+type View = 'chat' | 'changes' | 'code';
+type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings' | 'addproject' | 'projects';
+
+const THEME_KEY = 'tiller.theme';
+
+/** The side panels: each reads the engine for the open project. */
+export const PANELS = [
+  { key: 'files', label: 'Files', icon: Folder },
+  { key: 'search', label: 'Search', icon: Search },
+  { key: 'changes', label: 'Changes', icon: GitBranch },
+  { key: 'term', label: 'Terminal', icon: SquareTerminal },
+  { key: 'integrations', label: 'Integrations', icon: Blocks },
+] as const;
+type PanelKey = (typeof PANELS)[number]['key'];
+
+/** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
+
+const STATE_WORD: Record<TaskState, string> = {
+  needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
+  backlog: 'backlog', blocked: 'blocked', paused: 'paused', stopped: 'stopped',
+};
+const STATUS_GROUPS: { state: TaskState; label: string }[] = [
+  { state: 'needs', label: 'Needs you' }, { state: 'running', label: 'Running' }, { state: 'review', label: 'Ready to review' },
+  { state: 'blocked', label: 'Blocked' }, { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
+  { state: 'backlog', label: 'Backlog' }, { state: 'done', label: 'Done' },
+];
+
+function readTheme(): Theme {
+  try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
+}
+
+function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: CalmTask[] }[] {
+  if (by === 'status') {
+    return STATUS_GROUPS.map((g) => ({ label: g.label, tasks: tasks.filter((t) => t.state === g.state) })).filter((g) => g.tasks.length);
+  }
+  const key = (t: CalmTask) => (by === 'project' ? t.project : t.lane ?? 'No lane');
+  const order: string[] = [];
+  for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
+  return order.map((label) => ({ label, tasks: tasks.filter((t) => key(t) === label) }));
+}
+
+function Dialog({ label, onClose, children, wide }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // A field first, then the selected tab, and only then any button: Close is never the first stop.
+    const root = ref.current;
+    const first = root?.querySelector<HTMLElement>('input, textarea')
+      ?? root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?? root?.querySelector<HTMLElement>('button');
+    first?.focus();
+  }, []);
+  return (
+    <div className="c-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
+        <div className="c-sheet-head">
+          <h2 className="c-title">{label}</h2>
+          <button type="button" className="c-ib" aria-label="Close" onClick={onClose}><X size={15} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+
+/** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
+type Done = void | Promise<void>;
+export type ChatRoutes = {
+  onSend?: (taskId: string, text: string) => Done; onQueue?: (taskId: string, text: string) => Done; onStop?: (taskId: string) => Done;
+  /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
+  onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
+  /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
+  onAnswer?: (taskId: string, cardId: string, answer: string) => Done;
+  /** One team command; null team for create. The owner sends them in order, each against the latest revision. */
+  onTeamCommand?: (teamId: string | null, command: Command) => Done;
+};
+
+/** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
+export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; pendingEdits?: EditPrompt[] };
+
+const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
+
+const NO_CONVERSATIONS: Record<string, Conversation> = {};
+const NO_CHANGES: Record<string, TaskChanges> = {};
+const NO_ROUTES: ChatRoutes = {};
+
+/** The projects the chip switches between, and what to do when one is picked or added. */
+export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
+
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null, team = null, projects }: {
+  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
+  /** A line for the status bar, such as the engine's last error. */
+  notice?: string | null;
+  /** What the main pane says when there is no task to show, e.g. the engine could not be read, with an optional retry. */
+  empty?: { title: string; detail?: string; onRetry?: () => void; addProject?: boolean } | null;
+  /** The registered projects and the open one, for the project chip, Add project and the command menu. */
+  projects?: ProjectChoice;
+  team?: TeamData | null;
+}) {
+  // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
+  const [chats, setChats] = useState(conversations);
+  useEffect(() => { setChats(conversations); }, [conversations]);
+  const [mode, setMode] = useState<PermissionMode>('ask_edits');
+  const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
+  const [theme, setTheme] = useState<Theme>('light');
+  const [grouping, setGrouping] = useState<Grouping>('status');
+  const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
+  const [view, setView] = useState<View>('chat');
+  const [panel, setPanel] = useState<PanelKey>('changes');
+  // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
+  const [boardPanel, setBoardPanel] = useState(false);
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const projectId = projects?.current ?? null;
+  const hasProject = workspace.project !== '';
+  // The engine names a project by id; the chip shows the registered name.
+  const projectName = projects?.list.find((p) => p.id === workspace.project)?.name ?? workspace.project;
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const chip = useRef<HTMLButtonElement>(null);
+  const overlayRef = useRef<Overlay>(null);
+  overlayRef.current = overlay;
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
+  const [query, setQuery] = useState('');
+  const [pickedPath, setPickedPath] = useState<string | null>(null);
+  const [mainMode, setMainMode] = useState<'task' | 'board'>('task');
+  const [teamId, setTeamId] = useState<string | null>(null);
+  const [laneId, setLaneId] = useState<string | null>(null);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
+  // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
+  const sendTeam = (id: string | null) => (command: Command) => {
+    if (routes.onTeamCommand) { setLocalNotice(null); quiet(routes.onTeamCommand(id, command)); }
+    else setLocalNotice('Sample data: nothing was sent.');
+  };
+  const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
+
+  useEffect(() => { setTheme(readTheme()); }, []);
+  const chooseTheme = useCallback((next: Theme) => {
+    setTheme(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* the choice still applies for this session */ }
+  }, []);
+
+  const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  const needs = workspace.tasks.filter((t) => t.state === 'needs').length;
+  const running = workspace.tasks.filter((t) => t.state === 'running').length;
+  const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
+  // The tab counts the files the body lists, from the same read; blank until the session is read.
+  const changed = taskChanges.files.length;
+  const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
+  const chatRoutes = current ? {
+    // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
+    onSend: routes.onSend && ((t: string) => quiet(routes.onSend!(current.id, t))),
+    onQueue: routes.onQueue && ((t: string) => quiet(routes.onQueue!(current.id, t))),
+    onStop: routes.onStop && (() => quiet(routes.onStop!(current.id))),
+  } : {};
+  const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;
+  // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
+  const applied = current && current.added != null && current.removed != null
+    ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
+
+  const openSettings = useCallback((section?: SettingsSection) => {
+    if (section) setSettingsSection(section);
+    setOverlay('settings');
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
+      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) setOverlay('newtask'); }
+      else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
+      else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
+      else if (mod && /^[1-9]$/.test(e.key)) {
+        const t = workspace.tasks[Number(e.key) - 1];
+        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
+      } else if (e.key === 'Escape') { if (overlayRef.current) setOverlay(null); else setLaneId(null); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [workspace.tasks, hasProject]);
+
+  const commands = useMemo(() => [
+    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
+    ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') }] : []),
+    ...(team ? [
+      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
+      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
+    ] : []),
+    { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
+    { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { setPanel(p.key); setBoardPanel(true); } })),
+    ...(projects ? [
+      { id: 'addproject', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') },
+      ...projects.list.filter((p) => p.id !== projects.current).map((p) => ({ id: `project:${p.id}`, label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
+    ] : []),
+  ], [workspace.tasks, theme, chooseTheme, team, projects, hasProject]);
+  const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const [cursor, setCursor] = useState(0);
+  useEffect(() => { setCursor(0); }, [query, overlay]);
+
+  const onBoard = mainMode === 'board' && team !== null;
+  const panelShown = !onBoard || boardPanel;
+  const pickPanel = (key: PanelKey) => {
+    if (!onBoard) { setPanel(key); return; }
+    if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
+    setPanel(key); setBoardPanel(true); setLaneId(null);
+  };
+  const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
+
+  return (
+    <div className="calm" data-calm-root data-theme={theme}>
+      <header className="c-titlebar" role="banner">
+        <div className="c-brand"><TillerMark />Tiller</div>
+        <button type="button" ref={chip} className="c-proj" aria-haspopup={projects ? 'menu' : undefined} onClick={projects ? () => setOverlay('projects') : undefined} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}><Folder size={15} aria-hidden="true" /><span>{hasProject ? projectName : 'Choose project'}</span><ChevronDown size={14} aria-hidden="true" /></button>
+        <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
+          <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
+        </button>
+        <div className="c-tb-right">
+          <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
+            title={team ? undefined : 'No team data yet'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
+            <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
+          <span className="c-meter" title="Spend today across subscriptions">{workspace.spendToday}</span>
+          <button type="button" className="c-ib" aria-label={`${needs} need you`}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
+          <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+          </button>
+          <button type="button" className="c-ib" aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></button>
+        </div>
+      </header>
+
+      <div className="c-workspace">
+        <nav className="c-side" aria-label="Tasks">
+          <button type="button" className="c-newtask" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} title={hasProject ? undefined : 'Add a project first.'} onClick={() => setOverlay('newtask')}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
+          {!hasProject && <span id="c-newtask-why" className="c-sr">Add a project first.</span>}
+          <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
+            options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
+          <div className="c-side-list">
+            {groups.map((g) => (
+              <section key={g.label} className="c-group">
+                <h2 className="c-group-label"><span>{g.label}</span> <span className="c-count">{g.tasks.length}</span></h2>
+                {g.tasks.map((t) => (
+                  <button key={t.id} type="button" data-task={t.id} className="c-task" aria-current={t.id === current?.id ? 'true' : undefined}
+                    onClick={() => openTask(t.id)}>
+                    <span className="c-task-title"><StateSymbol state={t.state} />{t.title}</span>
+                    <span className="c-task-note">
+                      <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
+                      <span className="c-task-note-text">{t.note}</span>
+                      {(t.added || t.removed) ? <span className="c-diffstat">+{t.added ?? 0} −{t.removed ?? 0}</span> : null}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            ))}
+          </div>
+        </nav>
+
+        <main className="c-main">
+          {mainMode === 'board' && team ? (
+            <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
+              dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
+              onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
+              pendingEdits={team.pendingEdits ?? []} />
+          ) : (<>
+          {!current && empty && (
+            <div className="c-main-body">
+              <div className="c-empty">
+                <h1 className="c-headline">{empty.title}</h1>
+                {empty.detail && <p>{empty.detail}</p>}
+                {empty.onRetry && <button type="button" className="c-btn c-btn-primary" onClick={empty.onRetry}>Retry</button>}
+                {empty.addProject && projects && (
+                  <button type="button" className="c-btn c-btn-primary" onClick={() => setOverlay('addproject')}>Add project</button>
+                )}
+              </div>
+            </div>
+          )}
+          {current && (
+            <>
+              <div className="c-main-head">
+                <h1 className="c-headline">{current.title}</h1>
+                <div className="c-chips">
+                  <span className="c-chip"><StateSymbol state={current.state} />{STATE_WORD[current.state]}</span>
+                  {current.lane && <span className="c-chip">{current.lane}</span>}
+                  {current.branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{current.branch}</span>}
+                </div>
+                <div className="c-views" role="tablist" aria-label="Task views">
+                  <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
+                  <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}</button>
+                  <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>
+                </div>
+              </div>
+              <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
+                {view === 'chat' && chats[current.id] ? (
+                  <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
+                    onAnswer={(id, answer) => {
+                      const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
+                      // With an engine route the card shows the answer only once the engine accepted it.
+                      if (routes.onAnswer) void Promise.resolve(routes.onAnswer(current.id, id, answer)).then(mark, () => {});
+                      else mark();
+                    }}
+                    {...chatRoutes} />
+                ) : view === 'changes' ? (
+                  <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
+                    reviewing={current.state === 'review'} onReview={onReview}
+                    initialPath={pickedPath} />
+                ) : (
+                  <p className="c-empty">{current.note}</p>
+                )}
+              </div>
+            </>
+          )}
+          </>)}
+        </main>
+
+        <aside className="c-right" aria-label="Side panel">
+          {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
+            <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
+              onMessage={() => setLaneId(null)} models={team.models} />
+          ) : panelShown && (
+          <div className="c-panel">
+            <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
+            <div className="c-panel-body">
+              {panel === 'changes' && current && taskChanges.files.length > 0 ? (
+                <>
+                  <ul className="c-palette-list" aria-label="Changed files in this task">
+                    {taskChanges.files.map((f) => (
+                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
+                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
+                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
+                      </button></li>
+                    ))}
+                  </ul>
+                  {applied && <p className="c-meta">{applied}</p>}
+                </>
+              ) : panel === 'changes' && current && applied
+                ? <p className="c-meta">{applied}</p>
+                : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
+                : panel === 'integrations' ? <IntegrationsPanel />
+                : !projectId ? <p className="c-meta">Add a project first.</p>
+                : panel === 'files' ? <FilesPanel key={projectId} project={projectId} open={openPath} />
+                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path) => { setOpenPath(path); setPanel('files'); }} />
+                : <TerminalPanel key={projectId} project={projectId} />}
+            </div>
+          </div>
+          )}
+          <div className="c-strip" role="toolbar" aria-label="Panels" aria-orientation="vertical">
+            {PANELS.map((p, n) => (
+              <span key={p.key} className="c-strip-item">
+                <button type="button" aria-label={p.label} title={p.label} aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
+                  <p.icon size={16} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        </aside>
+      </div>
+
+      <footer className="c-status" role="contentinfo">
+        {workspace.sample && <span className="c-muted">Sample data</span>}
+        {(notice || localNotice) && <span className="c-status-needs" role="status">{notice ?? localNotice}</span>}
+        {current?.branch && <span><GitBranch size={12} aria-hidden="true" /> {current.branch}</span>}
+        {applied && <span>{applied}</span>}
+        <span className="c-status-right">
+          {needs > 0 && <span className="c-status-needs"><Bell size={12} aria-hidden="true" /> {needs} needs you</span>}
+          <span>{running} running</span>
+          {workspace.spendToday && <span>Today {workspace.spendToday}</span>}
+        </span>
+      </footer>
+
+      {overlay === 'palette' && (
+        <Dialog label="Command menu" onClose={() => setOverlay(null)}>
+          <input className="c-field c-palette-input" aria-label="Search files, tasks and commands" value={query} placeholder="Search files, tasks and commands"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(c + 1, shown.length - 1)); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(c - 1, 0)); }
+              else if (e.key === 'Enter' && shown[cursor]) { e.preventDefault(); setOverlay(null); shown[cursor].run(); }
+            }} />
+          <ul className="c-palette-list" role="listbox" aria-label="Results">
+            {shown.map((c, i) => (
+              <li key={c.id} role="option" aria-selected={i === cursor} className="c-palette-item" onMouseDown={(e) => { e.preventDefault(); setOverlay(null); c.run(); }}>
+                <span>{c.label}</span><span className="c-meta">{c.hint}</span>
+              </li>
+            ))}
+            {shown.length === 0 && <li className="c-meta c-palette-none">No match</li>}
+          </ul>
+        </Dialog>
+      )}
+
+      {overlay === 'newtask' && (
+        <Dialog label="New task" onClose={() => setOverlay(null)}>
+          <label className="c-label" htmlFor="c-newtask-text">What should the agent do?</label>
+          <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} />
+          <div className="c-sheet-foot"><button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button><button type="button" className="c-btn c-btn-primary">Start task</button></div>
+        </Dialog>
+      )}
+
+      {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
+        <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
+          templates={team.templates} models={team.models} onClose={() => setOverlay(null)}
+          dispatch={sendTeam(overlay === 'newteam' ? null : shownTeam?.id ?? null)} />
+      )}
+
+      {overlay === 'addproject' && projects && (
+        <Dialog label="Add project" onClose={() => setOverlay(null)}>
+          <AddProjectForm onCancel={() => setOverlay(null)} onAdded={(id) => { setOverlay(null); projects.added(id); }} />
+        </Dialog>
+      )}
+
+      {overlay === 'projects' && projects && (
+        <TeamMenu label="Projects" anchor={chip.current} onClose={() => setOverlay(null)} items={[
+          ...projects.list.map((p) => ({ label: p.name, sub: p.id === projects.current ? 'open' : undefined, onSelect: () => { if (p.id !== projects.current) projects.pick(p.id); } })),
+          ...(projects.list.length ? ['-' as const] : []),
+          { label: 'Add project…', onSelect: () => setOverlay('addproject') },
+        ]} />
+      )}
+
+      {overlay === 'settings' && (
+        <Dialog label="Settings" onClose={() => setOverlay(null)} wide>
+          <CalmSettings theme={theme} onTheme={chooseTheme} initial={settingsSection} onClose={() => setOverlay(null)} />
+        </Dialog>
+      )}
+    </div>
+  );
+}

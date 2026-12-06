@@ -1,0 +1,55 @@
+'use client';
+// Add project: a folder (typed, or chosen with the desktop's native folder picker), and the optional check and setup
+// commands the register route takes. The engine answers with the new project's id.
+import { useState, type FormEvent } from 'react';
+import { request } from '../../lib/runner';
+
+export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) => void; onCancel: () => void }) {
+  const [path, setPath] = useState('');
+  const [check, setCheck] = useState('');
+  const [setup, setSetup] = useState('');
+  const [busy, setBusy] = useState<'browse' | 'add' | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const desktop = typeof window !== 'undefined' && window.location.protocol === 'tiller:';
+
+  const browse = async () => {
+    setBusy('browse'); setProblem(null);
+    try {
+      const picked = await request<{ path?: string }>('desktop/pick-folder', {}, { 'x-tiller-desktop': 'pick-folder' });
+      if (picked.path) setPath(picked.path);
+    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
+  };
+
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!path.trim()) return;
+    setBusy('add'); setProblem(null);
+    try {
+      const { id } = await request<{ id: string }>('projects', {
+        path: path.trim(), check: check.trim() || undefined, verification_setup: setup.trim() || undefined,
+      });
+      onAdded(id);
+    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); setBusy(null); }
+  };
+
+  return (
+    <form onSubmit={(e) => void add(e)}>
+      <label className="c-label" htmlFor="c-project-folder">Project folder</label>
+      <div className="c-crow">
+        <input id="c-project-folder" className="c-field" value={path} placeholder="/home/you/code/project" autoComplete="off"
+          onChange={(e) => setPath(e.target.value)} />
+        {desktop && <button type="button" className="c-btn" disabled={busy !== null} onClick={() => void browse()}>{busy === 'browse' ? 'Choosing…' : 'Browse'}</button>}
+      </div>
+      <label className="c-label" htmlFor="c-project-check">Check command <span className="c-meta">optional, runs after every change</span></label>
+      <input id="c-project-check" className="c-field" value={check} placeholder="npm test" autoComplete="off" onChange={(e) => setCheck(e.target.value)} />
+      <label className="c-label" htmlFor="c-project-setup">Setup command <span className="c-meta">optional, runs once before the check</span></label>
+      <input id="c-project-setup" className="c-field" value={setup} placeholder="npm ci" autoComplete="off" onChange={(e) => setSetup(e.target.value)} />
+      {problem && <p className="c-meta" role="alert">{problem}</p>}
+      <div className="c-sheet-foot">
+        <button type="button" className="c-btn" onClick={onCancel}>Cancel</button>
+        <button type="submit" className="c-btn c-btn-primary" disabled={!path.trim() || busy !== null}>{busy === 'add' ? 'Adding…' : 'Add project'}</button>
+      </div>
+    </form>
+  );
+}

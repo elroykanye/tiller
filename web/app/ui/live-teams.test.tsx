@@ -1,0 +1,144 @@
+// The live data source for the app: the snapshot and each task's session from the engine, and the frame routes posting
+// to the engine (send, steer, queue, stop, review, answers). Read with a fake client, never a live server.
+import { describe, expect, it, vi } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import type { CommandRequest, EditAnswer, NativeConversation, SessionInput, Snapshot } from '../../lib/teams-api';
+import { useLiveTeams } from './live-teams';
+import { mockSnapshot } from './teams-mock';
+import type { TeamsClient } from './teams-client';
+
+const team = mockSnapshot.teams[0];
+const iconCk = team.tasks.find((t) => t.id === 'icon')!.checkpoint!.sessionId!;
+const sessions: Record<string, NativeConversation> = {
+  's-platform': { version: 1, session: 's-platform', revision: 'r', state: 'working', owner: { surface: 'desktop', epoch: 'ep7' }, context: null, approvals: [], held: [], entries: [] },
+  [iconCk]: { version: 1, session: iconCk, revision: 'r', entries: [{ entry: 'w', type: 'message', role: 'toolResult', text: '', model: null, tool: 'edit', error: false, calls: [],
+    verified: { cwd: '/w', path: 'src/icon.rs', sha256: 'h', patch: '@@ -1,1 +1,1 @@\n-a\n+b\n' } }] },
+};
+const fake = (snap: Snapshot = mockSnapshot) => {
+  const c = {
+    snapshot: vi.fn(async () => snap),
+    session: vi.fn(async (_p: string, s: string) => sessions[s] ?? { version: 1, session: s, revision: 'r', entries: [] }),
+    command: vi.fn(async (_p: string, _r: CommandRequest) => ({ requestId: 'x', teamId: team.id, revision: 8, cursor: 2 })),
+    input: vi.fn(async (_p: string, _s: string, _i: SessionInput) => ({ accepted: true })),
+    stop: vi.fn(async (_p: string, _s: string, _e: string) => ({})),
+    answerEdit: vi.fn(async (_p: string, _s: string, _id: string, _a: EditAnswer) => ({})),
+  };
+  return c as typeof c & TeamsClient;
+};
+const live = async (c = fake()) => {
+  const h = renderHook(() => useLiveTeams('pi-workbench', c, { pollMs: 0 }));
+  await waitFor(() => expect(h.result.current.status).toBe('live'));
+  return h;
+};
+
+describe('useLiveTeams', () => {
+  it('reads the snapshot and each task session, into the frame view models', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    expect(c.snapshot).toHaveBeenCalledWith('pi-workbench');
+    expect(c.session).toHaveBeenCalledWith('pi-workbench', 's-platform');
+    expect(result.current.workspace.sample).toBe(false);
+    expect(result.current.conversations.restore.running).toBe(true);
+    expect(result.current.changes.icon.files.map((f) => f.path)).toEqual(['src/icon.rs']);
+  });
+
+  it('sends while idle, steers while the session works, and queues a follow-up, each with a fresh request id', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onSend!('restore', 'use the saved id'));
+    await act(() => result.current.routes.onQueue!('restore', 'then the tests'));
+    expect(c.input.mock.calls.map((x) => [x[0], x[1], x[2].action, x[2].text])).toEqual([
+      ['pi-workbench', 's-platform', 'steer', 'use the saved id'], ['pi-workbench', 's-platform', 'follow_up', 'then the tests'],
+    ]);
+    const ids = c.input.mock.calls.map((x) => x[2].request_id);
+    expect(ids[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('stops with the observed writer epoch', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onStop!('restore'));
+    expect(c.stop).toHaveBeenCalledWith('pi-workbench', 's-platform', 'ep7');
+  });
+
+  it('reviews a task with the team revision and the checkpoint entry', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onReview!('icon', false, 'v-icon'));
+    expect(c.command).toHaveBeenCalledWith('pi-workbench', expect.objectContaining({ teamId: team.id, revision: team.revision,
+      command: { kind: 'review_task', taskId: 'icon', accepted: false, entryId: 'v-icon' } }));
+  });
+
+  it('answers an inbox command with the chosen choice id, and an edit with its epoch', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onAnswer!('cal', 'ib-npm', 'Deny'));
+    expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'answer', itemId: 'ib-npm', choiceId: 'deny' } }));
+    await act(() => result.current.routes.onAnswer!('restore', 'ed-restore', 'Rejected'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', { epoch: expect.any(String), approved: false });
+  });
+
+  it('allows all edits for a lane by approving the edit and setting the lane to Allow edits', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onAnswer!('restore', 'ed-restore', 'Allowed, and edits allowed for this task'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', expect.objectContaining({ approved: true }));
+    expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
+  });
+
+  it('reports a failed read as an error, with the server message', async () => {
+    const c = fake();
+    c.snapshot.mockRejectedValueOnce(new Error('engine not running'));
+    const { result } = renderHook(() => useLiveTeams('pi-workbench', c, { pollMs: 0 }));
+    await waitFor(() => expect(result.current.status).toBe('error'));
+    expect(result.current.error).toBe('engine not running');
+  });
+});
+
+describe('team commands in order (board handoff caller duty)', () => {
+  it('sends the settings save one command at a time, each with the revision from the previous receipt', async () => {
+    const c = fake();
+    const order: string[] = [];
+    let release!: () => void;
+    const first = new Promise<void>((r) => { release = r; });
+    c.command.mockImplementation(async (_p: string, r: CommandRequest) => {
+      order.push(`${r.command.kind}@${r.revision}`);
+      if (order.length === 1) await first;
+      return { requestId: r.requestId, teamId: team.id, revision: (r.revision ?? 0) + 1, cursor: 1 };
+    });
+    const { result } = await live(c);
+    const send = result.current.routes.onTeamCommand;
+    let all!: Promise<unknown>;
+    act(() => {
+      all = Promise.all([
+        send(team.id, { kind: 'configure', changes: { name: 'Sprint' } }),
+        send(team.id, { kind: 'remove_lane', laneId: 'ln-data' }),
+        send(team.id, { kind: 'add_lane', spec: team.lanes[0] }),
+        send(team.id, { kind: 'edit_lane', laneId: 'ln-platform', changes: { scope: 'crates' } }),
+      ]);
+    });
+    await waitFor(() => expect(order).toEqual([`configure@${team.revision}`]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual([`configure@${team.revision}`]);
+    release();
+    await act(async () => { await all; });
+    expect(order).toEqual([`configure@${team.revision}`, `remove_lane@${team.revision + 1}`, `add_lane@${team.revision + 2}`, `edit_lane@${team.revision + 3}`]);
+  });
+
+  it('creates a team with no team id and no revision', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onTeamCommand(null, { kind: 'create', spec: { ...team, lanes: [] } as never }));
+    expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ teamId: null, revision: null }));
+  });
+
+  // The engine binds only these provider names (teams.rs platform()); 'openai' was refused with "Provider openai is
+  // unavailable in the bundled subscription runtime" and the manager never started.
+  it('offers the models Pi lists, under the provider names the engine binds', async () => {
+    const c = fake();
+    c.models = vi.fn(async () => ({ gpt: ['gpt-5-codex'], claude: ['claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-opus' }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'claude-opus' }]));
+  });
+});

@@ -1,0 +1,150 @@
+'use client';
+// Settings (prototype settings.png): a Pi group and a Tiller group. Values are read from the local runner; a setting
+// with no route says so instead of showing a control that saves nothing.
+import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { request, type Login } from '../../lib/runner';
+import { Kbd, Segmented } from './frame-parts';
+
+export const SETTINGS_GROUPS = [
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts'] },
+  { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
+] as const;
+export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
+const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
+type Theme_ = 'light' | 'dark';
+
+export const KEYS: [string, string][] = [
+  ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New task'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
+  ['Ctrl 1–9', 'Jump to a task'], ['↵', 'Send, or answer the waiting card'], ['Alt ↵', 'Queue a follow-up'],
+  ['Shift Tab', 'Change the permission mode'], ['Esc', 'Stop the agent, or close'],
+];
+
+type Models = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
+type Connections = { gpt: boolean; claude: boolean; problems?: Partial<Record<'GPT' | 'Claude', string | null>> };
+
+/** One read per section, with its error kept as the runner reported it. */
+function useRead<T>(path: string) {
+  const [state, setState] = useState<{ value?: T; error?: string }>({});
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    const abort = new AbortController();
+    request<T>(path, undefined, undefined, abort.signal)
+      .then((value) => { if (!abort.signal.aborted) setState({ value }); })
+      .catch((e: unknown) => { if (!abort.signal.aborted) setState({ error: e instanceof Error ? e.message : String(e) }); });
+    return () => abort.abort();
+  }, [path, round]);
+  return { ...state, reread: useCallback(() => setRound((n) => n + 1), []) };
+}
+
+const Row = ({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) => (
+  <div className="c-palette-item"><span><b>{label}</b>{hint && <span className="c-meta"> · {hint}</span>}</span><span>{children}</span></div>
+);
+const Problem = ({ text }: { text: string }) => <p className="c-meta" role="alert">{text}</p>;
+const Lives = ({ children }: { children: ReactNode }) => <p className="c-meta">{children}</p>;
+
+function ModelsSection() {
+  const { value, error } = useRead<Models>('settings/pi/models');
+  return (
+    <>
+      <h2 className="c-group-label">Default model per subscription</h2>
+      {error ? <Problem text={error} /> : !value ? <Lives>Reading Pi’s models…</Lives> : (
+        <>
+          <Row label="GPT" hint={`${value.gpt.length} models`}><code>{value.default_gpt}</code></Row>
+          <Row label="Claude" hint={`${value.claude.length} models`}><code>{value.default_claude}</code></Row>
+        </>
+      )}
+      <Lives>A model for each kind of work (chat, plan, build, review, explore, quick jobs) has no engine route yet. Each team lane
+        chooses its own model in Team settings.</Lives>
+    </>
+  );
+}
+
+const NAMES = { GPT: 'ChatGPT', Claude: 'Claude' } as const;
+
+/** Pi's own login for each subscription: started here, then followed until it connects or fails. */
+function AccountsSection() {
+  const { value, error, reread } = useRead<Connections>('connections');
+  const [login, setLogin] = useState<{ provider: 'GPT' | 'Claude'; progress: Login } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const pending = login?.progress.pending ? login.provider : null;
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => {
+      request<Login>('connect/' + pending)
+        .then((progress) => { setLogin({ provider: pending, progress }); if (progress.connected) reread(); })
+        .catch(() => setProblem('Could not read the sign-in status.'));
+    }, 700);
+    return () => clearInterval(timer);
+  }, [pending, reread]);
+  const signIn = (provider: 'GPT' | 'Claude') => {
+    setProblem(null);
+    request<Login>('connect/' + provider, {})
+      .then((progress) => { setLogin({ provider, progress }); if (progress.connected) reread(); })
+      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+  };
+  if (error) return <Problem text={error} />;
+  if (!value) return <Lives>Reading the subscriptions…</Lives>;
+  return (
+    <>
+      {(['GPT', 'Claude'] as const).map((p) => {
+        const on = p === 'GPT' ? value.gpt : value.claude;
+        const note = value.problems?.[p];
+        return (
+          <div key={p} role="group" aria-label={p}>
+            <Row label={NAMES[p]}>{on ? 'Signed in' : (
+              <button type="button" className="c-btn" disabled={pending === p} onClick={() => signIn(p)}>{pending === p ? 'Signing in…' : `Sign in to ${NAMES[p]}`}</button>
+            )}</Row>
+            {note && <p className="c-meta">{note}</p>}
+          </div>
+        );
+      })}
+      {login?.progress.pending && login.progress.url && (
+        <p className="c-meta"><a href={login.progress.url} target="_blank" rel="noreferrer">Continue signing in to {NAMES[login.provider]} in your browser</a></p>
+      )}
+      {login?.progress.error && <Problem text={login.progress.error} />}
+      {problem && <Problem text={problem} />}
+    </>
+  );
+}
+
+export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () => {} }: {
+  theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; onClose?: () => void;
+}) {
+  const [section, setSection] = useState<SettingsSection>(initial);
+  const step = (e: KeyboardEvent<HTMLDivElement>) => {
+    const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const next = ALL[(ALL.indexOf(section) + d + ALL.length) % ALL.length];
+    setSection(next);
+    (e.currentTarget.querySelector(`[data-section="${next}"]`) as HTMLElement | null)?.focus();
+  };
+  return (
+    <div className="c-settings">
+      <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={step}>
+        {SETTINGS_GROUPS.map((g) => (
+          <Fragment key={g.label}>
+            <h2 className="c-group-label" role="presentation">{g.label}</h2>
+            {g.sections.map((s) => (
+              <button key={s} type="button" role="tab" data-section={s} aria-selected={section === s} tabIndex={section === s ? 0 : -1}
+                onClick={() => setSection(s)}>{s}</button>
+            ))}
+          </Fragment>
+        ))}
+      </div>
+      <div className="c-settings-body" role="tabpanel" aria-label={section}>
+        {section === 'Models' && <ModelsSection />}
+        {section === 'Accounts' && <AccountsSection />}
+        {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
+          Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
+        {section === 'Appearance' && (
+          <div className="c-field-row">
+            <span className="c-label">Theme</span>
+            <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
+          </div>
+        )}
+        {section === 'Keyboard' && KEYS.map(([k, what]) => <Row key={k} label={what}><Kbd>{k}</Kbd></Row>)}
+      </div>
+    </div>
+  );
+}
