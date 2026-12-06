@@ -1,0 +1,3 @@
+# Engine entry points pass each field of a request or entry as its own argument (up to 12 today, across providers,
+# server and native sessions). The default limit of 7 would flag them all for no change in behaviour.
+too-many-arguments-threshold = 12

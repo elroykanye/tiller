@@ -189,14 +189,13 @@ pub(super) async fn snapshot(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Could not inspect the lane writer",
                     )
-                })? {
-                    if owner["busy"] == true {
+                })?
+                    && owner["busy"] == true {
                         lane["session"]["status"] = json!("working");
                         if let Some(label) = owner["task"].as_str().filter(|s| !s.is_empty()) {
                             lane["status"] = json!(label.chars().take(160).collect::<String>());
                         }
                     }
-                }
                 lane["session"]["projectId"] = json!(project_id);
                 sessions.push((id, project_id, Some(lane["id"].clone())));
             }
@@ -2057,8 +2056,8 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             return Ok(());
         }
         if l["stopRequested"] == "immediate" {
-            if let Some(owner) = writer {
-                if let Some(epoch) = owner["epoch"]
+            if let Some(owner) = writer
+                && let Some(epoch) = owner["epoch"]
                     .as_str()
                     .and_then(|s| Uuid::parse_str(s).ok())
                 {
@@ -2070,7 +2069,6 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                     )
                     .map_err(|e| e.to_string())?;
                 }
-            }
             continue;
         }
         if received || !active || l["state"] != "running" {

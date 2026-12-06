@@ -1462,11 +1462,11 @@ fn launch_exchange(
 ) -> oneshot::Receiver<Result<String, String>> {
     let seed = if recipient.reply_session.is_none() {
         transcript_context(
-            chat_context::retained(&recipient, recipient.messages.len()),
+            chat_context::retained(recipient, recipient.messages.len()),
             "Recent messages in the receiving chat.",
         )
     } else {
-        chat_context::inherited(&recipient)
+        chat_context::inherited(recipient)
     };
     let session = recipient
         .reply_session

@@ -1,13 +1,16 @@
 use crate::Rules;
 use serde_json::{Value, json};
 
+/// A starter's lanes: name, scope and model.
+type Lanes<'a> = Vec<(&'a str, &'a str, &'a Value)>;
+
 /// Configuration starters, marked `builtin` so the UI can tell them from templates a user saved. Presets never create
 /// sessions or dispatch work.
 pub(crate) fn builtins() -> Vec<Value> {
     let gpt = json!({"provider":"openai-codex","id":"gpt-5-codex"});
     let claude = json!({"provider":"claude-code-cli","id":"sonnet"});
     let opposite = json!({"strategy":"opposite_vendor"});
-    let sets: Vec<(&str, &str, Vec<(&str, &str, &Value)>)> = vec![
+    let sets: Vec<(&str, &str, Lanes)> = vec![
         (
             "two",
             "Manager and two lanes",

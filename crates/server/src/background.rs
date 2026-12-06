@@ -291,7 +291,8 @@ pub(super) fn listen(app: &Arc<App>) {
         let mut retry = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
-                event=events.recv()=>{let Some(event)=event else{break};if let Err(e)=persist_event(&folder,&event){eprintln!("Background completion could not be journaled: {e}");}if let Some(app)=weak.upgrade(){
+                event=events.recv()=>{let Some(event)=event else{break};if let Err(e)=persist_event(&folder,&event){eprintln!("Background completion could not be journaled: {e}");}
+                if let Some(app)=weak.upgrade(){
                     super::operations::alert(&app,"A background task finished.");
                     let _=super::ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"background task","id":event.task_id,"chat":event.chat_id,"action":"finished"})]);
                 }pending.insert(event.task_id,event);},

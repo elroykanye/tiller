@@ -509,38 +509,6 @@ fn history_page(
     (history, older)
 }
 
-#[cfg(test)]
-mod history_tests {
-    use super::*;
-
-    #[test]
-    fn an_inserted_decision_does_not_shift_the_next_page() {
-        let records = |max| {
-            (1..=max).rev().map(|timestamp_ms| DecisionRecord {
-                nonce: "test".into(),
-                tool: "mcp__fixture__send".into(),
-                owner: "chat".into(),
-                kind: "chat".into(),
-                allow: true,
-                timestamp_ms,
-                outcome: None,
-            })
-        };
-        let (first, before) = history_page(records(52), None);
-        assert_eq!(first.len(), 50);
-        assert_eq!(before.as_deref(), Some("3:test"));
-        let (second, before) = history_page(records(53), Some((3, "test")));
-        assert_eq!(
-            second
-                .iter()
-                .map(|entry| entry.timestamp_ms)
-                .collect::<Vec<_>>(),
-            vec![2, 1]
-        );
-        assert!(before.is_none());
-    }
-}
-
 pub fn operation(
     app: &App,
     project: Option<&str>,
@@ -572,4 +540,36 @@ pub fn session<'a>(app: &'a App, operation: Option<&'a FsPath>) -> Option<McpSes
         home: app.connectors.root(),
         operation,
     })
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn an_inserted_decision_does_not_shift_the_next_page() {
+        let records = |max| {
+            (1..=max).rev().map(|timestamp_ms| DecisionRecord {
+                nonce: "test".into(),
+                tool: "mcp__fixture__send".into(),
+                owner: "chat".into(),
+                kind: "chat".into(),
+                allow: true,
+                timestamp_ms,
+                outcome: None,
+            })
+        };
+        let (first, before) = history_page(records(52), None);
+        assert_eq!(first.len(), 50);
+        assert_eq!(before.as_deref(), Some("3:test"));
+        let (second, before) = history_page(records(53), Some((3, "test")));
+        assert_eq!(
+            second
+                .iter()
+                .map(|entry| entry.timestamp_ms)
+                .collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert!(before.is_none());
+    }
 }

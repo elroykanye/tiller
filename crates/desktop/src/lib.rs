@@ -639,13 +639,12 @@ pub fn webview<'a>(
         .with_new_window_req_handler(|url, _| {
             if url.parse::<Uri>().is_ok_and(|uri| {
                 matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
-            }) {
-                if let Err(error) =
+            })
+                && let Err(error) =
                     gio::AppInfo::launch_default_for_uri(&url, gio::AppLaunchContext::NONE)
                 {
                     eprintln!("Unable to open external link: {error}");
                 }
-            }
             NewWindowResponse::Deny
         })
 }

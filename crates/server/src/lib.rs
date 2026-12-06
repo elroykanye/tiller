@@ -1300,7 +1300,7 @@ async fn deliver_message(
                 provider: input.run_model.clone(),
                 mode: mode.into(),
                 reviewer: input.review_model.clone(),
-                delivery: input.delivery.clone(),
+                delivery: input.delivery,
             });
         }
     }
@@ -1611,8 +1611,8 @@ fn launch_chat(
                     {
                         message.context_usage = serde_json::to_value(context).ok();
                     }
-                    if compacted {
-                        if let Err(e) =
+                    if compacted
+                        && let Err(e) =
                             continuity::snapshot(&app, chat, "After automatic Pi compaction")
                         {
                             add_message(
@@ -1622,7 +1622,6 @@ fn launch_chat(
                                 None,
                             );
                         }
-                    }
                 }
                 Err(problem) => add_message(chat, "Tiller", problem, None),
             }
@@ -1765,7 +1764,7 @@ async fn reply_action(
                         provider: saved.provider.clone(),
                         mode: saved.mode.clone(),
                         reviewer: saved.reviewer.clone(),
-                        delivery: saved.delivery.clone(),
+                        delivery: saved.delivery,
                         references: original.references.clone(),
                         reference_context: original.reference_context.clone(),
                     });
@@ -2291,7 +2290,7 @@ mod chat_reference_tests {
             version: excerpt.version,
             image: false,
         });
-        let prompt = read_references(folder.path(), &[reference.clone()], None).unwrap();
+        let prompt = read_references(folder.path(), std::slice::from_ref(&reference), None).unwrap();
         assert!(prompt.contains("lines 2–2") && prompt.contains("selected"));
         assert!(!prompt.contains("first") && !prompt.contains("last"));
         fs::write(&file, "first\nchanged\nlast\n").unwrap();
@@ -2468,7 +2467,7 @@ async fn finish_job(
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
             add_message(chat, "Tiller", text, Some(id.to_owned()));
         }
-        if let Err(problem) = persist(&app, &mut data) {
+        if let Err(problem) = persist(app, &mut data) {
             eprintln!("Could not save result: {}", problem.kind());
         }
     }
@@ -2615,7 +2614,7 @@ async fn update_run(app: &App, id: &str, apply: impl FnOnce(&mut Run)) -> Result
         .ok_or("Run is no longer active.")?;
     apply(run);
     let snapshot = run.clone();
-    persist(&app, &mut data).map_err(|_| "Local state could not be saved.")?;
+    persist(app, &mut data).map_err(|_| "Local state could not be saved.")?;
     Ok(snapshot)
 }
 
@@ -4421,7 +4420,7 @@ async fn prepare_delivery(
         run.evidence
             .begin(RunPhase::PreparingDelivery, evidence_now());
         run.accepting_input = false;
-        persist(&app, &mut data).map_err(|_| "Could not save delivery state.")?;
+        persist(app, &mut data).map_err(|_| "Could not save delivery state.")?;
         delivery
     };
     let _apply = app.applying.lock().await;

@@ -278,7 +278,7 @@ export default pi => {{
                     7 if latest.contains("stage answer.txt") => Some(("git_stage",json!({"paths":["answer.txt"]}))),
                     8 if latest.contains("commit it locally") => Some(("git_commit",json!({"paths":["answer.txt"],
                         "message":"Verify managed edit","author_name":"Fixture","author_email":"fixture@example.invalid"}))),
-                    6 | 7 | 8 | 9 => None,
+                    6..=9 => None,
                     _ => panic!("Unexpected fixture turn {turn}"),
                 }};
                 let answer = if latest.contains("Finish the checks after the correction.") {"Recovered instruction received."}
@@ -3643,27 +3643,27 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     fs::write(cwd.join("retry.txt"),"wait\n").unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":cwd}))).await;
     let project = project["id"].as_str().unwrap();
-    let mut options = request(&router, "/api/settings/pi/runtime", None).await["overrides"].clone();
+    let mut options = request(router, "/api/settings/pi/runtime", None).await["overrides"].clone();
     options["compaction"] = json!({"enabled":false,"keepRecentTokens":16});
-    request(&router, "/api/settings/pi/runtime", Some(options)).await;
+    request(router, "/api/settings/pi/runtime", Some(options)).await;
     let chat = request(
-        &router,
+        router,
         "/api/chats",
         Some(json!({"project_id":project,"model":"GPT"})),
     )
     .await;
     let id = chat["id"].as_str().unwrap();
     let route = format!("/api/chats/{id}/schedules");
-    let job=request(&router,&route,Some(json!({"action":"create","prompt":"Summarize this test project.","timezone":"UTC","cron":"23 9 * * *","recurring":true,"expires_after_days":7}))).await;
+    let job=request(router,&route,Some(json!({"action":"create","prompt":"Summarize this test project.","timezone":"UTC","cron":"23 9 * * *","recurring":true,"expires_after_days":7}))).await;
     let original = job["jobs"][0]["id"].clone();
     for prompt in [
         "We are documenting a garden. Remember three plants: purple iris, thyme, and yellow daffodil. Acknowledge briefly.",
         "What three plants are we documenting? List them.",
     ] {
-        request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","manual":false,"auto":true}))).await;
+        request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":prompt,"chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","manual":false,"auto":true}))).await;
         tokio::time::timeout(Duration::from_secs(100), async {
             loop {
-                let w = request(&router, "/api/state", None).await;
+                let w = request(router, "/api/state", None).await;
                 if w["chats"]
                     .as_array()
                     .unwrap()
@@ -3681,7 +3681,7 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
         .unwrap();
     }
     request(
-        &router,
+        router,
         &format!("/api/chats/{id}/context/compact"),
         Some(json!({"instructions":"Keep the list of plants and next work."})),
     )
@@ -3708,7 +3708,7 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     })
     .await
     .expect("Pi must persist compaction and the extension must reconcile the durable registry");
-    let after = request(&router, &route, None).await;
+    let after = request(router, &route, None).await;
     assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(after["jobs"][0]["id"], original);
     let compacted = registry.entries(id).unwrap();

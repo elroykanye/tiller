@@ -68,8 +68,8 @@ impl Outbound {
         {
             return Err("Choose up to six project files for Gmail or Jira. Only a Gmail image may be inline.".into());
         }
-        if let Some(issue) = &self.jira {
-            if self.action != "jira_create"
+        if let Some(issue) = &self.jira
+            && (self.action != "jira_create"
                 || !safe_id(&issue.project_key)
                 || issue.issue_type_id.is_empty()
                 || issue.issue_type_id.len() > 32
@@ -84,10 +84,9 @@ impl Outbound {
                 || serde_json::to_vec(&issue.fields)
                     .map_err(|e| e.to_string())?
                     .len()
-                    > 32000
-            {
-                return Err("Invalid Jira project, issue type or additional fields.".into());
-            }
+                    > 32000)
+        {
+            return Err("Invalid Jira project, issue type or additional fields.".into());
         }
         match self.action.as_str() {
             "jira_create"
@@ -96,9 +95,7 @@ impl Outbound {
                     && !self.subject.trim().is_empty()
                     && self.subject.chars().count() <= 255
                     && self.thread.is_empty() =>
-            {
-                ()
-            }
+            {}
             "slack_post" | "slack_react"
                 if safe_id(&self.target)
                     && self.thread.len() < 32
@@ -119,21 +116,15 @@ impl Outbound {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b".-_+@".contains(&b))
                     && !self.subject.trim().is_empty() =>
-            {
-                ()
-            }
+            {}
             "bitbucket_pipeline"
                 if !self.subject.is_empty()
                     && self.text.len() <= 150
                     && !self.text.chars().any(char::is_control) =>
-            {
-                ()
-            }
+            {}
             "confluence_create" | "confluence_update"
                 if self.target.starts_with("https://") && !self.subject.trim().is_empty() =>
-            {
-                ()
-            }
+            {}
             "jira_comment" | "jira_attach" if self.target.starts_with("https://") => (),
             _ => return Err("Unsupported action or invalid destination.".into()),
         }

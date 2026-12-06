@@ -194,9 +194,7 @@ pub(super) fn record(
         Err(problem)
             if problem.kind() == io::ErrorKind::AlreadyExists
                 && fs::symlink_metadata(parent)?.is_dir() =>
-        {
-            ()
-        }
+        {}
         Err(problem) => return Err(problem),
     }
     let output = tempfile::NamedTempFile::new_in(parent)?;

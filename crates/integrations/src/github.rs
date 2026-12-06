@@ -215,7 +215,7 @@ impl GitHub {
     }
 
     pub async fn cancel(&self) {
-        Self::cancel_pending(&mut *self.lock_session());
+        Self::cancel_pending(&mut self.lock_session());
     }
 
     pub async fn disconnect(&self) {

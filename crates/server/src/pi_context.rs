@@ -41,9 +41,7 @@ fn write(directory: &FsPath, assembly: &[PiRequest]) -> io::Result<Uuid> {
         Err(problem)
             if problem.kind() == io::ErrorKind::AlreadyExists
                 && fs::symlink_metadata(directory)?.is_dir() =>
-        {
-            ()
-        }
+        {}
         Err(problem) => return Err(problem),
     }
     let id = Uuid::new_v4();

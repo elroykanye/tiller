@@ -556,9 +556,7 @@ fn drive(
                         problem.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) =>
-                {
-                    ()
-                }
+                {}
                 Err(_) => break,
             }
         }

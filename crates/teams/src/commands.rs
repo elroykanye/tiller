@@ -524,12 +524,12 @@ pub(crate) fn apply(
             let accepted = c["accepted"]
                 .as_bool()
                 .ok_or_else(|| invalid("Choose accept or return"))?;
-            if let Some(expected) = c.get("entryId") {
-                if !expected.is_string() || expected != &task["checkpoint"]["entryId"] {
-                    return Err(conflict(
-                        "A newer checkpoint is awaiting review. Open that checkpoint before answering.",
-                    ));
-                }
+            if let Some(expected) = c.get("entryId")
+                && (!expected.is_string() || expected != &task["checkpoint"]["entryId"])
+            {
+                return Err(conflict(
+                    "A newer checkpoint is awaiting review. Open that checkpoint before answering.",
+                ));
             }
             let note = match c.get("note") {
                 None | Some(Value::Null) => None,
@@ -751,21 +751,20 @@ pub(crate) fn apply(
                     });
                 }
             }
-            if let Some(lane) = lane {
-                if !team["inbox"]
+            if let Some(lane) = lane
+                && !team["inbox"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|i| i["laneId"] == lane && i["status"] == "pending")
-                {
-                    let l = find(team, "lanes", &lane)?;
-                    if l["state"] == "needs_you" {
-                        l["state"] = json!(if l["taskId"].is_null() {
-                            "idle"
-                        } else {
-                            "running"
-                        })
-                    }
+            {
+                let l = find(team, "lanes", &lane)?;
+                if l["state"] == "needs_you" {
+                    l["state"] = json!(if l["taskId"].is_null() {
+                        "idle"
+                    } else {
+                        "running"
+                    })
                 }
             }
             Ok(("inbox", key.into()))
