@@ -371,7 +371,7 @@ pub(super) fn safe_name(path: &Path) -> bool {
         })
 }
 
-async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
+async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String> {
     if !git(dir, &["rev-parse", "--show-toplevel"])
         .await
         .is_ok_and(|root| Path::new(root.trim_end()) == dir)
@@ -381,35 +381,37 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
             let mut files = Vec::new();
             let mut folders = vec![PathBuf::new()];
             let mut seen = 0;
+            let mut incomplete = false;
             while let Some(folder) = folders.pop() {
                 let entries = match fs::read_dir(dir.join(&folder)) {
                     Ok(entries) => entries,
-                    Err(_) if !folder.as_os_str().is_empty() => continue,
+                    Err(_) if !folder.as_os_str().is_empty() => { incomplete = true; continue; },
                     Err(_) => return Err("The project folder could not be read.".into()),
                 };
-                for entry in entries.flatten() {
+                for entry in entries {
+                    let entry = match entry { Ok(entry) => entry, Err(_) => { incomplete = true; continue; } };
                     if seen >= 20_000 || files.len() >= 4_000 {
                         files.sort_unstable();
-                        return Ok(files);
+                        return Ok((files, true));
                     }
                     seen += 1;
                     let path = folder.join(entry.file_name());
                     if !safe_name(&path) {
                         continue;
                     }
-                    if let Ok(kind) = entry.file_type() {
-                        if kind.is_dir() {
-                            folders.push(path);
-                        } else if kind.is_file()
-                            && let Some(path) = path.to_str()
-                        {
-                            files.push(path.to_owned());
-                        }
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => folders.push(path),
+                        Ok(kind) if kind.is_file() => match path.to_str() {
+                            Some(path) => files.push(path.to_owned()),
+                            None => incomplete = true,
+                        },
+                        Ok(_) => {},
+                        Err(_) => incomplete = true,
                     }
                 }
             }
             files.sort_unstable();
-            Ok(files)
+            Ok((files, incomplete))
         })
         .await
         .map_err(|_| "The project folder could not be read.".to_owned())?;
@@ -425,7 +427,11 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
         ],
     )
     .await?;
-    Ok(normalize_paths(&paths))
+    Ok((normalize_paths(&paths), false))
+}
+
+async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
+    all_files_with_status(dir).await.map(|(files, _)| files)
 }
 
 pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, String> {
@@ -920,7 +926,7 @@ pub async fn search(
     query: String,
     filter: String,
 ) -> Result<serde_json::Value, String> {
-    let paths = all_files(dir).await?;
+    let (paths, incomplete) = all_files_with_status(dir).await?;
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut hits = Vec::new();
@@ -959,13 +965,13 @@ pub async fn search(
                         line[start..].chars().take(220).collect()
                     };
                     if hits.len() == 200 {
-                        return serde_json::json!({"hits":hits,"limited":true});
+                        return serde_json::json!({"hits":hits,"limited":true,"incomplete":incomplete});
                     }
                     hits.push(serde_json::json!({"path":path,"line":index+1,"excerpt":excerpt}));
                 }
             }
         }
-        serde_json::json!({"hits":hits,"limited":false})
+        serde_json::json!({"hits":hits,"limited":false,"incomplete":incomplete})
     })
     .await
     .map_err(|_| "Could not search project files.".into())
@@ -1670,6 +1676,16 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[tokio::test]
+    async fn content_search_reports_an_incomplete_non_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "nothing relevant").unwrap(); }
+        let result = super::search(root.path(), "needle".into(), String::new()).await.unwrap();
+        assert_eq!(result["hits"], serde_json::json!([]));
+        assert_eq!(result["limited"], false);
+        assert_eq!(result["incomplete"], true);
+    }
 
     #[tokio::test]
     async fn tree_status_reports_real_working_tree_changes() {
