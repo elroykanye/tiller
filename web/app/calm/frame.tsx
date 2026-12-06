@@ -139,6 +139,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
   const [view, setView] = useState<View>('chat');
   const [panel, setPanel] = useState<PanelKey>('changes');
+  // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
+  const [boardPanel, setBoardPanel] = useState(false);
   const hasProject = workspace.project !== '';
   const [overlay, setOverlay] = useState<Overlay>(null);
   const overlayRef = useRef<Overlay>(null);
@@ -214,13 +216,20 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     ] : []),
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
-    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => setPanel(p.key) })),
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { setPanel(p.key); setBoardPanel(true); } })),
     ...links.map((l) => ({ id: `link:${l.id}`, label: l.label, hint: l.hint, run: () => navigate(l.href) })),
   ], [workspace.tasks, theme, chooseTheme, team, links, navigate, hasProject]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
 
+  const onBoard = mainMode === 'board' && team !== null;
+  const panelShown = !onBoard || boardPanel;
+  const pickPanel = (key: PanelKey) => {
+    if (!onBoard) { setPanel(key); return; }
+    if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
+    setPanel(key); setBoardPanel(true); setLaneId(null);
+  };
   const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
 
   return (
@@ -331,7 +340,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
             <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
               onMessage={() => setLaneId(null)} models={team.models} />
-          ) : (
+          ) : panelShown && (
           <div className="c-panel">
             <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
             <div className="c-panel-body">
@@ -357,7 +366,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             {PANELS.map((p, n) => (
               <span key={p.key} className="c-strip-item">
                 {(n === 6 || n === 9) && <span className="c-strip-sep" aria-hidden="true" />}
-                <button type="button" aria-label={p.label} title={p.label} aria-pressed={panel === p.key} onClick={() => setPanel(p.key)}>
+                <button type="button" aria-label={p.label} title={p.label} aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
                   <p.icon size={16} aria-hidden="true" />
                 </button>
               </span>

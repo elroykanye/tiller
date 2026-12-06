@@ -86,7 +86,7 @@ export function TeamChannel({ team, dispatch, prefill }: TeamChannelProps) {
           <div>
             <div className="c-chan-c">
               <input ref={input} className="c-field" aria-label="Message the team" autoComplete="off" value={draft}
-                placeholder="Message the manager, or start with @Platform to message a lane directly"
+                placeholder={team.lanes[0] ? `Message the manager, or start with @${team.lanes[0].name} to message a lane directly` : 'Message the manager'}
                 onChange={(e) => { setDraft(e.target.value); setError(null); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } }} />
               <button type="button" className="c-btn c-btn-primary" onClick={send}><Icon name="send" /> Send</button>

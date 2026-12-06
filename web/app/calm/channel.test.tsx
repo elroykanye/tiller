@@ -33,6 +33,16 @@ describe('TeamChannel', () => {
     expect(dispatch).toHaveBeenLastCalledWith({ kind: 'message', to: 'ln-platform', text: 'run the tests' });
   });
 
+  it('suggests @ with the team\'s own first lane, and only the manager when there are no lanes', () => {
+    const named = team();
+    named.lanes[0].name = 'Builder';
+    const { unmount } = render(<TeamChannel team={named} dispatch={vi.fn()} />);
+    expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveAttribute('placeholder', 'Message the manager, or start with @Builder to message a lane directly');
+    unmount();
+    render(<TeamChannel team={{ ...team(), lanes: [] }} dispatch={vi.fn()} />);
+    expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveAttribute('placeholder', 'Message the manager');
+  });
+
   it('an unknown @name is refused on screen and nothing is sent', async () => {
     const dispatch = vi.fn();
     render(<TeamChannel team={team()} dispatch={dispatch} />);
