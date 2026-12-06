@@ -171,3 +171,19 @@ describe('Team settings', () => {
     expect(sent(p).at(-1)).toEqual({ kind: 'delete_team' });
   });
 });
+
+describe('one primary button per sheet', () => {
+  it('in Team settings, Save changes is the primary and Next is a plain button', () => {
+    setup({ mode: 'edit', team: team() });
+    const primaries = screen.getAllByRole('button').filter((b) => b.classList.contains('c-btn-primary'));
+    expect(primaries.map((b) => b.textContent)).toEqual(['Save changes']);
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('c-btn');
+  });
+
+  it('in New team, Next is the primary until the last step', () => {
+    setup({ mode: 'create' });
+    const foot = document.querySelector('.c-sheet-foot') as HTMLElement;
+    const primaries = within(foot).getAllByRole('button').filter((b) => b.classList.contains('c-btn-primary'));
+    expect(primaries.map((b) => b.textContent)).toEqual(['Next']);
+  });
+});

@@ -318,7 +318,7 @@ export function TeamWizard(props: TeamWizardProps) {
           </>}
           <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you · {w.slots} at once</span>
           {w.step > first && <button type="button" className="c-btn" onClick={() => go(w.step - 1)}>Back</button>}
-          {w.step < 4 && <button type="button" className="c-btn c-btn-primary" onClick={() => go(w.step + 1)}>Next</button>}
+          {w.step < 4 && <button type="button" className={`c-btn${edit ? '' : ' c-btn-primary'}`} onClick={() => go(w.step + 1)}>Next</button>}
           {(w.step === 4 || edit) && <button type="button" className="c-btn c-btn-primary" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</button>}
         </div>
       </div>

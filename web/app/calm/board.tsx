@@ -225,7 +225,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     return (
       <article key={e.id} className="c-inb" aria-label={`Apply edit to ${e.path}`}>
-        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag">lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
+        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" title={`lane permissions: ${modeLabel(lane.mode).toLowerCase()}`}>lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
         <b>Apply edit to {e.path}</b>
         <div className="c-inb-acts">
           {lane?.taskId && <button type="button" className="c-btn c-btn-primary" onClick={() => onOpenTask(lane.taskId!)}>Answer in the task</button>}

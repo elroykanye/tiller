@@ -91,7 +91,7 @@ button.c-lname:hover { color: var(--teal); }
 .c-inb-tf[open] summary svg { transform: rotate(90deg); }
 .c-inb-rec { font-size: 12px; border-left: 2px solid var(--teal-soft); padding-left: 8px; color: var(--ink-2); }
 .c-inb-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 3px; }
-.c-rule-tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--ink-3); margin-left: auto; white-space: nowrap; }
+.c-rule-tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--ink-3); margin-left: auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* team channel (proto .chan 412-425/550/601-603/707-709) */
 .c-chan { border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: 196px; min-height: 0; }
