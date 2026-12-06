@@ -83,6 +83,10 @@ const verifyPaneDrag = async (label, pane, dimension, distance, preference) => {
 window.addEventListener('DOMContentLoaded', async () => {
   // The desktop opens on Calm. With no project it offers Add project, which opens the classic project dialog; with one
   // it shows that project. Either way the checks below continue in the classic workspace at /classic.
+  if (window.verifyTeams) {
+    try { await teamsWalk(); } catch (error) { window.ipc.postMessage(String(error)); }
+    return;
+  }
   if (location.pathname === '/' || location.pathname === '/index.html') {
     try {
       await waitFor(() => document.querySelector('button[aria-label="Settings (Ctrl ,)"]'), 'Calm did not open as the main screen');

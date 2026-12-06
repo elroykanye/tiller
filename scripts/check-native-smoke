@@ -26,8 +26,11 @@ trap 'exit 1' HUP INT TERM
 sleep 1
 kill -0 "$xpid" || { cat "$scratch/xvfb.log" >&2; exit 1; }
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+# TILLER_VERIFY_ROUTING=0 runs without the routing fixtures (the Calm teams walk, TILLER_VERIFY_TEAMS=1).
+routing="TILLER_VERIFY_ROUTING=${TILLER_VERIFY_ROUTING:-1}"
+[ "${TILLER_VERIFY_ROUTING:-1}" = 0 ] && routing=""
+env -u WAYLAND_DISPLAY -u TILLER_VERIFY_ROUTING -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
   HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_DATA_HOME="$scratch/home/.local/share" XDG_CACHE_HOME="$scratch/home/.cache" \
   DISPLAY="$display" GDK_BACKEND=x11 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 \
-  TILLER_NATIVE_SMOKE=1 TILLER_VERIFY_ROUTING="${TILLER_VERIFY_ROUTING:-1}" \
+  TILLER_NATIVE_SMOKE=1 $routing \
   dbus-run-session --config-file="$scratch/bus.conf" -- cargo test --locked -p tiller-desktop --test native-smoke "$@"

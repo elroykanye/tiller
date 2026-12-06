@@ -334,6 +334,8 @@ fn smoke(folder: &std::path::Path) {
     let verify_context_delivery = std::env::var_os("TILLER_VERIFY_CONTEXT_DELIVERY").is_some();
     let verify_run_inputs = std::env::var_os("TILLER_VERIFY_RUN_INPUTS").is_some();
     let verify_terminal = std::env::var_os("TILLER_VERIFY_TERMINAL").is_some();
+    let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
+    let teams_frames = std::env::var_os("TILLER_TEAMS_FRAMES").map(std::path::PathBuf::from);
     let zoom = if std::env::var_os("TILLER_NATIVE_ZOOM_125").is_some() {
         1.25
     } else {
@@ -342,7 +344,7 @@ fn smoke(folder: &std::path::Path) {
     let verify_views = std::env::var_os("TILLER_VERIFY_VIEWS").is_some();
     let verify_background = std::env::var_os("TILLER_VERIFY_BACKGROUND").is_some();
     let setup = format!(
-        "window.managedMcp = {managed_mcp}; window.verifyViews = {verify_views}; window.captureGuide = {guide}; window.verifyBackground = {verify_background}; window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {verify_github}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing};",
+        "window.managedMcp = {managed_mcp}; window.verifyViews = {verify_views}; window.captureGuide = {guide}; window.verifyBackground = {verify_background}; window.testZoom = {zoom}; window.mcpNode = {mcp_node}; window.mcpArgs = {mcp_args}; window.mcpModel = {model_setting}; window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyGitHub = {verify_github}; window.verifyPlanBuild = {verify_plan_build}; window.verifySkipChecks = {verify_skip_checks}; window.verifyStream = {verify_stream}; window.verifyDelivery = {verify_delivery}; window.verifyContextDelivery = {verify_context_delivery}; window.verifyRunInputs = {verify_run_inputs}; window.verifyTerminal = {verify_terminal}; window.verifyRouting = {verify_routing}; window.verifyTeams = {verify_teams};",
         project.to_str().unwrap(),
         terminal_project.to_str().unwrap(),
     );
@@ -362,7 +364,7 @@ fn smoke(folder: &std::path::Path) {
     let web_focus = Rc::new(RefCell::new(std::rc::Weak::<wry::WebView>::new()));
     let focus_request = web_focus.clone();
     let view = webview(&mut context, &runtime, routes)
-        .with_initialization_script(setup + include_str!("smoke.js"))
+        .with_initialization_script(setup + include_str!("teams-walk.js") + include_str!("smoke.js"))
         .with_ipc_handler(move |request| {
             if request.body() == "FOCUS_WEBVIEW" {
                 if let Some(web) = focus_request.borrow().upgrade() {
@@ -406,6 +408,18 @@ fn smoke(folder: &std::path::Path) {
                 pixels
                     .savev(folder.join(format!("{role}.png")), "png", &[])
                     .expect("capture native guide image");
+                return;
+            }
+            // The Calm teams walk saves a frame per contract row (TILLER_TEAMS_FRAMES).
+            if let Some(name) = request.body().strip_prefix("FRAME ")
+                && !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && let Some(folder) = &teams_frames
+                && let Some(window) = screenshot_window.window()
+                && let Some(pixels) = window.pixbuf(0, 0, window.width(), window.height())
+            {
+                fs::create_dir_all(folder).unwrap();
+                pixels.savev(folder.join(format!("{name}.png")), "png", &[]).expect("save teams walk frame");
                 return;
             }
             if request.body() == "SNAPSHOT" {
@@ -536,6 +550,9 @@ fn smoke(folder: &std::path::Path) {
         );
     }
     assert_eq!(result.as_deref(), Some("PASS"));
+    if verify_teams {
+        return;
+    }
     if managed_mcp {
         let log=fs::read_to_string(mcp_receipts).unwrap();
         let calls:Vec<serde_json::Value>=log.lines().map(|line|serde_json::from_str(line).unwrap()).collect();
