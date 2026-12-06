@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 
-type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string } };
+type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string }; annotation?: string; tags?: string[] };
 type Claim = { id: string; revision: string; title: string; draft: string; assessment: string; sources: Source[]; citations: Source[] };
-type Book = { claims: Claim[] };
+type Book = { claims: Claim[]; searches?: string[] };
 type Search = { search: string; results: { doi: string; title: string; authors: string; year: number | null }[] };
 
 export function ResearchDesk({ project }: { project: string }) {
@@ -21,13 +21,14 @@ export function ResearchDesk({ project }: { project: string }) {
   const [results, setResults] = useState<Search | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
   const [format, setFormat] = useState('md');
+  const [reference, setReference] = useState({ title: '', author: '', year: '', doi: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     generation.current += 1;
     setBusy(false);
-    setBook(null); setError(null); setDrafts({}); setSelected(''); setResults(null); setChosen([]);
+    setBook(null); setError(null); setDrafts({}); setSelected(''); setResults(null); setChosen([]); setReference({ title: '', author: '', year: '', doi: '' });
     void request<Book>(`projects/${encodeURIComponent(project)}/notebook`, { action: 'list' })
       .then((value) => { if (live) setBook(value); })
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
@@ -37,7 +38,7 @@ export function ResearchDesk({ project }: { project: string }) {
     if (busy) return;
     const currentGeneration = generation.current;
     setBusy(true); setError(null);
-    try { const result = await request<Book>(`projects/${encodeURIComponent(project)}/notebook`, body); if (generation.current === currentGeneration) { setBook(result); if (body.action === 'claim') setTitle(''); } }
+    try { const result = await request<Book>(`projects/${encodeURIComponent(project)}/notebook`, body); if (generation.current === currentGeneration) { setBook(result); if (body.action === 'claim') setTitle(''); if (body.action === 'import_library') setReference({ title: '', author: '', year: '', doi: '' }); } }
     catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { if (generation.current === currentGeneration) setBusy(false); }
   };
@@ -85,13 +86,31 @@ export function ResearchDesk({ project }: { project: string }) {
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
       <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'source', id: claim.id, revision: claim.revision, path, first: Number(first), last: Number(last) })}>Add passage</button>
+      <details><summary>Add a reference manually</summary>
+        {(['title', 'author', 'year', 'doi'] as const).map((field) => <label key={field}>{field === 'doi' ? 'DOI' : field[0].toUpperCase() + field.slice(1)} <input className="c-field" value={reference[field]} onChange={(event) => setReference((current) => ({ ...current, [field]: event.target.value }))} /></label>)}
+        <button className="c-btn" type="button" disabled={busy || !reference.title.trim()} onClick={() => void act({ action: 'import_library', id: claim.id, revision: claim.revision, records: [{ ...reference, title: reference.title.trim() }] })}>Add reference</button>
+      </details>
       <h3>Find references</h3>
       <label>Search Crossref <input className="c-field" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       <button className="c-btn" type="button" disabled={busy || !query.trim()} onClick={() => void search()}>Search</button>
+      <button className="c-btn" type="button" disabled={busy || !query.trim()} onClick={() => void act({ action: 'save_search', query: query.trim(), remove: false })}>Save search</button>
+      {book?.searches && book.searches.length > 0 && <section aria-label="Saved searches"><h4>Saved searches</h4><ul>{book.searches.map((saved) => <li key={saved}><button type="button" className="c-btn" onClick={() => setQuery(saved)}>{saved}</button> <button type="button" className="c-btn" aria-label={`Remove saved search ${saved}`} disabled={busy} onClick={() => void act({ action: 'save_search', query: saved, remove: true })}>Remove</button></li>)}</ul></section>}
       {results && <div><p className="c-meta">{results.results.length} results</p>{results.results.map((work) => <label key={work.doi}><input type="checkbox" checked={chosen.includes(work.doi)} onChange={(event) => setChosen((current) => event.target.checked ? [...current, work.doi] : current.filter((doi) => doi !== work.doi))} />{work.title} · {work.authors} · {work.year ?? 'Year unknown'} · {work.doi}</label>)}
         <button className="c-btn" type="button" disabled={busy || chosen.length === 0} onClick={() => void act({ action: 'import', id: claim.id, revision: claim.revision, search: results.search, dois: chosen })}>Import selected references</button></div>}
       {claim.sources.map((source, index) => <article key={`${source.documentId}:${source.version}:${index}`}><h4>{source.title}</h4><p className="c-meta">{source.file} · {source.locator.span}</p><blockquote>{source.excerpt}</blockquote>
-        <button className="c-btn" type="button" disabled={busy || claim.citations.some((citation) => citation.documentId === source.documentId && citation.version === source.version && citation.locator.span === source.locator.span)} onClick={() => void act({ action: 'cite', id: claim.id, revision: claim.revision, source })}>Link as citation</button></article>)}
+        <button className="c-btn" type="button" disabled={busy || claim.citations.some((citation) => citation.documentId === source.documentId && citation.version === source.version && citation.locator.span === source.locator.span)} onClick={() => void act({ action: 'cite', id: claim.id, revision: claim.revision, source })}>Link as citation</button>
+        <EvidenceNotes source={source} busy={busy} onSave={(note, tags) => void act({ action: 'annotate', id: claim.id, revision: claim.revision, document: source.documentId, version: source.version, span: source.locator.span, note, tags })} />
+      </article>)}
     </section>}
   </section>;
+}
+
+function EvidenceNotes({ source, busy, onSave }: { source: Source; busy: boolean; onSave: (note: string, tags: string[]) => void }) {
+  const [note, setNote] = useState(source.annotation ?? '');
+  const [tags, setTags] = useState((source.tags ?? []).join(', '));
+  return <details><summary>Evidence notes</summary>
+    <label>Note <textarea className="c-field" value={note} maxLength={4000} onChange={(event) => setNote(event.target.value)} /></label>
+    <label>Tags (comma separated) <input className="c-field" value={tags} onChange={(event) => setTags(event.target.value)} /></label>
+    <button type="button" className="c-btn" disabled={busy} onClick={() => onSave(note, tags.split(',').map((tag) => tag.trim()).filter(Boolean))}>Save evidence notes</button>
+  </details>;
 }

@@ -7018,3 +7018,51 @@ mod file_tree_route_tests {
         assert_eq!(value["entries"][0]["kind"], "file");
     }
 }
+
+#[cfg(test)]
+mod research_desk_route_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[tokio::test]
+    async fn research_notes_and_saved_searches_round_trip() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        store(&runtime.path().join("state.json"), &Workbench {
+            projects: vec![Project { id: "study".into(), name: "Study".into(), root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
+            ..Workbench::default()
+        }).unwrap();
+        let fake_pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        async fn post(address: std::net::SocketAddr, value: Value) -> Value {
+            let body = value.to_string();
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let wire = format!("POST /api/projects/study/notebook HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(wire.as_bytes()).await.unwrap();
+            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200"), "{headers}: {body}");
+            serde_json::from_str(body).unwrap()
+        }
+        let book = post(address, json!({"action":"claim","title":"A claim"})).await;
+        let claim = &book["claims"][0];
+        let id = claim["id"].as_str().unwrap();
+        let revision = claim["revision"].as_str().unwrap();
+        let book = post(address, json!({"action":"import_library","id":id,"revision":revision,"records":[{"title":"Paper","author":"Author","year":"2024","doi":"10.1/example"}]})).await;
+        let claim = &book["claims"][0];
+        let source = &claim["sources"][0];
+        let book = post(address, json!({"action":"annotate","id":id,"revision":claim["revision"],"document":source["documentId"],"version":source["version"],"span":source["locator"]["span"],"note":"Check method","tags":["review"]})).await;
+        assert_eq!(book["claims"][0]["sources"][0]["annotation"], "Check method");
+        let book = post(address, json!({"action":"save_search","query":"climate","remove":false})).await;
+        assert_eq!(book["searches"], json!(["climate"]));
+        let book = post(address, json!({"action":"list"})).await;
+        assert_eq!(book["claims"][0]["sources"][0]["tags"], json!(["review"]));
+        assert_eq!(book["searches"], json!(["climate"]));
+        server.abort();
+    }
+}
