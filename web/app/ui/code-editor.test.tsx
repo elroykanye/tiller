@@ -73,3 +73,9 @@ it('passes selected text and its line numbers to the task action', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Explain' }));
   expect(onSelection).toHaveBeenCalledWith('Explain', 'a.txt', 'two', 2, 2);
 });
+
+it('loads language support for a TypeScript file', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ text: 'const answer = 42;', version: 'v1', line_ending: '\n' });
+  render(<CodeEditor project="p" path="src/example.ts" />);
+  expect(await screen.findByRole('textbox', { name: 'Editing src/example.ts' })).toHaveTextContent('const answer = 42;');
+});
