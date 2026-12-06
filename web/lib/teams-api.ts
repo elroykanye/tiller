@@ -44,13 +44,14 @@ export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
   status: string; handover: string | null;
+  queueReason?: 'slot_limit';
   mailSlot?: {key: string; epoch: string} | null;
 }
 export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;
   state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
   progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
-  checkpoint: { entryId: Id; commit: string | null; cwd: string } | null;
+  checkpoint: { entryId: Id; commit: string | null; cwd: string; sessionId?: Id; claim?: Id; model?: Model; summary?: string } | null;
 }
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
@@ -68,6 +69,8 @@ export interface Team {
   state: 'planning' | 'awaiting_approval' | 'active' | 'paused' | 'stopped';
   managerModel: Model; manager: Session | null; source: Source; jobs: Job[];
   rules: Rules; limits: Limits; budget: Budget; lanes: Lane[];
+  capacity?: { occupied: number; limit: number };
+  removedLanes?: { id: Id; name: string; session: Session | null; removedAt: string }[];
   plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
 }

@@ -89,6 +89,68 @@ fn has_work(l: &Value) -> bool {
         || !l["taskId"].is_null()
         || matches!(l["state"].as_str(), Some("running" | "pausing"))
 }
+fn remove_lane(team: &mut Value, lane_id: &str, at: &str) -> Result<()> {
+    let lane = find(team, "lanes", lane_id)?;
+    if has_work(lane) {
+        return Err(conflict(
+            "Move or finish the current task before removing the lane",
+        ));
+    }
+    let archived =
+        json!({"id":lane_id,"name":lane["name"],"session":lane["session"],"removedAt":at});
+    team.as_object_mut()
+        .unwrap()
+        .entry("removedLanes")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .unwrap()
+        .push(archived);
+    team["lanes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|l| l["id"] != lane_id);
+    for task in team["tasks"].as_array_mut().unwrap() {
+        if task["pendingLaneId"] == lane_id {
+            // Finish the in-flight handover into the backlog.
+            task["pendingLaneId"] = Value::Null;
+        }
+        if task["laneId"] != lane_id {
+            continue;
+        }
+        if matches!(
+            task["state"].as_str(),
+            Some("complete" | "ready_for_review")
+        ) {
+            continue;
+        }
+        task["laneId"] = Value::Null;
+        task["waitingForDecision"] = json!(false);
+        if task["state"] == "queued" {
+            task["state"] = json!("backlog");
+        }
+    }
+    for item in team["inbox"].as_array_mut().unwrap() {
+        if item["status"] == "pending"
+            && (item["laneId"] == lane_id || item["command"]["laneId"] == lane_id)
+        {
+            item["status"] = json!("expired");
+            item["expiredAt"] = json!(at);
+        }
+    }
+    if team["plan"]["approved"] != true
+        && team["plan"]["proposedTasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.iter().any(|t| t["laneId"] == lane_id))
+    {
+        if team["state"] == "paused" {
+            team["beforePause"] = json!("planning");
+            team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
+        } else if team["state"] != "stopped" {
+            reset_plan(team);
+        }
+    }
+    Ok(())
+}
 fn pause(l: &mut Value) {
     if l["state"] != "stopped" {
         l["state"] = json!(if has_work(l) { "pausing" } else { "paused" })
@@ -104,7 +166,7 @@ fn resume(l: &mut Value) -> Result<()> {
     l["state"] = json!(if l["taskId"].is_null() {
         "idle"
     } else {
-        "queued"
+        "running"
     });
     Ok(())
 }
@@ -239,17 +301,7 @@ pub(crate) fn apply(
                     l["budget"]["limit"] = l["dailyTokens"].clone();
                     spec(team)?;
                 }
-                "remove_lane" => {
-                    if has_work(l) {
-                        return Err(conflict(
-                            "Move or finish the current task before removing the lane",
-                        ));
-                    }
-                    team["lanes"]
-                        .as_array_mut()
-                        .unwrap()
-                        .retain(|v| v["id"] != key);
-                }
+                "remove_lane" => remove_lane(team, key, at)?,
                 "pause_lane" => pause(l),
                 "resume_lane" => {
                     if !active {
@@ -346,6 +398,12 @@ pub(crate) fn apply(
             Ok(("task", key))
         }
         "review_task" => {
+            let team_lane_ids: std::collections::HashSet<String> = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|l| l["id"].as_str().map(str::to_owned))
+                .collect();
             let key = field(c, "taskId", 128)?;
             let task = find(team, "tasks", key)?;
             if task["state"] != "ready_for_review" {
@@ -354,7 +412,20 @@ pub(crate) fn apply(
             let accepted = c["accepted"]
                 .as_bool()
                 .ok_or_else(|| invalid("Choose accept or return"))?;
-            task["state"] = json!(if accepted { "complete" } else { "queued" });
+            if !accepted
+                && !task["laneId"]
+                    .as_str()
+                    .is_some_and(|id| team_lane_ids.contains(id))
+            {
+                task["laneId"] = Value::Null;
+            }
+            task["state"] = json!(if accepted {
+                "complete"
+            } else if task["laneId"].is_null() {
+                "backlog"
+            } else {
+                "queued"
+            });
             task["progress"] = json!(if accepted {
                 "Accepted by operator"
             } else {
@@ -375,8 +446,13 @@ pub(crate) fn apply(
                 task["handoverRequested"] = json!(true);
             } else if matches!(
                 task["state"].as_str(),
-                Some("backlog" | "queued" | "stopped")
+                Some("backlog" | "queued" | "stopped" | "blocked")
             ) {
+                if task["waitingForDecision"] == true {
+                    return Err(conflict(
+                        "Resolve the outstanding decision before reassigning this task",
+                    ));
+                }
                 task["laneId"] = c["laneId"].clone();
                 task["state"] = json!(if c["laneId"].is_null() {
                     "backlog"

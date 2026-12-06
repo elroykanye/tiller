@@ -176,7 +176,24 @@ fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
     }
     Ok(())
 }
-fn occupied_slots(team: &Value) -> usize {
+/// Explicit assignments have priority over an idle lane picking up the backlog.
+pub fn next_task<'a>(team: &'a Value, lane: &str) -> Option<&'a Value> {
+    let tasks = team["tasks"].as_array()?;
+    let ready = |t: &&Value| matches!(t["state"].as_str(), Some("queued" | "backlog"));
+    tasks
+        .iter()
+        .filter(ready)
+        .find(|t| t["laneId"] == lane)
+        .or_else(|| {
+            if team["rules"]["next"] != "manager"
+                || !team["jobs"].as_array()?.iter().any(|j| j == "idle")
+            {
+                return None;
+            }
+            tasks.iter().filter(ready).find(|t| t["laneId"].is_null())
+        })
+}
+pub fn occupied_slots(team: &Value) -> usize {
     team["lanes"]
         .as_array()
         .into_iter()
@@ -270,7 +287,11 @@ pub(crate) fn apply(
             if task["handoverRequested"] == true {
                 task["laneId"] = task["pendingLaneId"].take();
                 task["handoverRequested"] = json!(false);
-                task["state"] = json!("queued");
+                task["state"] = json!(if task["laneId"].is_null() {
+                    "backlog"
+                } else {
+                    "queued"
+                });
             }
             note(team, "service", &lane_id, &detail, at, Some(&task_id));
             Ok(("task", task_id))
@@ -783,7 +804,7 @@ pub(crate) fn apply(
             if t["claim"] != claim {
                 return Err(conflict("Stale task claim"));
             }
-            t["checkpoint"] = json!({"cwd":cwd,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
+            t["checkpoint"] = json!({"cwd":cwd,"sessionId":session_id,"claim":claim,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
             t["claim"] = Value::Null;
             t["progress"] = json!(summary);
             if waiting && !stopped {
@@ -792,7 +813,11 @@ pub(crate) fn apply(
             } else if t["handoverRequested"] == true {
                 t["laneId"] = t["pendingLaneId"].take();
                 t["handoverRequested"] = json!(false);
-                t["state"] = json!("queued");
+                t["state"] = json!(if t["laneId"].is_null() {
+                    "backlog"
+                } else {
+                    "queued"
+                });
             } else {
                 t["state"] = json!(match outcome {
                     Outcome::Complete => "complete",

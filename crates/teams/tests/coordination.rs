@@ -227,3 +227,50 @@ fn overdue_clock_collapses_a_repeated_local_hour() {
     assert_eq!(first.len(), 1);
     assert_eq!(slot("2026-11-01T08:00:00-05:00").len(), 2);
 }
+
+#[test]
+fn removing_idle_lane_returns_unfinished_work_and_keeps_its_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", id).unwrap()["lanes"][0]["id"].clone();
+    let added = command(
+        &store,
+        "add",
+        Some(id),
+        created["revision"].as_u64(),
+        json!({"kind":"add_task","title":"handover","sourceRef":null}),
+    )
+    .unwrap();
+    let task = store.team("project", id).unwrap()["tasks"][0]["id"].clone();
+    let moved = command(
+        &store,
+        "move",
+        Some(id),
+        added["revision"].as_u64(),
+        json!({"kind":"move_task","taskId":task,"laneId":lane}),
+    )
+    .unwrap();
+    command(
+        &store,
+        "remove",
+        Some(id),
+        moved["revision"].as_u64(),
+        json!({"kind":"remove_lane","laneId":lane}),
+    )
+    .unwrap();
+    let board = store.team("project", id).unwrap();
+    assert_eq!(board["tasks"][0]["id"], task);
+    assert_eq!(board["tasks"][0]["state"], "backlog");
+    assert!(board["tasks"][0]["laneId"].is_null());
+    assert_eq!(board["removedLanes"][0]["id"], lane);
+}

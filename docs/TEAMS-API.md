@@ -55,3 +55,9 @@ Pi and subscription sign-in run on the host. A Docker lane owns a Git branch and
 The team’s command rule applies at dispatch. With Ask, the lane uses `team_decide` with the exact command. The decision card includes the working folder, image ID and command. Approval can be consumed once by the same task and lane. The inspector can link `consumedEntryId` to the Pi entry. Local Docker and subscription runs still require runtime acceptance when tests resume.
 
 Folder and worktree lanes use Tiller’s local project command sandbox. Their command prompts follow the same Ask, Manager and Never rules. A null image in an approved command identifies the local sandbox. The grant remains bound to the displayed command, task, lane and working directory.
+
+A team snapshot exposes `capacity.occupied` and `capacity.limit`. When the cap is full, an eligible idle lane with pending work appears as queued with `queueReason: "slot_limit"`. Explicit lane assignments take precedence over unassigned backlog work.
+
+Removing an idle lane returns its queued tasks to the backlog and expires its pending decisions. Historical reviews and messages retain their IDs, and `removedLanes` supplies the former name and session. Returning a reviewed task whose lane was removed puts it in the backlog.
+
+After an assignment settles, its checkpoint identifies the source Pi session, claim, entry and working directory. The next assigned lane can use `team_handover` to inspect verified edits from that turn, including paginated patch text when captured. This tool reads the original history and grants no access to other folders.

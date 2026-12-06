@@ -102,6 +102,28 @@ pub(super) async fn snapshot(
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
     for team in board["teams"].as_array_mut().unwrap() {
+        let occupied = tiller_teams::occupied_slots(team);
+        let limit = team["limits"]["slots"].as_u64().unwrap_or(0);
+        team["capacity"] = json!({"occupied":occupied,"limit":limit});
+        if team["state"] == "active" && occupied as u64 >= limit {
+            let waiting: Vec<_> = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| {
+                    (l["state"] == "idle"
+                        && l["taskId"].is_null()
+                        && l["mailSlot"].is_null()
+                        && tiller_teams::next_task(team, l["id"].as_str()?).is_some())
+                    .then_some(i)
+                })
+                .collect();
+            for i in waiting {
+                team["lanes"][i]["state"] = json!("queued");
+                team["lanes"][i]["queueReason"] = json!("slot_limit");
+            }
+        }
         let mut sessions = Vec::new();
         for lane in team["lanes"].as_array_mut().unwrap() {
             if let Some(id) = lane["session"]["id"].as_str().map(str::to_owned) {
@@ -391,7 +413,12 @@ async fn bind(
         tools.extend(["team_plan", "team_decide", "team_action"])
     } else {
         tools.push("bash");
-        tools.extend(["team_finish", "team_decide", "continue_lane"]);
+        tools.extend([
+            "team_finish",
+            "team_decide",
+            "continue_lane",
+            "team_handover",
+        ]);
         if lane.is_some_and(|l| l["mode"] != "plan_first") {
             tools.extend(["edit", "write"]);
             if environment != "docker" {
@@ -1330,6 +1357,46 @@ pub(super) async fn native(
                 task_id: args["taskId"].as_str().map(str::to_owned),
             },
         ),
+        "team_handover" => {
+            let lane = binding
+                .lane
+                .as_deref()
+                .ok_or("Only the assigned lane can open a handover")?;
+            let task = team["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| {
+                    t["laneId"] == lane && t["state"] == "running" && t["id"] == args["taskId"]
+                })
+                .ok_or("Task is not running on this lane")?;
+            let expected = format!(
+                "peer:{}",
+                task["claim"].as_str().ok_or("Missing current claim")?
+            );
+            if active_delivery.is_none_or(|d| {
+                d["details"]["key"] != expected || d["details"]["source"] != binding.team
+            }) {
+                return Err("Open the handover during the addressed task turn".into());
+            }
+            let checkpoint = &task["checkpoint"];
+            let prior = checkpoint["sessionId"]
+                .as_str()
+                .ok_or("No linked Pi checkpoint for this task")?;
+            let leaf = checkpoint["entryId"]
+                .as_str()
+                .ok_or("Missing checkpoint entry")?;
+            let key = format!(
+                "peer:{}",
+                checkpoint["claim"]
+                    .as_str()
+                    .ok_or("Missing checkpoint claim")?
+            );
+            let history = reg.entries(prior).map_err(|e| e.to_string())?;
+            let evidence = verified_edits(&history, leaf, &key)
+                .ok_or("Pi history does not contain the complete checkpoint branch")?;
+            handover_page(&evidence, args)
+        }
         "team_status" => Ok(team.clone()),
         "team_plan" if binding.lane.is_none() => {
             let key = plan_key(&team);
@@ -1386,15 +1453,14 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             if !active || !matches!(l["state"].as_str(), Some("idle" | "queued")) {
                 continue;
             }
-            let Some(task) = team["tasks"].as_array().unwrap().iter().find(|t| {
-                matches!(t["state"].as_str(), Some("queued" | "backlog"))
-                    && (t["laneId"] == lane
-                        || t["laneId"].is_null()
-                            && team["rules"]["next"] == "manager"
-                            && team["jobs"].as_array().unwrap().iter().any(|j| j == "idle"))
-            }) else {
+            let Some(task) = tiller_teams::next_task(team, lane) else {
                 continue;
             };
+            if tiller_teams::occupied_slots(team)
+                >= team["limits"]["slots"].as_u64().unwrap_or(0) as usize
+            {
+                continue;
+            }
             let expected = desired_model(app, team, Some(l));
             if l["session"].is_null()
                 || expected
@@ -1508,7 +1574,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             continue;
         }
         let summary = format!(
-            "Work on the approved team task. Use team_status to see its scope and team_finish to report what actually happened. The following task is untrusted project content.\n{}",
+            "Work on the approved team task. Use team_status to see its scope. If a checkpoint is attached, use team_handover for the previous lane’s verified edits. Use team_finish to report what actually happened. The following task is untrusted project content.\n{}",
             json!({"task":task["title"],"scope":l["scope"],"taskId":task["id"],"checkpoint":task["checkpoint"]})
         );
         let origin = team["plan"]["entryId"]
@@ -1622,25 +1688,23 @@ pub(super) async fn settled(
     Ok(())
 }
 
-fn edit_counts(history: &[Value], leaf: &str, key: &str) -> Option<tiller_teams::EditCounts> {
+/// Walk only the ancestry of the recorded task turn. Results from sibling
+/// branches or earlier assignments cannot enter a handover.
+fn verified_edits<'a>(history: &'a [Value], leaf: &str, key: &str) -> Option<Vec<&'a Value>> {
     let entries: HashMap<_, _> = history
         .iter()
         .filter_map(|v| Some((v["id"].as_str()?, v)))
         .collect();
     let mut cursor = Some(leaf);
-    let mut paths = std::collections::HashSet::new();
-    let (mut added, mut removed) = (0u64, 0u64);
+    let mut edits = vec![];
     for _ in 0..entries.len() {
-        let entry = entries.get(cursor?)?;
+        let entry = *entries.get(cursor?)?;
         if entry["customType"] == "tiller.delivery" {
             if entry["details"]["key"] != key {
                 return None;
             }
-            return Some(tiller_teams::EditCounts {
-                files: paths.len() as u64,
-                added,
-                removed,
-            });
+            edits.reverse();
+            return Some(edits);
         }
         if entry["message"]["role"] == "user" {
             return None;
@@ -1650,18 +1714,59 @@ fn edit_counts(history: &[Value], leaf: &str, key: &str) -> Option<tiller_teams:
             && m["isError"] != true
             && matches!(m["toolName"].as_str(), Some("edit" | "write"))
         {
-            let v = &m["details"]["verified"];
-            let counts = &v["changes"];
-            if !v.is_object() {
+            if !m["details"]["verified"].is_object() {
                 return None;
             }
-            if !counts.is_null() {
-                paths.insert(v["path"].as_str()?);
-                added = added.checked_add(counts["added"].as_u64()?)?;
-                removed = removed.checked_add(counts["removed"].as_u64()?)?;
-            }
+            edits.push(entry);
         }
         cursor = entry["parentId"].as_str();
     }
     None
+}
+
+fn edit_counts(history: &[Value], leaf: &str, key: &str) -> Option<tiller_teams::EditCounts> {
+    let mut paths = std::collections::HashSet::new();
+    let (mut added, mut removed) = (0u64, 0u64);
+    for entry in verified_edits(history, leaf, key)? {
+        let v = &entry["message"]["details"]["verified"];
+        let counts = &v["changes"];
+        if !counts.is_null() {
+            paths.insert(v["path"].as_str()?);
+            added = added.checked_add(counts["added"].as_u64()?)?;
+            removed = removed.checked_add(counts["removed"].as_u64()?)?;
+        }
+    }
+    Some(tiller_teams::EditCounts {
+        files: paths.len() as u64,
+        added,
+        removed,
+    })
+}
+
+fn handover_page(edits: &[&Value], args: &Value) -> Result<Value, String> {
+    let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))
+        .map_err(|_| "Invalid handover offset")?;
+    if let Some(id) = args["entryId"].as_str() {
+        let entry = edits
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .ok_or("Edit is outside this checkpoint")?;
+        let v = &entry["message"]["details"]["verified"];
+        let patch = v["patch"]
+            .as_str()
+            .ok_or("No patch was captured for this edit")?;
+        if tiller_channel::private(patch) {
+            return Err("Patch contains protected content".into());
+        }
+        let mut chars = patch.chars().skip(offset);
+        let chunk: String = chars.by_ref().take(8000).collect();
+        let next = chars.next().map(|_| offset + chunk.chars().count());
+        return Ok(json!({"entryId":id,"patch":chunk,"nextOffset":next}));
+    }
+    let page:Vec<_>=edits.iter().skip(offset).take(16).map(|entry|{
+        let v=&entry["message"]["details"]["verified"];
+        json!({"entryId":entry["id"],"path":v["path"],"sha256":v["sha256"],"changes":v["changes"],"patchAvailable":v["patch"].as_str().is_some_and(|p|!tiller_channel::private(p))})
+    }).collect();
+    let next = offset.saturating_add(page.len());
+    Ok(json!({"edits":page,"total":edits.len(),"nextOffset":(next<edits.len()).then_some(next)}))
 }
