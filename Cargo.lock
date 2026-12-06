@@ -3170,9 +3170,23 @@ dependencies = [
  "tiller-native-sessions",
  "tiller-providers",
  "tiller-scheduler",
+ "tiller-teams",
  "tiller-terminal",
  "tokio",
  "toml",
+ "uuid",
+]
+
+[[package]]
+name = "tiller-teams"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

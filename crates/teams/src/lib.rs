@@ -1,0 +1,8 @@
+//! Durable team coordination. Pi retains its own sessions and transcripts.
+mod policy;
+pub use policy::{Action, Authority, Rules};
+mod model;
+pub use model::*;
+mod commands;
+mod store;
+pub use store::{Error, Request, Store};
