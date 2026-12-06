@@ -7,6 +7,7 @@ import { CalmSettings, SETTINGS_GROUPS } from './settings';
 
 const routes: Record<string, unknown> = {
   '/api/settings/pi/models': { gpt: ['gpt-5-codex', 'gpt-5-mini'], claude: ['claude-sonnet', 'claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-sonnet' },
+  '/api/settings/pi': { settings: { profiles: { chat: { thinking: 'inherit' }, build: { thinking: 'inherit' }, review: { thinking: 'inherit' } } } },
   '/api/connections': { gpt: true, claude: false, problems: { Claude: 'Sign-in expired' } },
 };
 const serve = (over: Record<string, unknown> = {}) => vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -25,7 +26,7 @@ const body = () => screen.getByRole('tabpanel');
 describe('Settings sections', () => {
   it('groups the sections under Pi and Tiller, with no section that sends you elsewhere', () => {
     expect(SETTINGS_GROUPS).toEqual([
-      { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Accounts'] },
+      { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'MCP servers', 'Accounts'] },
       { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
     ]);
     serve();
@@ -54,12 +55,11 @@ describe('Models', () => {
     expect(body()).toHaveTextContent('2 models');
   });
 
-  it('says the model for each kind of work has no route yet, rather than offering selects that save nothing', async () => {
+  it('offers model profiles for chat, build and review', async () => {
     serve();
     open('Models');
-    await within(body()).findByText('gpt-5-codex');
-    expect(body()).toHaveTextContent(/each kind of work/i);
-    expect(within(body()).queryByRole('combobox')).not.toBeInTheDocument();
+    expect(await within(body()).findByRole('combobox', { name: 'Build GPT model' })).toBeInTheDocument();
+    expect(within(body()).getByRole('combobox', { name: 'Review Claude model' })).toBeInTheDocument();
   });
 
   it('shows the error when Pi cannot list its models', async () => {

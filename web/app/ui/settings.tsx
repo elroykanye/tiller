@@ -5,9 +5,11 @@ import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type Re
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
 import { PiRuntimeSettings } from './pi-runtime-settings';
+import { McpSettings } from './mcp-settings';
+import { PiModelProfiles } from './pi-model-profiles';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Accounts'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'MCP servers', 'Accounts'] },
   { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
@@ -54,8 +56,8 @@ function ModelsSection() {
           <Row label="Claude" hint={`${value.claude.length} models`}><code>{value.default_claude}</code></Row>
         </>
       )}
-      <Lives>A model for each kind of work (chat, plan, build, review, explore, quick jobs) has no engine route yet. Each team lane
-        chooses its own model in Team settings.</Lives>
+      {value && <PiModelProfiles />}
+      <Lives>Each team lane chooses its own model in Team settings.</Lives>
     </>
   );
 }
@@ -137,6 +139,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
+        {section === 'MCP servers' && <McpSettings />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
         {section === 'Appearance' && (
