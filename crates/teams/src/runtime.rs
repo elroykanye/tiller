@@ -20,6 +20,30 @@ pub struct PlanTask {
     rename_all_fields = "camelCase"
 )]
 pub enum RuntimeEvent {
+    Letter {
+        session_id: String,
+        to: String,
+        text: String,
+        entry_id: String,
+    },
+    Report {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+        outcome: Outcome,
+        summary: String,
+        entry_id: String,
+    },
+    Ask {
+        lane_id: Option<String>,
+        session_id: String,
+        action: Action,
+        proposed: String,
+        tried: String,
+        recommendation: String,
+        entry_id: String,
+    },
     SessionReady {
         lane_id: Option<String>,
         session_id: String,
@@ -75,7 +99,7 @@ fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
     let day =
         budget_day(ms, team["limits"]["timezone"].as_str().unwrap()).map_err(Error::Invalid)?;
     fn rollover(b: &mut Value, day: &str) {
-        if b["day"] != day {
+        if b["day"].as_str().is_none_or(|current| current < day) {
             b["day"] = json!(day);
             b["used"] = json!(0);
             b["estimated"] = json!(false);
@@ -102,6 +126,81 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     refresh_days(team, ms)?;
     match event {
+        RuntimeEvent::Letter {
+            session_id,
+            to,
+            text: body,
+            entry_id,
+        } => {
+            if !text(&body, 8000) || !text(&entry_id, 128) {
+                return Err(Error::Invalid("Invalid team message".into()));
+            }
+            if to != "team" && team["manager"]["id"] != to {
+                find(team, "lanes", &to)?;
+            }
+            let key = note(team, &session_id, &to, &body, at, None);
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"] =
+                json!(entry_id);
+            Ok(("channel", key))
+        }
+        RuntimeEvent::Report {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+            outcome,
+            summary,
+            entry_id,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id
+                || lane["taskId"] != task_id
+                || !text(&summary, 8000)
+            {
+                return Err(conflict("Report must describe this lane's active task"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim {
+                return Err(conflict("Stale task report"));
+            }
+            task["report"] = json!({"outcome":outcome,"summary":summary,"entryId":entry_id});
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::Ask {
+            lane_id,
+            session_id,
+            action,
+            proposed,
+            tried,
+            recommendation,
+            entry_id,
+        } => {
+            if !(text(&proposed, 8000) && text(&tried, 4000) && text(&recommendation, 4000)) {
+                return Err(Error::Invalid(
+                    "Provide the proposal, prior attempt and recommendation".into(),
+                ));
+            }
+            let rules: Rules = serde_json::from_value(team["rules"].clone())?;
+            if rules.authority(action) != Authority::Ask {
+                return Err(forbidden("Only Ask me decisions enter the operator inbox"));
+            }
+            let task = if let Some(key) = &lane_id {
+                let lane = find(team, "lanes", key)?;
+                if lane["session"]["id"] != session_id {
+                    return Err(forbidden("Decision has the wrong lane"));
+                }
+                lane["state"] = json!("needs_you");
+                lane["taskId"].clone()
+            } else {
+                if team["manager"]["id"] != session_id {
+                    return Err(forbidden("Decision has the wrong manager"));
+                }
+                Value::Null
+            };
+            let key = id();
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
+            Ok(("inbox", key))
+        }
         RuntimeEvent::SessionReady {
             lane_id,
             session_id,
@@ -257,6 +356,29 @@ pub(crate) fn apply(
                 }
             }
             charge(&mut team["budget"], tokens, estimated);
+            if consumed(&team["budget"])
+                && team["limits"]["exhaustion"] == "pause"
+                && team["state"] == "active"
+            {
+                team["state"] = json!("paused");
+                for lane in team["lanes"].as_array_mut().unwrap() {
+                    if matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
+                        lane["state"] = json!(if lane["taskId"].is_null() {
+                            "paused"
+                        } else {
+                            "pausing"
+                        });
+                    }
+                }
+                note(
+                    team,
+                    "service",
+                    "team",
+                    "Daily token budget reached. Running turns are pausing.",
+                    at,
+                    None,
+                );
+            }
             Ok(("budget", session_id))
         }
         RuntimeEvent::Settled {

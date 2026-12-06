@@ -660,6 +660,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     };
     let op = call.operation.as_str();
     let args = &call.args;
+    if op.starts_with("team_"){return super::teams::native(app,source,&call.entry,op,args,&call.request).await;}
     let text = |key: &str| -> Result<&str, String> {
         args[key]
             .as_str()
@@ -1036,6 +1037,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")
                 && active_delivery.is_some_and(|active| active["id"] == event["id"])
                 && event["details"]["origin_entry"] == original["origin_entry"];
+            if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
+                super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or(""))?;
+            }
             let can_return = completed
                 && assignment_is_current(&registry,&original,event,source,&session.cwd,evidence_now())
                 && original["delivery"]["task"].as_str().is_some_and(peer_key);

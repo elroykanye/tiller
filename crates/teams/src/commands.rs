@@ -106,6 +106,12 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     let tid = field(team, "id", 128)?.to_owned();
     let kind = field(c, "kind", 64)?;
+    if kind == "resume_team"
+        && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
+        && team["limits"]["exhaustion"] == "pause"
+    {
+        return Err(conflict("Raise the daily budget before resuming the team"));
+    }
     match kind {
         "create" => Ok(("team", tid)),
         "save_template" => {
@@ -303,6 +309,24 @@ pub(crate) fn apply(
             item["status"] = json!("answered");
             item["answer"] = json!(choice);
             item["answerNote"] = c["note"].clone();
+            let lane = item["laneId"].as_str().map(str::to_owned);
+            if let Some(lane) = lane {
+                if !team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["laneId"] == lane && i["status"] == "pending")
+                {
+                    let l = find(team, "lanes", &lane)?;
+                    if l["state"] == "needs_you" {
+                        l["state"] = json!(if l["taskId"].is_null() {
+                            "idle"
+                        } else {
+                            "running"
+                        })
+                    }
+                }
+            }
             Ok(("inbox", key.into()))
         }
         _ => Err(invalid("Unknown team command")),

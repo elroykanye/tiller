@@ -49,6 +49,12 @@ impl Registry {
     }
 
     pub fn create(&self, cwd: &Path) -> io::Result<Session> {
+        self.ensure_session(&Uuid::new_v4().to_string(),cwd)
+    }
+
+    /// Recover an engine-allocated session after a crash between registry and team commits.
+    pub fn ensure_session(&self, id:&str, cwd:&Path)->io::Result<Session>{
+        valid_id(id)?;
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(io::Error::other("Select a project directory"));
@@ -57,14 +63,18 @@ impl Registry {
             .recursive(true)
             .mode(0o700)
             .create(&self.0)?;
-        let id = Uuid::new_v4().to_string();
-        let dir = self.directory(&id)?;
+        let dir = self.directory(id)?;
+        if dir.exists(){
+            let existing=self.get(id)?;
+            if existing.cwd!=cwd{return Err(io::Error::other("Session already belongs to a different folder"))}
+            return Ok(existing)
+        }
         let stage = tempfile::Builder::new()
             .prefix(".creating-")
             .tempdir_in(&self.0)?;
         let session = Session {
             version: 1,
-            id,
+            id:id.to_owned(),
             cwd,
             origin: None,
         };
@@ -73,7 +83,14 @@ impl Registry {
         metadata.flush()?;
         metadata.sync_all()?;
         File::open(stage.path())?.sync_all()?;
-        fs::rename(stage.path(), dir)?;
+        if let Err(error)=fs::rename(stage.path(), &dir){
+            if dir.is_dir(){
+                let existing=self.get(id)?;
+                if existing.cwd==session.cwd{return Ok(existing)}
+                return Err(io::Error::other("Concurrent session creation selected a different folder"))
+            }
+            return Err(error)
+        }
         File::open(&self.0)?.sync_all()?;
         Ok(session)
     }

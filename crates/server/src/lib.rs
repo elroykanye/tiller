@@ -94,6 +94,7 @@ struct App {
     private_connector_host: bool,
     native_views: SyncMutex<HashMap<String, u64>>,
     native_wakes: Mutex<HashSet<String>>,
+    team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
     pdf_references: pdf_reference::Cache,
     image_references: image_reference::Library,
@@ -6334,6 +6335,7 @@ impl Runner {
             private_connector_host,
             native_views: Default::default(),
             native_wakes: Default::default(),
+            team_clock_started: AtomicBool::new(false),
             context_storage: SyncMutex::new(()),
             pdf_references,
             image_references,
@@ -6608,6 +6610,7 @@ impl Runner {
         }
         background::listen(&self.app);
         session_schedules::start(&self.app);
+        teams::start(&self.app);
         schedule(Arc::clone(&self.app)).await;
         let mut jobs = self.app.chat_jobs.lock().await;
         let mut data = self.app.data.lock().await;

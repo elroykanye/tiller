@@ -429,6 +429,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
+    "team_status", "team_plan", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
     "inspect_project",
