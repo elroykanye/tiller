@@ -115,12 +115,18 @@ const NO_CONVERSATIONS: Record<string, Conversation> = {};
 const NO_CHANGES: Record<string, TaskChanges> = {};
 const NO_ROUTES: ChatRoutes = {};
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null, team = null }: {
+const NO_LINKS: { id: string; label: string; hint: string; href: string }[] = [];
+const goTo = (href: string) => { window.location.assign(href); };
+
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null, team = null, links = NO_LINKS, navigate = goTo }: {
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
   /** What the main pane says when there is no task to show, e.g. the engine could not be read, with an optional retry. */
-  empty?: { title: string; detail?: string; onRetry?: () => void } | null;
+  empty?: { title: string; detail?: string; onRetry?: () => void; links?: { label: string; href: string; primary?: boolean }[] } | null;
+  /** Places outside Calm (the classic surfaces), offered in the command menu. */
+  links?: { id: string; label: string; hint: string; href: string }[];
+  navigate?: (href: string) => void;
   team?: TeamData | null;
 }) {
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
@@ -208,7 +214,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
     ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => setPanel(p.key) })),
-  ], [workspace.tasks, theme, chooseTheme, team]);
+    ...links.map((l) => ({ id: `link:${l.id}`, label: l.label, hint: l.hint, run: () => navigate(l.href) })),
+  ], [workspace.tasks, theme, chooseTheme, team, links, navigate]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
@@ -274,6 +281,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <h1 className="c-headline">{empty.title}</h1>
                 {empty.detail && <p>{empty.detail}</p>}
                 {empty.onRetry && <button type="button" className="c-btn c-btn-primary" onClick={empty.onRetry}>Retry</button>}
+                {empty.links && <div className="c-crow">{empty.links.map((l) => (
+                  <button key={l.href} type="button" className={`c-btn${l.primary ? ' c-btn-primary' : ''}`} onClick={() => navigate(l.href)}>{l.label}</button>
+                ))}</div>}
               </div>
             </div>
           )}

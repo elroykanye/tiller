@@ -21,6 +21,7 @@ import { repeatedReports } from './scheduled-reports';
 import { WorkspaceOperations } from './workspace-operations';
 import {SessionOriginContext} from './session-origin';
 import {CommandCenter} from './command-center';
+import { classicEntry } from './calm/home';
 import { DecisionQueue } from './decision-queue';
 import { BackgroundTasks } from './background-tasks';
 import { ListChecks } from 'lucide-react';
@@ -103,6 +104,8 @@ export default function Tiller() {
   const [prefs,setPrefs]=useState(defaults);
   const workspaceRole=roleFor(prefs.workspaceRole);
   const [chooseRole,setChooseRole]=useState(false);
+  const [hydrated,setHydrated]=useState(false);
+  const classicLink=useRef<ReturnType<typeof classicEntry>>({});
   const [remembered,setRemembered]=useState(false);
   const [projectId,setProjectId]=useState('');
   const [roleDesk,setRoleDesk]=useState(false);
@@ -273,6 +276,11 @@ export default function Tiller() {
         setModes(selection.modes||{});setAuto(selection.auto||{});
       }
     } catch { /* Default layout remains usable when browser storage is unavailable. */ }
+    // A link from Calm (/classic?panel=…, ?role=…, ?add=project) opens that surface.
+    classicLink.current=classicEntry(window.location.search);
+    if(classicLink.current.panel)setToolPanel(classicLink.current.panel);
+    if(classicLink.current.addProject){setChooseRole(false);setModal('project-new');}
+    setHydrated(true);
     try {
       const saved=JSON.parse(localStorage.getItem('tiller.drafts')||'{}');
       setDrafts(Object.fromEntries(Object.entries(saved.text||{}).filter((entry):entry is [string,string]=>typeof entry[1]==='string')));
@@ -462,6 +470,8 @@ export default function Tiller() {
     setRoleDesk(role!=='Developer');setChooseRole(false);
   }
   useEffect(()=>{function changeRole(e:KeyboardEvent){if(e.altKey&&e.shiftKey&&e.code==='KeyW'){e.preventDefault();const roles=workspaceRoles.map(r=>r.label);switchRole(roles[(roles.indexOf(prefs.workspaceRole)+1)%roles.length]);}}window.addEventListener('keydown',changeRole);return()=>window.removeEventListener('keydown',changeRole)});
+  // The desk asked for by a Calm link switches only once the saved layout has loaded, so it is saved correctly.
+  useEffect(()=>{const role=classicLink.current.role;if(hydrated&&role){classicLink.current={...classicLink.current,role:undefined};if(role!==prefs.workspaceRole||chooseRole)switchRole(role);}},[hydrated]);// eslint-disable-line react-hooks/exhaustive-deps
   function chooseProject(id:string){
     try{const role=localStorage.getItem('tiller.role.'+(id||'home')+'.default');if(role&&workspaceRoles.some(r=>r.label===role))updatePrefs({workspaceRole:role})}catch{}
     fileNavigation.current++;
