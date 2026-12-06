@@ -1,0 +1,333 @@
+// New team and Team settings (prototype.html: newTeam, saveTeam, authTable, deleteTeam). The sheet collects a TeamSpec and
+// submits `create`; in settings it submits only what changed (configure, remove_lane, add_lane, edit_lane). Templates
+// come from the engine snapshot; the only built-in choice is "Start empty", so nothing here is sample data.
+import { useState } from 'react';
+import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template } from '../../lib/teams-api';
+import { Icon } from './team-icons';
+import { ConfirmSheet } from './team-overlays';
+import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, setAuth, type Dispatch } from './team-model';
+
+export interface TeamWizardProps {
+  mode: 'create' | 'edit';
+  /** The team being edited (mode "edit"). */
+  team?: Team;
+  /** snapshot.templates. */
+  templates: Template[];
+  /** The exact models the user can pick (from the provider settings). */
+  models: Model[];
+  /** Submits each command; in edit mode the caller sends them in order against the team's latest revision. */
+  dispatch: Dispatch;
+  onClose: () => void;
+  /** Time zone for a new team's budget day; defaults to this computer's zone. */
+  timeZone?: string;
+}
+
+type SourceKind = Source['kind'];
+interface WLane extends LaneSpec { id?: string }
+interface WState {
+  step: number; tpl: string | null; name: string; managerModel: Model | null;
+  source: SourceKind; query: string; goal: string; picked: string[];
+  jobs: Job[]; rules: Rules; lanes: WLane[];
+  slots: number; dailyTokens: number; exhaustion: 'pause' | 'smaller'; smallerModels: Record<string, Model>; timezone: string;
+}
+
+const STEPS = ['Start from', 'Manager', 'Lanes', 'Who decides', 'Limits'];
+const BUDGETS = [500_000, 1_000_000, 2_000_000, 5_000_000];
+const mkey = (m: ModelChoice) => ('strategy' in m ? 'opposite' : `${m.provider}/${m.id}`);
+const tokens = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1000}k`);
+const same = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (a == null || b == null) return (a ?? null) === (b ?? null);
+  if (typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a as object), kb = Object.keys(b as object);
+  return ka.length === kb.length && ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+};
+const LANE_FIELDS: (keyof LaneSpec)[] = ['name', 'model', 'scope', 'environment', 'dockerImage', 'mode', 'dailyTokens', 'deadline', 'showStatus'];
+const laneSpec = (l: WLane): LaneSpec => ({
+  name: l.name.trim(), model: l.model, scope: l.scope, environment: l.environment, dockerImage: l.dockerImage ?? null,
+  mode: l.mode, dailyTokens: l.dailyTokens, deadline: l.deadline, showStatus: l.showStatus,
+});
+
+function fromSpec(spec: TeamSpec): Partial<WState> {
+  return {
+    name: spec.name, managerModel: spec.managerModel, source: spec.source.kind,
+    query: spec.source.kind === 'jira' ? spec.source.query : '', goal: spec.source.kind === 'goal' ? spec.source.text : '',
+    picked: spec.source.kind === 'picked' ? spec.source.taskIds : [], jobs: [...spec.jobs], rules: { ...spec.rules },
+    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens,
+    exhaustion: spec.limits.exhaustion, smallerModels: { ...spec.limits.smallerModels }, timezone: spec.limits.timezone,
+  };
+}
+
+function initial(p: TeamWizardProps): WState {
+  const base: WState = {
+    step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'jira',
+    query: 'sprint in openSprints() AND assignee = currentUser()', goal: '', picked: [], jobs: ['hourly', 'idle', 'handover'],
+    rules: { ...AUTH_DEFAULT }, lanes: [], slots: 3, dailyTokens: 2_000_000, exhaustion: 'pause', smallerModels: {},
+    timezone: p.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
+  if (p.mode === 'edit' && p.team) {
+    const t = p.team;
+    return { ...base, ...fromSpec({ ...t, lanes: [] }), step: 1, lanes: t.lanes.map((l) => ({ ...laneSpec({ ...l }), id: l.id })) };
+  }
+  return base;
+}
+
+export function TeamWizard(props: TeamWizardProps) {
+  const { mode, team, templates, models, dispatch, onClose } = props;
+  const edit = mode === 'edit' && !!team;
+  const [w, setW] = useState<WState>(() => initial(props));
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const up = (patch: Partial<WState>) => setW((x) => ({ ...x, ...patch }));
+  const upLane = (n: number, patch: Partial<WLane>) => setW((x) => ({ ...x, lanes: x.lanes.map((l, i) => (i === n ? { ...l, ...patch } : l)) }));
+  const go = (step: number) => { setError(null); up({ step }); };
+  const ask = Object.values(w.rules).filter((v) => v === 'ask').length;
+  const providersInUse = [...new Set([...w.lanes, { model: w.managerModel ?? { strategy: 'opposite_vendor' as const } }]
+    .flatMap((l) => ('provider' in l.model ? [l.model.provider] : [])))];
+
+  const source = (): Source => w.source === 'jira' ? { kind: 'jira', query: w.query }
+    : w.source === 'goal' ? { kind: 'goal', text: w.goal } : { kind: 'picked', taskIds: w.picked };
+  const limits = () => ({
+    slots: w.slots, dailyTokens: w.dailyTokens, exhaustion: w.exhaustion,
+    smallerModels: w.exhaustion === 'smaller' ? Object.fromEntries(providersInUse.map((p) => [p, w.smallerModels[p]])) : (edit ? w.smallerModels : {}),
+    timezone: w.timezone,
+  });
+
+  const check = (): boolean => {
+    if (!w.managerModel) { setError('Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
+    const names = w.lanes.map((l) => l.name.trim());
+    const low = names.map((n) => n.toLowerCase());
+    const dup = names.find((n, i) => !n || low.indexOf(n.toLowerCase()) !== i || n.toLowerCase() === 'manager');
+    if (dup !== undefined) {
+      setError(dup ? `Lane names must be unique: “${dup}” is used twice, or is reserved.` : 'Lane names must be unique: one lane has no name.');
+      up({ step: 2 }); return false;
+    }
+    if (w.exhaustion === 'smaller') {
+      const missing = providersInUse.filter((p) => !w.smallerModels[p]);
+      if (missing.length) { setError(`Pick the smaller model for ${missing.join(', ')}.`); up({ step: 4 }); return false; }
+    }
+    return true;
+  };
+
+  const spec = (): TeamSpec => ({
+    name: w.name.trim() || 'New team', managerModel: w.managerModel!, source: source(), jobs: w.jobs, rules: w.rules,
+    limits: limits(), lanes: w.lanes.map(laneSpec),
+  });
+
+  const create = () => {
+    if (!check()) return;
+    dispatch({ kind: 'create', spec: spec() });
+    onClose();
+  };
+
+  const save = () => {
+    if (!team || !check()) return;
+    const gone = team.lanes.filter((l) => !w.lanes.some((x) => x.id === l.id));
+    const blocked = gone.filter((l) => l.taskId || l.mailSlot || openInbox(team).some((i) => i.laneId === l.id)
+      || team.tasks.some((t) => t.laneId === l.id && t.state === 'running'));
+    if (blocked.length) {
+      setError(`Stop those lanes first: ${blocked.map((l) => l.name).join(', ')} still ${blocked.length === 1 ? 'has' : 'have'} a running task or an open question. Finish, move or answer it, then remove the lane.`);
+      up({ step: 2 }); return;
+    }
+    const out: Command[] = [];
+    const next = { name: w.name.trim() || team.name, managerModel: w.managerModel!, source: source(), jobs: w.jobs, rules: w.rules, limits: limits() };
+    const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) => !same(v, (team as unknown as Record<string, unknown>)[k])));
+    if (Object.keys(changes).length) out.push({ kind: 'configure', changes });
+    for (const l of gone) out.push({ kind: 'remove_lane', laneId: l.id });
+    for (const l of w.lanes.filter((x) => !x.id)) out.push({ kind: 'add_lane', spec: laneSpec(l) });
+    for (const l of w.lanes.filter((x) => x.id)) {
+      const old = team.lanes.find((x) => x.id === l.id)!;
+      const now = laneSpec(l);
+      const diff = Object.fromEntries(LANE_FIELDS.filter((f) => !same(now[f], old[f])).map((f) => [f, now[f]])) as Partial<LaneSpec>;
+      if (Object.keys(diff).length) out.push({ kind: 'edit_lane', laneId: l.id!, changes: diff });
+    }
+    out.forEach(dispatch);
+    onClose();
+  };
+
+  const addLane = () => setW((x) => {
+    let n = 1;
+    while (x.lanes.some((l) => l.name === `Lane ${n}`)) n++;
+    const last = x.lanes[x.lanes.length - 1];
+    const model: ModelChoice = last?.model ?? models[0] ?? x.managerModel ?? { strategy: 'opposite_vendor' };
+    return { ...x, lanes: [...x.lanes, { name: `Lane ${n}`, model, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits',
+      dailyTokens: last?.dailyTokens ?? 400_000, deadline: null, showStatus: false }] };
+  });
+
+  const modelSelect = (value: ModelChoice, onChange: (m: ModelChoice) => void, label: string, opposite: boolean) => {
+    const opts = [...models];
+    if ('provider' in value && !opts.some((m) => mkey(m) === mkey(value))) opts.unshift(value);
+    return (
+      <select className="c-field" aria-label={label} value={mkey(value)}
+        onChange={(e) => onChange(e.target.value === 'opposite' ? { strategy: 'opposite_vendor' } : opts.find((m) => mkey(m) === e.target.value)!)}>
+        {opts.map((m) => <option key={mkey(m)} value={mkey(m)}>{modelLabel(m)}</option>)}
+        {opposite && <option value="opposite">Opposite vendor</option>}
+      </select>
+    );
+  };
+
+  const authTable = () => (
+    <>
+      <table className="c-au"><tbody>
+        {AUTH.map((r) => (
+          <tr key={r.k}>
+            <td>{r.label}{r.detail && <small>{r.detail}</small>}</td>
+            <td>
+              <div className="c-seg" role="radiogroup" aria-label={r.label}>
+                {(['manager', 'ask', 'never'] as Authority[]).map((v) => (
+                  <button key={v} type="button" role="radio" className="c-seg-opt" data-auth={v} aria-checked={w.rules[r.k] === v}
+                    disabled={r.lock?.includes(v)} title={r.lock?.includes(v) ? (v === 'manager' ? 'Tiller never lets an agent approve this' : 'Fixed for every agent') : undefined}
+                    onClick={() => { const next = setAuth(w.rules, r.k, v); if (next) up({ rules: next }); }}>{WHO[v]}</button>
+                ))}
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody></table>
+      <div className="c-enf"><b>Enforced by Tiller, not by the manager’s prompt.</b> Every lane and the manager act only through Tiller’s tools. Before a tool runs, Tiller checks this table: “Ask me” waits for your click, “Never” is refused. Live writes and messages to people can never be handed to the manager.</div>
+    </>
+  );
+
+  const body = () => {
+    switch (w.step) {
+      case 0: return (<>
+        <h3>Start from</h3><p>A template fills in the lanes. You can change everything on the next steps.</p>
+        <div className="c-tpl" role="radiogroup" aria-label="Start from">
+          {templates.map((t) => (
+            <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
+              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), tpl: t.id })); }}>
+              <b>{t.name}</b>Saved template · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
+              <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
+              <span role="button" tabIndex={0} className="c-btn c-btn-primary" style={{ marginTop: 9, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                onClick={(e) => { e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); } }}>
+                <Icon name="play" />Start now</span>
+            </button>
+          ))}
+          <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); up({ tpl: 'empty', lanes: [] }); }}>
+            <b>Start empty</b>Just the manager. Add lanes yourself.
+            <span className="c-pills"><span data-manager="true">Manager</span></span>
+          </button>
+        </div>
+      </>);
+      case 1: return (<>
+        <h3>Manager</h3><p>The manager plans, hands out work, answers lanes and comes to you for what you keep.</p>
+        <div className="c-fld"><label className="c-label" htmlFor="wz-name">Team name</label>
+          <input id="wz-name" type="text" className="c-field" value={w.name} onChange={(e) => up({ name: e.target.value })} /></div>
+        <div className="c-fld"><div className="c-label">Manager model</div>
+          {w.managerModel
+            ? modelSelect(w.managerModel, (m) => up({ managerModel: m as Model }), 'Manager model', false)
+            : <div className="c-lnote">No models are available until a provider is signed in.</div>}</div>
+        <div className="c-fld"><div className="c-label">Where the work comes from</div>
+          <div className="c-opts" role="radiogroup" aria-label="Where the work comes from">
+            {([['jira', 'A Jira query'], ['goal', 'A goal in words'], ['picked', 'Tasks I pick']] as const).map(([k, l]) => (
+              <button key={k} type="button" role="radio" className="c-opt" aria-checked={w.source === k} onClick={() => up({ source: k })}>{l}</button>
+            ))}
+          </div></div>
+        {w.source === 'jira' && <div className="c-fld"><textarea className="c-field" aria-label="Jira query" value={w.query} onChange={(e) => up({ query: e.target.value })} /></div>}
+        {w.source === 'goal' && <div className="c-fld"><textarea className="c-field" aria-label="Goal" placeholder="e.g. Ship the restore fix and its tests, then clear the review notes" value={w.goal} onChange={(e) => up({ goal: e.target.value })} /></div>}
+        {w.source === 'picked' && <div className="c-lnote" style={{ margin: '-6px 0 12px' }}>Drag tasks from the sidebar onto the board after creating the team.</div>}
+        <div className="c-fld"><div className="c-label">Standing jobs</div>
+          {JOBS.map((j) => (
+            <button key={j.id} type="button" role="checkbox" aria-checked={w.jobs.includes(j.id)} className="c-chk"
+              onClick={() => up({ jobs: w.jobs.includes(j.id) ? w.jobs.filter((x) => x !== j.id) : [...w.jobs, j.id] })}>
+              <i /><span>{j.label}<small>{j.detail}</small></span>
+            </button>
+          ))}</div>
+      </>);
+      case 2: return (<>
+        <h3>Lanes</h3><p>Each lane is its own agent session with its own model, worktree and permissions.</p>
+        <table className="c-lt"><thead><tr><th style={{ width: '17%' }}>Name</th><th style={{ width: '18%' }}>Model</th><th>What it owns</th><th style={{ width: '16%' }}>Runs in</th><th style={{ width: '17%' }}>Permissions</th><th style={{ width: 30 }} /></tr></thead>
+          <tbody>{w.lanes.map((l, n) => (
+            <tr key={l.id ?? `new-${n}`}>
+              <td><input className="c-field" aria-label="Lane name" value={l.name} onChange={(e) => upLane(n, { name: e.target.value })} /></td>
+              <td>{modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', true)}</td>
+              <td><input className="c-field" aria-label="What it owns" placeholder="repos, folders, labels" value={l.scope} onChange={(e) => upLane(n, { scope: e.target.value })} /></td>
+              <td><select className="c-field" aria-label="Runs in" value={l.environment} onChange={(e) => upLane(n, { environment: e.target.value as LaneSpec['environment'] })}>
+                {ENVS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></td>
+              <td><select className="c-field" aria-label="Permissions" value={l.mode} onChange={(e) => upLane(n, { mode: e.target.value as LaneSpec['mode'] })}>
+                {MODES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></td>
+              <td><button type="button" className="c-ib" aria-label={`Remove ${l.name}`} onClick={() => setW((x) => ({ ...x, lanes: x.lanes.filter((_, i) => i !== n) }))}><Icon name="x" /></button></td>
+            </tr>
+          ))}</tbody></table>
+        {!w.lanes.length && <div className="c-lnote">No lanes yet. The manager can plan, but nothing runs until you add one.</div>}
+        <button type="button" className="c-btn" style={{ marginTop: 10 }} onClick={addLane}><Icon name="plus" /> Add lane</button>
+      </>);
+      case 3: return (<><h3>Who decides</h3><p>For each kind of action: the manager decides, it asks you, or nobody may do it.</p>{authTable()}</>);
+      default: return (<>
+        <h3>Limits</h3>
+        <div className="c-fld"><div className="c-label">Lanes running at once</div>
+          <div className="c-seg" role="radiogroup" aria-label="Lanes running at once" style={{ width: 240 }}>
+            {[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" role="radio" className="c-seg-opt" aria-checked={w.slots === n} onClick={() => up({ slots: n })}>{n}</button>)}
+          </div></div>
+        <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
+          <select id="wz-budget" className="c-field" aria-label="Daily token budget" value={w.dailyTokens} onChange={(e) => up({ dailyTokens: Number(e.target.value) })}>
+            {(BUDGETS.includes(w.dailyTokens) ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => <option key={c} value={c}>{tokens(c)} tokens</option>)}
+          </select></div>
+        <div className="c-fld"><div className="c-label">When the budget runs out</div>
+          <div className="c-opts" role="radiogroup" aria-label="When the budget runs out">
+            {([['pause', 'Pause lanes and ask me'], ['smaller', 'Move lanes to a smaller model, and say so']] as const).map(([k, l]) => (
+              <button key={k} type="button" role="radio" className="c-opt" aria-checked={w.exhaustion === k} onClick={() => up({ exhaustion: k })}>{l}</button>
+            ))}
+          </div></div>
+        {w.exhaustion === 'smaller' && providersInUse.map((p) => {
+          const opts = models.filter((m) => m.provider === p);
+          return (
+            <div key={p} className="c-fld"><div className="c-label">Smaller model for {p}</div>
+              <select id={`wz-small-${p}`} className="c-field" aria-label={`Smaller model for ${p}`} value={w.smallerModels[p] ? mkey(w.smallerModels[p]) : ''}
+                onChange={(e) => { const m = opts.find((x) => mkey(x) === e.target.value); setW((x) => { const s = { ...x.smallerModels }; if (m) s[p] = m; else delete s[p]; return { ...x, smallerModels: s }; }); }}>
+                <option value="">Pick a model</option>
+                {opts.map((m) => <option key={mkey(m)} value={mkey(m)}>{modelLabel(m)}</option>)}
+              </select></div>
+          );
+        })}
+        <button type="button" role="checkbox" aria-checked="true" aria-disabled="true" className="c-chk" style={{ cursor: 'default' }}>
+          <i /><span>The manager proposes a plan first<small>No lane starts until you approve which lane gets what. Tiller asks for every new team.</small></span>
+        </button>
+      </>);
+    }
+  };
+
+  const first = edit ? 1 : 0;
+  const title = edit ? `Team settings · ${w.name}` : 'New team';
+  const running = team ? team.tasks.filter((t) => t.state === 'running').length : 0;
+  return (
+    <div className="c-scrim" style={{ paddingTop: '7vh' }} onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div className="c-sheet c-sheet-wide" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
+        <div className="c-sheet-head">
+          <h2 className="c-title">{title}</h2>
+          <button type="button" className="c-ib" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+        </div>
+        <div className="c-wz">
+          <nav className="c-wz-nav" aria-label="Steps">
+            {STEPS.map((s, n) => n < first ? null : (
+              <button key={s} type="button" aria-current={w.step === n ? 'step' : undefined} data-done={n < w.step} onClick={() => go(n)}>
+                <i>{n < w.step ? <Icon name="check" size={11} /> : n + (edit ? 0 : 1)}</i>{s}
+              </button>
+            ))}
+          </nav>
+          <div className="c-wzb">
+            {error && <div className="c-chan-err" role="alert" style={{ padding: '0 0 10px' }}>{error}</div>}
+            {body()}
+          </div>
+        </div>
+        <div className="c-sheet-foot">
+          {edit && <>
+            <button type="button" className="c-btn c-btn-ghost" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</button>
+            <button type="button" className="c-btn c-btn-ghost" title="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</button>
+          </>}
+          <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you · {w.slots} at once</span>
+          {w.step > first && <button type="button" className="c-btn" onClick={() => go(w.step - 1)}>Back</button>}
+          {w.step < 4 && <button type="button" className="c-btn c-btn-primary" onClick={() => go(w.step + 1)}>Next</button>}
+          {(w.step === 4 || edit) && <button type="button" className="c-btn c-btn-primary" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</button>}
+        </div>
+      </div>
+      {confirmDelete && team && (
+        <ConfirmSheet title={`Delete ${team.name}?`} onClose={() => setConfirmDelete(false)}
+          actions={[{ label: 'Delete team', primary: true, onClick: () => { dispatch({ kind: 'delete_team' }); onClose(); } }]}>
+          The manager and its {team.lanes.length} lane sessions end{running ? `, and ${running} running task${running === 1 ? ' is' : 's are'} stopped` : ''}. Tasks, branches and worktrees stay in the sidebar as ordinary tasks.
+        </ConfirmSheet>
+      )}
+    </div>
+  );
+}
