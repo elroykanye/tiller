@@ -17,6 +17,8 @@ export interface CalmTask {
   files?: number;
   /** Git branch observed at settlement; null when unknown, never made up from the task id. */
   branch?: string | null;
+  /** The checkpoint entry a review is shown for; review_task passes it so a stale review is refused. */
+  checkpointEntry?: string | null;
 }
 
 export interface CalmWorkspace {

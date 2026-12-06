@@ -1,6 +1,7 @@
 // One adapter from the engine contract (lib/teams-api.ts) to the frame's view model. When the real snapshot replaces the
 // mock, only the caller's data source changes.
 import type { NativeConversation, Snapshot, Task, Team } from '../../lib/teams-api';
+import { changesFromNative, type TaskChanges } from './changes';
 import { conversationFromNative, readUntypedSession, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
@@ -18,7 +19,7 @@ function taskView(team: Team, task: Task): CalmTask {
   const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) ?? null : null;
   // Applied-edit totals and the branch come from the engine at settlement; absent stays absent (no zero standing in).
   const measured = task.changes ? { added: task.changes.added, removed: task.changes.removed, files: task.changes.files } : {};
-  const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, ...measured };
+  const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...measured };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // The task's own progress line first; else the lane's status while it works on this task; else the source reference.
@@ -50,6 +51,17 @@ export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<st
     if (!native && !commands.length) continue;
     const session: NativeConversation = native ?? { version: 1, session: lane?.session?.id ?? '', revision: '', entries: [] };
     out[task.id] = conversationFromNative(session, snapshot.pendingEdits ?? [], { unresolved: readUntypedSession(native).unresolved, commands });
+  }
+  return out;
+}
+
+/** Each task's verified edits, from the native session of the lane working on it. A task with no session read has none. */
+export function changesFromSnapshot(snapshot: Snapshot, natives: Record<string, NativeConversation>): Record<string, TaskChanges> {
+  const out: Record<string, TaskChanges> = {};
+  for (const team of snapshot.teams) for (const task of team.tasks) {
+    const lane = team.lanes.find((l) => l.taskId === task.id && l.session);
+    const native = lane?.session ? natives[lane.session.id] : undefined;
+    if (native) out[task.id] = changesFromNative(native);
   }
   return out;
 }

@@ -118,3 +118,19 @@ describe('conversationsFromSnapshot with inbox commands and untyped running call
     expect(out.cal.entries.map((e) => [e.kind, e.id])).toEqual([['ask-command', 'ib-npm']]);
   });
 });
+
+describe('changesFromSnapshot and the checkpoint entry', () => {
+  it('reads the verified edits of the session working on each task, and carries the checkpoint entry on the task', async () => {
+    const { changesFromSnapshot, workspaceFromSnapshot: ws } = await import('./teams-adapter');
+    const { mockSnapshot } = await import('./teams-mock');
+    const native = { version: 1 as const, session: 's-platform', revision: 'r', entries: [
+      { entry: 'w1', type: 'message', role: 'toolResult', text: '', model: null, tool: 'write', error: false, calls: [],
+        verified: { cwd: '/w', path: 'tests/restore.test.ts', sha256: 'h', patch: '@@ -0,0 +1,1 @@\n+test()\n' } },
+    ] };
+    const c = changesFromSnapshot(mockSnapshot, { 's-platform': native });
+    expect(c.restore.files.map((f) => [f.path, f.added])).toEqual([['tests/restore.test.ts', 1]]);
+    expect(c.cal).toBeUndefined();
+    const icon = ws(mockSnapshot, { project: 'p', sample: true }).tasks.find((t) => t.id === 'icon');
+    expect(icon?.checkpointEntry).toBe('v-icon');
+  });
+});

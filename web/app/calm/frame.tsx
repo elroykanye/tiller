@@ -8,6 +8,8 @@ import {
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
+import type { TaskChanges } from './changes';
+import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
 import type { Conversation, PermissionMode } from './conversation';
 export { Kbd, StateSymbol, TillerMark };
 
@@ -103,10 +105,14 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
 }
 
 /** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
-export type ChatRoutes = { onSend?: (taskId: string, text: string) => void; onQueue?: (taskId: string, text: string) => void; onStop?: (taskId: string) => void };
+export type ChatRoutes = {
+  onSend?: (taskId: string, text: string) => void; onQueue?: (taskId: string, text: string) => void; onStop?: (taskId: string) => void;
+  /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
+  onReview?: (taskId: string, accepted: boolean, entryId: string | null) => void;
+};
 
-export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex', routes = {} }: {
-  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; model?: string; routes?: ChatRoutes;
+export function CalmFrame({ workspace, conversations = {}, changes = {}, model = 'GPT-5 Codex', routes = {} }: {
+  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
 }) {
   // Conversations are held per task here until the engine serves them; answers and sends change only local state.
   const [chats, setChats] = useState(conversations);
@@ -120,6 +126,7 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
+  const [pickedPath, setPickedPath] = useState<string | null>(null);
 
   useEffect(() => { setTheme(readTheme()); }, []);
   const chooseTheme = useCallback((next: Theme) => {
@@ -131,12 +138,16 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
   const needs = workspace.tasks.filter((t) => t.state === 'needs').length;
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
-  const changed = (current?.added ?? 0) + (current?.removed ?? 0);
+  const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
+  // The tab counts files: the verified ones read from the session, else the engine's measured distinct paths.
+  const changed = taskChanges.files.length || current?.files || 0;
+  const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const chatRoutes = current ? {
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
     onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
     onStop: routes.onStop && (() => routes.onStop!(current.id)),
   } : {};
+  const onReview = current && routes.onReview ? (accepted: boolean) => routes.onReview!(current.id, accepted, current.checkpointEntry ?? null) : undefined;
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
   const applied = current && current.added != null && current.removed != null
     ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
@@ -241,6 +252,10 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
                   <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
                     onAnswer={(id, answer) => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))}
                     {...chatRoutes} />
+                ) : view === 'changes' ? (
+                  <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
+                    reviewing={current.state === 'review'} onReview={onReview}
+                    initialPath={pickedPath} />
                 ) : (
                   <p className="c-empty">{current.note}</p>
                 )}
@@ -253,7 +268,19 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
           <div className="c-panel">
             <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
             <div className="c-panel-body">
-              {panel === 'changes' && current && changed > 0
+              {panel === 'changes' && current && taskChanges.files.length > 0 ? (
+                <>
+                  <ul className="c-palette-list" aria-label="Changed files in this task">
+                    {taskChanges.files.map((f) => (
+                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
+                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
+                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
+                      </button></li>
+                    ))}
+                  </ul>
+                  {applied && <p className="c-meta">{applied}</p>}
+                </>
+              ) : panel === 'changes' && current && applied
                 ? <p className="c-meta">{applied}</p>
                 : <p className="c-meta">Nothing here yet.</p>}
             </div>

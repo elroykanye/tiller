@@ -26,7 +26,7 @@ const answersFor = (e: ChatEntry): Answer[] =>
   e.kind === 'ask-edit' ? EDIT_ANSWERS
   : e.kind === 'ask-command' ? (e.choices?.length ? e.choices.map((c, i) => ({ label: c.label, answer: c.label, primary: i === 0, ghost: i > 0 })).reverse() : COMMAND_ANSWERS)
   : e.kind === 'ask-plan' ? PLAN_ANSWERS : [];
-const NOT_CONNECTED = 'Not connected yet: the engine has no route for this.';
+export const NOT_CONNECTED = 'Not connected yet: the engine has no route for this.';
 const isAsk = (e: ChatEntry): e is Extract<ChatEntry, { answer: string | null }> => e.kind.startsWith('ask-');
 
 const TOOL_ICON: Record<string, typeof FileText> = { Read: FileText, Search, Run: SquareTerminal, Edit: Pencil, Write: Pencil };
@@ -54,7 +54,7 @@ function Card({ label, icon, right, asking, children }: { label: string; icon: R
   );
 }
 
-function Diff({ file }: { file: DiffFile }) {
+export function Diff({ file }: { file: DiffFile }) {
   return (
     <div className="c-diff" role="table" aria-label={`Diff of ${file.path}`}>
       {file.lines.map((l, i) => (
