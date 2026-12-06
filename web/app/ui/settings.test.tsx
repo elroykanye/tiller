@@ -25,7 +25,7 @@ const body = () => screen.getByRole('tabpanel');
 describe('Settings sections', () => {
   it('groups the sections under Pi and Tiller, with no section that sends you elsewhere', () => {
     expect(SETTINGS_GROUPS).toEqual([
-      { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts'] },
+      { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Accounts'] },
       { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
     ]);
     serve();

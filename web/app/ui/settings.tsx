@@ -4,9 +4,10 @@
 import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
+import { PiRuntimeSettings } from './pi-runtime-settings';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Accounts'] },
   { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
@@ -135,6 +136,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
+        {section === 'Compaction and retries' && <PiRuntimeSettings />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
         {section === 'Appearance' && (
