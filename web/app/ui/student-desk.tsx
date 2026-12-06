@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 
-type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string } } };
+type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string; page?: number } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
 type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; review_cards?: Record<string, { due: string; card: Card }>; practice_history?: { question: string; answer?: string; explanation?: string; assessment: string; reviewDate: string }[] };
 
@@ -57,7 +57,7 @@ export function StudentDesk({ project }: { project: string }) {
         return <article key={card.id}><h3>{card.question}</h3>{card.hint && <p className="c-meta">{card.hint}</p>}
           {!grade ? <><label>Answer <input className="c-field" aria-label={`Answer ${card.question}`} value={answers[card.id] ?? ''} onChange={(event) => setAnswers((current) => ({ ...current, [card.id]: event.target.value }))} /></label>
             {card.expected ? <button className="c-btn" type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment: 'review', answer: answers[card.id] })}>Check answer</button> : (['got-it', 'review'] as const).map((assessment) => <button className="c-btn" key={assessment} type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment, answer: answers[card.id] })}>{assessment === 'got-it' ? 'Got it' : 'Review again'}</button>)}</>
-            : <><p>{grade.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {grade.reviewDate}</p><p>{card.explanation}</p><p className="c-meta">{card.source?.file}{card.source?.locator?.span ? ` · ${card.source.locator.span}` : ''}</p></>}
+            : <><p>{grade.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {grade.reviewDate}</p><p>{card.explanation}</p><p className="c-meta">{card.source?.file}{card.source?.locator?.page ? ` · Page ${card.source.locator.page}` : ''}{card.source?.locator?.span ? ` · ${card.source.locator.span}` : ''}</p></>}
         </article>;
       })}
     </section>}

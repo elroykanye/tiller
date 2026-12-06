@@ -56,9 +56,9 @@ it('adds a manual bibliographic reference to the selected claim', async () => {
 });
 
 it('shows citations actually linked to the claim', async () => {
-  const citation = { documentId: 'paper', version: 'v1', title: 'Paper', file: 'paper.pdf', excerpt: 'Evidence', locator: { span: 'Lines 1–2' } };
+  const citation = { documentId: 'paper', version: 'v1', title: 'Paper', file: 'paper.pdf', excerpt: 'Evidence', locator: { span: 'Lines 1–2', page: 2 } };
   vi.mocked(request).mockReset().mockResolvedValueOnce({ claims: [{ id: 'c', revision: 'r', title: 'A claim', draft: '', assessment: 'supported', sources: [], citations: [citation] }] });
   render(<ResearchDesk project="p" />);
   fireEvent.click(await screen.findByRole('button', { name: 'A claim' }));
-  expect(screen.getByText('Paper · Lines 1–2')).toBeInTheDocument();
+  expect(screen.getByText('Paper · Page 2 · Lines 1–2')).toBeInTheDocument();
 });

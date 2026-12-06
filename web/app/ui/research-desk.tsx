@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 
-type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string }; annotation?: string; tags?: string[] };
+type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string; page?: number }; annotation?: string; tags?: string[] };
 type Claim = { id: string; revision: string; title: string; draft: string; assessment: string; sources: Source[]; citations: Source[] };
 type Book = { claims: Claim[]; searches?: string[] };
 type Search = { search: string; results: { doi: string; title: string; authors: string; year: number | null }[] };
@@ -83,7 +83,7 @@ export function ResearchDesk({ project }: { project: string }) {
         <option value="unverified">Unverified</option><option value="supported">Supported</option><option value="contested">Contested</option>
       </select></label>
       <h3>Linked citations</h3>
-      {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title} · {citation.locator.span}</li>)}</ul>}
+      {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title}{citation.locator.page ? ` · Page ${citation.locator.page}` : ''} · {citation.locator.span}</li>)}</ul>}
       <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label>
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
@@ -99,7 +99,7 @@ export function ResearchDesk({ project }: { project: string }) {
       {book?.searches && book.searches.length > 0 && <section aria-label="Saved searches"><h4>Saved searches</h4><ul>{book.searches.map((saved) => <li key={saved}><button type="button" className="c-btn" onClick={() => setQuery(saved)}>{saved}</button> <button type="button" className="c-btn" aria-label={`Remove saved search ${saved}`} disabled={busy} onClick={() => void act({ action: 'save_search', query: saved, remove: true })}>Remove</button></li>)}</ul></section>}
       {results && <div><p className="c-meta">{results.results.length} results</p>{results.results.map((work) => <label key={work.doi}><input type="checkbox" checked={chosen.includes(work.doi)} onChange={(event) => setChosen((current) => event.target.checked ? [...current, work.doi] : current.filter((doi) => doi !== work.doi))} />{work.title} · {work.authors} · {work.year ?? 'Year unknown'} · {work.doi}</label>)}
         <button className="c-btn" type="button" disabled={busy || chosen.length === 0} onClick={() => void act({ action: 'import', id: claim.id, revision: claim.revision, search: results.search, dois: chosen })}>Import selected references</button></div>}
-      {claim.sources.map((source, index) => <article key={`${source.documentId}:${source.version}:${index}`}><h4>{source.title}</h4><p className="c-meta">{source.file} · {source.locator.span}</p><blockquote>{source.excerpt}</blockquote>
+      {claim.sources.map((source, index) => <article key={`${source.documentId}:${source.version}:${index}`}><h4>{source.title}</h4><p className="c-meta">{source.file}{source.locator.page ? ` · Page ${source.locator.page}` : ''} · {source.locator.span}</p><blockquote>{source.excerpt}</blockquote>
         <button className="c-btn" type="button" disabled={busy || claim.citations.some((citation) => citation.documentId === source.documentId && citation.version === source.version && citation.locator.span === source.locator.span)} onClick={() => void act({ action: 'cite', id: claim.id, revision: claim.revision, source })}>Link as citation</button>
         <EvidenceNotes source={source} busy={busy} onSave={(note, tags) => void act({ action: 'annotate', id: claim.id, revision: claim.revision, document: source.documentId, version: source.version, span: source.locator.span, note, tags })} />
       </article>)}
