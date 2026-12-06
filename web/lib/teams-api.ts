@@ -114,7 +114,9 @@ export interface EditPrompt {
 export interface EditAnswer { epoch: string; approved: boolean }
 export interface NativeEntry {
   entry: Id; type: string; role: string | null; text: string; model: string | null;
-  tool: string | null; error: boolean | null; calls: { name: string; path: string | null }[];
+  provider?: string | null; inherited_from?: Id | null; origin?: Id | null;
+  origin_entry?: Id | null; delivery_key?: string | null; toolCallId?: Id | null;
+  tool: string | null; error: boolean | null; calls: { call?: Id | null; name: string; path: string | null }[];
   verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
 }
 export interface NativeContext {
@@ -140,12 +142,20 @@ export interface NativeLiveInput {
 export type SessionInput = { action: 'send' | 'steer' | 'follow_up'; request_id: Id; text: string };
 export interface SessionInputResult { accepted: boolean; request_id?: Id; status?: 'queued' | 'consumed' | 'interrupted' }
 export interface SessionStop { epoch: Id }
-export interface NativeConversation {
-  version: 1; session: Id; revision: string; state: 'idle' | 'starting' | 'working';
-  owner: NativeOwner | null; context: NativeContext | null; approvals: NativeEditApproval[]; held: HeldMessage[];
-  entries?: NativeEntry[]; unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
+export interface NativeSessionStatus {
+  state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
+  approvals: NativeEditApproval[]; held: HeldMessage[];
+}
+
+/** Also accepts 0.1 histories and an empty conversation before the first inspection. */
+export interface NativeConversation extends Partial<NativeSessionStatus> {
+  version: 1; session: Id; revision: string; entries?: NativeEntry[];
+  unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
   live_inputs?: NativeLiveInput[];
 }
+
+/** The live 0.2 endpoint always supplies the current status, including on revision polls. */
+export type NativeSessionInspection = NativeConversation & NativeSessionStatus;
 
 export interface LocalDockerImage { id: string; repository: string; tag: string }
 

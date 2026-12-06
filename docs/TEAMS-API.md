@@ -104,3 +104,5 @@ The engine and Calm frame have separate branches. Run the desktop checks on thei
 | C16–C17 | Inspect the prototype’s sample label and architecture page. In the connected desktop board, confirm that absent provider usage or disconnected resources appear unavailable. Verify that the frame reads the registered project’s teams endpoint before treating it as a live demo. |
 
 The offline fixture substitutes a loopback provider for upstream model calls and uses native Pi for the session and tool lifecycle. Subscription readiness, remote service delivery and GUI interactions require separate evidence. Packaging derives its version from the desktop binary and checks it against the release tag.
+
+For a live conversation response use `NativeSessionInspection`. The broader `NativeConversation` type also describes existing histories and the empty state before inspection. Tool call entries include Pi’s `calls[].call`; a tool result’s `toolCallId` identifies the matching call even when multiple reads of the same path finish out of order. Cross-session entries expose the source session and source entry IDs for navigation.
