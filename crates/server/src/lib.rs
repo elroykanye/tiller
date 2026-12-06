@@ -3985,7 +3985,7 @@ async fn release_check(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct PushReleaseBranch {
     repository: String,
     branch: String,

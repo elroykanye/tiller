@@ -486,6 +486,7 @@ const SESSION_PROJECT_TOOLS: &[&str] = &[
     "watch_file",
     "watch_start",
     "watch_stop",
+    "team_pull",
     "team_draft_outbound",
     "draft_outbound",
     "artifact_publish",

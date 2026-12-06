@@ -443,7 +443,7 @@ async fn bind(
         "team_draft_outbound",
     ];
     if lane.is_none() {
-        tools.extend(["team_plan", "team_decide", "team_action"])
+        tools.extend(["team_plan", "team_decide", "team_action", "team_pull"])
     } else {
         tools.push("bash");
         tools.extend([
@@ -655,6 +655,17 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                         json!({"proposal":item["proposed"],"answer":item["answer"],"note":item["answerNote"]})
                     ),
                 )
+            };
+            let text = if kind == "decision"
+                && item["pullActionId"].is_string()
+                && item["answer"] == "allow"
+            {
+                format!(
+                    "The operator approved this exact pull action. Call team_pull with the saved id to dispatch it once. {}",
+                    json!({"id":item["pullActionId"]})
+                )
+            } else {
+                text
             };
             let Some(target) = recipient else { continue };
             let lane = team["lanes"]
@@ -1439,6 +1450,18 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_pull" if binding.lane.is_none() => {
+            team_pulls::manager_action(
+                app,
+                &binding.project,
+                &binding.team,
+                session,
+                entry,
+                request_id,
+                args,
+            )
+            .await
+        }
         "team_draft_outbound" => {
             let message = serde_json::from_value(args["message"].clone())
                 .map_err(|_| "Invalid outbound draft")?;

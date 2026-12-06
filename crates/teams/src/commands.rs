@@ -58,8 +58,8 @@ fn patch(v: &mut Value, changes: &Value, allowed: &[&str]) -> Result<()> {
 pub(crate) fn find<'a>(team: &'a mut Value, key: &str, id: &str) -> Result<&'a mut Value> {
     team[key]
         .as_array_mut()
-        .unwrap()
-        .iter_mut()
+        .into_iter()
+        .flatten()
         .find(|l| l["id"] == id)
         .ok_or_else(|| Error::Missing(format!("{key} entry not found")))
 }
@@ -280,6 +280,38 @@ pub(crate) fn apply(
                 reset_plan(team);
             }
             let cfg = spec(team)?;
+            if c["changes"].get("rules").is_some() {
+                let rules = team["rules"].clone();
+                let mut expired = std::collections::HashSet::new();
+                for action in team
+                    .get_mut("pullActions")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if matches!(
+                        action["status"].as_str(),
+                        Some("awaiting_approval" | "ready")
+                    ) && action["rule"]
+                        .as_str()
+                        .is_some_and(|r| rules[r] != action["authority"])
+                    {
+                        action["status"] = json!("expired");
+                        if let Some(id) = action["decisionId"].as_str() {
+                            expired.insert(id.to_owned());
+                        }
+                    }
+                }
+                for item in team["inbox"].as_array_mut().unwrap() {
+                    if item["id"].as_str().is_some_and(|id| expired.contains(id))
+                        && item["status"] == "pending"
+                    {
+                        item["status"] = json!("expired");
+                        item["expiredAt"] = json!(at);
+                        item["expiredReason"] = json!("Team publication authority changed");
+                    }
+                }
+            }
             team["budget"]["limit"] = json!(cfg.limits.daily_tokens);
             Ok(("team", tid))
         }
@@ -601,6 +633,14 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid decision note"));
             }
             item["answerNote"] = c["note"].clone();
+            if let Some(pull_id) = item["pullActionId"].as_str().map(str::to_owned) {
+                let action = find(team, "pullActions", &pull_id)?;
+                if action["status"] != "awaiting_approval" || action["decisionId"] != key {
+                    return Err(conflict("The pull action is no longer waiting"));
+                }
+                action["status"] = json!(if choice == "allow" { "ready" } else { "denied" });
+                return Ok(("inbox", key.into()));
+            }
             let intent = item["command"].clone();
             let before = item["before"].clone();
             let rule = item["kind"].clone();

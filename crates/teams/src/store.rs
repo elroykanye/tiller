@@ -302,9 +302,14 @@ impl Store {
                     "Request ID was already used for another command".into(),
                 ));
             }
-            if runtime && input.command["kind"] == "use_command" {
+            if runtime
+                && matches!(
+                    input.command["kind"].as_str(),
+                    Some("use_command" | "pull_claim")
+                )
+            {
                 return Err(Error::Forbidden(
-                    "This one-time command authorization was already consumed".into(),
+                    "This one-time authorization was already consumed".into(),
                 ));
             }
             return Ok(serde_json::from_str(&receipt)?);

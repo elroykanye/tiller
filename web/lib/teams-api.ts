@@ -58,6 +58,7 @@ export interface Task {
 }
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
+  pullActionId?: Id; pullInput?: TeamPullRequest;
   approvedCommand?: { command: string; cwd: string; image: string | null } | null;
   sessionId?: Id; consumedEntryId?: Id | null; expiredAt?: string; expiredReason?: string;
   at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
@@ -75,6 +76,7 @@ export interface Team {
   capacity?: { occupied: number; limit: number };
   removedLanes?: { id: Id; name: string; session: Session | null; previousSessions?: Session[]; removedAt: string }[];
   plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
+  pullActions?: TeamPullAction[];
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
 }
 export type Command =
@@ -175,3 +177,10 @@ export interface TeamPullCheck {
 }
 
 export interface TeamMergeReceipt { number: number; merged: true; head: string; mergeCommit: string }
+
+export interface TeamPullAction {
+  id: Id; taskId: Id; entryId: Id; decisionId: Id | null; at: string; sentAt?: string;
+  rule: 'pr' | 'merge'; authority: 'manager' | 'ask'; input: TeamPullRequest;
+  status: 'awaiting_approval' | 'denied' | 'ready' | 'dispatching' | 'confirmed' | 'needs_reconciliation' | 'expired';
+  result?: Record<string, unknown>;
+}

@@ -1,7 +1,7 @@
 //! Operator pull-request actions anchored to the Pi task checkpoint shown on the board.
 use super::*;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Check {
@@ -22,7 +22,7 @@ pub(super) enum Action {
         body: String,
     },
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Input {
     entry_id: String,
@@ -127,6 +127,18 @@ pub(super) async fn handle(
     headers: HeaderMap,
     Json(input): Json<Input>,
 ) -> ResultJson {
+    execute(app, pid, team_id, task_id, headers, input, None).await
+}
+
+async fn execute(
+    app: Arc<App>,
+    pid: String,
+    team_id: String,
+    task_id: String,
+    headers: HeaderMap,
+    input: Input,
+    expected_authority: Option<String>,
+) -> ResultJson {
     origin(&app, &headers)?;
     teams::access(&app, &pid).await?;
     let team = tiller_teams::Store::open(&app.runtime.join("teams"))
@@ -147,6 +159,12 @@ pub(super) async fn handle(
     } else {
         "pr"
     };
+    if expected_authority
+        .as_ref()
+        .is_some_and(|a| team["rules"][rule] != a.as_str())
+    {
+        return Err(conflict("Team authority changed before dispatch."));
+    }
     let task = checkpoint(&team, &task_id, &input.entry_id, rule)?;
     let point = &task["checkpoint"];
     let session = point["sessionId"]
@@ -239,6 +257,12 @@ pub(super) async fn handle(
                 let current = tiller_teams::Store::open(&app.runtime.join("teams"))
                     .and_then(|store| store.team(&pid, &team_id))
                     .map_err(|_| conflict("Team is no longer available"))?;
+                if expected_authority
+                    .as_ref()
+                    .is_some_and(|a| current["rules"][rule] != a.as_str())
+                {
+                    return Err(conflict("Team authority changed during the remote checks."));
+                }
                 let latest = checkpoint(&current, &task_id, &input.entry_id, rule)?;
                 if latest["checkpoint"] != *point || latest["branch"] != branch {
                     return Err(conflict("The task changed during the remote checks."));
@@ -302,6 +326,152 @@ pub(super) async fn handle(
             }
         }
     }
+}
+
+pub(super) async fn manager_action(
+    app: &Arc<App>,
+    project: &str,
+    team: &str,
+    manager: &str,
+    entry: &str,
+    request: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let store =
+        tiller_teams::Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+    let error_text = |(_, Json(e)): (_, Json<Value>)| {
+        e["error"]
+            .as_str()
+            .unwrap_or("Pull operation failed")
+            .to_owned()
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::ORIGIN,
+        app.ui_origin
+            .parse()
+            .map_err(|_| "Invalid local service origin")?,
+    );
+    let key = if let Some(existing) = args["id"].as_str() {
+        existing.to_owned()
+    } else {
+        let input: Input = serde_json::from_value(args["input"].clone())
+            .map_err(|_| "Invalid pull action input")?;
+        let task = args["taskId"]
+            .as_str()
+            .ok_or("Choose the task checkpoint")?;
+        if matches!(input.action, Action::Check { .. }) {
+            return execute(
+                app.clone(),
+                project.into(),
+                team.into(),
+                task.into(),
+                headers,
+                input,
+                None,
+            )
+            .await
+            .map(|Json(value)| value)
+            .map_err(error_text);
+        }
+        if args.to_string().len() > 80000 || tiller_channel::private(&args.to_string()) {
+            return Err("Pull action contains protected or oversized content".into());
+        }
+        let approved_input = serde_json::to_value(input).map_err(|e| e.to_string())?;
+        let key = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(task, &approved_input)).map_err(|e| e.to_string())?
+            )
+        );
+        let prior = store.team(project, team).map_err(|e| format!("{e:?}"))?;
+        if !prior["pullActions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|a| a["id"] == key)
+        {
+            store
+                .record(
+                    project,
+                    team,
+                    &format!("proposal-{:x}", Sha256::digest(request)),
+                    tiller_teams::RuntimeEvent::PullProposal {
+                        id: key.clone(),
+                        session_id: manager.into(),
+                        entry_id: entry.into(),
+                        task_id: task.into(),
+                        input: approved_input,
+                        tried: args["tried"]
+                            .as_str()
+                            .ok_or("Describe the prior attempt")?
+                            .into(),
+                        recommendation: args["recommendation"]
+                            .as_str()
+                            .ok_or("Supply a recommendation")?
+                            .into(),
+                    },
+                    evidence_now() as i64,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        key
+    };
+    let current = store.team(project, team).map_err(|e| format!("{e:?}"))?;
+    let action = current["pullActions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["id"] == key)
+        .ok_or("Unknown pull action")?;
+    if action["status"] != "ready" {
+        return Ok(action.clone());
+    }
+    let input: Input = serde_json::from_value(action["input"].clone())
+        .map_err(|_| "Invalid saved pull request")?;
+    store
+        .record(
+            project,
+            team,
+            &format!("dispatch-{key}"),
+            tiller_teams::RuntimeEvent::PullClaim {
+                id: key.clone(),
+                session_id: manager.into(),
+            },
+            evidence_now() as i64,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    let response = execute(
+        app.clone(),
+        project.into(),
+        team.into(),
+        action["taskId"].as_str().ok_or("Missing task")?.into(),
+        headers,
+        input,
+        action["authority"].as_str().map(str::to_owned),
+    )
+    .await;
+    let confirmed = response.is_ok();
+    let result = match response {
+        Ok(Json(v)) => v,
+        Err(e) => json!({"error":error_text(e)}),
+    };
+    store
+        .record(
+            project,
+            team,
+            &format!("outcome-{key}"),
+            tiller_teams::RuntimeEvent::PullResult {
+                id: key.clone(),
+                confirmed,
+                result: result.clone(),
+            },
+            evidence_now() as i64,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(
+        json!({"id":key,"status":if confirmed{"confirmed"}else{"needs_reconciliation"},"result":result}),
+    )
 }
 
 #[cfg(test)]

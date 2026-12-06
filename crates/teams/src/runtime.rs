@@ -85,6 +85,24 @@ pub enum RuntimeEvent {
         lane_id: String,
         task_id: String,
     },
+    PullProposal {
+        id: String,
+        session_id: String,
+        entry_id: String,
+        task_id: String,
+        input: Value,
+        tried: String,
+        recommendation: String,
+    },
+    PullClaim {
+        id: String,
+        session_id: String,
+    },
+    PullResult {
+        id: String,
+        confirmed: bool,
+        result: Value,
+    },
     ManagerAction {
         session_id: String,
         entry_id: String,
@@ -668,6 +686,114 @@ pub(crate) fn apply(
             );
             Ok(("task", task_id))
         }
+        RuntimeEvent::PullProposal {
+            id: key,
+            session_id,
+            entry_id,
+            task_id,
+            input,
+            tried,
+            recommendation,
+        } => {
+            if team["state"] != "active" || team["manager"]["id"] != session_id {
+                return Err(forbidden(
+                    "Only the active manager can propose a pull operation",
+                ));
+            }
+            let rule = match input["action"].as_str() {
+                Some("merge") => "merge",
+                Some("push" | "open") => "pr",
+                _ => return Err(conflict("Unknown pull operation")),
+            };
+            let authority = team["rules"][rule].clone();
+            if !matches!(authority.as_str(), Some("ask" | "manager")) {
+                return Err(forbidden("Team rule forbids this pull operation"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if !matches!(
+                task["state"].as_str(),
+                Some("ready_for_review" | "complete")
+            ) || task["checkpoint"]["entryId"] != input["entryId"]
+                || !input["branch"]["head"].is_string()
+                || task["checkpoint"]["commit"] != input["branch"]["head"]
+            {
+                return Err(conflict(
+                    "The task checkpoint changed. Inspect it before publishing.",
+                ));
+            }
+            if !text(&tried, 4000) || !text(&recommendation, 4000) || !text(&entry_id, 128) {
+                return Err(conflict("Include the prior attempt and recommendation"));
+            }
+            if let Some(existing) = team["pullActions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|a| a["id"] == key)
+            {
+                if existing["taskId"] != task_id || existing["input"] != input {
+                    return Err(conflict("Pull action ID already used"));
+                }
+                return Ok(("task", task_id));
+            }
+            let decision = if authority == "ask" {
+                let decision = id();
+                team["inbox"].as_array_mut().unwrap().push(json!({"id":decision,"kind":rule,"sessionId":session_id,
+                    "entryId":entry_id,"taskId":task_id,"laneId":null,"pullActionId":key,"pullInput":input,"at":at,"status":"pending",
+                    "title":format!("Review pull request operation: {}",input["action"].as_str().unwrap()),
+                    "proposed":input.to_string(),"tried":tried,"recommendation":recommendation,
+                    "choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
+                Some(decision)
+            } else {
+                None
+            };
+            team.as_object_mut().unwrap().entry("pullActions").or_insert_with(||json!([])).as_array_mut().unwrap().push(json!({
+               "id":key,"taskId":task_id,"input":input,"rule":rule,"authority":authority,"decisionId":decision,"entryId":entry_id,
+               "at":at,"status":if decision.is_some(){"awaiting_approval"}else{"ready"}}));
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::PullClaim { id, session_id } => {
+            if team["state"] != "active" || team["manager"]["id"] != session_id {
+                return Err(forbidden("Manager is no longer active"));
+            }
+            let action = find(team, "pullActions", &id)?.clone();
+            if action["status"] != "ready"
+                || team["rules"][action["rule"].as_str().unwrap()] != action["authority"]
+            {
+                return Err(conflict(
+                    "This pull action cannot be sent under the current policy",
+                ));
+            }
+            let task = find(team, "tasks", action["taskId"].as_str().unwrap())?;
+            if task["checkpoint"]["entryId"] != action["input"]["entryId"]
+                || !matches!(
+                    task["state"].as_str(),
+                    Some("ready_for_review" | "complete")
+                )
+            {
+                return Err(conflict("Task checkpoint changed"));
+            }
+            let action = find(team, "pullActions", &id)?;
+            action["status"] = json!("dispatching");
+            action["sentAt"] = json!(at);
+            Ok(("task", action["taskId"].as_str().unwrap().into()))
+        }
+        RuntimeEvent::PullResult {
+            id,
+            confirmed,
+            result,
+        } => {
+            let action = find(team, "pullActions", &id)?;
+            if action["status"] != "dispatching" {
+                return Err(conflict("Pull action has no active dispatch"));
+            }
+            action["status"] = json!(if confirmed {
+                "confirmed"
+            } else {
+                "needs_reconciliation"
+            });
+            action["result"] = result;
+            Ok(("task", action["taskId"].as_str().unwrap().into()))
+        }
         RuntimeEvent::ManagerAction {
             session_id,
             entry_id,
@@ -961,6 +1087,50 @@ pub(crate) fn apply(
 mod fallback_tests {
     use super::*;
 
+    #[test]
+    fn a_manager_pull_requires_the_exact_inbox_decision_and_one_dispatch() {
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"lanes":[],
+            "manager":{"id":"mgr"},"rules":{"pr":"ask"},"inbox":[],"tasks":[{"id":"t","state":"complete","checkpoint":{"entryId":"leaf","commit":"a"}}]});
+        let proposed = json!({"action":"open","branch":{"head":"a","target":"dev"},"entryId":"leaf","title":"Exact title"});
+        let propose = RuntimeEvent::PullProposal {
+            id: "key".into(),
+            session_id: "mgr".into(),
+            entry_id: "manager-leaf".into(),
+            task_id: "t".into(),
+            input: proposed.clone(),
+            tried: "Checked the branch.".into(),
+            recommendation: "Open the draft.".into(),
+        };
+        apply(&mut team, propose, 0, "now").unwrap();
+        assert_eq!(team["inbox"][0]["pullInput"], proposed);
+        let claim = || RuntimeEvent::PullClaim {
+            id: "key".into(),
+            session_id: "mgr".into(),
+        };
+        assert!(apply(&mut team, claim(), 0, "now").is_err());
+        let decision = team["inbox"][0]["id"].clone();
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","choiceId":"allow","itemId":decision}),
+            0,
+            "now",
+        )
+        .unwrap();
+        apply(&mut team, claim(), 0, "now").unwrap();
+        assert!(apply(&mut team, claim(), 0, "now").is_err());
+        apply(
+            &mut team,
+            RuntimeEvent::PullResult {
+                id: "key".into(),
+                confirmed: true,
+                result: json!({"url":"fixture"}),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["pullActions"][0]["status"], "confirmed");
+    }
     #[test]
     fn only_the_interrupted_assignment_with_a_requested_fallback_is_requeued() {
         let model = json!({"provider":"test","id":"small"});
