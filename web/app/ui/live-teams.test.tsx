@@ -22,6 +22,7 @@ const fake = (snap: Snapshot = mockSnapshot) => {
     input: vi.fn(async (_p: string, _s: string, _i: SessionInput) => ({ accepted: true })),
     stop: vi.fn(async (_p: string, _s: string, _e: string) => ({})),
     answerEdit: vi.fn(async (_p: string, _s: string, _id: string, _a: EditAnswer) => ({})),
+    startRun: vi.fn(async (_p: string, _t: string, _m: 'GPT' | 'Claude') => ({ runId: 'r9', chatId: 'c9' })),
   };
   return c as typeof c & TeamsClient;
 };
@@ -85,6 +86,26 @@ describe('useLiveTeams', () => {
     await act(() => result.current.routes.onAnswer!('restore', 'ed-restore', 'Allowed, and edits allowed for this task'));
     expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', expect.objectContaining({ approved: true }));
     expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
+  });
+
+  it('answers an edit from the board by its id, with its epoch, and Allow all edits sets the lane to allow edits', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Allowed'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', { epoch: 'ep-1', approved: true });
+    await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Rejected'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 's-platform', 'ed-restore', { epoch: 'ep-1', approved: false });
+    await act(() => result.current.routes.onAnswerEdit('ed-restore', 'Allowed, and edits allowed for this task'));
+    expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
+  });
+
+  it('starts a solo task through the project run route and reads the snapshot again', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    const reads = c.snapshot.mock.calls.length;
+    await act(async () => { await result.current.routes.onStartTask('Write the notes', 'GPT'); });
+    expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write the notes', 'GPT');
+    await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
   });
 
   it('reports a failed read as an error, with the server message', async () => {

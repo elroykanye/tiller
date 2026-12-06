@@ -279,3 +279,27 @@ describe('the lane permissions tag on an inbox card', () => {
     expect(tag).toHaveAttribute('title', tag.textContent ?? '');
   });
 });
+
+describe('an edit waiting on the board', () => {
+  // A lane asking to edit is answered on the card itself, with the same answers the chat card sends (C11, 6 Dec: a card
+  // that only said "Answer in the task" let the approval expire and the lane's work died).
+  it('offers Allow, Allow all edits and Reject, each sent for that edit', async () => {
+    const onAnswerEdit = vi.fn();
+    setup({ pendingEdits: mockSnapshot.pendingEdits ?? [], onAnswerEdit });
+    const card = screen.getByRole('article', { name: 'Apply edit to crates/desktop/src/session.rs' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow all edits' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Reject' }));
+    expect(onAnswerEdit.mock.calls).toEqual([
+      ['ed-restore', 'Allowed'], ['ed-restore', 'Allowed, and edits allowed for this task'], ['ed-restore', 'Rejected'],
+    ]);
+  });
+
+  it('keeps a way to open the task and see the change', async () => {
+    const onOpenTask = vi.fn();
+    setup({ pendingEdits: mockSnapshot.pendingEdits ?? [], onAnswerEdit: vi.fn(), onOpenTask });
+    const card = screen.getByRole('article', { name: 'Apply edit to crates/desktop/src/session.rs' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Open the task' }));
+    expect(onOpenTask).toHaveBeenCalledWith('restore');
+  });
+});

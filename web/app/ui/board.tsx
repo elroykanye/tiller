@@ -13,6 +13,9 @@ import {
   slotsText, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
+/** The answers an edit prompt takes, the same strings the chat card sends. */
+export type EditAnswerLabel = 'Allowed' | 'Rejected' | 'Allowed, and edits allowed for this task';
+
 export interface TeamBoardProps {
   /** The team to draw, from snapshot.teams; null shows the empty board. */
   team: Team | null;
@@ -31,8 +34,10 @@ export interface TeamBoardProps {
   onWhoDecides?: () => void;
   /** A lane's "Message" action; when absent the board prefills its own channel. */
   onMessageLane?: (laneId: string) => void;
-  /** snapshot.pendingEdits: edit prompts waiting in a lane's conversation, answered in the task. */
+  /** snapshot.pendingEdits: edit prompts waiting in a lane's conversation. */
   pendingEdits?: EditPrompt[];
+  /** Answers one of them with the chat card's answers (Allowed, Rejected, or allowed with edits allowed for the lane). */
+  onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => void;
   /** The lane key hint under the heading; hidden once dismissed. */
   showHint?: boolean;
   onDismissHint?: () => void;
@@ -60,7 +65,7 @@ function LaneState({ state, label }: { state: LaneShown | ManagerShown; label: s
 }
 
 export function TeamBoard(props: TeamBoardProps) {
-  const { team, dispatch, selectedLaneId, onSelectLane, onOpenTask, onNewTeam, onTeamSettings, pendingEdits = [] } = props;
+  const { team, dispatch, selectedLaneId, onSelectLane, onOpenTask, onNewTeam, onTeamSettings, pendingEdits = [], onAnswerEdit } = props;
   const now = props.now ?? Date.now();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [drop, setDrop] = useState<string | null>(null);
@@ -228,7 +233,12 @@ export function TeamBoard(props: TeamBoardProps) {
         <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" title={`lane permissions: ${modeLabel(lane.mode).toLowerCase()}`}>lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
         <b>Apply edit to {e.path}</b>
         <div className="c-inb-acts">
-          {lane?.taskId && <button type="button" className="c-btn c-btn-primary" onClick={() => onOpenTask(lane.taskId!)}>Answer in the task</button>}
+          {onAnswerEdit && <>
+            <button type="button" className="c-btn c-btn-primary" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</button>
+            <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Allowed, and edits allowed for this task')}>Allow all edits</button>
+            <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</button>
+          </>}
+          {lane?.taskId && <button type="button" className={`c-btn${onAnswerEdit ? ' c-btn-ghost' : ' c-btn-primary'}`} onClick={() => onOpenTask(lane.taskId!)}>Open the task</button>}
         </div>
       </article>
     );

@@ -91,6 +91,16 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     throw err;
   });
 
+  // One answer path for an edit prompt, from the chat card or the board card: its own epoch, approved unless rejected,
+  // and Allow all edits also sets the lane to allow edits.
+  const answerEdit = async (cardId: string, answer: string) => {
+    const edit = state.current.snapshot?.pendingEdits?.find((p) => p.id === cardId || cardId.startsWith(`${p.id}:`));
+    if (!edit) throw new Error('This edit is no longer pending.');
+    await client.answerEdit(edit.projectId, edit.sessionId, edit.id, { epoch: edit.epoch, approved: answer !== 'Rejected' });
+    const team = state.current.snapshot?.teams.find((t) => t.id === edit.teamId);
+    if (answer === ALLOW_ALL && edit.laneId && team) await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });
+  };
+
   const routes: Required<ChatRoutes> = {
     onSend: (taskId, text) => post(async () => {
       const r = session(taskId);
@@ -110,6 +120,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
+    onStartTask: (title, model) => post(async () => {
+      if (!client.startRun) throw new Error('This engine cannot start a solo task.');
+      await client.startRun(project, title, model);
+    }),
     onAnswer: (taskId, cardId, answer) => post(async () => {
       const { team } = find(taskId);
       const item = team.inbox.find((i) => i.id === cardId);
@@ -118,11 +132,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         if (!choice) throw new Error(`"${answer}" is not a choice on this item.`);
         return command(team, { kind: 'answer', itemId: item.id, choiceId: choice.id });
       }
-      const edit = state.current.snapshot?.pendingEdits?.find((p) => p.id === cardId || cardId.startsWith(`${p.id}:`));
-      if (!edit) throw new Error('This edit is no longer pending.');
-      await client.answerEdit(edit.projectId, edit.sessionId, edit.id, { epoch: edit.epoch, approved: answer !== 'Rejected' });
-      if (answer === ALLOW_ALL && edit.laneId) await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });
+      await answerEdit(cardId, answer);
     }),
+    onAnswerEdit: (editId, answer) => post(() => answerEdit(editId, answer)),
   };
 
   const views = useMemo(() => snapshot ? {

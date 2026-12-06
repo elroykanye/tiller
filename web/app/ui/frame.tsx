@@ -9,7 +9,7 @@ import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
-import { TeamBoard } from './board';
+import { TeamBoard, type EditAnswerLabel } from './board';
 import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
@@ -24,7 +24,7 @@ export { Kbd, StateSymbol, TillerMark };
 export type Theme = 'light' | 'dark';
 type Grouping = 'status' | 'project' | 'lane';
 type View = 'chat' | 'changes' | 'code';
-type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings' | 'addproject' | 'projects';
+type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings' | 'addproject' | 'projects' | 'needs';
 
 const THEME_KEY = 'tiller.theme';
 
@@ -98,6 +98,10 @@ export type ChatRoutes = {
   onAnswer?: (taskId: string, cardId: string, answer: string) => Done;
   /** One team command; null team for create. The owner sends them in order, each against the latest revision. */
   onTeamCommand?: (teamId: string | null, command: Command) => Done;
+  /** Answers a pending edit from the board card, with the chat card's answers. */
+  onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
+  /** Starts a solo task in the open project: a project run outside any team, on GPT or Claude. */
+  onStartTask?: (title: string, model: 'GPT' | 'Claude') => Done;
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
@@ -150,12 +154,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [taskText, setTaskText] = useState('');
+  const [taskModel, setTaskModel] = useState<'GPT' | 'Claude'>('GPT');
+  const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
   const sendTeam = (id: string | null) => (command: Command) => {
     if (routes.onTeamCommand) { setLocalNotice(null); quiet(routes.onTeamCommand(id, command)); }
     else setLocalNotice('Sample data: nothing was sent.');
   };
+  const openNewTask = () => { setTaskText(''); setTaskWhere('solo'); setOverlay('newtask'); };
   const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   useEffect(() => { setTheme(readTheme()); }, []);
@@ -193,7 +201,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
-      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) setOverlay('newtask'); }
+      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewTask(); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
       else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
@@ -207,7 +215,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
   const commands = useMemo(() => [
     ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
-    ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => setOverlay('newtask') }] : []),
+    ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => openNewTask() }] : []),
     ...(team ? [
       { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
       { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
@@ -237,16 +245,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     <div className="calm" data-calm-root data-theme={theme}>
       <header className="c-titlebar" role="banner">
         <div className="c-brand"><TillerMark />Tiller</div>
-        <button type="button" ref={chip} className="c-proj" aria-haspopup={projects ? 'menu' : undefined} onClick={projects ? () => setOverlay('projects') : undefined} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}><Folder size={15} aria-hidden="true" /><span>{hasProject ? projectName : 'Choose project'}</span><ChevronDown size={14} aria-hidden="true" /></button>
+        <button type="button" ref={chip} className="c-proj" aria-haspopup={projects ? 'menu' : undefined} disabled={!projects} onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}><Folder size={15} aria-hidden="true" /><span>{hasProject ? projectName : 'Choose project'}</span><ChevronDown size={14} aria-hidden="true" /></button>
         <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </button>
         <div className="c-tb-right">
           <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
-            title={team ? undefined : 'No team data yet'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
+            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
             <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
+          {!team && <span id="c-board-why" className="c-meta">No team yet</span>}
           <span className="c-meter" title="Spend today across subscriptions">{workspace.spendToday}</span>
-          <button type="button" className="c-ib" aria-label={`${needs} need you`}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
+          <button type="button" className="c-ib" aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
           <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
           </button>
@@ -256,8 +265,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       <div className="c-workspace">
         <nav className="c-side" aria-label="Tasks">
-          <button type="button" className="c-newtask" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} title={hasProject ? undefined : 'Add a project first.'} onClick={() => setOverlay('newtask')}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
-          {!hasProject && <span id="c-newtask-why" className="c-sr">Add a project first.</span>}
+          <button type="button" className="c-newtask" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewTask()}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
+          {!hasProject && <span id="c-newtask-why" className="c-meta">Add a project first.</span>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           <div className="c-side-list">
@@ -285,8 +294,18 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
               dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
               onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
-              pendingEdits={team.pendingEdits ?? []} />
+              pendingEdits={team.pendingEdits ?? []}
+              onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
           ) : (<>
+          {!current && !empty && hasProject && (
+            <div className="c-main-body">
+              <div className="c-empty">
+                <h1 className="c-headline">No tasks yet</h1>
+                <p>Start a task for this project, or open the Board to set up a team.</p>
+                <button type="button" className="c-btn c-btn-primary" onClick={() => openNewTask()}>New task</button>
+              </div>
+            </div>
+          )}
           {!current && empty && (
             <div className="c-main-body">
               <div className="c-empty">
@@ -415,8 +434,35 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       {overlay === 'newtask' && (
         <Dialog label="New task" onClose={() => setOverlay(null)}>
           <label className="c-label" htmlFor="c-newtask-text">What should the agent do?</label>
-          <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} />
-          <div className="c-sheet-foot"><button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button><button type="button" className="c-btn c-btn-primary">Start task</button></div>
+          <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} value={taskText} onChange={(e) => setTaskText(e.target.value)} />
+          {/* On its own it is a solo project run; in a team it joins the team's backlog for the manager to assign. */}
+          {shownTeam && <Segmented label="Run" value={taskWhere} onChange={setTaskWhere}
+            options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
+          {(taskWhere === 'solo' || !shownTeam) && <Segmented label="Subscription" value={taskModel} onChange={setTaskModel}
+            options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />}
+          <div className="c-sheet-foot">
+            <button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button>
+            <button type="button" className="c-btn c-btn-primary" disabled={!taskText.trim()} onClick={() => {
+              const title = taskText.trim();
+              if (taskWhere === 'team' && shownTeam) sendTeam(shownTeam.id)({ kind: 'add_task', title, sourceRef: null });
+              else if (routes.onStartTask) { setLocalNotice(null); quiet(routes.onStartTask(title, taskModel)); }
+              else setLocalNotice('Sample data: nothing was sent.');
+              setOverlay(null);
+            }}>Start task</button>
+          </div>
+        </Dialog>
+      )}
+
+      {overlay === 'needs' && (
+        <Dialog label="Needs you" onClose={() => setOverlay(null)}>
+          {workspace.tasks.some((t) => t.state === 'needs') ? (
+            <ul className="c-palette-list" aria-label="Tasks waiting on you">
+              {workspace.tasks.filter((t) => t.state === 'needs').map((t) => (
+                <li key={t.id}><button type="button" className="c-palette-item" onClick={() => { setOverlay(null); openTask(t.id); }}>
+                  <span>{t.title}</span><span className="c-meta">{t.note}</span></button></li>
+              ))}
+            </ul>
+          ) : <p className="c-meta">Nothing needs you right now.</p>}
         </Dialog>
       )}
 

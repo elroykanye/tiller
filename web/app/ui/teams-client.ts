@@ -11,6 +11,8 @@ export interface TeamsClient {
   answerEdit(projectId: string, sessionId: string, editId: string, answer: EditAnswer): Promise<unknown>;
   /** The models Pi offers per subscription (the local runner's provider settings; no teams route lists models). */
   models?(): Promise<PiModels>;
+  /** A solo task: a project run outside any team (engine request 6), on one subscription. */
+  startRun?(projectId: string, task: string, model: 'GPT' | 'Claude'): Promise<{ runId: string; chatId: string }>;
 }
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
@@ -39,5 +41,6 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
     models: () => call('/api/settings/pi/models'),
+    startRun: (p, task, model) => call(`/api/projects/${e(p)}/runs`, { task, model }),
   };
 }

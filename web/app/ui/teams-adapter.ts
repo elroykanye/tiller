@@ -1,6 +1,6 @@
 // One adapter from the engine contract (lib/teams-api.ts) to the frame's view model. When the real snapshot replaces the
 // mock, only the caller's data source changes.
-import type { NativeConversation, Snapshot, Task, Team } from '../../lib/teams-api';
+import type { EditPrompt, NativeConversation, Snapshot, SoloTask, Task, Team } from '../../lib/teams-api';
 import { changesFromNative, type TaskChanges } from './changes';
 import { conversationFromNative, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
@@ -15,21 +15,35 @@ const STATE: Record<Task['state'], TaskState> = {
   backlog: 'backlog', queued: 'queued', running: 'running', blocked: 'blocked', ready_for_review: 'review', complete: 'done', stopped: 'stopped',
 };
 
-function taskView(team: Team, task: Task): CalmTask {
+function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) ?? null : null;
   // Applied-edit totals and the branch come from the engine at settlement; absent stays absent (no zero standing in).
   const measured = task.changes ? { added: task.changes.added, removed: task.changes.removed, files: task.changes.files } : {};
   const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...measured };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
+  // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.
+  const edit = lane && lane.taskId === task.id ? edits.find((e) => e.teamId === team.id && e.laneId === lane.id) : undefined;
+  if (edit) return { ...base, state: 'needs', note: `Apply edit to ${edit.path}` };
   // The task's own progress line first; else the lane's status while it works on this task; else the source reference.
   const laneNote = lane && lane.taskId === task.id && lane.status ? lane.status : null;
   const note = task.progress || laneNote || task.sourceRef || '';
   return { ...base, state: STATE[task.state], note };
 }
 
+// A solo task is a project run outside any team; its engine status word decides the state and is shown as its note.
+const SOLO: Record<string, TaskState> = {
+  Queued: 'queued', Running: 'running', Checking: 'running', Delivering: 'running', Paused: 'paused', Blocked: 'blocked',
+  Completed: 'done', Imported: 'done', Cancelled: 'stopped',
+};
+function soloView(solo: SoloTask, project: string): CalmTask {
+  const state = solo.reviewPending ? 'review' : SOLO[solo.status] ?? 'blocked';
+  return { id: solo.id, title: solo.title, state, note: `Solo · ${solo.status}`, project, lane: null, branch: null };
+}
+
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }): CalmWorkspace {
-  const tasks = snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task)));
+  const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
+    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
   const limit = snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
   const estimated = snapshot.teams.some((t) => t.budget.estimated);

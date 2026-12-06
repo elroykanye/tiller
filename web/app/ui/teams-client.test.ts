@@ -27,6 +27,12 @@ describe('the teams client', () => {
     expect(sent(f, 3)).toEqual({ url: '/api/v1/projects/p1/sessions/s1/edits/ed1', method: 'POST', body: { epoch: 'ep1', approved: false } });
   });
 
+  it('starts a solo project run with the task and the subscription model', async () => {
+    const { f, c } = setup({ runId: 'r1', chatId: 'c1' });
+    expect(await c.startRun!('p 1', 'Write the notes', 'Claude')).toEqual({ runId: 'r1', chatId: 'c1' });
+    expect(sent(f, 0)).toEqual({ url: '/api/projects/p%201/runs', method: 'POST', body: { task: 'Write the notes', model: 'Claude' } });
+  });
+
   it('fails with the server error string, or the status when there is none', async () => {
     const bad = (status: number, body: unknown) => createTeamsClient((() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch);
     await expect(bad(409, { error: 'stale revision' }).snapshot('p')).rejects.toThrow('stale revision');

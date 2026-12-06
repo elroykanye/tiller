@@ -20,7 +20,8 @@ describe('workspaceFromSnapshot', () => {
   it('does not count an answered inbox item as waiting', () => {
     const t = team();
     for (const i of t.inbox) i.status = 'answered';
-    const ws = workspaceFromSnapshot(snap(t), { project: 'p', sample: true });
+    // Nothing waiting: no pending inbox item and no pending edit (an edit prompt also needs you).
+    const ws = workspaceFromSnapshot({ ...snap(t), pendingEdits: [] }, { project: 'p', sample: true });
     expect(ws.tasks).toHaveLength(t.tasks.length);
     expect(ws.tasks.some((x) => x.state === 'needs')).toBe(false);
   });
@@ -73,7 +74,7 @@ describe('workspaceFromSnapshot', () => {
 });
 
 describe('the fields the engine added for HP (contract at 7e0e8a5)', () => {
-  const ws = (edit: (t: ReturnType<typeof team>) => void) => { const t = team(); for (const i of t.inbox) i.status = 'answered'; edit(t); return workspaceFromSnapshot(snap(t), { project: 'p', sample: true }); };
+  const ws = (edit: (t: ReturnType<typeof team>) => void) => { const t = team(); for (const i of t.inbox) i.status = 'answered'; edit(t); return workspaceFromSnapshot({ ...snap(t), pendingEdits: [] }, { project: 'p', sample: true }); };
 
   it('shows a task the lane finished as ready to review', () => {
     expect(task(ws((t) => { t.tasks.find((x) => x.id === 'icon')!.state = 'ready_for_review'; }), 'icon').state).toBe('review');
@@ -150,5 +151,32 @@ describe('which session a task reads (checkpoint.sessionId at 22eac8a)', () => {
     expect(refs).toContainEqual({ projectId: 'pi-workbench', sessionId: ck });
     expect(refs).toContainEqual({ projectId: 'pi-workbench', sessionId: 's-platform' });
     expect(new Set(refs.map((r) => r.sessionId)).size).toBe(refs.length);
+  });
+});
+
+describe('solo tasks', () => {
+  it('lists project runs outside teams in the sidebar, with their engine status as the state', () => {
+    const solo = (id: string, status: string, reviewPending = false) => ({ id, chatId: 'c-' + id, title: 'Task ' + id, status, reviewPending });
+    const ws = workspaceFromSnapshot({ cursor: 1, teams: [], templates: [], soloTasks: [
+      solo('a', 'Queued'), solo('b', 'Running'), solo('c', 'Checking'), solo('d', 'Completed', true), solo('e', 'Completed'),
+      solo('f', 'Paused'), solo('g', 'Blocked'), solo('h', 'Cancelled'),
+    ] }, { project: 'p1', sample: false });
+    expect(ws.tasks.map((t) => [t.id, t.state])).toEqual([
+      ['a', 'queued'], ['b', 'running'], ['c', 'running'], ['d', 'review'], ['e', 'done'], ['f', 'paused'], ['g', 'blocked'], ['h', 'stopped'],
+    ]);
+    expect(ws.tasks[1]).toMatchObject({ title: 'Task b', project: 'p1', lane: null, note: 'Solo · Running' });
+  });
+
+  it('shows Delivering as running with the status word', () => {
+    const ws = workspaceFromSnapshot({ cursor: 1, teams: [], templates: [], soloTasks: [{ id: 'x', chatId: 'c', title: 'X', status: 'Delivering', reviewPending: false }] }, { project: 'p1', sample: false });
+    expect(ws.tasks[0]).toMatchObject({ state: 'running', note: 'Solo · Delivering' });
+  });
+});
+
+describe('a task whose lane waits on an edit', () => {
+  it('needs you, with the edit as its note, so the sidebar and the bell show it', () => {
+    const snap = { ...mockSnapshot, teams: mockSnapshot.teams.map((t) => ({ ...t, inbox: t.inbox.filter((i) => i.taskId !== 'restore') })) };
+    expect(task(workspaceFromSnapshot(snap, { project: 'pi-workbench', sample: false }), 'restore'))
+      .toMatchObject({ state: 'needs', note: 'Apply edit to crates/desktop/src/session.rs' });
   });
 });
