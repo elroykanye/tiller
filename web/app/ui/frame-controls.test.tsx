@@ -2,7 +2,7 @@
 // what needs you; a control that cannot act yet says why in visible text, not only in a tooltip; Start task sends the
 // task to the team, or says what is missing.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -141,5 +141,77 @@ describe('an edit waiting on the board, through the frame', () => {
     const card = screen.getByRole('article', { name: 'Apply edit to crates/desktop/src/session.rs' });
     await user.click(within(card).getByRole('button', { name: 'Allow' }));
     expect(onAnswerEdit).toHaveBeenCalledWith('ed-restore', 'Allowed');
+  });
+});
+
+describe('a New task draft survives a rejection (engine check 0a73023, audit #9)', () => {
+  // Engine check 0a73023: "Preserve the draft through rejection and clear it after a successful submission or explicit
+  // discard." Audit #9: "Keep the original text and show retry beside it."
+  const openSheet = async (user: ReturnType<typeof userEvent.setup>) => {
+    if (!screen.queryByRole('dialog', { name: 'New task' })) await user.click(screen.getAllByRole('button', { name: /New task/ })[0]);
+    return screen.getByRole('dialog', { name: 'New task' });
+  };
+
+  it('keeps a rejected solo task draft available for retry', async () => {
+    const user = userEvent.setup();
+    const send = vi.fn().mockRejectedValue(new Error('Fixture rejected task'));
+    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask: send }} />);
+    let sheet = await openSheet(user);
+    const text = 'Keep this draft after rejection';
+    await user.type(within(sheet).getByRole('textbox'), text);
+    await user.click(within(sheet).getByRole('button', { name: 'Start task' }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    sheet = await openSheet(user);
+    expect(within(sheet).getByRole('textbox')).toHaveValue(text);
+  });
+
+  it('stays open after a rejection and shows the reason beside Start task', async () => {
+    const user = userEvent.setup();
+    const send = vi.fn().mockRejectedValue(new Error('Fixture rejected task'));
+    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask: send }} />);
+    const sheet = await openSheet(user);
+    await user.type(within(sheet).getByRole('textbox'), 'x');
+    await user.click(within(sheet).getByRole('button', { name: 'Start task' }));
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Fixture rejected task');
+    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    expect(within(sheet).getByRole('button', { name: 'Start task' })).toBeEnabled();
+  });
+
+  it('keeps the draft when the sheet is closed, clears it after a successful start', async () => {
+    const user = userEvent.setup();
+    const send = vi.fn().mockResolvedValue(undefined);
+    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask: send }} />);
+    let sheet = await openSheet(user);
+    await user.type(within(sheet).getByRole('textbox'), 'half written');
+    await user.keyboard('{Escape}');
+    sheet = await openSheet(user);
+    expect(within(sheet).getByRole('textbox')).toHaveValue('half written');
+    await user.click(within(sheet).getByRole('button', { name: 'Start task' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument());
+    sheet = await openSheet(user);
+    expect(within(sheet).getByRole('textbox')).toHaveValue('');
+  });
+
+  it('Discard clears the draft and closes', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask: vi.fn() }} />);
+    let sheet = await openSheet(user);
+    await user.type(within(sheet).getByRole('textbox'), 'not this one');
+    await user.click(within(sheet).getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
+    sheet = await openSheet(user);
+    expect(within(sheet).getByRole('textbox')).toHaveValue('');
+  });
+
+  it('keeps a team task draft when the team command is rejected', async () => {
+    const user = userEvent.setup();
+    const onTeamCommand = vi.fn().mockRejectedValue(new Error('Team changed; reload and retry'));
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand, onStartTask: vi.fn() }} />);
+    const sheet = await openSheet(user);
+    await user.type(within(sheet).getByRole('textbox'), 'team draft');
+    await user.click(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` }));
+    await user.click(within(sheet).getByRole('button', { name: 'Start task' }));
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Team changed');
+    expect(within(sheet).getByRole('textbox')).toHaveValue('team draft');
   });
 });

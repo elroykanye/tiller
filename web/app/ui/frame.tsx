@@ -156,6 +156,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [taskText, setTaskText] = useState('');
+  const [taskBusy, setTaskBusy] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
   const [taskModel, setTaskModel] = useState<'GPT' | 'Claude'>('GPT');
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
@@ -164,7 +166,22 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     if (routes.onTeamCommand) { setLocalNotice(null); quiet(routes.onTeamCommand(id, command)); }
     else setLocalNotice('Sample data: nothing was sent.');
   };
-  const openNewTask = () => { setTaskText(''); setTaskWhere('solo'); setOverlay('newtask'); };
+  // The draft is kept until a start succeeds or it is discarded: closing the sheet or a rejection never loses it.
+  const openNewTask = () => { setTaskError(null); setOverlay('newtask'); };
+  const startTask = async () => {
+    const title = taskText.trim();
+    const send = taskWhere === 'team' && shownTeam
+      ? (routes.onTeamCommand ? () => routes.onTeamCommand!(shownTeam.id, { kind: 'add_task', title, sourceRef: null }) : null)
+      : (routes.onStartTask ? () => routes.onStartTask!(title, taskModel) : null);
+    if (!send) { setLocalNotice('Sample data: nothing was sent.'); setOverlay(null); return; }
+    setTaskBusy(true); setTaskError(null); setLocalNotice(null);
+    try {
+      await send();
+      setTaskText(''); setTaskWhere('solo'); setOverlay(null);
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : String(err));
+    } finally { setTaskBusy(false); }
+  };
   const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   useEffect(() => { setTheme(readTheme()); }, []);
@@ -454,14 +471,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {(taskWhere === 'solo' || !shownTeam) && <Segmented label="Subscription" value={taskModel} onChange={setTaskModel}
             options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />}
           <div className="c-sheet-foot">
-            <button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button>
-            <button type="button" className="c-btn c-btn-primary" disabled={!taskText.trim()} onClick={() => {
-              const title = taskText.trim();
-              if (taskWhere === 'team' && shownTeam) sendTeam(shownTeam.id)({ kind: 'add_task', title, sourceRef: null });
-              else if (routes.onStartTask) { setLocalNotice(null); quiet(routes.onStartTask(title, taskModel)); }
-              else setLocalNotice('Sample data: nothing was sent.');
-              setOverlay(null);
-            }}>Start task</button>
+            {taskError && <p className="c-meta" role="alert">{taskError}</p>}
+            <button type="button" className="c-btn" onClick={() => { setTaskText(''); setTaskError(null); setTaskWhere('solo'); setOverlay(null); }}>Discard</button>
+            <button type="button" className="c-btn c-btn-primary" disabled={!taskText.trim() || taskBusy} onClick={() => void startTask()}>
+              {taskBusy ? 'Starting…' : 'Start task'}</button>
           </div>
         </Dialog>
       )}
