@@ -8,6 +8,10 @@ import {
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
+import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
+import { TeamBoard } from './board';
+import { LanePanel } from './lane-panel';
+import { TeamWizard } from './wizard';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
@@ -17,7 +21,7 @@ export { Kbd, StateSymbol, TillerMark };
 export type Theme = 'light' | 'dark';
 type Grouping = 'status' | 'project' | 'lane';
 type View = 'chat' | 'changes' | 'code';
-type Overlay = null | 'palette' | 'newtask' | 'settings';
+type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings';
 
 const THEME_KEY = 'tiller.theme';
 
@@ -98,7 +102,12 @@ export type ChatRoutes = {
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
   onAnswer?: (taskId: string, cardId: string, answer: string) => Done;
+  /** One team command; null team for create. The owner sends them in order, each against the latest revision. */
+  onTeamCommand?: (teamId: string | null, command: Command) => Done;
 };
+
+/** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
+export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; pendingEdits?: EditPrompt[] };
 
 const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
 
@@ -106,12 +115,13 @@ const NO_CONVERSATIONS: Record<string, Conversation> = {};
 const NO_CHANGES: Record<string, TaskChanges> = {};
 const NO_ROUTES: ChatRoutes = {};
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null }: {
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null, team = null }: {
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
   /** What the main pane says when there is no task to show, e.g. the engine could not be read, with an optional retry. */
   empty?: { title: string; detail?: string; onRetry?: () => void } | null;
+  team?: TeamData | null;
 }) {
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
@@ -127,6 +137,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
+  const [mainMode, setMainMode] = useState<'task' | 'board'>('task');
+  const [teamId, setTeamId] = useState<string | null>(null);
+  const [laneId, setLaneId] = useState<string | null>(null);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
+  // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
+  const sendTeam = (id: string | null) => (command: Command) => {
+    if (routes.onTeamCommand) { setLocalNotice(null); quiet(routes.onTeamCommand(id, command)); }
+    else setLocalNotice('Sample data: nothing was sent.');
+  };
+  const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   useEffect(() => { setTheme(readTheme()); }, []);
   const chooseTheme = useCallback((next: Theme) => {
@@ -197,7 +218,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </button>
         <div className="c-tb-right">
-          <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes"><Kanban size={15} aria-hidden="true" /><span>Board</span></button>
+          <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
+            title={team ? undefined : 'No team data yet'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
+            <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
           <span className="c-meter" title="Spend today across subscriptions">{workspace.spendToday}</span>
           <button type="button" className="c-ib" aria-label={`${needs} need you`}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
           <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
@@ -218,7 +241,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <h2 className="c-group-label"><span>{g.label}</span> <span className="c-count">{g.tasks.length}</span></h2>
                 {g.tasks.map((t) => (
                   <button key={t.id} type="button" data-task={t.id} className="c-task" aria-current={t.id === current?.id ? 'true' : undefined}
-                    onClick={() => { setCurrentId(t.id); setView('chat'); }}>
+                    onClick={() => openTask(t.id)}>
                     <span className="c-task-title"><StateSymbol state={t.state} />{t.title}</span>
                     <span className="c-task-note">
                       <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
@@ -233,6 +256,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </nav>
 
         <main className="c-main">
+          {mainMode === 'board' && team ? (
+            <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
+              dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
+              onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
+              pendingEdits={team.pendingEdits ?? []} />
+          ) : (<>
           {!current && empty && (
             <div className="c-main-body">
               <div className="c-empty">
@@ -277,9 +306,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               </div>
             </>
           )}
+          </>)}
         </main>
 
         <aside className="c-right" aria-label="Side panel">
+          {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
+            <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
+              onMessage={() => setLaneId(null)} models={team.models} />
+          ) : (
           <div className="c-panel">
             <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
             <div className="c-panel-body">
@@ -300,6 +334,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : <p className="c-meta">Nothing here yet.</p>}
             </div>
           </div>
+          )}
           <div className="c-strip" role="toolbar" aria-label="Panels" aria-orientation="vertical">
             {PANELS.map((p, n) => (
               <span key={p.key} className="c-strip-item">
@@ -315,7 +350,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       <footer className="c-status" role="contentinfo">
         {workspace.sample && <span className="c-muted">Sample data</span>}
-        {notice && <span className="c-status-needs" role="status">{notice}</span>}
+        {(notice || localNotice) && <span className="c-status-needs" role="status">{notice ?? localNotice}</span>}
         {current?.branch && <span><GitBranch size={12} aria-hidden="true" /> {current.branch}</span>}
         {applied && <span>{applied}</span>}
         <span className="c-status-right">
@@ -351,6 +386,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} />
           <div className="c-sheet-foot"><button type="button" className="c-btn" onClick={() => setOverlay(null)}>Cancel</button><button type="button" className="c-btn c-btn-primary">Start task</button></div>
         </Dialog>
+      )}
+
+      {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
+        <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
+          templates={team.templates} models={team.models} onClose={() => setOverlay(null)}
+          dispatch={sendTeam(overlay === 'newteam' ? null : shownTeam?.id ?? null)} />
       )}
 
       {overlay === 'settings' && (

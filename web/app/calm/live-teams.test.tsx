@@ -95,3 +95,48 @@ describe('useLiveTeams', () => {
     expect(result.current.error).toBe('engine not running');
   });
 });
+
+describe('team commands in order (board handoff caller duty)', () => {
+  it('sends the settings save one command at a time, each with the revision from the previous receipt', async () => {
+    const c = fake();
+    const order: string[] = [];
+    let release!: () => void;
+    const first = new Promise<void>((r) => { release = r; });
+    c.command.mockImplementation(async (_p: string, r: CommandRequest) => {
+      order.push(`${r.command.kind}@${r.revision}`);
+      if (order.length === 1) await first;
+      return { requestId: r.requestId, teamId: team.id, revision: (r.revision ?? 0) + 1, cursor: 1 };
+    });
+    const { result } = await live(c);
+    const send = result.current.routes.onTeamCommand;
+    let all!: Promise<unknown>;
+    act(() => {
+      all = Promise.all([
+        send(team.id, { kind: 'configure', changes: { name: 'Sprint' } }),
+        send(team.id, { kind: 'remove_lane', laneId: 'ln-data' }),
+        send(team.id, { kind: 'add_lane', spec: team.lanes[0] }),
+        send(team.id, { kind: 'edit_lane', laneId: 'ln-platform', changes: { scope: 'crates' } }),
+      ]);
+    });
+    await waitFor(() => expect(order).toEqual([`configure@${team.revision}`]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual([`configure@${team.revision}`]);
+    release();
+    await act(async () => { await all; });
+    expect(order).toEqual([`configure@${team.revision}`, `remove_lane@${team.revision + 1}`, `add_lane@${team.revision + 2}`, `edit_lane@${team.revision + 3}`]);
+  });
+
+  it('creates a team with no team id and no revision', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(() => result.current.routes.onTeamCommand(null, { kind: 'create', spec: { ...team, lanes: [] } as never }));
+    expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ teamId: null, revision: null }));
+  });
+
+  it('offers the models Pi lists, as engine models', async () => {
+    const c = fake();
+    c.models = vi.fn(async () => ({ gpt: ['gpt-5-codex'], claude: ['claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-opus' }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-opus' }]));
+  });
+});

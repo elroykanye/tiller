@@ -3,10 +3,10 @@
 // to the engine. Every route exists here because the engine has it; the frame disables a control only when its route
 // is missing. After each post the state is read again, so what the screen shows is what the engine holds.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Command, NativeConversation, Snapshot, Team } from '../../lib/teams-api';
+import type { Command, Model, NativeConversation, Snapshot, Team } from '../../lib/teams-api';
 import type { TaskChanges } from './changes';
 import type { Conversation } from './conversation';
-import type { ChatRoutes } from './frame';
+import type { ChatRoutes, TeamData } from './frame';
 import type { CalmWorkspace } from './sample';
 import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
 import { newRequestId, type TeamsClient } from './teams-client';
@@ -18,6 +18,10 @@ export type LiveTeams = {
   workspace: CalmWorkspace; conversations: Record<string, Conversation>; changes: Record<string, TaskChanges>; routes: Required<ChatRoutes>;
   /** Reads the engine again now. */
   retry: () => void;
+  /** Models a lane may use, from Pi's provider settings; empty until read or when unreadable. */
+  models: Model[];
+  /** The team screens' data, or null before the first read. */
+  team: TeamData | null;
 };
 
 export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number } = {}): LiveTeams {
@@ -27,6 +31,17 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [error, setError] = useState<string | null>(null);
   const state = useRef({ snapshot, natives });
   state.current = { snapshot, natives };
+  const [models, setModels] = useState<Model[]>([]);
+  useEffect(() => {
+    let live = true;
+    client.models?.().then((m) => {
+      if (live) setModels([...m.gpt.map((id) => ({ provider: 'openai', id })), ...m.claude.map((id) => ({ provider: 'anthropic', id }))]);
+    }).catch(() => { /* no models: the wizard refuses with its own reason */ });
+    return () => { live = false; };
+  }, [client]);
+  // Team commands go one at a time; each carries the revision the previous receipt returned (or the snapshot's).
+  const revisions = useRef<Record<string, number>>({});
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
 
   const refresh = useCallback(async () => {
     try {
@@ -59,9 +74,17 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     if (!ref) throw new Error('This task has no session yet.');
     return ref;
   };
-  const command = async (team: Team, cmd: Command) => {
-    await client.command(project, { requestId: newRequestId(), teamId: team.id, revision: team.revision, command: cmd });
+  const sendOne = (teamId: string | null, cmd: Command) => {
+    const run = queue.current.catch(() => {}).then(async () => {
+      const known = teamId ? state.current.snapshot?.teams.find((t) => t.id === teamId)?.revision ?? null : null;
+      const revision = teamId ? Math.max(revisions.current[teamId] ?? -Infinity, known ?? -Infinity) : null;
+      const receipt = await client.command(project, { requestId: newRequestId(), teamId, revision: revision === -Infinity ? null : revision, command: cmd });
+      if (receipt?.teamId) revisions.current[receipt.teamId] = receipt.revision;
+    });
+    queue.current = run;
+    return run;
   };
+  const command = (team: Team, cmd: Command) => sendOne(team.id, cmd);
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered.
   const post = (fn: () => Promise<unknown>) => fn().then(refresh, (err: unknown) => {
     setError(err instanceof Error ? err.message : String(err));
@@ -86,6 +109,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }),
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
+    onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
     onAnswer: (taskId, cardId, answer) => post(async () => {
       const { team } = find(taskId);
       const item = team.inbox.find((i) => i.id === cardId);
@@ -107,5 +131,6 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     changes: changesFromSnapshot(snapshot, natives),
   } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, project]);
 
-  return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh() };
+  return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
+    team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };
 }

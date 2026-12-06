@@ -44,3 +44,12 @@ describe('when the engine cannot be read (MGR on df0e254)', () => {
     expect(snapshot).toHaveBeenCalledTimes(2);
   });
 });
+
+it('opens the live team board from the Board button', async () => {
+  const { default: userEvent } = await import('@testing-library/user-event');
+  const user = userEvent.setup();
+  render(<LiveCalm project="pi-workbench" client={client()} pollMs={0} />);
+  await screen.findByRole('button', { name: /Fix session restore/ });
+  await user.click(screen.getByRole('button', { name: /^Board/ }));
+  expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
+});

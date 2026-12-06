@@ -9,7 +9,10 @@ export interface TeamsClient {
   input(projectId: string, sessionId: string, input: SessionInput): Promise<SessionInputResult>;
   stop(projectId: string, sessionId: string, epoch: string): Promise<unknown>;
   answerEdit(projectId: string, sessionId: string, editId: string, answer: EditAnswer): Promise<unknown>;
+  /** The models Pi offers per subscription (the local runner's provider settings; no teams route lists models). */
+  models?(): Promise<PiModels>;
 }
+export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
 /** A stable 32-character lowercase hex ID per human intent (reused on a retry of the same intent). */
 export function newRequestId(): string {
@@ -21,7 +24,7 @@ export function newRequestId(): string {
 export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a)): TeamsClient {
   const e = encodeURIComponent;
   const call = async <T>(path: string, body?: object): Promise<T> => {
-    const res = await fetcher(`/api/v1/${path}`, body === undefined ? { cache: 'no-store' }
+    const res = await fetcher(path.startsWith('/') ? path : `/api/v1/${path}`, body === undefined ? { cache: 'no-store' }
       : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
@@ -35,5 +38,6 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     input: (p, s, input) => call(`${sess(p, s)}/input`, input),
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
+    models: () => call('/api/settings/pi/models'),
   };
 }
