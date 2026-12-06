@@ -379,6 +379,9 @@ pub(crate) fn apply(
             {
                 return Err(forbidden("This lane has no running task"));
             }
+            let original_session = lane["previousSessions"]
+                .as_array()
+                .is_none_or(Vec::is_empty);
             let task = find(team, "tasks", task_id.as_str().unwrap())?;
             if task["claim"] != claim || team["state"] != "active" || team["rules"]["cmd"] != "ask"
             {
@@ -392,6 +395,9 @@ pub(crate) fn apply(
                     i["taskId"] == task_id
                         && i["laneId"] == lane_id
                         && i["kind"] == "cmd"
+                        && i["status"] == "answered"
+                        && (i["sessionId"] == session_id
+                            || original_session && i["sessionId"].is_null())
                         && i["approvedCommand"] == expected
                         && i["answer"] == "allow"
                         && i["consumedEntryId"].is_null()
@@ -461,7 +467,13 @@ pub(crate) fn apply(
                 proposed
             };
             let key = id();
-            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"approvedCommand":approved_command,"at":at,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
+            let claim = team["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == task)
+                .map(|t| t["claim"].clone());
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"sessionId":session_id,"claim":claim,"approvedCommand":approved_command,"at":at,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
             Ok(("inbox", key))
         }
         RuntimeEvent::SessionReady {
@@ -791,12 +803,23 @@ pub(crate) fn apply(
             summary,
             commit,
         } => {
-            let waiting = team["inbox"].as_array().unwrap().iter().any(|i| {
-                i["status"] == "pending"
-                    && i["laneId"] == lane_id
-                    && i["taskId"] == task_id
-                    && i["command"].is_null()
-            });
+            let decisions: Vec<Value> = team["inbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| {
+                    i["laneId"] == lane_id
+                        && i["taskId"] == task_id
+                        && i["command"].is_null()
+                        && (i["claim"] == claim || i["claim"].is_null() && i["status"] == "pending")
+                })
+                .map(|i| i["id"].clone())
+                .collect();
+            let waiting = team["inbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| decisions.contains(&i["id"]) && i["status"] == "pending");
             let l = find(team, "lanes", &lane_id)?;
             if l["session"]["id"] != session_id || l["taskId"] != task_id || !text(&entry_id, 128) {
                 return Err(conflict("Settlement belongs to a different execution"));
@@ -831,6 +854,7 @@ pub(crate) fn apply(
             if waiting && !stopped {
                 t["state"] = json!("blocked");
                 t["waitingForDecision"] = json!(true);
+                t["decisionIds"] = json!(decisions);
             } else if t["handoverRequested"] == true {
                 t["laneId"] = t["pendingLaneId"].take();
                 t["handoverRequested"] = json!(false);

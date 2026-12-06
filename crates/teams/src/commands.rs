@@ -97,6 +97,46 @@ fn has_work(l: &Value) -> bool {
         || !l["taskId"].is_null()
         || matches!(l["state"].as_str(), Some("running" | "pausing"))
 }
+fn expire_lane_commands(team: &mut Value, lane: &str, at: &str) -> Result<()> {
+    let mut affected = Vec::new();
+    for item in team["inbox"].as_array_mut().unwrap() {
+        if item["laneId"] == lane
+            && item["approvedCommand"].is_object()
+            && item["consumedEntryId"].is_null()
+            && (item["status"] == "pending" || item["answer"] == "allow")
+            && item["status"] != "expired"
+        {
+            item["status"] = json!("expired");
+            item["expiredAt"] = json!(at);
+            item["expiredReason"] = json!("Lane execution environment changed");
+            affected.push(item["taskId"].clone());
+        }
+    }
+    let pending = team["inbox"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["laneId"] == lane && i["status"] == "pending")
+        .map(|i| i["taskId"].clone())
+        .collect::<Vec<_>>();
+    for task in team["tasks"].as_array_mut().unwrap() {
+        if task["waitingForDecision"] == true
+            && affected.contains(&task["id"])
+            && !pending.contains(&task["id"])
+        {
+            task["waitingForDecision"] = json!(false);
+            task["progress"] = json!(
+                "The lane environment changed. Requeue the task to request fresh command approval."
+            );
+        }
+    }
+    let lane = find(team, "lanes", lane)?;
+    if pending.is_empty() && lane["state"] == "needs_you" {
+        lane["state"] = json!("idle");
+    }
+    Ok(())
+}
+
 fn remove_lane(team: &mut Value, lane_id: &str, at: &str) -> Result<()> {
     let lane = find(team, "lanes", lane_id)?;
     if has_work(lane) {
@@ -290,6 +330,9 @@ pub(crate) fn apply(
                             "Hand over or finish the current task before changing its execution settings",
                         ));
                     }
+                    let command_context_changed = ["environment", "dockerImage"]
+                        .iter()
+                        .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
                     if c["changes"]
                         .get("environment")
                         .is_some_and(|e| e != &l["environment"])
@@ -314,6 +357,9 @@ pub(crate) fn apply(
                     }
                     patch(l, &c["changes"], LANE_OPTIONS)?;
                     l["budget"]["limit"] = l["dailyTokens"].clone();
+                    if command_context_changed {
+                        expire_lane_commands(team, key, at)?;
+                    }
                     spec(team)?;
                 }
                 "remove_lane" => remove_lane(team, key, at)?,
@@ -535,23 +581,27 @@ pub(crate) fn apply(
             if intent.is_null()
                 && let Some(id) = task_id
             {
-                let pending = team["inbox"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|i| i["id"] != key && i["taskId"] == id && i["status"] == "pending");
+                let decision_ids = find(team, "tasks", &id)?["decisionIds"].clone();
+                let group = team["inbox"].as_array().unwrap().iter().filter(|i| {
+                    i["taskId"] == id
+                        && decision_ids
+                            .as_array()
+                            .is_none_or(|ids| ids.contains(&i["id"]))
+                });
+                let pending = group.clone().any(|i| i["status"] == "pending");
+                let allowed = choice == "allow"
+                    && (decision_ids.is_null()
+                        || group
+                            .clone()
+                            .all(|i| i["answer"] == "allow" && i["status"] == "answered"));
                 let task = find(team, "tasks", &id)?;
                 if task["waitingForDecision"] == true && !pending {
                     task["waitingForDecision"] = json!(false);
-                    task["state"] = json!(if choice == "allow" {
-                        "queued"
-                    } else {
-                        "blocked"
-                    });
-                    task["progress"] = json!(if choice == "allow" {
+                    task["state"] = json!(if allowed { "queued" } else { "blocked" });
+                    task["progress"] = json!(if allowed {
                         "Operator answered. Queued to continue."
                     } else {
-                        "Operator denied the requested action."
+                        "An approval was denied or expired. Review the task before requeuing."
                     });
                 }
             }
@@ -583,5 +633,53 @@ fn request_stop(l: &mut Value, handover: bool) {
         l["state"] = json!("pausing");
     } else {
         l["state"] = json!("stopped");
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_answer_cannot_requeue_work_after_a_denial() {
+        for answers in [["deny", "allow"], ["allow", "deny"], ["allow", "allow"]] {
+            let item = |id| json!({"id":id,"taskId":"task","laneId":"lane","status":"pending","choices":[{"id":"allow"},{"id":"deny"}]});
+            let mut team = json!({"id":"team","state":"active","lanes":[{"id":"lane","state":"needs_you"}],
+                "tasks":[{"id":"task","state":"blocked","waitingForDecision":true,"decisionIds":["a","b"]}],
+                "inbox":[item("a"),item("b")]});
+            for (id, choice) in ["a", "b"].into_iter().zip(answers) {
+                apply(
+                    &mut team,
+                    &json!({"kind":"answer","itemId":id,"choiceId":choice}),
+                    0,
+                    "now",
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                team["tasks"][0]["state"],
+                if answers.contains(&"deny") {
+                    "blocked"
+                } else {
+                    "queued"
+                }
+            );
+            assert_eq!(team["lanes"][0]["state"], "idle");
+        }
+    }
+
+    #[test]
+    fn changing_working_directory_expires_unconsumed_command_grants() {
+        let mut team = json!({"lanes":[{"id":"lane","state":"needs_you"}],
+            "tasks":[{"id":"task","state":"blocked","waitingForDecision":true}],
+            "inbox":[{"laneId":"lane","taskId":"task","status":"pending","approvedCommand":{"command":"example"}},
+                     {"laneId":"lane","taskId":"task","status":"answered","answer":"allow","approvedCommand":{"command":"example"}},
+                     {"laneId":"lane","taskId":"task","status":"answered","answer":"allow","consumedEntryId":"proof","approvedCommand":{"command":"example"}}]});
+        expire_lane_commands(&mut team, "lane", "now").unwrap();
+        assert_eq!(team["inbox"][0]["status"], "expired");
+        assert_eq!(team["inbox"][1]["status"], "expired");
+        assert_eq!(team["inbox"][2]["status"], "answered");
+        assert_eq!(team["tasks"][0]["waitingForDecision"], false);
+        assert_eq!(team["tasks"][0]["state"], "blocked");
     }
 }

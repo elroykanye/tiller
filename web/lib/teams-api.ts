@@ -57,7 +57,7 @@ export interface Task {
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
   approvedCommand?: { command: string; cwd: string; image: string | null } | null;
-  consumedEntryId?: Id | null;
+  sessionId?: Id; consumedEntryId?: Id | null; expiredAt?: string; expiredReason?: string;
   at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
   status: 'pending' | 'answered' | 'expired'; answer: string | null;
 }
