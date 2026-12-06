@@ -1,0 +1,63 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { request } from '../../lib/runner';
+
+type Card = { id: string; question: string; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string } } };
+type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
+type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; practice_history?: { question: string; assessment: string; reviewDate: string }[] };
+
+export function StudentDesk({ project }: { project: string }) {
+  const generation = useRef(0);
+  const [book, setBook] = useState<Book | null>(null);
+  const [path, setPath] = useState('');
+  const [first, setFirst] = useState('1');
+  const [last, setLast] = useState('10');
+  const [quiz, setQuiz] = useState(false);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    generation.current += 1;
+    setBusy(false);
+    setBook(null); setError(null); setAnswers({});
+    void request<Book>(`projects/${encodeURIComponent(project)}/notebook`, { action: 'list' })
+      .then((value) => { if (live) setBook(value); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; generation.current += 1; };
+  }, [project]);
+  const act = async (body: object) => {
+    if (busy) return;
+    const currentGeneration = generation.current;
+    setBusy(true); setError(null);
+    try { const result = await request<Book>(`projects/${encodeURIComponent(project)}/notebook`, body); if (generation.current === currentGeneration) setBook(result); }
+    catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { if (generation.current === currentGeneration) setBusy(false); }
+  };
+  return <section aria-label="Student workspace">
+    <h1>Study</h1><p className="c-meta">Create practice cards from a passage in your project, then review your answers and sources.</p>
+    {error && <p role="alert" className="c-meta">{error}</p>}
+    {!book && !error && <p className="c-meta">Opening study notes…</p>}
+    <section aria-label="Create practice"><h2>Create practice</h2>
+      <label>Source file <input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label>
+      <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
+      <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
+      <label><input type="checkbox" checked={quiz} onChange={(event) => setQuiz(event.target.checked)} /> Quiz mode</label>
+      <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</button>
+    </section>
+    {book?.deck && <section aria-label="Practice cards"><h2>{book.deck.title}</h2>
+      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'review_due', attempt: book.attempt })}>Review due cards</button>
+      <button className="c-btn" type="button" disabled={busy} onClick={() => { setAnswers({}); void act({ action: 'restart', attempt: book.attempt }); }}>Restart practice</button>
+      {book.deck.cards.map((card) => {
+        const grade = book.grades.find((item) => item.cardId === card.id);
+        return <article key={card.id}><h3>{card.question}</h3>{card.hint && <p className="c-meta">{card.hint}</p>}
+          {!grade ? <><label>Answer <input className="c-field" aria-label={`Answer ${card.question}`} value={answers[card.id] ?? ''} onChange={(event) => setAnswers((current) => ({ ...current, [card.id]: event.target.value }))} /></label>
+            {(['got-it', 'review'] as const).map((assessment) => <button className="c-btn" key={assessment} type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment, answer: answers[card.id] })}>{assessment === 'got-it' ? 'Got it' : 'Review again'}</button>)}</>
+            : <><p>{grade.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {grade.reviewDate}</p><p>{card.explanation}</p><p className="c-meta">{card.source?.file}{card.source?.locator?.span ? ` · ${card.source.locator.span}` : ''}</p></>}
+        </article>;
+      })}
+    </section>}
+    {book?.practice_history && book.practice_history.length > 0 && <section aria-label="Study history"><h2>Study history</h2><ul>{book.practice_history.map((item, index) => <li key={index}>{item.question} · {item.assessment} · {item.reviewDate}</li>)}</ul></section>}
+  </section>;
+}
