@@ -1,0 +1,75 @@
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { CodeEditor } from './code-editor';
+import { EditorView } from '@codemirror/view';
+
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+
+vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
+import { request } from '../../lib/runner';
+
+describe('project editor', () => {
+  it('loads a file and saves the changed text with its version', async () => {
+    vi.mocked(request).mockResolvedValueOnce({ text: 'hello', version: 'v1', line_ending: 'lf' })
+      .mockResolvedValueOnce({ text: 'changed', version: 'v2', line_ending: 'lf' });
+    render(<CodeEditor project="project-id" path="hello.txt" />);
+    const editor = await screen.findByRole('textbox', { name: 'Editing hello.txt' });
+    const view = EditorView.findFromDOM(editor);
+    if (!view) throw new Error('Editor did not mount');
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'changed' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('projects/project-id/editor', { path: 'hello.txt', version: 'v1', text: 'changed' }));
+  });
+});
+
+import { CodeWorkspace } from './code-workspace';
+
+it('keeps an unsaved buffer when switching tabs and confirms before discarding it', async () => {
+  vi.mocked(request).mockReset();
+  vi.mocked(request).mockImplementation(async (path) => {
+    if (path.endsWith('/files')) return { paths: ['a.txt', 'b.txt'] } as never;
+    return { text: path.includes('a.txt') ? 'alpha' : 'beta', version: 'v1', line_ending: '\n' } as never;
+  });
+  render(<CodeWorkspace project="p" initialPath="a.txt" />);
+  const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'unsaved' } }));
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a file to open' }), { target: { value: 'b.txt' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'b.txt' }));
+  await screen.findByRole('textbox', { name: 'Editing b.txt' });
+  fireEvent.click(screen.getByRole('tab', { name: /a.txt/ }));
+  expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
+  fireEvent.click(screen.getByRole('button', { name: 'Close a.txt' }));
+  expect(screen.getByRole('dialog', { name: 'Discard unsaved changes' })).toHaveTextContent('a.txt');
+  fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+  expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
+});
+
+it('keeps the text and shows the server reason when a save conflicts', async () => {
+  vi.mocked(request).mockReset();
+  vi.mocked(request).mockResolvedValueOnce({ text: 'first\r\nsecond\r\n', version: 'old', line_ending: '\r\n' })
+    .mockRejectedValueOnce(new Error('The file changed on disk.'));
+  render(<CodeEditor project="p" path="windows.txt" />);
+  const editor = await screen.findByRole('textbox', { name: 'Editing windows.txt' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ changes: { from: 0, insert: 'changed ' } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('The file changed on disk.');
+  expect(editor).toHaveTextContent('changed first');
+  expect(request).toHaveBeenLastCalledWith('projects/p/editor', { path: 'windows.txt', version: 'old', text: 'changed first\r\nsecond\r\n' });
+});
+
+it('passes selected text and its line numbers to the task action', async () => {
+  vi.mocked(request).mockReset();
+  vi.mocked(request).mockResolvedValueOnce({ text: 'one\ntwo\nthree', version: 'v1', line_ending: '\n' });
+  const onSelection = vi.fn();
+  render(<CodeEditor project="p" path="a.txt" onSelection={onSelection} />);
+  const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Explain' }));
+  expect(onSelection).toHaveBeenCalledWith('Explain', 'a.txt', 'two', 2, 2);
+});

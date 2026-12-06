@@ -1,0 +1,73 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { request } from '../../lib/runner';
+import { CodeEditor } from './code-editor';
+
+type Tab = { path: string; dirty: boolean };
+
+/** Holds open editors in the DOM so switching files preserves unsaved text. */
+export function CodeWorkspace({ project, initialPath, onSelection }: { project: string; initialPath?: string | null; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void }) {
+  const [paths, setPaths] = useState<string[]>([]);
+  const [filter, setFilter] = useState('');
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setPaths([]);
+    setTabs([]);
+    setActive(null);
+    setError(null);
+    void request<{ paths: string[] }>(`projects/${project}/files`)
+      .then((result) => { if (live) setPaths(result.paths); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; };
+  }, [project]);
+
+  useEffect(() => {
+    if (!initialPath) return;
+    setTabs((current) => current.some((tab) => tab.path === initialPath) ? current : [...current, { path: initialPath, dirty: false }]);
+    setActive(initialPath);
+  }, [project, initialPath]);
+
+  const open = (path: string) => {
+    setTabs((current) => current.some((tab) => tab.path === path) ? current : [...current, { path, dirty: false }]);
+    setActive(path);
+  };
+  const close = (path: string) => {
+    const remaining = tabs.filter((tab) => tab.path !== path);
+    setTabs(remaining);
+    if (active === path) setActive(remaining.at(-1)?.path ?? null);
+    setClosing(null);
+  };
+
+  return <section aria-label="Code workspace">
+    <div className="c-crow">
+      <input className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
+    </div>
+    {error && <p role="alert" className="c-meta">{error}</p>}
+    {filter && <ul className="c-palette-list" aria-label="Matching files">
+      {paths.filter((path) => path.toLowerCase().includes(filter.toLowerCase())).slice(0, 50).map((path) => <li key={path}>
+        <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>
+      </li>)}
+    </ul>}
+    <div role="tablist" aria-label="Open files" className="c-views">
+      {tabs.map((tab) => <span key={tab.path}>
+        <button type="button" role="tab" aria-selected={active === tab.path} onClick={() => setActive(tab.path)}>{tab.path}{tab.dirty ? ' •' : ''}</button>
+        <button type="button" aria-label={`Close ${tab.path}`} onClick={() => tab.dirty ? setClosing(tab.path) : close(tab.path)}>×</button>
+      </span>)}
+    </div>
+    {tabs.length === 0 && <p className="c-empty">Find a file to open in the editor.</p>}
+    {tabs.map((tab) => <div key={tab.path} hidden={active !== tab.path}>
+      <CodeEditor project={project} path={tab.path} onSelection={onSelection} onDirtyChange={(dirty) => setTabs((current) => current.map((item) => item.path === tab.path ? { ...item, dirty } : item))} />
+    </div>)}
+    {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
+      <p>Discard unsaved changes to {closing}?</p>
+      <button type="button" className="c-btn" onClick={() => setClosing(null)}>Keep editing</button>
+      <button type="button" className="c-btn" onClick={() => close(closing)}>Discard changes</button>
+    </div>}
+  </section>;
+}
