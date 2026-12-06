@@ -8,6 +8,7 @@ export const reviewHeader='Independent review requested. Inspect the project and
 export function service(lease,session,entry,operation,args,request,signal) {
   return new Promise((resolve,reject)=>{
     const socket=createConnection(join(lease.dir,'..','service.sock'));
+    socket.setEncoding('utf8');
     let buffer='';
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
     signal?.addEventListener('abort',cancel,{once:true});
@@ -55,6 +56,13 @@ export function installMail(pi,lease){
         return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
       }});
   }
+  register("team_message","Post to the internal team channel. Address a session ID or team.",{to:txt,text:txt},["to","text"]);
+  register("team_action","Assign a backlog task, move a task, or pause a lane under the operator’s rules.",{operation:{type:"string",enum:["assign","move","pause"]},laneId:txt,taskId:txt,tried:txt,recommendation:txt},["operation","laneId"]);
+  register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","ready_for_review","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
+  register("team_decide","Request an operator decision under an Ask me team rule. To approve a lane command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
+  register("team_handover","Inspect verified edits from the previous lane on your current task. List edits, then request a patch by entryId. Use nextOffset for the next page.",{taskId:txt,entryId:txt,offset:{type:"integer",minimum:0}},["taskId"]);
+  register("team_status","Read team status. The default returns counts and your lane. Page through lanes, tasks, inbox, or channel; request an item by ID for details.",{section:{type:"string",enum:["overview","lanes","tasks","inbox","channel"]},id:txt,offset:{type:"integer",minimum:0}});
+  register("team_plan","Propose tasks for human approval. Use lane IDs from the board.",{text:txt,tasks:{type:"array",items:{type:"object",properties:{title:txt,laneId:{type:["string","null"]},sourceRef:{type:["string","null"]}},required:["title","laneId","sourceRef"],additionalProperties:false}}},["text","tasks"]);
   const fields={type:'object',additionalProperties:true};
   register('ask_user','Ask the human for a decision and put it in the Decisions queue.',{questions:{type:'array',items:fields}},['questions']);
   register('read_memory','Read an indexed project memory by name.',{name:txt},['name']);
@@ -92,6 +100,9 @@ export function installMail(pi,lease){
   register('verdict_run','Run configured project verification for the exact checked-out commit and attach this entry to the ticket verdict.',{ticket:txt},['ticket']);
   register('verdict_show','Inspect the verification verdict for a ticket at the project’s current commit.',{ticket:txt},['ticket']);
   register('cluster_inventory','Inspect configured Kubernetes resources in this project.',{resource:txt},['resource']);
+  register('team_pull','Manager: check an exact settled task checkpoint, push its branch, open a draft PR or merge. For a new operation provide taskId and input with entryId, ticket and action. Check also takes target; push/open/merge take branch (repository, branch, head, target, target_head); open also needs title/body and merge needs number. Include tried and recommendation for writes. To continue or inspect a saved action provide only id.',{id:txt,taskId:txt,input:fields,tried:txt,recommendation:txt});
+  register('team_jira_options','List issue types available for creation in a connected Jira Cloud project; pass issueTypeId for its required fields.',{site:txt,projectKey:txt,issueTypeId:txt,startAt:{type:'integer',minimum:0}},['site','projectKey']);
+  register('team_draft_outbound','Draft a Slack, Gmail, Jira or Confluence action for exact-content operator review. To create a Jira issue set action to jira_create, target to the site, subject to the summary, text to the description, and jira to {projectKey,issueTypeId,fields}.',{message:fields,tried:txt,recommendation:txt},['message','tried','recommendation']);
   register('draft_outbound','Prepare an external message in the project outbox for exact-content approval.',{message:fields},['message']);
   register('external_reply','Send an authorized local channel reply as the manager.',{to:txt,kind:txt,ticket:txt,text:txt},['to','kind','ticket','text']);
   register('external_worker','Update the manager’s local worker roster.',{name:txt,assignment:txt,deadline:txt,checkpoint:txt},['name','assignment','deadline','checkpoint']);
@@ -161,7 +172,7 @@ export function installMail(pi,lease){
           const gate=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),
             'delivery_gate',{key:mail.key,at_tool_boundary:atToolBoundary},'receive-'+mail.key);
           if(closing)return;
-          if(gate.held)continue;
+          if(gate.held || gate.waiting_for_slot)continue;
           if(gate.expired){
             if(!ctx.sessionManager.getLeafId())pi.appendEntry('tiller.start',{session:ctx.sessionManager.getSessionId()});
             await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'delivery_expired',{key:mail.key},'expired-'+mail.key);
@@ -197,7 +208,34 @@ export function installMail(pi,lease){
     watcher=watch(messages,(_,name)=>{if(name==='.wake'||name?.endsWith('.json'))startDrain();});
     setImmediate(startDrain);
   });
+  if(existsSync(join(lease.dir,'team-binding.json'))){
+    let turnSlot;
+    pi.on('agent_settled',async(_,context)=>{
+      if(!turnSlot)return;
+      const key=turnSlot;
+      try{
+        await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),'chat_slot_settled',{key},'release-'+key);
+        if(turnSlot===key)turnSlot=undefined;
+      }catch(error){reportError(error);}
+    });
+    pi.on('before_provider_request',async(_,context)=>{
+      try{
+        const entry=context.sessionManager.getLeafId();
+        const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{model:{provider:context.model?.provider,id:context.model?.id}},'provider-'+entry);
+        if(decision.allowed){turnSlot=decision.turnSlot??turnSlot;return;}
+        context.abort();
+        context.ui.notify(decision.reason,'warning');
+      }catch(error){
+        context.abort();
+        reportError(error);
+      }
+    });
+  }
   pi.on('turn_end',async event=>{
+    if(existsSync(join(lease.dir,'team-binding.json')) && event.message?.usage){
+      const message=[...ctx.sessionManager.getBranch()].reverse().find(e=>e.type==='message'&&e.message?.role==='assistant');
+      if(message)await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_usage',{},'usage-'+message.id).catch(reportError);
+    }
     if(!external&&event.toolResults.length>0&&event.message?.stopReason==='toolUse')
       await drain(true).catch(reportError);
   });
@@ -215,6 +253,9 @@ export function installMail(pi,lease){
       }
       if(entry.type!=='custom_message')continue;
       if(entry.customType==='tiller.lane-continuation')continue;
+      if(entry.customType==='tiller.delivery' && /^team-(letter|decision)-/.test(entry.details?.key??'')){
+        await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'board_settled',{},'board-settled-'+entry.id).catch(reportError);
+      }
       if(entry.customType==='tiller.delivery' && entry.details?.key?.startsWith('peer:')){
         const key=entry.details.key;
         const reply=event.aborted?'The receiving session was stopped.':answer||'The receiving session settled without a text reply.';
@@ -255,7 +296,7 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    if(external && !['team_status','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);
@@ -274,7 +315,22 @@ export function installMail(pi,lease){
   lease.tools.add('continue_lane');
   pi.on('agent_before_settle',async(event,context)=>{
     const step=nextStep;nextStep=undefined;
-    if(!step||event.outcome!=='completed'||!event.context.canContinue)return;
+    if(event.outcome!=='completed'||!event.context.canContinue)return;
+    if(existsSync(join(lease.dir,'team-binding.json'))){
+      const branch=context.sessionManager.getBranch();
+      const task=[...branch].reverse().find(e=>e.type==='custom_message'&&e.customType==='tiller.delivery'||e.type==='message'&&e.message.role==='user');
+      if(task?.details?.delivery?.teamTaskId){
+        const leaf=context.sessionManager.getLeafId();
+        const boundary=await service(lease,context.sessionManager.getSessionId(),leaf,'team_boundary',{},'boundary-'+leaf);
+        if(boundary.handover && !branch.some(e=>e.customType==='tiller.lane-continuation' && e.details?.handover && e.details.key===boundary.key)){
+          return {continue:true,entries:[{type:'custom_message',customType:'tiller.lane-continuation',
+            content:'The operator requested a handover. Call team_finish with outcome handover for task '+boundary.taskId+'. Summarize verified edits, outstanding work and the next step.',
+            display:true,details:{key:boundary.key,handover:true}}]};
+        }
+        if(!boundary.continue)return;
+      }
+    }
+    if(!step)return;
     const gate=await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),'delivery_gate',{},'continue-'+step.key);
     if(gate.allowed)return {continue:true,entries:[{type:'custom_message',customType:'tiller.lane-continuation',content:step.step,display:true,details:{key:step.key}}]};
   });

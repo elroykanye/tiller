@@ -1,0 +1,555 @@
+use serde_json::{Value, json};
+use tiller_teams::{Error, Model, PlanTask, Request, RuntimeEvent, Store};
+
+fn command(
+    store: &Store,
+    key: &str,
+    team: Option<&str>,
+    rev: Option<u64>,
+    command: Value,
+) -> Result<Value, Error> {
+    store.execute(
+        "project",
+        &Request {
+            request_id: key.into(),
+            team_id: team.map(str::to_owned),
+            revision: rev,
+            command,
+        },
+        1_800_000_000_000,
+    )
+}
+#[test]
+fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let create = json!({"kind":"create","spec":spec});
+    let a = command(&store, "request", None, None, create.clone()).unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(command(&store, "request", None, None, create).unwrap(), a);
+    let team = a["teamId"].as_str();
+    assert!(matches!(
+        command(&store, "bad", team, Some(0), json!({"kind":"pause_team"})),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store.snapshot("project").unwrap()["teams"][0]["state"],
+        "planning"
+    );
+    assert_eq!(store.snapshot("other").unwrap()["teams"], json!([]));
+    assert_eq!(
+        store.events("project", 0).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[test]
+fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    spec["limits"]["slots"] = json!(1);
+    let res = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = res["teamId"].as_str().unwrap();
+    let clock = 1_800_000_000_000;
+    let t = store.snapshot("project").unwrap()["teams"][0].clone();
+    let lanes: Vec<_> = t["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap().to_owned())
+        .collect();
+    for (n, l) in [None, Some(lanes[0].clone()), Some(lanes[1].clone())]
+        .into_iter()
+        .enumerate()
+    {
+        store
+            .record(
+                "project",
+                team,
+                &format!("bind-{n}"),
+                RuntimeEvent::SessionReady {
+                    lane_id: l,
+                    session_id: format!("session-{n}"),
+                    model: Model {
+                        provider: "test".into(),
+                        id: "fixture".into(),
+                    },
+                    cwd: "/project".into(),
+                },
+                clock,
+            )
+            .unwrap();
+    }
+    store
+        .record(
+            "project",
+            team,
+            "plan",
+            RuntimeEvent::Plan {
+                generation: 0,
+                session_id: "session-0".into(),
+                entry_id: "entry".into(),
+                text: "Two independent tasks".into(),
+                tasks: lanes
+                    .iter()
+                    .map(|l| PlanTask {
+                        title: format!("work for {l}"),
+                        lane_id: Some(l.clone()),
+                        source_ref: None,
+                    })
+                    .collect(),
+            },
+            clock,
+        )
+        .unwrap();
+    let t = store.snapshot("project").unwrap()["teams"][0].clone();
+    let claim = |n: usize| RuntimeEvent::Claim {
+        lane_id: lanes[n].clone(),
+        task_id: t["plan"]["proposedTasks"][n]["id"].as_str().unwrap().into(),
+    };
+    assert!(
+        store
+            .record("project", team, "early", claim(0), clock)
+            .is_err()
+    );
+    command(
+        &store,
+        "approve",
+        Some(team),
+        t["revision"].as_u64(),
+        json!({"kind":"approve_plan","planRevision":1}),
+    )
+    .unwrap();
+    let wake = RuntimeEvent::MailStarted {
+        session_id: "session-2".into(),
+        lane_id: lanes[1].clone(),
+        key: "team-letter-a".into(),
+        epoch: "writer-a".into(),
+    };
+    store.record("project", team, "wake", wake, clock).unwrap();
+    assert!(matches!(
+        store.record("project", team, "occupied-by-message", claim(0), clock),
+        Err(Error::Conflict(_))
+    ));
+    let finish = |epoch: &str| RuntimeEvent::MailEnded {
+        lane_id: lanes[1].clone(),
+        key: "team-letter-a".into(),
+        epoch: epoch.into(),
+    };
+    assert!(matches!(
+        store.record("project", team, "wrong-writer", finish("writer-b"), clock),
+        Err(Error::Conflict(_))
+    ));
+    store
+        .record(
+            "project",
+            team,
+            "release-message",
+            finish("writer-a"),
+            clock,
+        )
+        .unwrap();
+    let first = store
+        .record("project", team, "claim0", claim(0), clock)
+        .unwrap();
+    assert_eq!(
+        store
+            .record("project", team, "claim0", claim(0), clock)
+            .unwrap(),
+        first
+    );
+    assert!(matches!(
+        store.record("project", team, "claim1", claim(1), clock),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn pause_and_resume_before_a_plan_returns_to_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str();
+    let paused = command(
+        &store,
+        "pause",
+        id,
+        created["revision"].as_u64(),
+        json!({"kind":"pause_team"}),
+    )
+    .unwrap();
+    command(
+        &store,
+        "resume",
+        id,
+        paused["revision"].as_u64(),
+        json!({"kind":"resume_team"}),
+    )
+    .unwrap();
+    assert_eq!(
+        store.snapshot("project").unwrap()["teams"][0]["state"],
+        "planning"
+    );
+    assert_eq!(store.events("project", u64::MAX).unwrap()["reset"], true);
+}
+
+#[test]
+fn overdue_clock_collapses_a_repeated_local_hour() {
+    use std::collections::BTreeSet;
+    use tiller_teams::{Job, standing_jobs};
+    let jobs = BTreeSet::from([Job::Hourly, Job::Morning]);
+    let slot = |iso: &str| {
+        let now = chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .timestamp_millis();
+        standing_jobs(now, "America/New_York", &jobs).unwrap()
+    };
+    let first = slot("2026-11-01T01:30:00-04:00");
+    assert_eq!(first, slot("2026-11-01T01:30:00-05:00"));
+    assert_eq!(first.len(), 1);
+    assert_eq!(slot("2026-11-01T08:00:00-05:00").len(), 2);
+}
+
+#[test]
+fn removing_idle_lane_returns_unfinished_work_and_keeps_its_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", id).unwrap()["lanes"][0]["id"].clone();
+    let added = command(
+        &store,
+        "add",
+        Some(id),
+        created["revision"].as_u64(),
+        json!({"kind":"add_task","title":"handover","sourceRef":null}),
+    )
+    .unwrap();
+    let task = store.team("project", id).unwrap()["tasks"][0]["id"].clone();
+    let moved = command(
+        &store,
+        "move",
+        Some(id),
+        added["revision"].as_u64(),
+        json!({"kind":"move_task","taskId":task,"laneId":lane}),
+    )
+    .unwrap();
+    command(
+        &store,
+        "remove",
+        Some(id),
+        moved["revision"].as_u64(),
+        json!({"kind":"remove_lane","laneId":lane}),
+    )
+    .unwrap();
+    let board = store.team("project", id).unwrap();
+    assert_eq!(board["tasks"][0]["id"], task);
+    assert_eq!(board["tasks"][0]["state"], "backlog");
+    assert!(board["tasks"][0]["laneId"].is_null());
+    assert_eq!(board["removedLanes"][0]["id"], lane);
+}
+
+#[test]
+fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let time = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let before = time("2026-12-04T23:30:00Z");
+    let after = time("2026-12-05T00:15:00Z");
+    let spec = store.snapshot("p").unwrap()["templates"][1]["spec"].clone();
+    let created = store
+        .execute(
+            "p",
+            &Request {
+                team_id: None,
+                revision: None,
+                request_id: "new".into(),
+                command: json!({"kind":"create","spec":spec}),
+            },
+            before,
+        )
+        .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let lane = store.team("p", id).unwrap()["lanes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .record(
+            "p",
+            id,
+            "bind",
+            RuntimeEvent::SessionReady {
+                lane_id: Some(lane),
+                session_id: "lane-1".into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            before,
+        )
+        .unwrap();
+    for (key, ms, tokens) in [("early", before, 100), ("late", after, 25)] {
+        store
+            .record(
+                "p",
+                id,
+                key,
+                RuntimeEvent::Usage {
+                    session_id: "lane-1".into(),
+                    entry_id: key.into(),
+                    tokens,
+                    estimated: false,
+                },
+                ms,
+            )
+            .unwrap();
+    }
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let item = store.team("p", id).unwrap();
+    assert_eq!(item["budget"]["used"], 25);
+    let mut limits = item["limits"].clone();
+    limits["timezone"] = json!("America/Los_Angeles");
+    store
+        .execute(
+            "p",
+            &Request {
+                team_id: Some(id.into()),
+                revision: item["revision"].as_u64(),
+                request_id: "switch-zone".into(),
+                command: json!({"kind":"configure","changes":{"limits":limits}}),
+            },
+            after,
+        )
+        .unwrap();
+    let item = store.team("p", id).unwrap();
+    assert_eq!(item["budget"]["day"], "2026-12-04");
+    assert_eq!(item["budget"]["used"], 125);
+    assert_eq!(item["lanes"][0]["budget"]["used"], 125);
+}
+
+#[test]
+fn two_teams_can_record_the_same_day_boundary_and_replay_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let mut receipts = Vec::new();
+    for key in ["first", "second"] {
+        let created = command(
+            &store,
+            key,
+            None,
+            None,
+            json!({"kind":"create","spec":spec}),
+        )
+        .unwrap();
+        let id = created["teamId"].as_str().unwrap().to_owned();
+        let receipt = store
+            .record(
+                "project",
+                &id,
+                "day-2027-01-16",
+                RuntimeEvent::DayBoundary,
+                1_800_000_000_000,
+            )
+            .unwrap();
+        receipts.push((id, receipt));
+    }
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    for (id, receipt) in receipts {
+        assert_eq!(
+            store
+                .record(
+                    "project",
+                    &id,
+                    "day-2027-01-16",
+                    RuntimeEvent::DayBoundary,
+                    1_800_000_000_000
+                )
+                .unwrap(),
+            receipt
+        );
+    }
+}
+
+#[test]
+fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    spec["lanes"][0]["environment"] = json!("project");
+    let created = command(
+        &store,
+        "create",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", team).unwrap()["lanes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let binding = |session: &str, cwd: &str| RuntimeEvent::SessionReady {
+        lane_id: Some(lane.clone()),
+        session_id: session.into(),
+        model: Model {
+            provider: "test".into(),
+            id: "fixture".into(),
+        },
+        cwd: cwd.into(),
+    };
+    let clock = 1_800_000_000_000;
+    let bound = store
+        .record(
+            "project",
+            team,
+            "bind",
+            binding("original", "/project"),
+            clock,
+        )
+        .unwrap();
+    command(
+        &store,
+        "change",
+        Some(team),
+        bound["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"environment":"worktree"}}),
+    )
+    .unwrap();
+    let restored = Store::open(dir.path())
+        .unwrap()
+        .team("project", team)
+        .unwrap();
+    let rotated = &restored["lanes"][0];
+    assert_eq!(rotated["id"], lane);
+    assert_eq!(rotated["previousSessions"][0]["id"], "original");
+    assert!(rotated["session"].is_null());
+    assert!(matches!(
+        store.record(
+            "project",
+            team,
+            "late",
+            binding("original", "/project"),
+            clock
+        ),
+        Err(Error::Conflict(_))
+    ));
+    let replacement = rotated["nextSessionId"].as_str().unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "new-binding",
+            binding(replacement, "/worktree"),
+            clock,
+        )
+        .unwrap();
+    assert_eq!(
+        store.team("project", team).unwrap()["lanes"][0]["session"]["id"],
+        replacement
+    );
+}
+
+#[test]
+fn a_plan_generated_before_a_lane_scope_change_cannot_enter_review() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let created = command(
+        &store,
+        "new-team",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", team).unwrap()["lanes"][0]["id"].clone();
+    let clock = 1_800_000_000_000;
+    let manager = store
+        .record(
+            "project",
+            team,
+            "bind-manager",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: team.into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "manager".into(),
+                },
+                cwd: "/project".into(),
+            },
+            clock,
+        )
+        .unwrap();
+    command(
+        &store,
+        "revise-scope",
+        Some(team),
+        manager["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"scope":"Handle the revised work"}}),
+    )
+    .unwrap();
+    let propose = |generation| RuntimeEvent::Plan {
+        generation,
+        session_id: team.into(),
+        entry_id: "entry".into(),
+        text: "Draft".into(),
+        tasks: vec![PlanTask {
+            title: "Review the scope".into(),
+            lane_id: lane.as_str().map(str::to_owned),
+            source_ref: None,
+        }],
+    };
+    assert!(matches!(
+        store.record("project", team, "stale-plan", propose(0), clock),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(store.team("project", team).unwrap()["state"], "planning");
+    store
+        .record("project", team, "current-plan", propose(1), clock)
+        .unwrap();
+    assert_eq!(
+        store.team("project", team).unwrap()["state"],
+        "awaiting_approval"
+    );
+}

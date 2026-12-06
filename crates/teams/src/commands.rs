@@ -1,0 +1,847 @@
+use crate::store::{Error, Result, id, lane};
+use crate::{LaneSpec, TeamSpec, text};
+use serde_json::{Value, json};
+
+fn invalid(s: &str) -> Error {
+    Error::Invalid(s.into())
+}
+fn conflict(s: &str) -> Error {
+    Error::Conflict(s.into())
+}
+fn field<'a>(v: &'a Value, key: &str, limit: usize) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .filter(|s| text(s, limit))
+        .ok_or_else(|| invalid(&format!("Invalid {key}")))
+}
+fn project_fields(v: &Value, keys: &[&str]) -> Value {
+    Value::Object(keys.iter().map(|&k| (k.to_owned(), v[k].clone())).collect())
+}
+const OPTIONS: &[&str] = &["name", "managerModel", "source", "jobs", "rules", "limits"];
+const LANE_OPTIONS: &[&str] = &[
+    "name",
+    "model",
+    "scope",
+    "environment",
+    "dockerImage",
+    "mode",
+    "dailyTokens",
+    "deadline",
+    "showStatus",
+];
+pub fn spec(team: &Value) -> Result<TeamSpec> {
+    let mut v = project_fields(team, OPTIONS);
+    v["lanes"] = Value::Array(
+        team["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| project_fields(l, LANE_OPTIONS))
+            .collect(),
+    );
+    let spec: TeamSpec = serde_json::from_value(v)?;
+    spec.validate().map_err(Error::Invalid)?;
+    Ok(spec)
+}
+fn patch(v: &mut Value, changes: &Value, allowed: &[&str]) -> Result<()> {
+    for (k, val) in changes
+        .as_object()
+        .ok_or_else(|| invalid("Expected changes"))?
+    {
+        if !allowed.contains(&k.as_str()) {
+            return Err(invalid("Unknown configuration field"));
+        }
+        v[k] = val.clone();
+    }
+    Ok(())
+}
+pub(crate) fn find<'a>(team: &'a mut Value, key: &str, id: &str) -> Result<&'a mut Value> {
+    team[key]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .find(|l| l["id"] == id)
+        .ok_or_else(|| Error::Missing(format!("{key} entry not found")))
+}
+pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value> {
+    let lane = find(team, "lanes", field(command, "laneId", 128)?)?;
+    let mut before =
+        json!({"laneName":lane["name"],"laneState":lane["state"],"laneTask":lane["taskId"]});
+    match command["kind"].as_str() {
+        Some("move_task") => {
+            let task = find(team, "tasks", field(command, "taskId", 128)?)?;
+            before["task"] = json!({"state":task["state"],"laneId":task["laneId"],"claim":task["claim"],"pendingLaneId":task["pendingLaneId"],"title":task["title"]});
+        }
+        Some("pause_lane") => {}
+        _ => return Err(invalid("Unknown decision operation")),
+    }
+    Ok(before)
+}
+fn reset_plan(team: &mut Value) {
+    team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
+    if team["state"] == "paused" {
+        team["beforePause"] = json!("planning");
+    } else {
+        team["state"] = json!("planning");
+    }
+    if team["manager"].is_object() {
+        team["manager"]["lastError"] = Value::Null;
+    }
+}
+fn unapproved_plan(team: &Value) -> bool {
+    let state = if team["state"] == "paused" {
+        &team["beforePause"]
+    } else {
+        &team["state"]
+    };
+    matches!(state.as_str(), Some("planning" | "awaiting_approval"))
+}
+fn provider_id(provider: &str) -> &str {
+    match provider {
+        "GPT" => "openai-codex",
+        "Claude" => "claude-code-cli",
+        other => other,
+    }
+}
+
+fn has_work(l: &Value) -> bool {
+    l["mailSlot"].is_object()
+        || !l["taskId"].is_null()
+        || matches!(l["state"].as_str(), Some("running" | "pausing"))
+}
+fn expire_lane_commands(team: &mut Value, lane: &str, at: &str) -> Result<()> {
+    let mut affected = Vec::new();
+    for item in team["inbox"].as_array_mut().unwrap() {
+        if item["laneId"] == lane
+            && item["approvedCommand"].is_object()
+            && item["consumedEntryId"].is_null()
+            && (item["status"] == "pending" || item["answer"] == "allow")
+            && item["status"] != "expired"
+        {
+            item["status"] = json!("expired");
+            item["expiredAt"] = json!(at);
+            item["expiredReason"] = json!("Lane execution environment changed");
+            affected.push(item["taskId"].clone());
+        }
+    }
+    let pending = team["inbox"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["laneId"] == lane && i["status"] == "pending")
+        .map(|i| i["taskId"].clone())
+        .collect::<Vec<_>>();
+    for task in team["tasks"].as_array_mut().unwrap() {
+        if task["waitingForDecision"] == true
+            && affected.contains(&task["id"])
+            && !pending.contains(&task["id"])
+        {
+            task["waitingForDecision"] = json!(false);
+            task["progress"] = json!(
+                "The lane environment changed. Requeue the task to request fresh command approval."
+            );
+        }
+    }
+    let lane = find(team, "lanes", lane)?;
+    if pending.is_empty() && lane["state"] == "needs_you" {
+        lane["state"] = json!("idle");
+    }
+    Ok(())
+}
+
+fn remove_lane(team: &mut Value, lane_id: &str, at: &str) -> Result<()> {
+    let lane = find(team, "lanes", lane_id)?;
+    if has_work(lane) {
+        return Err(conflict(
+            "Move or finish the current task before removing the lane",
+        ));
+    }
+    let archived = json!({"id":lane_id,"name":lane["name"],"session":lane["session"],"previousSessions":lane["previousSessions"].as_array().cloned().unwrap_or_default(),"removedAt":at});
+    team.as_object_mut()
+        .unwrap()
+        .entry("removedLanes")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .unwrap()
+        .push(archived);
+    team["lanes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|l| l["id"] != lane_id);
+    for task in team["tasks"].as_array_mut().unwrap() {
+        if task["pendingLaneId"] == lane_id {
+            // Finish the in-flight handover into the backlog.
+            task["pendingLaneId"] = Value::Null;
+        }
+        if task["laneId"] != lane_id {
+            continue;
+        }
+        if matches!(
+            task["state"].as_str(),
+            Some("complete" | "ready_for_review")
+        ) {
+            continue;
+        }
+        task["laneId"] = Value::Null;
+        task["waitingForDecision"] = json!(false);
+        if task["state"] == "queued" {
+            task["state"] = json!("backlog");
+        }
+    }
+    for item in team["inbox"].as_array_mut().unwrap() {
+        if item["status"] == "pending"
+            && (item["laneId"] == lane_id || item["command"]["laneId"] == lane_id)
+        {
+            item["status"] = json!("expired");
+            item["expiredAt"] = json!(at);
+        }
+    }
+    if unapproved_plan(team) {
+        reset_plan(team);
+    }
+    Ok(())
+}
+fn pause(l: &mut Value) {
+    if l["state"] != "stopped" {
+        l["state"] = json!(if has_work(l) { "pausing" } else { "paused" })
+    }
+}
+fn resume(l: &mut Value) -> Result<()> {
+    if l["budget"]["used"].as_u64() >= l["budget"]["limit"].as_u64() {
+        return Err(conflict("Lane token budget exhausted"));
+    }
+    if l["state"] == "needs_you" {
+        return Err(conflict("Resolve the outstanding decision first"));
+    }
+    l["state"] = json!(if l["taskId"].is_null() {
+        "idle"
+    } else {
+        "running"
+    });
+    Ok(())
+}
+pub(crate) fn note(
+    team: &mut Value,
+    from: &str,
+    to: &str,
+    body: &str,
+    at: &str,
+    task: Option<&str>,
+) -> String {
+    let key = id();
+    team["channel"].as_array_mut().unwrap().push(
+        json!({"id":key,"from":from,"to":to,"text":body,"at":at,"taskId":task,"entryId":null}),
+    );
+    key
+}
+pub(crate) fn apply(
+    team: &mut Value,
+    c: &Value,
+    ms: i64,
+    at: &str,
+) -> Result<(&'static str, String)> {
+    let tid = field(team, "id", 128)?.to_owned();
+    let kind = field(c, "kind", 64)?;
+    if kind == "resume_team"
+        && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
+        && team["limits"]["exhaustion"] == "pause"
+    {
+        return Err(conflict("Raise the daily budget before resuming the team"));
+    }
+    match kind {
+        "create" => Ok(("team", tid)),
+        "save_template" => {
+            field(c, "name", 128)?;
+            Ok(("template", id()))
+        }
+        "retry_plan" => {
+            if !matches!(
+                team["state"].as_str(),
+                Some("planning" | "awaiting_approval")
+            ) {
+                return Err(conflict("Only an unapproved plan can be requested again"));
+            }
+            reset_plan(team);
+            Ok(("plan", tid))
+        }
+        "configure" => {
+            let changes_source = c["changes"]
+                .get("source")
+                .is_some_and(|v| v != &team["source"]);
+            let changes_manager = c["changes"]
+                .get("managerModel")
+                .is_some_and(|v| v != &team["managerModel"]);
+            let planning = unapproved_plan(team);
+            if changes_source && !planning {
+                return Err(conflict("Changing the source requires a new team plan"));
+            }
+            patch(team, &c["changes"], OPTIONS)?;
+            if planning && (changes_source || changes_manager) {
+                reset_plan(team);
+            }
+            let cfg = spec(team)?;
+            if c["changes"].get("rules").is_some() {
+                let rules = team["rules"].clone();
+                let mut expired = std::collections::HashSet::new();
+                for action in team
+                    .get_mut("pullActions")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if matches!(
+                        action["status"].as_str(),
+                        Some("awaiting_approval" | "ready")
+                    ) && action["rule"]
+                        .as_str()
+                        .is_some_and(|r| rules[r] != action["authority"])
+                    {
+                        action["status"] = json!("expired");
+                        if let Some(id) = action["decisionId"].as_str() {
+                            expired.insert(id.to_owned());
+                        }
+                    }
+                }
+                for item in team["inbox"].as_array_mut().unwrap() {
+                    if item["id"].as_str().is_some_and(|id| expired.contains(id))
+                        && item["status"] == "pending"
+                    {
+                        item["status"] = json!("expired");
+                        item["expiredAt"] = json!(at);
+                        item["expiredReason"] = json!("Team publication authority changed");
+                    }
+                }
+            }
+            team["budget"]["limit"] = json!(cfg.limits.daily_tokens);
+            Ok(("team", tid))
+        }
+        "approve_plan" => {
+            if team["state"] != "awaiting_approval"
+                || !c["planRevision"].is_u64()
+                || team["plan"]["revision"] != c["planRevision"]
+            {
+                return Err(conflict("Plan revision is not awaiting approval"));
+            }
+            let proposed = team["plan"]["proposedTasks"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| conflict("Missing plan tasks"))?;
+            let tasks = team["tasks"].as_array_mut().unwrap();
+            for task in proposed {
+                if !task["sourceRef"].is_null()
+                    && tasks.iter().any(|t| t["sourceRef"] == task["sourceRef"])
+                {
+                    return Err(conflict("A plan task is already in the backlog"));
+                }
+                tasks.push(task);
+            }
+            team["plan"]["approved"] = json!(true);
+            team["state"] = json!("active");
+            Ok(("plan", tid))
+        }
+        "add_lane" => {
+            let s: LaneSpec = serde_json::from_value(c["spec"].clone())?;
+            s.validate().map_err(Error::Invalid)?;
+            let l = lane(&s, ms, team["limits"]["timezone"].as_str().unwrap())?;
+            let key = l["id"].as_str().unwrap().to_owned();
+            team["lanes"].as_array_mut().unwrap().push(l);
+            spec(team)?;
+            if unapproved_plan(team) {
+                reset_plan(team);
+            }
+            Ok(("lane", key))
+        }
+        "edit_lane" | "remove_lane" | "pause_lane" | "resume_lane" | "stop_lane"
+        | "handover_lane" => {
+            let key = field(c, "laneId", 128)?;
+            let active = team["state"] == "active";
+            let l = find(team, "lanes", key)?;
+            match kind {
+                "edit_lane" => {
+                    if has_work(l)
+                        && ["environment", "dockerImage", "mode", "model", "scope"]
+                            .iter()
+                            .any(|k| c["changes"].get(k).is_some())
+                    {
+                        return Err(conflict(
+                            "Hand over or finish the current task before changing its execution settings",
+                        ));
+                    }
+                    let changes_plan = ["name", "scope"]
+                        .iter()
+                        .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
+                    let command_context_changed = ["environment", "dockerImage"]
+                        .iter()
+                        .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
+                    if c["changes"]
+                        .get("environment")
+                        .is_some_and(|e| e != &l["environment"])
+                    {
+                        if !l["session"].is_null() {
+                            let previous = l["session"].take();
+                            l.as_object_mut()
+                                .unwrap()
+                                .entry("previousSessions")
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                                .unwrap()
+                                .push(previous);
+                        }
+                        l["nextSessionId"] = json!(id());
+                        l["rebind"] = json!(true);
+                    }
+                    if c["changes"].get("mode").is_some()
+                        || c["changes"].get("dockerImage").is_some()
+                    {
+                        l["rebind"] = json!(true);
+                    }
+                    patch(l, &c["changes"], LANE_OPTIONS)?;
+                    l["budget"]["limit"] = l["dailyTokens"].clone();
+                    if command_context_changed {
+                        expire_lane_commands(team, key, at)?;
+                    }
+                    spec(team)?;
+                    if changes_plan && unapproved_plan(team) {
+                        reset_plan(team);
+                    }
+                }
+                "remove_lane" => remove_lane(team, key, at)?,
+                "pause_lane" => pause(l),
+                "resume_lane" => {
+                    if !active {
+                        return Err(conflict("Resume the team and approve its plan first"));
+                    }
+                    resume(l)?;
+                }
+                _ => {
+                    request_stop(l, kind == "handover_lane");
+                }
+            }
+            Ok(("lane", key.into()))
+        }
+        "pause_team" | "resume_team" | "stop_team" | "stop_provider" | "handover_team" => {
+            if kind == "resume_team" && team["state"] != "paused" {
+                return Err(conflict("Only a paused team can resume"));
+            }
+            if kind == "pause_team"
+                && !matches!(
+                    team["state"].as_str(),
+                    Some("active" | "planning" | "awaiting_approval")
+                )
+            {
+                return Err(conflict("This team cannot pause"));
+            }
+            if kind == "pause_team" {
+                team["beforePause"] = team["state"].clone();
+            }
+
+            let provider = if kind == "stop_provider" {
+                Some(field(c, "provider", 128)?)
+            } else {
+                None
+            };
+            for l in team["lanes"].as_array_mut().unwrap() {
+                if provider.is_some_and(|requested| {
+                    let configured = l["model"]["provider"].as_str();
+                    let effective = if has_work(l) {
+                        l["session"]["model"]["provider"].as_str().or(configured)
+                    } else {
+                        configured
+                    };
+                    effective.map(provider_id) != Some(provider_id(requested))
+                }) {
+                    continue;
+                }
+                match kind {
+                    "pause_team"
+                        if matches!(l["state"].as_str(), Some("queued" | "running" | "idle")) =>
+                    {
+                        l["teamPause"] = json!(true);
+                        pause(l);
+                    }
+                    "pause_team" => {}
+                    "resume_team" => {
+                        if l["teamPause"] == true
+                            && matches!(l["state"].as_str(), Some("paused" | "pausing"))
+                        {
+                            if l["budget"]["used"].as_u64() < l["budget"]["limit"].as_u64() {
+                                resume(l)?;
+                            }
+                            l["teamPause"] = Value::Null;
+                        }
+                    }
+                    _ => request_stop(l, kind == "handover_team"),
+                }
+            }
+            match kind {
+                "pause_team" => team["state"] = json!("paused"),
+                "resume_team" => {
+                    team["state"] = team["beforePause"]
+                        .as_str()
+                        .map_or(json!("active"), |v| json!(v));
+                    team["beforePause"] = Value::Null;
+                }
+                "stop_team" | "handover_team" => team["state"] = json!("stopped"),
+                _ => {}
+            }
+            Ok(("team", tid))
+        }
+        "delete_team" => {
+            if team["lanes"].as_array().unwrap().iter().any(has_work) {
+                return Err(conflict(
+                    "Finish or hand over active tasks before deleting a team",
+                ));
+            }
+            Ok(("deleted", tid))
+        }
+        "add_task" => {
+            let title = field(c, "title", 8000)?;
+            let key = id();
+            if !c["sourceRef"].is_null()
+                && team["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["sourceRef"] == c["sourceRef"])
+            {
+                return Err(conflict("Task source is already in this team"));
+            }
+            team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"title":title,"sourceRef":c["sourceRef"],"laneId":null,"state":"backlog","checkpoint":null}));
+            Ok(("task", key))
+        }
+        "review_task" => {
+            let team_lane_ids: std::collections::HashSet<String> = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|l| l["id"].as_str().map(str::to_owned))
+                .collect();
+            let key = field(c, "taskId", 128)?;
+            let task = find(team, "tasks", key)?;
+            if task["state"] != "ready_for_review" {
+                return Err(conflict("Task is not awaiting review"));
+            }
+            let accepted = c["accepted"]
+                .as_bool()
+                .ok_or_else(|| invalid("Choose accept or return"))?;
+            if let Some(expected) = c.get("entryId") {
+                if !expected.is_string() || expected != &task["checkpoint"]["entryId"] {
+                    return Err(conflict(
+                        "A newer checkpoint is awaiting review. Open that checkpoint before answering.",
+                    ));
+                }
+            }
+            let note = match c.get("note") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 4000)
+                        .ok_or_else(|| invalid("Enter a review note of up to 4000 bytes"))?,
+                ),
+            };
+            // Preserve which Pi entry the operator saw even if another assignment
+            // later replaces the task's current checkpoint.
+            let review = json!({"at":at,"accepted":accepted,"note":note,"entryId":task["checkpoint"]["entryId"],
+                "sessionId":task["checkpoint"]["sessionId"],"claim":task["checkpoint"]["claim"],
+                "commit":task["checkpoint"]["commit"],"laneId":task["laneId"]});
+            task.as_object_mut()
+                .unwrap()
+                .entry("reviews")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(review);
+            if !accepted
+                && !task["laneId"]
+                    .as_str()
+                    .is_some_and(|id| team_lane_ids.contains(id))
+            {
+                task["laneId"] = Value::Null;
+            }
+            task["state"] = json!(if accepted {
+                "complete"
+            } else if task["laneId"].is_null() {
+                "backlog"
+            } else {
+                "queued"
+            });
+            task["progress"] = json!(if accepted {
+                "Accepted by operator"
+            } else {
+                "Returned by operator for further work"
+            });
+            Ok(("task", key.to_owned()))
+        }
+        "move_task" => {
+            let key = field(c, "taskId", 128)?;
+            if let Some(to) = c["laneId"].as_str() {
+                find(team, "lanes", to)?;
+            } else if !c["laneId"].is_null() {
+                return Err(invalid("Invalid destination lane"));
+            }
+            let task = find(team, "tasks", key)?;
+            if task["state"] == "running" {
+                task["pendingLaneId"] = c["laneId"].clone();
+                task["handoverRequested"] = json!(true);
+            } else if matches!(
+                task["state"].as_str(),
+                Some("backlog" | "queued" | "stopped" | "blocked")
+            ) {
+                if task["waitingForDecision"] == true {
+                    return Err(conflict(
+                        "Resolve the outstanding decision before reassigning this task",
+                    ));
+                }
+                task["laneId"] = c["laneId"].clone();
+                task["state"] = json!(if c["laneId"].is_null() {
+                    "backlog"
+                } else {
+                    "queued"
+                });
+            } else {
+                return Err(conflict("Task cannot move in this state"));
+            }
+            Ok(("task", key.into()))
+        }
+        "message" => {
+            let to = field(c, "to", 128)?;
+            if to != "team" && to != team["manager"]["id"].as_str().unwrap_or("manager") {
+                find(team, "lanes", to)?;
+            }
+            Ok((
+                "channel",
+                note(team, "human", to, field(c, "text", 8000)?, at, None),
+            ))
+        }
+        "reopen_pull" => {
+            let key = field(c, "actionId", 128)?;
+            let action = find(team, "pullActions", key)?.clone();
+            if team["state"] != "active"
+                || !matches!(action["status"].as_str(), Some("denied" | "expired"))
+                || !action["sentAt"].is_null()
+            {
+                return Err(conflict(
+                    "Only a previously denied or expired, unsent proposal can be reopened on an active team",
+                ));
+            }
+            let authority = team["rules"][field(&action, "rule", 32)?].clone();
+            if !matches!(authority.as_str(), Some("ask" | "manager")) {
+                return Err(conflict("Current team rules forbid this action"));
+            }
+            let task = find(team, "tasks", field(&action, "taskId", 128)?)?;
+            if !matches!(
+                task["state"].as_str(),
+                Some("ready_for_review" | "complete")
+            ) || task["checkpoint"]["entryId"] != action["input"]["entryId"]
+                || task["checkpoint"]["commit"] != action["input"]["branch"]["head"]
+            {
+                return Err(conflict(
+                    "The task changed. Request a proposal for the new checkpoint.",
+                ));
+            }
+            let decision = if authority == "ask" {
+                let prior = team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|i| i["pullActionId"] == key);
+                let new_id = id();
+                let item = json!({"id":new_id,"kind":action["rule"],"sessionId":team["manager"]["id"],"entryId":action["entryId"],
+                    "taskId":action["taskId"],"laneId":null,"pullActionId":key,"pullInput":action["input"],"at":at,
+                    "status":"pending","title":"Reconsider the pull request operation","proposed":action["input"].to_string(),
+                    "tried":prior.map(|i|&i["tried"]).unwrap_or(&Value::Null).as_str().unwrap_or("The earlier proposal expired before dispatch."),
+                    "recommendation":prior.and_then(|i|i["recommendation"].as_str()).unwrap_or("Review the exact operation before allowing it."),
+                    "choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]});
+                team["inbox"].as_array_mut().unwrap().push(item);
+                Some(new_id)
+            } else {
+                let manager = field(&team["manager"], "id", 128)?.to_owned();
+                note(
+                    team,
+                    "human",
+                    &manager,
+                    &format!(
+                        "I reopened pull action {key}. Continue it with team_pull using its saved id."
+                    ),
+                    at,
+                    action["taskId"].as_str(),
+                );
+                None
+            };
+            let record = find(team, "pullActions", key)?;
+            record["status"] = json!(if decision.is_some() {
+                "awaiting_approval"
+            } else {
+                "ready"
+            });
+            record["authority"] = authority;
+            record["decisionId"] = json!(decision);
+            record["reopenedAt"] = json!(at);
+            Ok(("task", field(&action, "taskId", 128)?.to_owned()))
+        }
+        "answer" => {
+            let key = field(c, "itemId", 128)?;
+            let choice = field(c, "choiceId", 128)?;
+            let item = find(team, "inbox", key)?;
+            if item["status"] != "pending"
+                || !item["choices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x["id"] == choice)
+            {
+                return Err(conflict("Decision or choice is stale"));
+            }
+            item["status"] = json!("answered");
+            item["answer"] = json!(choice);
+            if !c["note"].is_null() && !c["note"].as_str().is_some_and(|n| n.len() <= 8000) {
+                return Err(invalid("Invalid decision note"));
+            }
+            item["answerNote"] = c["note"].clone();
+            if let Some(pull_id) = item["pullActionId"].as_str().map(str::to_owned) {
+                let action = find(team, "pullActions", &pull_id)?;
+                if action["status"] != "awaiting_approval" || action["decisionId"] != key {
+                    return Err(conflict("The pull action is no longer waiting"));
+                }
+                action["status"] = json!(if choice == "allow" { "ready" } else { "denied" });
+                return Ok(("inbox", key.into()));
+            }
+            let intent = item["command"].clone();
+            let before = item["before"].clone();
+            let rule = item["kind"].clone();
+            let task_id = item["taskId"].as_str().map(str::to_owned);
+            let lane = item["laneId"].as_str().map(str::to_owned);
+            if !intent.is_null() && choice == "allow" {
+                if team["state"] != "active"
+                    || rule.as_str().is_none_or(|k| team["rules"][k] != "ask")
+                    || before != decision_target(team, &intent)?
+                {
+                    return Err(conflict(
+                        "The proposed action or its authority changed. Request a new decision",
+                    ));
+                }
+                apply(team, &intent, ms, at)?;
+            }
+            if intent.is_null()
+                && let Some(id) = task_id
+            {
+                let decision_ids = find(team, "tasks", &id)?["decisionIds"].clone();
+                let group = team["inbox"].as_array().unwrap().iter().filter(|i| {
+                    i["taskId"] == id
+                        && decision_ids
+                            .as_array()
+                            .is_none_or(|ids| ids.contains(&i["id"]))
+                });
+                let pending = group.clone().any(|i| i["status"] == "pending");
+                let allowed = choice == "allow"
+                    && (decision_ids.is_null()
+                        || group
+                            .clone()
+                            .all(|i| i["answer"] == "allow" && i["status"] == "answered"));
+                let task = find(team, "tasks", &id)?;
+                if task["waitingForDecision"] == true && !pending {
+                    task["waitingForDecision"] = json!(false);
+                    task["state"] = json!(if allowed { "queued" } else { "blocked" });
+                    task["progress"] = json!(if allowed {
+                        "Operator answered. Queued to continue."
+                    } else {
+                        "An approval was denied or expired. Review the task before requeuing."
+                    });
+                }
+            }
+            if let Some(lane) = lane {
+                if !team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["laneId"] == lane && i["status"] == "pending")
+                {
+                    let l = find(team, "lanes", &lane)?;
+                    if l["state"] == "needs_you" {
+                        l["state"] = json!(if l["taskId"].is_null() {
+                            "idle"
+                        } else {
+                            "running"
+                        })
+                    }
+                }
+            }
+            Ok(("inbox", key.into()))
+        }
+        _ => Err(invalid("Unknown team command")),
+    }
+}
+fn request_stop(l: &mut Value, handover: bool) {
+    if has_work(l) {
+        l["stopRequested"] = json!(if handover { "handover" } else { "immediate" });
+        l["state"] = json!("pausing");
+    } else {
+        l["state"] = json!("stopped");
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+
+    #[test]
+    fn review_records_the_displayed_checkpoint_and_preserves_previous_rounds() {
+        let mut team = json!({"id":"team","lanes":[{"id":"lane"}],"tasks":[{"id":"task","laneId":"lane","state":"ready_for_review","checkpoint":{"entryId":"first","sessionId":"pi","commit":"a"}}]});
+        let review = |entry, accepted| json!({"kind":"review_task","taskId":"task","entryId":entry,"accepted":accepted,"note":"Review the heading"});
+        assert!(apply(&mut team, &review("stale", true), 0, "one").is_err());
+        assert_eq!(team["tasks"][0]["state"], "ready_for_review");
+        apply(&mut team, &review("first", false), 0, "two").unwrap();
+        team["tasks"][0]["state"] = json!("ready_for_review");
+        team["tasks"][0]["checkpoint"] = json!({"entryId":"second","sessionId":"pi","commit":"b"});
+        apply(&mut team, &review("second", true), 0, "three").unwrap();
+        let task = &team["tasks"][0];
+        assert_eq!(task["reviews"][0]["commit"], "a");
+        assert_eq!(task["reviews"][0]["accepted"], false);
+        assert_eq!(task["reviews"][1]["entryId"], "second");
+        assert_eq!(task["state"], "complete");
+    }
+    #[test]
+    fn a_second_answer_cannot_requeue_work_after_a_denial() {
+        for answers in [["deny", "allow"], ["allow", "deny"], ["allow", "allow"]] {
+            let item = |id| json!({"id":id,"taskId":"task","laneId":"lane","status":"pending","choices":[{"id":"allow"},{"id":"deny"}]});
+            let mut team = json!({"id":"team","state":"active","lanes":[{"id":"lane","state":"needs_you"}],
+                "tasks":[{"id":"task","state":"blocked","waitingForDecision":true,"decisionIds":["a","b"]}],
+                "inbox":[item("a"),item("b")]});
+            for (id, choice) in ["a", "b"].into_iter().zip(answers) {
+                apply(
+                    &mut team,
+                    &json!({"kind":"answer","itemId":id,"choiceId":choice}),
+                    0,
+                    "now",
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                team["tasks"][0]["state"],
+                if answers.contains(&"deny") {
+                    "blocked"
+                } else {
+                    "queued"
+                }
+            );
+            assert_eq!(team["lanes"][0]["state"], "idle");
+        }
+    }
+
+    #[test]
+    fn changing_working_directory_expires_unconsumed_command_grants() {
+        let mut team = json!({"lanes":[{"id":"lane","state":"needs_you"}],
+            "tasks":[{"id":"task","state":"blocked","waitingForDecision":true}],
+            "inbox":[{"laneId":"lane","taskId":"task","status":"pending","approvedCommand":{"command":"example"}},
+                     {"laneId":"lane","taskId":"task","status":"answered","answer":"allow","approvedCommand":{"command":"example"}},
+                     {"laneId":"lane","taskId":"task","status":"answered","answer":"allow","consumedEntryId":"proof","approvedCommand":{"command":"example"}}]});
+        expire_lane_commands(&mut team, "lane", "now").unwrap();
+        assert_eq!(team["inbox"][0]["status"], "expired");
+        assert_eq!(team["inbox"][1]["status"], "expired");
+        assert_eq!(team["inbox"][2]["status"], "answered");
+        assert_eq!(team["tasks"][0]["waitingForDecision"], false);
+        assert_eq!(team["tasks"][0]["state"], "blocked");
+    }
+}

@@ -19,6 +19,7 @@ export interface LaneSpec {
   model: ModelChoice;
   scope: string;
   environment: 'worktree' | 'docker' | 'project';
+  dockerImage?: string | null;
   mode: 'ask_edits' | 'allow_edits' | 'plan_first' | 'allow_all';
   dailyTokens: number;
   deadline: string | null;
@@ -43,15 +44,23 @@ export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
   status: string; handover: string | null;
+  previousSessions?: Session[];
+  queueReason?: 'slot_limit';
+  mailSlot?: {key: string; epoch: string} | null;
 }
 export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;
   state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
   progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
-  checkpoint: { entryId: Id; commit: string | null; cwd: string } | null;
+  reviews?: { at: string; accepted: boolean; note: string | null; entryId: Id | null;
+    sessionId: Id | null; claim: Id | null; commit: string | null; laneId: Id | null }[];
+  checkpoint: { entryId: Id; commit: string | null; cwd: string; sessionId?: Id; claim?: Id; model?: Model; summary?: string } | null;
 }
 export interface InboxItem {
   id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
+  pullActionId?: Id; pullInput?: TeamPullRequest;
+  approvedCommand?: { command: string; cwd: string; image: string | null } | null;
+  sessionId?: Id; consumedEntryId?: Id | null; expiredAt?: string; expiredReason?: string;
   at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
   status: 'pending' | 'answered' | 'expired'; answer: string | null;
 }
@@ -64,13 +73,18 @@ export interface Team {
   state: 'planning' | 'awaiting_approval' | 'active' | 'paused' | 'stopped';
   managerModel: Model; manager: Session | null; source: Source; jobs: Job[];
   rules: Rules; limits: Limits; budget: Budget; lanes: Lane[];
+  capacity?: { occupied: number; limit: number };
+  removedLanes?: { id: Id; name: string; session: Session | null; previousSessions?: Session[]; removedAt: string }[];
   plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
+  pullActions?: TeamPullAction[];
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
 }
 export type Command =
   | { kind: 'create'; spec: TeamSpec }
   | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
+  | { kind: 'retry_plan' }
+  | { kind: 'reopen_pull'; actionId: Id }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }
   | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }
@@ -78,7 +92,7 @@ export type Command =
   | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
   | { kind: 'stop_provider'; provider: string }
   | { kind: 'add_task'; title: string; sourceRef: string | null }
-  | { kind: 'review_task'; taskId: Id; accepted: boolean }
+  | { kind: 'review_task'; taskId: Id; accepted: boolean; entryId?: Id; note?: string }
   | { kind: 'move_task'; taskId: Id; laneId: Id | null }
   | { kind: 'answer'; itemId: Id; choiceId: string; note?: string }
   | { kind: 'message'; to: Id | 'team'; text: string };
@@ -86,7 +100,7 @@ export interface CommandRequest { requestId: Id; teamId: Id | null; revision: nu
 export interface Receipt { requestId: Id; teamId: Id; revision: number; cursor: number }
 export type EventKind = 'team' | 'plan' | 'lane' | 'task' | 'session' | 'budget' | 'inbox' | 'channel' | 'template' | 'deleted';
 export interface TeamEvent { seq: number; teamId: Id; revision: number; kind: EventKind; entityId: Id; at: string }
-export interface Snapshot { cursor: number; teams: Team[]; templates: Template[]; pendingEdits?: EditPrompt[]; soloTasks?: SoloTask[]; archivedTasks?: ArchivedTask[] }
+export interface Snapshot { cursor: number; teams: Team[]; templates: Template[]; pendingEdits?: EditPrompt[]; pendingOutbound?: OutboundDraft[]; soloTasks?: SoloTask[]; archivedTasks?: ArchivedTask[] }
 export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean }
 
 /** Added/removed sum verified edits during this assignment. Files are distinct paths. */
@@ -100,9 +114,91 @@ export interface EditPrompt {
 export interface EditAnswer { epoch: string; approved: boolean }
 export interface NativeEntry {
   entry: Id; type: string; role: string | null; text: string; model: string | null;
-  tool: string | null; error: boolean | null; calls: { name: string; path: string | null }[];
+  provider?: string | null; inherited_from?: Id | null; origin?: Id | null;
+  origin_entry?: Id | null; delivery_key?: string | null; toolCallId?: Id | null;
+  tool: string | null; error: boolean | null; calls: { call?: Id | null; name: string; path: string | null }[];
   verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
 }
-export interface NativeConversation {
-  version: 1; session: Id; revision: string; entries?: NativeEntry[];
+export interface NativeContext {
+  source: 'live' | 'last_settled'; tokens: number | null; window: number | null;
+  percent: number | null; model: string | null; at: number | null;
 }
+export interface NativeOwner {
+  surface: string; epoch?: Id; busy?: boolean; pid?: number; heartbeat_ms?: number;
+  model?: string; permission?: string; edit_mode?: string; task?: string | null;
+  tool?: string | null; active_tools?: { id: Id; name: string }[]; active_tool_count?: number;
+}
+export interface NativeEditApproval {
+  id: Id; session: Id; entry: Id; epoch: Id; call: Id; tool: string;
+  path: string; patch: string; requested_ms: number; input: Record<string, unknown>;
+}
+export interface HeldMessage {
+  key: Id; source: Id; target: Id; text: string; origin_entry?: Id | null;
+  delivery?: Record<string, unknown>;
+}
+export interface NativeLiveInput {
+  id: Id; text: string; epoch: Id; action: 'steer' | 'follow_up'; status: 'queued' | 'interrupted';
+}
+export type SessionInput = { action: 'send' | 'steer' | 'follow_up'; request_id: Id; text: string };
+export interface SessionInputResult { accepted: boolean; request_id?: Id; status?: 'queued' | 'consumed' | 'interrupted' }
+export interface SessionStop { epoch: Id }
+export interface NativeSessionStatus {
+  state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
+  approvals: NativeEditApproval[]; held: HeldMessage[];
+}
+
+/** Also accepts 0.1 histories and an empty conversation before the first inspection. */
+export interface NativeConversation extends Partial<NativeSessionStatus> {
+  version: 1; session: Id; revision: string; entries?: NativeEntry[];
+  unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
+  live_inputs?: NativeLiveInput[];
+}
+
+/** The live 0.2 endpoint always supplies the current status, including on revision polls. */
+export type NativeSessionInspection = NativeConversation & NativeSessionStatus;
+
+export interface LocalDockerImage { id: string; repository: string; tag: string }
+
+export interface OutboundDraft {
+  id: Id; sessionId: Id; projectId: Id; atMs: number;
+  team: { projectId: Id; teamId: Id; laneId: Id | null; taskId: Id | null };
+  proposal: { entry: Id; request: Id; tried: string; recommendation: string } | null;
+  message: {
+    action: 'slack_post' | 'slack_react' | 'gmail_send' | 'gmail_draft' | 'jira_create' | 'jira_attach' | 'jira_comment' | 'confluence_create' | 'confluence_update';
+    jira?: { projectKey: string; issueTypeId: string; fields?: Record<string, unknown> };
+    target: string; text: string; thread: string; subject: string; files?: { path: string; inline?: boolean }[];
+  };
+  files: { path: string; filename: string; size: number; sha256: string; inline: boolean }[];
+  before: Record<string, unknown> | null;
+}
+
+export interface ReleaseBranch {
+  repository: string; branch: string; head: string; target: string; target_head: string;
+}
+export type TeamPullRequest = { entryId: Id; ticket: string } & (
+  | { action: 'check'; target: string; for_merge?: boolean }
+  | { action: 'merge'; branch: ReleaseBranch; number: number }
+  | { action: 'push'; branch: ReleaseBranch }
+  | { action: 'open'; branch: ReleaseBranch; title: string; body: string }
+);
+export interface TeamPullCheck {
+  projectId: Id; entryId: Id; verdictPassed: boolean;
+  reviewer: { sessionId: Id; entryId: Id; atMs: number; head: string } | null;
+  check: ReleaseBranch & { queued: number; behind: number; queue_limit: number;
+    ready: boolean; checked_at_ms: number; versions: Record<string,string> };
+}
+
+export interface TeamMergeReceipt { number: number; merged: true; head: string; mergeCommit: string }
+
+export interface TeamPullAction {
+  id: Id; taskId: Id; entryId: Id; decisionId: Id | null; at: string; sentAt?: string; reopenedAt?: string;
+  rule: 'pr' | 'merge'; authority: 'manager' | 'ask'; input: TeamPullRequest;
+  status: 'awaiting_approval' | 'denied' | 'ready' | 'dispatching' | 'confirmed' | 'needs_reconciliation' | 'expired';
+  result?: Record<string, unknown>;
+}
+
+export interface JiraCreateOptionsRequest { site: string; projectKey: string; issueTypeId?: string; startAt?: number }
+export type JiraCreateOptionsPage = { site: string; projectKey: string; startAt: number; nextStartAt: number | null; total: number } & (
+  | { issueTypeId: null; issueTypes: {id:string; name:string; subtask:boolean | null}[] }
+  | { issueTypeId: string; fields: {fieldId:string; name:string; required:boolean; hasDefaultValue:boolean; schema:unknown; allowedValues:unknown}[] }
+);

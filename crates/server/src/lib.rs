@@ -35,6 +35,8 @@ mod routing;
 mod run_inputs;
 mod run_queue;
 mod session_schedules;
+mod teams;
+mod team_pulls;
 mod shell;
 mod verification;
 mod watchers;
@@ -93,6 +95,7 @@ struct App {
     private_connector_host: bool,
     native_views: SyncMutex<HashMap<String, u64>>,
     native_wakes: Mutex<HashSet<String>>,
+    team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
     pdf_references: pdf_reference::Cache,
     image_references: image_reference::Library,
@@ -3982,7 +3985,7 @@ async fn release_check(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct PushReleaseBranch {
     repository: String,
     branch: String,
@@ -3997,6 +4000,11 @@ async fn push_release_branch(
     headers: HeaderMap,
     Json(input): Json<PushReleaseBranch>,
 ) -> ResultJson {
+    push_release_checked(app,id,headers,input, |_| Ok(())).await
+}
+
+async fn push_release_checked(app:Arc<App>,id:String,headers:HeaderMap,input:PushReleaseBranch,
+    authorize:impl FnOnce(&App) -> Result<(), (StatusCode,Json<Value>)>) -> ResultJson {
     origin(&app, &headers)?;
     operations::gate(&app)?;
     let _serial = app.release_push.lock().await;
@@ -4045,6 +4053,8 @@ async fn push_release_branch(
         ));
     }
     let versions = project::release_versions(&root, &target_head).await;
+    operations::gate(&app)?;
+    authorize(&app)?;
     project::push_github_branch(&root, &input.head, &input.branch, &repository, &token)
         .await
         .map_err(problem)?;
@@ -6333,6 +6343,7 @@ impl Runner {
             private_connector_host,
             native_views: Default::default(),
             native_wakes: Default::default(),
+            team_clock_started: AtomicBool::new(false),
             context_storage: SyncMutex::new(()),
             pdf_references,
             image_references,
@@ -6358,8 +6369,15 @@ impl Runner {
         if private_connector_host {
             routes = routes
                 .route("/api/v1/projects/{pid}/mail",get(native_sessions::inbox))
+                .route("/api/v1/projects/{pid}/sessions/{id}/input",post(native_sessions::input))
                 .route("/api/v1/projects/{pid}/sessions/{id}/stop",post(native_sessions::stop_owner))
                 .route("/api/v1/reviews",get(native_sessions::review_history))
+                .route("/api/v1/projects/{pid}/docker-images",get(teams::docker_images))
+                .route("/api/v1/projects/{pid}/teams",get(teams::snapshot))
+                .route("/api/v1/projects/{pid}/teams/events",get(teams::events))
+                .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))
+                .route("/api/v1/projects/{pid}/teams/jira-create-options",post(teams::jira_create_options))
+                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",post(team_pulls::handle))
                 .route("/api/v1/command-center", get(native_sessions::overview))
                 .route(
                     "/api/v1/projects/{pid}/sessions/{id}/mail/{key}",
@@ -6604,6 +6622,7 @@ impl Runner {
         }
         background::listen(&self.app);
         session_schedules::start(&self.app);
+        teams::start(&self.app);
         schedule(Arc::clone(&self.app)).await;
         let mut jobs = self.app.chat_jobs.lock().await;
         let mut data = self.app.data.lock().await;
