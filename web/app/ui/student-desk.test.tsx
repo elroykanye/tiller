@@ -44,3 +44,10 @@ it('checks a quiz answer instead of asking for a self-assessment', async () => {
   expect(await screen.findByText('The sky is blue.')).toBeInTheDocument();
   await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'grade', attempt: 'attempt', card: 'card', assessment: 'review', answer: 'green' }));
 });
+
+it('reports the number of cards due from the saved review schedule', async () => {
+  const card = { id: 'card', question: 'Question?', explanation: 'Explanation' };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: { title: 'Notes', cards: [card] }, attempt: 'a', grades: [], review_cards: { card: { due: '2000-01-01', card }, future: { due: '2999-01-01', card } } });
+  render(<StudentDesk project="p" />);
+  expect(await screen.findByText('1 card is due for review today.')).toBeInTheDocument();
+});

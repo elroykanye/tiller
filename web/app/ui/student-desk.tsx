@@ -5,7 +5,7 @@ import { request } from '../../lib/runner';
 
 type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
-type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; practice_history?: { question: string; answer?: string; explanation?: string; assessment: string; reviewDate: string }[] };
+type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; review_cards?: Record<string, { due: string; card: Card }>; practice_history?: { question: string; answer?: string; explanation?: string; assessment: string; reviewDate: string }[] };
 
 export function StudentDesk({ project }: { project: string }) {
   const generation = useRef(0);
@@ -35,6 +35,8 @@ export function StudentDesk({ project }: { project: string }) {
     catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { if (generation.current === currentGeneration) setBusy(false); }
   };
+  const today = new Date().toISOString().slice(0, 10);
+  const due = book?.review_cards ? Object.values(book.review_cards).filter((entry) => entry.due <= today).length : null;
   return <section aria-label="Student workspace">
     <h1>Study</h1><p className="c-meta">Create practice cards from a passage in your project, then review your answers and sources.</p>
     {error && <p role="alert" className="c-meta">{error}</p>}
@@ -47,6 +49,7 @@ export function StudentDesk({ project }: { project: string }) {
       <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</button>
     </section>
     {book?.deck && <section aria-label="Practice cards"><h2>{book.deck.title}</h2>
+      {due !== null && <p className="c-meta">{due === 1 ? '1 card is due for review today.' : `${due} cards are due for review today.`}</p>}
       <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'review_due', attempt: book.attempt })}>Review due cards</button>
       <button className="c-btn" type="button" disabled={busy} onClick={() => { setAnswers({}); void act({ action: 'restart', attempt: book.attempt }); }}>Restart practice</button>
       {book.deck.cards.map((card) => {
