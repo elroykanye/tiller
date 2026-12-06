@@ -42,7 +42,7 @@ export function BackgroundSettings() {
     } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
-  return <section aria-label="Background tasks">
+  return <section className="c-controls" aria-label="Background tasks">
     <label className="c-field-row">Chat <select className="c-field" aria-label="Chat" value={chat} disabled={busy} onChange={(event) => setChat(event.target.value)}><option value="">Choose chat</option>{chats.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {chat && <button className="c-btn" type="button" disabled={busy} onClick={() => setRound((value) => value + 1)}>Refresh tasks</button>}

@@ -40,7 +40,7 @@ export function PiResources() {
     return () => { live = false; };
   }, [project, round]);
   const matches = (item: Resource) => [item.kind, item.name, item.path, item.status, item.scope].some((field) => field?.toLowerCase().includes(filter.toLowerCase()));
-  return <section aria-label="Pi project resources">
+  return <section className="c-controls" aria-label="Pi project resources">
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={saving} onChange={(event) => setProject(event.target.value)}>
       <option value="">Choose project</option>{projects?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>

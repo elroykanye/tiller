@@ -40,7 +40,7 @@ export function PiRuntimeSettings() {
   const booleanValue = (v: boolean | undefined) => v === undefined ? 'default' : String(v);
   const booleanOption = (v: string) => v === 'default' ? undefined : v === 'true';
   const numberOption = (v: string) => v === '' ? undefined : Number(v);
-  return <section aria-label="Pi runtime settings">
+  return <section className="c-controls" aria-label="Pi runtime settings">
     <h2 className="c-group-label">Compaction and retries</h2>
     <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0 }}>
     <label className="c-field-row">Automatic compaction <select className="c-field" aria-label="Automatic compaction" value={booleanValue(options.compaction?.enabled)} onChange={(e) => update({ ...options, compaction: { ...options.compaction, enabled: booleanOption(e.target.value) } })}>

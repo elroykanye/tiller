@@ -33,7 +33,7 @@ export function PiModelProfiles() {
     finally { setBusy(false); }
   };
   if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
-  return <section aria-label="Model profiles">
+  return <section className="c-controls" aria-label="Model profiles">
     <h2 className="c-group-label">Models by kind of work</h2>
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
       {roles.map((role) => {

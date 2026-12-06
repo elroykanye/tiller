@@ -57,7 +57,7 @@ export function PiProjectOptions() {
     } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
-  return <section aria-label="Pi project overrides">
+  return <section className="c-controls" aria-label="Pi project overrides">
     <p className="c-meta">Overrides are stored in the project's Pi settings. An empty value inherits Pi's other settings.</p>
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" disabled={busy} value={project} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     <label className="c-field-row">Setting <select className="c-field" aria-label="Setting" disabled={busy} value={key} onChange={(event) => setKey(event.target.value)}>{fields.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>

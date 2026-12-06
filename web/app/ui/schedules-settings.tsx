@@ -48,7 +48,7 @@ export function SchedulesSettings() {
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
-  return <section aria-label="Schedules">
+  return <section className="c-controls" aria-label="Schedules">
     <button className="c-btn" type="button" disabled={busy} onClick={() => void showTimeline()}>Show next 24 hours</button>
     {timeline && <section aria-label="Upcoming schedules"><h3 className="c-group-label">Next 24 hours</h3>
       {timeline.events.length === 0 && <p className="c-meta">No scheduled deliveries.</p>}

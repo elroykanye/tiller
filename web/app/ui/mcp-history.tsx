@@ -35,7 +35,7 @@ export function McpHistory() {
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
-  return <section aria-label="MCP approval history">
+  return <section className="c-controls" aria-label="MCP approval history">
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={busy} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {project && !history && !error && <p className="c-meta">Reading approval history…</p>}

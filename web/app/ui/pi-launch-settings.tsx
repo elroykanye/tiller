@@ -30,7 +30,7 @@ export function PiLaunchSettings() {
     finally { setBusy(false); }
   };
   if (!settings) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading Pi launch settings…'}</p>;
-  return <section aria-label="Pi launch settings">
+  return <section className="c-controls" aria-label="Pi launch settings">
     <p className="c-meta">These options control Pi launched by Tiller{version ? ` · Pi ${version}` : ''}.</p>
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
       {flags.filter(([key]) => typeof settings[key] === 'boolean').map(([key, label]) => <label key={key} className="c-field-row">

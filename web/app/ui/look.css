@@ -163,6 +163,15 @@ body { margin: 0; }
 .c-field-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 360px; }
 .c-field-row .c-label { margin: 0; }
 .c-field-row .c-seg { min-width: 160px; }
+/* Settings forms keep labels readable while controls share a consistent column. */
+.c-controls .c-field-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr); max-width: 600px; gap: 16px; padding: 6px 0; }
+.c-controls .c-field-row .c-field { min-width: 0; }
+.c-controls .c-field-row input[type='checkbox'] { justify-self: end; }
+@media (max-width: 640px) {
+  .c-settings { grid-template-columns: minmax(0, 1fr); }
+  .c-controls .c-field-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+
 
 /* Conversation (DESIGN.md: Chat, Cards, Composer) */
 .c-main-body:has(> .c-chat) { padding: 0; overflow: hidden; display: flex; flex-direction: column; }

@@ -73,7 +73,7 @@ export function McpSettings() {
     finally { setBusy(null); }
   };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem ?? 'Reading MCP servers…'}</p>;
-  return <section aria-label="MCP servers">
+  return <section className="c-controls" aria-label="MCP servers">
     <McpApprovals />
     <button className="c-btn" type="button" onClick={() => setShowHistory((value) => !value)}>{showHistory ? 'Hide approval history' : 'Show approval history'}</button>
     {showHistory && <McpHistory />}

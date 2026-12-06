@@ -39,7 +39,7 @@ export function PiPackages() {
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); setRemoving(null); }
   };
-  return <section aria-label="Pi packages">
+  return <section className="c-controls" aria-label="Pi packages">
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={busy} onChange={(event) => setProject(event.target.value)}>
       <option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
