@@ -162,12 +162,16 @@ export interface ReleaseBranch {
   repository: string; branch: string; head: string; target: string; target_head: string;
 }
 export type TeamPullRequest = { entryId: Id; ticket: string } & (
-  | { action: 'check'; target: string }
+  | { action: 'check'; target: string; for_merge?: boolean }
+  | { action: 'merge'; branch: ReleaseBranch; number: number }
   | { action: 'push'; branch: ReleaseBranch }
   | { action: 'open'; branch: ReleaseBranch; title: string; body: string }
 );
 export interface TeamPullCheck {
   projectId: Id; entryId: Id; verdictPassed: boolean;
+  reviewer: { sessionId: Id; entryId: Id; atMs: number; head: string } | null;
   check: ReleaseBranch & { queued: number; behind: number; queue_limit: number;
     ready: boolean; checked_at_ms: number; versions: Record<string,string> };
 }
+
+export interface TeamMergeReceipt { number: number; merged: true; head: string; mergeCommit: string }

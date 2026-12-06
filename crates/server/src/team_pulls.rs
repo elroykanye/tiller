@@ -6,9 +6,15 @@ use super::*;
 pub(super) enum Action {
     Check {
         target: String,
+        #[serde(default)]
+        for_merge: bool,
     },
     Push {
         branch: PushReleaseBranch,
+    },
+    Merge {
+        branch: PushReleaseBranch,
+        number: u64,
     },
     Open {
         branch: PushReleaseBranch,
@@ -33,8 +39,9 @@ fn checkpoint<'a>(
     team: &'a Value,
     task_id: &str,
     entry: &str,
+    rule: &str,
 ) -> Result<&'a Value, (StatusCode, Json<Value>)> {
-    if team["state"] != "active" || !matches!(team["rules"]["pr"].as_str(), Some("manager" | "ask"))
+    if team["state"] != "active" || !matches!(team["rules"][rule].as_str(), Some("manager" | "ask"))
     {
         return Err(error(
             StatusCode::FORBIDDEN,
@@ -60,6 +67,60 @@ fn checkpoint<'a>(
     Ok(task)
 }
 
+fn reviewer_signoff(receipts: &[Value], author: &str) -> Option<Value> {
+    let latest = receipts.iter().filter_map(|r| r["at"].as_u64()).max()?;
+    let mut signoff = None;
+    for row in receipts.iter().filter(|r| r["at"] == latest) {
+        if row["stage"] != "result"
+            || row["verdict"] != "PASS"
+            || row["session"].as_str()? == author
+        {
+            return None;
+        }
+        signoff = Some(
+            json!({"sessionId":row["session"],"entryId":row["entry"],"atMs":latest,"head":row["head"]}),
+        );
+    }
+    signoff
+}
+
+fn merge_target(checks: &Value, expected: &PushReleaseBranch) -> bool {
+    let Some(rows) = checks["checks"].as_array() else {
+        return false;
+    };
+    checks["state"] == "open"
+        && checks["draft"] == false
+        && checks["head"] == expected.head
+        && checks["head_repo"] == expected.repository
+        && checks["head_branch"] == expected.branch
+        && checks["base_repo"] == expected.repository
+        && checks["base_branch"] == expected.target
+        && checks["base_head"] == expected.target_head
+        && checks["total"].as_u64() == Some(rows.len() as u64)
+        && rows
+            .iter()
+            .all(|r| matches!(r["state"].as_str(), Some("success" | "neutral" | "skipped")))
+}
+
+async fn passing_verdict(
+    app: &App,
+    project_id: &str,
+    ticket: &str,
+    head: &str,
+    root: &FsPath,
+) -> Result<bool, (StatusCode, Json<Value>)> {
+    let plan = verification_settings(&*app.data.lock().await, Some(project_id), "Build");
+    let passed = release_verdict::read(app, project_id, ticket, head)
+        .map_err(conflict)?
+        .is_some_and(|v| {
+            v.passed
+                && plan.as_ref().is_some_and(|p| {
+                    release_verdict::matches(&v, project_id, root, ticket, head, p)
+                })
+        });
+    Ok(passed)
+}
+
 pub(super) async fn handle(
     State(app): State<Arc<App>>,
     Path((pid, team_id, task_id)): Path<(String, String, String)>,
@@ -74,7 +135,19 @@ pub(super) async fn handle(
             tiller_teams::Error::Missing(_) => error(StatusCode::NOT_FOUND, "Team not found"),
             _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read team"),
         })?;
-    let task = checkpoint(&team, &task_id, &input.entry_id)?;
+    let rule = if matches!(
+        input.action,
+        Action::Merge { .. }
+            | Action::Check {
+                for_merge: true,
+                ..
+            }
+    ) {
+        "merge"
+    } else {
+        "pr"
+    };
+    let task = checkpoint(&team, &task_id, &input.entry_id, rule)?;
     let point = &task["checkpoint"];
     let session = point["sessionId"]
         .as_str()
@@ -113,20 +186,18 @@ pub(super) async fn handle(
             "Enter a ticket or task name of up to 160 bytes.",
         ));
     }
-    let plan = verification_settings(&*app.data.lock().await, Some(&project_id), "Build");
-    let passed = release_verdict::read(&app, &project_id, &input.ticket, &head)
-        .map_err(conflict)?
-        .is_some_and(|v| {
-            v.passed
-                && plan.as_ref().is_some_and(|p| {
-                    release_verdict::matches(&v, &project_id, &root, &input.ticket, &head, p)
-                })
-        });
+    let passed = passing_verdict(&app, &project_id, &input.ticket, &head, &root).await?;
+    let signoff = || {
+        reviewer_receipts::list(&app, &project_id, &input.ticket, &head)
+            .map(|rows| reviewer_signoff(&rows, session))
+            .map_err(conflict)
+    };
     match input.action {
-        Action::Check { target } => {
+        Action::Check { target, .. } => {
             if target == branch {
                 return Err(conflict("Source and target branches must differ."));
             }
+            let reviewer = signoff()?;
             let Json(check) = release_check(
                 State(app),
                 Path(project_id.clone()),
@@ -140,7 +211,7 @@ pub(super) async fn handle(
                 ));
             }
             Ok(Json(
-                json!({"projectId":project_id,"entryId":input.entry_id,"verdictPassed":passed,"check":check}),
+                json!({"projectId":project_id,"entryId":input.entry_id,"verdictPassed":passed,"reviewer":reviewer,"check":check}),
             ))
         }
         act => {
@@ -149,13 +220,14 @@ pub(super) async fn handle(
                     "Run the ticket verdict for this checkout and commit before publishing.",
                 ));
             }
-            let (payload, title_body) = match act {
-                Action::Push { branch } => (branch, None),
+            let (payload, title_body, merge) = match act {
+                Action::Merge { branch, number } => (branch, None, Some(number)),
+                Action::Push { branch } => (branch, None, None),
                 Action::Open {
                     branch,
                     title,
                     body,
-                } => (branch, Some((title, body))),
+                } => (branch, Some((title, body)), None),
                 Action::Check { .. } => unreachable!(),
             };
             if payload.branch != branch || payload.head != head || payload.target == branch {
@@ -167,12 +239,50 @@ pub(super) async fn handle(
                 let current = tiller_teams::Store::open(&app.runtime.join("teams"))
                     .and_then(|store| store.team(&pid, &team_id))
                     .map_err(|_| conflict("Team is no longer available"))?;
-                let latest = checkpoint(&current, &task_id, &input.entry_id)?;
+                let latest = checkpoint(&current, &task_id, &input.entry_id, rule)?;
                 if latest["checkpoint"] != *point || latest["branch"] != branch {
                     return Err(conflict("The task changed during the remote checks."));
                 }
                 Ok(())
             };
+            if let Some(number) = merge {
+                let _lock = app.release_push.lock().await;
+                operations::gate(&app)?;
+                let repo = project::github_origin(&root).await.map_err(conflict)?;
+                if repo.slug() != payload.repository || signoff()?.is_none() {
+                    return Err(conflict(
+                        "Merging requires the checkpoint repository and an independent reviewer PASS for this commit.",
+                    ));
+                }
+                let checks = app
+                    .integrations
+                    .pull_checks(&repo, number)
+                    .await
+                    .map_err(conflict)?;
+                if !merge_target(&checks, &payload) {
+                    return Err(conflict(
+                        "Pull request branches, commits, draft status or checks changed. Refresh before merging.",
+                    ));
+                }
+                if !passing_verdict(&app, &project_id, &input.ticket, &head, &root).await? {
+                    return Err(conflict(
+                        "The ticket verdict or configured checks changed before the merge.",
+                    ));
+                }
+                if signoff()?.is_none() {
+                    return Err(conflict("Reviewer evidence changed during the checks."));
+                }
+                authorize(&app)?;
+                operations::gate(&app)?;
+                let receipt = app
+                    .integrations
+                    .merge_pull(&repo, number, &head)
+                    .await
+                    .map_err(conflict)?;
+                ledger::append(&app.runtime,&[json!({"entity":"team pull request","action":"merged","at":evidence_now(),"team":team_id,
+                    "task":task_id,"entry":input.entry_id,"repository":repo.slug(),"result":receipt})]).map_err(|e|conflict(format!("GitHub confirmed the merge but the audit receipt could not be saved: {e}")))?;
+                return Ok(Json(receipt));
+            }
             if let Some((title, body)) = title_body {
                 release_verdict::open_pull_checked(
                     app,
@@ -199,17 +309,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_review_or_failure_invalidates_an_old_pass_and_authors_cannot_sign_off() {
+        let pass = json!({"at":1,"stage":"result","verdict":"PASS","session":"reviewer","entry":"leaf","head":"h"});
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker").is_some());
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "reviewer").is_none());
+        for later in [
+            json!({"at":2,"stage":"inventory"}),
+            json!({"at":2,"stage":"result","verdict":"FAIL"}),
+        ] {
+            assert!(reviewer_signoff(&[pass.clone(), later], "worker").is_none());
+        }
+    }
+
+    #[test]
+    fn merge_binds_both_branches_and_requires_all_reported_checks() {
+        let expected = PushReleaseBranch {
+            repository: "o/r".into(),
+            branch: "source".into(),
+            head: "a".into(),
+            target: "main".into(),
+            target_head: "b".into(),
+        };
+        let checks = json!({"state":"open","draft":false,"head":"a","head_repo":"o/r","head_branch":"source","base_repo":"o/r",
+            "base_branch":"main","base_head":"b","total":1,"checks":[{"state":"success"}]});
+        assert!(merge_target(&checks, &expected));
+        for (key, value) in [
+            ("head", json!("other")),
+            ("draft", json!(true)),
+            ("total", json!(2)),
+            ("base_branch", json!("other")),
+            ("checks", json!([{"state":"queued"}])),
+        ] {
+            let mut changed = checks.clone();
+            changed[key] = value;
+            assert!(!merge_target(&changed, &expected));
+        }
+    }
+    #[test]
     fn a_team_pull_requires_a_current_reviewable_checkpoint_and_authority() {
         let mut team = json!({"state":"active","rules":{"pr":"ask"},"tasks":[{"id":"task","state":"ready_for_review","checkpoint":{"entryId":"entry","commit":"sha"}}]});
-        assert!(checkpoint(&team, "task", "entry").is_ok());
-        assert!(checkpoint(&team, "task", "obsolete").is_err());
+        assert!(checkpoint(&team, "task", "entry", "pr").is_ok());
+        assert!(checkpoint(&team, "task", "obsolete", "pr").is_err());
         team["rules"]["pr"] = json!("never");
-        assert!(checkpoint(&team, "task", "entry").is_err());
+        assert!(checkpoint(&team, "task", "entry", "pr").is_err());
         team["rules"]["pr"] = json!("manager");
         team["state"] = json!("paused");
-        assert!(checkpoint(&team, "task", "entry").is_err());
+        assert!(checkpoint(&team, "task", "entry", "pr").is_err());
         team["state"] = json!("active");
         team["tasks"][0]["state"] = json!("queued");
-        assert!(checkpoint(&team, "task", "entry").is_err());
+        assert!(checkpoint(&team, "task", "entry", "pr").is_err());
     }
 }
