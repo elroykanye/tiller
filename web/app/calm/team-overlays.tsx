@@ -4,8 +4,17 @@ import { Icon } from './team-icons';
 
 export interface MenuItem { label: string; sub?: string; disabled?: string; onSelect: () => void }
 
-export function TeamMenu({ label, items, onClose }: { label: string; items: (MenuItem | '-')[]; onClose: () => void }) {
+const MENU_WIDTH = 300;
+
+/**
+ * A menu as a popover anchored under the button that opened it (prototype), over an undimmed board. A click outside
+ * or Escape closes it and gives focus back to that button.
+ */
+export function TeamMenu({ label, items, onClose, anchor }: { label: string; items: (MenuItem | '-')[]; onClose: () => void; anchor?: HTMLElement | null }) {
   const list = useRef<HTMLUListElement>(null);
+  const rect = anchor?.getBoundingClientRect();
+  const left = rect ? Math.max(8, Math.min(rect.left, (typeof window === 'undefined' ? 1920 : window.innerWidth) - MENU_WIDTH - 8)) : 8;
+  const dismiss = () => { onClose(); anchor?.focus(); };
   useEffect(() => { list.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus(); }, []);
   const pick = (it: MenuItem) => { if (it.disabled) return; onClose(); it.onSelect(); };
   const onKey = (e: KeyboardEvent) => {
@@ -13,11 +22,12 @@ export function TeamMenu({ label, items, onClose }: { label: string; items: (Men
     const i = all.indexOf(document.activeElement as HTMLElement);
     if (e.key === 'ArrowDown') { all[(i + 1) % all.length]?.focus(); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { all[(i - 1 + all.length) % all.length]?.focus(); e.preventDefault(); }
-    else if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); dismiss(); }
   };
   return (
-    <div className="c-scrim" onClick={onClose}>
-      <div className="c-sheet" style={{ width: 300 }} onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
+    <div style={{ position: 'fixed', inset: 0, zIndex: 50 }} onClick={dismiss}>
+      <div className="c-sheet" data-anchored style={{ position: 'fixed', top: `${(rect?.bottom ?? 0) + 4}px`, left: `${left}px`, width: MENU_WIDTH }}
+        onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <ul ref={list} role="menu" aria-label={label} className="c-palette-list" style={{ marginTop: 0 }}>
           {items.map((it, n) => it === '-'
             ? <li key={n} role="separator" className="c-strip-sep" style={{ width: '100%' }} />

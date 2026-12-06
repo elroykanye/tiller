@@ -237,14 +237,37 @@ describe('manager column', () => {
     await userEvent.click(within(plan).getByRole('button', { name: 'Approve plan' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'approve_plan', planRevision: 3 });
   });
-  it('backlog items can be assigned to a lane', async () => {
+  it('backlog items are assigned from a menu listing the lanes, as in the prototype', async () => {
     const { props } = setup();
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Assign Install guide for Fedora' }), 'ln-data');
+    expect(screen.queryByRole('combobox', { name: /Assign/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Assign Install guide for Fedora' }));
+    const menu = screen.getByRole('menu', { name: 'Assign Install guide for Fedora' });
+    expect(within(menu).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(team().lanes.map((l) => l.name));
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'Data' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'move_task', taskId: 'docs', laneId: 'ln-data' });
   });
   it('standing jobs are listed by name', () => {
     setup();
     expect(screen.getByText('Check every lane each hour')).toBeTruthy();
     expect(screen.getByText('Write a handover before a stop or compaction')).toBeTruthy();
+  });
+});
+
+describe('menus are popovers anchored to their button (prototype), not centred sheets', () => {
+  it('places the menu under the button that opened it, without dimming the board, and returns focus on Escape', async () => {
+    setup();
+    const button = screen.getByRole('button', { name: 'Stop' });
+    button.getBoundingClientRect = () => ({ top: 100, bottom: 130, left: 400, right: 470, width: 70, height: 30, x: 400, y: 100, toJSON: () => ({}) });
+    await userEvent.click(button);
+    const menu = screen.getByRole('menu', { name: 'Stop' });
+    const pop = menu.closest('[data-anchored]') as HTMLElement;
+    expect(pop).toBeTruthy();
+    expect(pop.style.position).toBe('fixed');
+    expect(pop.style.top).toBe('134px');
+    expect(pop.style.left).toBe('400px');
+    expect(menu.closest('.c-scrim')).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('menu', { name: 'Stop' })).toBeNull();
+    expect(button).toHaveFocus();
   });
 });

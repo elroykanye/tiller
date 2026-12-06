@@ -41,7 +41,7 @@ export interface TeamBoardProps {
 }
 
 type Overlay =
-  | { kind: 'menu'; label: string; items: (MenuItem | '-')[] }
+  | { kind: 'menu'; label: string; items: (MenuItem | '-')[]; anchor: HTMLElement }
   | { kind: 'confirm'; title: string; body: ReactNode; actions: { label: string; primary?: boolean; onClick: () => void }[] }
   | null;
 
@@ -112,7 +112,7 @@ export function TeamBoard(props: TeamBoardProps) {
   const confirmStop = (title: string, body: string, label: string, run: () => void) =>
     setOverlay({ kind: 'confirm', title, body, actions: [{ label, primary: true, onClick: run }] });
 
-  const stopMenu = () => setOverlay({ kind: 'menu', label: 'Stop', items: [
+  const stopMenu = (anchor: HTMLElement) => setOverlay({ kind: 'menu', label: 'Stop', anchor, items: [
     { label: 'Stop every lane', sub: team.name, onSelect: () => confirmStop(`Stop every lane in ${team.name}?`,
       'Every running turn is cut off. Edits already made stay in their worktrees, uncommitted. Hand over is the gentler choice.',
       'Stop every lane', () => dispatch({ kind: 'stop_team' })) },
@@ -129,11 +129,11 @@ export function TeamBoard(props: TeamBoardProps) {
       { label: 'Stop now', primary: true, onClick: () => dispatch({ kind: 'stop_lane', laneId: l.id }) },
     ] });
 
-  const laneMenu = (l: Lane) => {
+  const laneMenu = (l: Lane, anchor: HTMLElement) => {
     const ds = shown[l.id];
     const held = ds === 'paused' || ds === 'stopped';
     const stopped = ds === 'stopped' ? 'already stopped' : undefined;
-    setOverlay({ kind: 'menu', label: `${l.name} menu`, items: [
+    setOverlay({ kind: 'menu', label: `${l.name} menu`, anchor, items: [
       { label: `Message ${l.name}`, sub: '@', onSelect: () => messageLane(l) },
       { label: held ? 'Resume' : 'Pause', sub: held ? undefined : 'after this turn',
         onSelect: () => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: l.id }) },
@@ -146,7 +146,10 @@ export function TeamBoard(props: TeamBoardProps) {
     ] });
   };
 
-  const cardMenu = (t: Task) => setOverlay({ kind: 'menu', label: `Move ${t.title}`, items: [
+  const assignMenu = (t: Task, anchor: HTMLElement) => setOverlay({ kind: 'menu', label: `Assign ${t.title}`, anchor,
+    items: team.lanes.map((l): MenuItem => ({ label: l.name, onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: l.id }) })) });
+
+  const cardMenu = (t: Task, anchor: HTMLElement) => setOverlay({ kind: 'menu', label: `Move ${t.title}`, anchor, items: [
     ...team.lanes.filter((l) => l.id !== t.laneId).map((l): MenuItem => ({ label: l.name, onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: l.id }) })),
     ...(t.laneId ? [{ label: 'Backlog', onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: null }) }] : []),
   ] });
@@ -242,7 +245,7 @@ export function TeamBoard(props: TeamBoardProps) {
           <b>{t.title}</b>
           <span className="c-bc-row"><StateSymbol state={st} />{CARD_LABEL[st]}<span className="c-bc-note">{note.slice(0, 22)}</span></span>
         </button>
-        <button type="button" className="c-bc-mv" aria-label={`Move ${t.title}`} onClick={() => cardMenu(t)}><Icon name="dots" /></button>
+        <button type="button" className="c-bc-mv" aria-label={`Move ${t.title}`} onClick={(e) => cardMenu(t, e.currentTarget)}><Icon name="dots" /></button>
       </div>
     );
   };
@@ -281,7 +284,7 @@ export function TeamBoard(props: TeamBoardProps) {
             onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: l.id })}><Icon name={held ? 'play' : 'pause'} /></button>
           <button type="button" className="c-dots" aria-label={`${l.name} settings`} title="Lane settings" aria-pressed={selectedLaneId === l.id}
             onClick={() => onSelectLane(l.id)}><Icon name="sliders" /></button>
-          <button type="button" className="c-dots" aria-label={`${l.name} menu`} title="Hand over, stop, move, remove" onClick={() => laneMenu(l)}><Icon name="dots" /></button>
+          <button type="button" className="c-dots" aria-label={`${l.name} menu`} title="Hand over, stop, move, remove" onClick={(e) => laneMenu(l, e.currentTarget)}><Icon name="dots" /></button>
         </div>
         <div className="c-lmeta">
           <div className="c-lmeta-r"><LaneState state={ds} label={STATE_LABEL[ds]} /></div>
@@ -326,7 +329,7 @@ export function TeamBoard(props: TeamBoardProps) {
             <button type="button" className="c-btn c-btn-primary" title="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</button>
             <button type="button" className="c-btn" title="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</button>
             <button type="button" className="c-btn" title="New team" onClick={onNewTeam}><Icon name="board" /> New team</button>
-            <button type="button" className="c-btn c-team-stop" onClick={stopMenu}>Stop <Icon name="down" /></button>
+            <button type="button" className="c-btn c-team-stop" onClick={(e) => stopMenu(e.currentTarget)}>Stop <Icon name="down" /></button>
           </div>
         </div>
         {props.showHint !== false && (
@@ -356,11 +359,8 @@ export function TeamBoard(props: TeamBoardProps) {
             {backlog.map((t) => (
               <div key={t.id} className="c-bl">
                 <span>{t.title}{t.sourceRef && <em>{t.sourceRef}</em>}</span>
-                <select className="c-field" aria-label={`Assign ${t.title}`} value=""
-                  onChange={(e) => e.target.value && dispatch({ kind: 'move_task', taskId: t.id, laneId: e.target.value })}>
-                  <option value="">Assign</option>
-                  {team.lanes.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-                </select>
+                <button type="button" className="c-btn" aria-label={`Assign ${t.title}`} aria-haspopup="menu"
+                  disabled={!team.lanes.length} onClick={(e) => assignMenu(t, e.currentTarget)}>Assign <Icon name="down" /></button>
               </div>
             ))}
             {!backlog.length && <div className="c-lnote">Empty. The manager reads more from the work source each hour.</div>}
@@ -373,7 +373,7 @@ export function TeamBoard(props: TeamBoardProps) {
         </div>
         <TeamChannel team={team} dispatch={dispatch} prefill={prefill} />
       </div>
-      {overlay?.kind === 'menu' && <TeamMenu label={overlay.label} items={overlay.items} onClose={close} />}
+      {overlay?.kind === 'menu' && <TeamMenu label={overlay.label} items={overlay.items} anchor={overlay.anchor} onClose={close} />}
       {overlay?.kind === 'confirm' && <ConfirmSheet title={overlay.title} actions={overlay.actions} onClose={close}>{overlay.body}</ConfirmSheet>}
     </div>
   );
