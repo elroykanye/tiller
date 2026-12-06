@@ -84,6 +84,14 @@ fn reset_plan(team: &mut Value) {
         team["manager"]["lastError"] = Value::Null;
     }
 }
+fn provider_id(provider: &str) -> &str {
+    match provider {
+        "GPT" => "openai-codex",
+        "Claude" => "claude-code-cli",
+        other => other,
+    }
+}
+
 fn has_work(l: &Value) -> bool {
     l["mailSlot"].is_object()
         || !l["taskId"].is_null()
@@ -337,8 +345,14 @@ pub(crate) fn apply(
                 None
             };
             for l in team["lanes"].as_array_mut().unwrap() {
-                if provider.is_some_and(|p| {
-                    l["model"]["provider"] != p && l["session"]["model"]["provider"] != p
+                if provider.is_some_and(|requested| {
+                    let configured = l["model"]["provider"].as_str();
+                    let effective = if has_work(l) {
+                        l["session"]["model"]["provider"].as_str().or(configured)
+                    } else {
+                        configured
+                    };
+                    effective.map(provider_id) != Some(provider_id(requested))
                 }) {
                     continue;
                 }
