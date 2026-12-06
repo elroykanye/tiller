@@ -98,6 +98,7 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
             team,
             "plan",
             RuntimeEvent::Plan {
+                generation: 0,
                 session_id: "session-0".into(),
                 entry_id: "entry".into(),
                 text: "Two independent tasks".into(),
@@ -484,5 +485,71 @@ fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
     assert_eq!(
         store.team("project", team).unwrap()["lanes"][0]["session"]["id"],
         replacement
+    );
+}
+
+#[test]
+fn a_plan_generated_before_a_lane_scope_change_cannot_enter_review() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let created = command(
+        &store,
+        "new-team",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", team).unwrap()["lanes"][0]["id"].clone();
+    let clock = 1_800_000_000_000;
+    let manager = store
+        .record(
+            "project",
+            team,
+            "bind-manager",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: team.into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "manager".into(),
+                },
+                cwd: "/project".into(),
+            },
+            clock,
+        )
+        .unwrap();
+    command(
+        &store,
+        "revise-scope",
+        Some(team),
+        manager["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"scope":"Handle the revised work"}}),
+    )
+    .unwrap();
+    let propose = |generation| RuntimeEvent::Plan {
+        generation,
+        session_id: team.into(),
+        entry_id: "entry".into(),
+        text: "Draft".into(),
+        tasks: vec![PlanTask {
+            title: "Review the scope".into(),
+            lane_id: lane.as_str().map(str::to_owned),
+            source_ref: None,
+        }],
+    };
+    assert!(matches!(
+        store.record("project", team, "stale-plan", propose(0), clock),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(store.team("project", team).unwrap()["state"], "planning");
+    store
+        .record("project", team, "current-plan", propose(1), clock)
+        .unwrap();
+    assert_eq!(
+        store.team("project", team).unwrap()["state"],
+        "awaiting_approval"
     );
 }

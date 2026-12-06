@@ -1715,6 +1715,7 @@ pub(super) async fn native(
                 &binding.team,
                 &format!("plan-{request_id}"),
                 tiller_teams::RuntimeEvent::Plan {
+                    generation: team["planGeneration"].as_u64().unwrap_or(0),
                     session_id: session.into(),
                     entry_id: entry.into(),
                     text: body.into(),

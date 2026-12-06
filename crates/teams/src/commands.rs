@@ -79,10 +79,22 @@ pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value
 }
 fn reset_plan(team: &mut Value) {
     team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
-    team["state"] = json!("planning");
+    if team["state"] == "paused" {
+        team["beforePause"] = json!("planning");
+    } else {
+        team["state"] = json!("planning");
+    }
     if team["manager"].is_object() {
         team["manager"]["lastError"] = Value::Null;
     }
+}
+fn unapproved_plan(team: &Value) -> bool {
+    let state = if team["state"] == "paused" {
+        &team["beforePause"]
+    } else {
+        &team["state"]
+    };
+    matches!(state.as_str(), Some("planning" | "awaiting_approval"))
 }
 fn provider_id(provider: &str) -> &str {
     match provider {
@@ -184,17 +196,8 @@ fn remove_lane(team: &mut Value, lane_id: &str, at: &str) -> Result<()> {
             item["expiredAt"] = json!(at);
         }
     }
-    if team["plan"]["approved"] != true
-        && team["plan"]["proposedTasks"]
-            .as_array()
-            .is_some_and(|tasks| tasks.iter().any(|t| t["laneId"] == lane_id))
-    {
-        if team["state"] == "paused" {
-            team["beforePause"] = json!("planning");
-            team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
-        } else if team["state"] != "stopped" {
-            reset_plan(team);
-        }
+    if unapproved_plan(team) {
+        reset_plan(team);
     }
     Ok(())
 }
@@ -265,16 +268,15 @@ pub(crate) fn apply(
             let changes_source = c["changes"]
                 .get("source")
                 .is_some_and(|v| v != &team["source"]);
-            if changes_source
-                && !matches!(
-                    team["state"].as_str(),
-                    Some("planning" | "awaiting_approval")
-                )
-            {
+            let changes_manager = c["changes"]
+                .get("managerModel")
+                .is_some_and(|v| v != &team["managerModel"]);
+            let planning = unapproved_plan(team);
+            if changes_source && !planning {
                 return Err(conflict("Changing the source requires a new team plan"));
             }
             patch(team, &c["changes"], OPTIONS)?;
-            if changes_source {
+            if planning && (changes_source || changes_manager) {
                 reset_plan(team);
             }
             let cfg = spec(team)?;
@@ -312,6 +314,9 @@ pub(crate) fn apply(
             let key = l["id"].as_str().unwrap().to_owned();
             team["lanes"].as_array_mut().unwrap().push(l);
             spec(team)?;
+            if unapproved_plan(team) {
+                reset_plan(team);
+            }
             Ok(("lane", key))
         }
         "edit_lane" | "remove_lane" | "pause_lane" | "resume_lane" | "stop_lane"
@@ -330,6 +335,9 @@ pub(crate) fn apply(
                             "Hand over or finish the current task before changing its execution settings",
                         ));
                     }
+                    let changes_plan = ["name", "scope"]
+                        .iter()
+                        .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
                     let command_context_changed = ["environment", "dockerImage"]
                         .iter()
                         .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
@@ -361,6 +369,9 @@ pub(crate) fn apply(
                         expire_lane_commands(team, key, at)?;
                     }
                     spec(team)?;
+                    if changes_plan && unapproved_plan(team) {
+                        reset_plan(team);
+                    }
                 }
                 "remove_lane" => remove_lane(team, key, at)?,
                 "pause_lane" => pause(l),

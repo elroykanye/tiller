@@ -74,6 +74,8 @@ pub enum RuntimeEvent {
         cwd: String,
     },
     Plan {
+        #[serde(default)]
+        generation: u64,
         session_id: String,
         entry_id: String,
         text: String,
@@ -550,11 +552,17 @@ pub(crate) fn apply(
             Ok(("session", session_id))
         }
         RuntimeEvent::Plan {
+            generation,
             session_id,
             entry_id,
             text: body,
             tasks,
         } => {
+            if team["planGeneration"].as_u64().unwrap_or(0) != generation {
+                return Err(conflict(
+                    "Planning inputs changed. Answer the current plan request.",
+                ));
+            }
             if team["manager"]["id"] != session_id
                 || !matches!(
                     team["state"].as_str(),
