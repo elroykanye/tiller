@@ -186,7 +186,7 @@ pub(super) async fn inspect(
 ) -> ResultJson {
     let registry = registry_for(&app, &pid, &id).await?;
     let result=tokio::task::spawn_blocking(move||{
-        let revision=registry.revision(&id)?;
+        let history_revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
         let state = match owner.as_ref() {
             None => "idle",
@@ -195,6 +195,10 @@ pub(super) async fn inspect(
             Some(_) => "idle",
         };
         let context = conversation_context(&registry, &id, owner.as_ref())?;
+        // Queued input becomes interrupted when its busy writer exits, even if Pi
+        // never appended another entry. Invalidate cached receipts on that transition.
+        let epoch = owner.as_ref().and_then(|writer| writer["epoch"].as_str()).unwrap_or("");
+        let revision = format!("{history_revision}:{state}:{epoch}");
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
