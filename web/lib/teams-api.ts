@@ -52,6 +52,8 @@ export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;
   state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
   progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
+  reviews?: { at: string; accepted: boolean; note: string | null; entryId: Id | null;
+    sessionId: Id | null; claim: Id | null; commit: string | null; laneId: Id | null }[];
   checkpoint: { entryId: Id; commit: string | null; cwd: string; sessionId?: Id; claim?: Id; model?: Model; summary?: string } | null;
 }
 export interface InboxItem {
@@ -87,7 +89,7 @@ export type Command =
   | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
   | { kind: 'stop_provider'; provider: string }
   | { kind: 'add_task'; title: string; sourceRef: string | null }
-  | { kind: 'review_task'; taskId: Id; accepted: boolean }
+  | { kind: 'review_task'; taskId: Id; accepted: boolean; entryId?: Id; note?: string }
   | { kind: 'move_task'; taskId: Id; laneId: Id | null }
   | { kind: 'answer'; itemId: Id; choiceId: string; note?: string }
   | { kind: 'message'; to: Id | 'team'; text: string };

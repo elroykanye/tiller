@@ -492,6 +492,34 @@ pub(crate) fn apply(
             let accepted = c["accepted"]
                 .as_bool()
                 .ok_or_else(|| invalid("Choose accept or return"))?;
+            if let Some(expected) = c.get("entryId") {
+                if !expected.is_string() || expected != &task["checkpoint"]["entryId"] {
+                    return Err(conflict(
+                        "A newer checkpoint is awaiting review. Open that checkpoint before answering.",
+                    ));
+                }
+            }
+            let note = match c.get("note") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 4000)
+                        .ok_or_else(|| invalid("Enter a review note of up to 4000 bytes"))?,
+                ),
+            };
+            // Preserve which Pi entry the operator saw even if another assignment
+            // later replaces the task's current checkpoint.
+            let review = json!({"at":at,"accepted":accepted,"note":note,"entryId":task["checkpoint"]["entryId"],
+                "sessionId":task["checkpoint"]["sessionId"],"claim":task["checkpoint"]["claim"],
+                "commit":task["checkpoint"]["commit"],"laneId":task["laneId"]});
+            task.as_object_mut()
+                .unwrap()
+                .entry("reviews")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(review);
             if !accepted
                 && !task["laneId"]
                     .as_str()
@@ -651,6 +679,22 @@ fn request_stop(l: &mut Value, handover: bool) {
 mod decision_tests {
     use super::*;
 
+    #[test]
+    fn review_records_the_displayed_checkpoint_and_preserves_previous_rounds() {
+        let mut team = json!({"id":"team","lanes":[{"id":"lane"}],"tasks":[{"id":"task","laneId":"lane","state":"ready_for_review","checkpoint":{"entryId":"first","sessionId":"pi","commit":"a"}}]});
+        let review = |entry, accepted| json!({"kind":"review_task","taskId":"task","entryId":entry,"accepted":accepted,"note":"Review the heading"});
+        assert!(apply(&mut team, &review("stale", true), 0, "one").is_err());
+        assert_eq!(team["tasks"][0]["state"], "ready_for_review");
+        apply(&mut team, &review("first", false), 0, "two").unwrap();
+        team["tasks"][0]["state"] = json!("ready_for_review");
+        team["tasks"][0]["checkpoint"] = json!({"entryId":"second","sessionId":"pi","commit":"b"});
+        apply(&mut team, &review("second", true), 0, "three").unwrap();
+        let task = &team["tasks"][0];
+        assert_eq!(task["reviews"][0]["commit"], "a");
+        assert_eq!(task["reviews"][0]["accepted"], false);
+        assert_eq!(task["reviews"][1]["entryId"], "second");
+        assert_eq!(task["state"], "complete");
+    }
     #[test]
     fn a_second_answer_cannot_requeue_work_after_a_denial() {
         for answers in [["deny", "allow"], ["allow", "deny"], ["allow", "allow"]] {
