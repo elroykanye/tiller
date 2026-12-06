@@ -35,7 +35,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   useEffect(() => {
     let live = true;
     client.models?.().then((m) => {
-      if (live) setModels([...m.gpt.map((id) => ({ provider: 'openai', id })), ...m.claude.map((id) => ({ provider: 'anthropic', id }))]);
+      if (live) setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
     }).catch(() => { /* no models: the wizard refuses with its own reason */ });
     return () => { live = false; };
   }, [client]);

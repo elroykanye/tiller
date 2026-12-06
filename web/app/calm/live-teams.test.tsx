@@ -133,10 +133,12 @@ describe('team commands in order (board handoff caller duty)', () => {
     expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ teamId: null, revision: null }));
   });
 
-  it('offers the models Pi lists, as engine models', async () => {
+  // The engine binds only these provider names (teams.rs platform()); 'openai' was refused with "Provider openai is
+  // unavailable in the bundled subscription runtime" and the manager never started.
+  it('offers the models Pi lists, under the provider names the engine binds', async () => {
     const c = fake();
     c.models = vi.fn(async () => ({ gpt: ['gpt-5-codex'], claude: ['claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-opus' }));
     const { result } = await live(c);
-    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-opus' }]));
+    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'claude-opus' }]));
   });
 });
