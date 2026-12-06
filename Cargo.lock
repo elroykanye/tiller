@@ -3092,6 +3092,7 @@ dependencies = [
  "tokio",
  "tower",
  "wry",
+ "x11-dl",
 ]
 
 [[package]]

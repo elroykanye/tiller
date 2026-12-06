@@ -33,6 +33,70 @@ const projectsMenu = async () => {
   chip().click();
   return waitFor(() => document.querySelector('[role="menu"][aria-label="Projects"]'), 'The project chip did not open the Projects menu');
 };
+// A real click: the harness moves the X pointer to the control's centre (or an inset point) and presses and releases
+// button 1 through XTest. It passes only if a trusted click reached that control, and records what was under the pointer.
+const describeEl = el => el ? el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') : 'nothing';
+async function realClick(el, label, at = 'centre') {
+  if (!el) throw Error('Real click: no ' + label + ' on screen');
+  const r = el.getBoundingClientRect();
+  const x = Math.round(at === 'left-edge' ? r.left + 2 : at === 'right-edge' ? r.right - 3 : r.left + r.width / 2);
+  const y = Math.round(r.top + r.height / 2);
+  const under = document.elementFromPoint(x, y);
+  let received = null, inside = false;
+  // Containment is read when the click arrives: a control may swap its own icon in response.
+  const seen = e => { if (e.isTrusted && received === null) { received = e.target; inside = el.contains(e.target); } };
+  window.addEventListener('click', seen, true);
+  window.ipc.postMessage(`POINT ${x} ${y}`);
+  await waitFor(() => received, `A real pointer click on ${label} (${at}, ${x},${y}) reached nothing; under the pointer: ${describeEl(under)}`, 40);
+  window.removeEventListener('click', seen, true);
+  if (!inside) throw Error(`A real pointer click on ${label} (${at}) went to ${describeEl(received)} instead`);
+  trace(`Real click on ${label} (${at}, ${x},${y}): under the pointer ${describeEl(under)}, received by ${describeEl(received)}`);
+  await pause(150);
+}
+
+async function realInput() {
+  const main = document.querySelector('main');
+  // An open project with no tasks: No tasks yet with New task, which opens the sheet; with no team it says why.
+  await waitFor(() => main.querySelector('h1')?.textContent === 'No tasks yet', 'An open project with no tasks shows no empty state');
+  await realClick(named(main, 'button', 'New task'), 'New task in the empty state');
+  let dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet on a real click');
+  await shot('real-newtask-light');
+  const start = named(dialog, 'button', 'Start task');
+  if (!start.disabled) throw Error('Start task is on with an empty task');
+  const claude = [...dialog.querySelectorAll('[role="radio"]')].find(r => r.textContent === 'Claude');
+  await realClick(claude, 'Claude in the New task sheet');
+  await waitFor(() => claude.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new task');
+  await realClick(named(dialog, 'button', 'Close'), 'Close on the New task sheet');
+  await waitFor(() => !sheet('New task'), 'Close did not close the New task sheet');
+  // The bell, at its centre and at its left edge next to the spend meter; then its neighbour, the theme toggle.
+  const bell = () => document.querySelector('button[aria-label$="need you"]');
+  for (const at of ['centre', 'left-edge']) {
+    await realClick(bell(), 'the bell', at);
+    dialog = await waitFor(() => sheet('Needs you'), 'The bell did not open Needs you on a real click (' + at + ')');
+    if (!dialog.textContent.includes('Nothing needs you right now.')) throw Error('Needs you is not empty with no tasks');
+    await realClick(named(dialog, 'button', 'Close'), 'Close on Needs you');
+    await waitFor(() => !sheet('Needs you'), 'Close did not close Needs you');
+  }
+  const theme = () => document.querySelector('button[aria-label^="Switch to"]');
+  await realClick(theme(), 'the theme toggle', 'right-edge');
+  await waitFor(() => document.querySelector('[data-calm-root]').dataset.theme === 'dark', 'The theme toggle did not switch to dark on a real click');
+  await realClick(theme(), 'the theme toggle');
+  await waitFor(() => document.querySelector('[data-calm-root]').dataset.theme === 'light', 'The theme toggle did not switch back to light');
+  // The project chip opens its menu; a real click outside it dismisses it.
+  await realClick(chip(), 'the project chip');
+  await waitFor(() => document.querySelector('[role="menu"][aria-label="Projects"]'), 'The chip did not open the Projects menu on a real click');
+  window.ipc.postMessage(`POINT ${Math.round(main.getBoundingClientRect().left + 300)} ${Math.round(main.getBoundingClientRect().bottom - 60)}`);
+  await waitFor(() => !document.querySelector('[role="menu"][aria-label="Projects"]'), 'A real click outside did not dismiss the Projects menu');
+  // A rail button and Settings.
+  await realClick(panelButton('Files'), 'the Files rail button');
+  await waitFor(() => panelButton('Files').getAttribute('aria-pressed') === 'true', 'The Files rail button did not open Files on a real click');
+  await realClick(settingsButton(), 'Settings');
+  dialog = await waitFor(() => sheet('Settings'), 'Settings did not open on a real click');
+  await realClick(named(dialog, 'button', 'Close'), 'Close on Settings');
+  await waitFor(() => !sheet('Settings'), 'Close did not close Settings');
+  trace('Real pointer input: New task, its Close, the bell (centre and edge), the theme toggle (edge and centre), the chip and an outside dismiss, the Files rail button and Settings all reacted');
+}
+
 const menuItem = (menu, start) => [...menu.querySelectorAll('[role="menuitem"]')].find(i => i.textContent.startsWith(start));
 
 async function addProject(path, browse) {
@@ -71,6 +135,7 @@ async function calmSmoke() {
   if (new URLSearchParams(location.search).get('project') === null) throw Error('The open project is not in ?project=');
   if (location.pathname !== '/' && location.pathname !== '/index.html') throw Error('Adding a project left the page: ' + location.pathname);
   trace('Add project registered the folder and opened it in place (' + location.search + ')');
+  await realInput();
 
   let panel = await openPanel('Files');
   const files = await waitFor(() => panel.querySelector('ul[aria-label="Project files"]'), 'Files did not list the project');

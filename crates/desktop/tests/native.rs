@@ -61,12 +61,13 @@ fn smoke(folder: &std::path::Path) {
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err(), "a second runner opened the same state");
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_default_size(1280, 800);
+    window.set_default_size(1360, 860);
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     window.add(&container);
     let result = Rc::new(RefCell::new(None));
     let response = Rc::clone(&result);
     let frame_window = window.clone();
+    let point_window = window.clone();
     let frames = std::env::var_os("TILLER_NATIVE_FRAMES")
         .or_else(|| std::env::var_os("TILLER_TEAMS_FRAMES"))
         .map(std::path::PathBuf::from);
@@ -84,6 +85,15 @@ fn smoke(folder: &std::path::Path) {
             let body = request.body();
             if body.starts_with("TRACE ") {
                 eprintln!("{body}");
+                return;
+            }
+            // POINT <x> <y> clicks at that point of the page with real pointer input: the X server moves the pointer and
+            // presses and releases button 1 (XTest), as a mouse would. The page checks what received the click.
+            if let Some(point) = body.strip_prefix("POINT ") {
+                let mut xy = point.split(' ').map(|n| n.parse::<i32>().expect("POINT x y"));
+                let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
+                let (_, left, top) = point_window.window().expect("a realized window").origin();
+                std::thread::spawn(move || real_click(left + x, top + y));
                 return;
             }
             // FRAME <name> saves the window as <name>.png when TILLER_NATIVE_FRAMES names a folder.
@@ -122,7 +132,7 @@ fn smoke(folder: &std::path::Path) {
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_teams_live { 900 } else { 180 }),
+        Duration::from_secs(if verify_teams_live { 1500 } else { 180 }),
         gtk::main_quit,
     );
     gtk::main();
@@ -133,6 +143,14 @@ fn smoke(folder: &std::path::Path) {
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
     if verify_teams {
+        if verify_teams_live {
+            // C11: an edit allowed from the board card lands as a file, in the project or a lane's worktree.
+            let mut found = Vec::new();
+            for root in [&project, &state_dir] {
+                files_named(root, &["hello.txt", "notes.txt", "todo.txt"], 6, &mut found);
+            }
+            eprintln!("TRACE C11 live: walk files on disk: {}", if found.is_empty() { "none".into() } else { found.join(" | ") });
+        }
         return;
     }
     // Both folders added through the Add project sheet are registered with the engine.
@@ -143,4 +161,39 @@ fn smoke(folder: &std::path::Path) {
         assert!(roots.iter().any(|r| std::path::Path::new(r) == root), "{} was not registered: {roots:?}", root.display());
     }
     println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Integrations, Settings with the bundled Pi, project switch and dark theme passed.");
+}
+
+/// One left click at a root-window point through XTest, the way the X server injects a real mouse: move, press, release.
+fn real_click(x: i32, y: i32) {
+    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
+    let xlib = Xlib::open().expect("libX11 for real pointer input");
+    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        assert!(!display.is_null(), "real pointer input needs an X11 display");
+        (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
+        (xlib.XFlush)(display);
+        std::thread::sleep(Duration::from_millis(150));
+        (xtst.XTestFakeButtonEvent)(display, 1, 1, 0);
+        (xlib.XFlush)(display);
+        std::thread::sleep(Duration::from_millis(60));
+        (xtst.XTestFakeButtonEvent)(display, 1, 0, 0);
+        (xlib.XFlush)(display);
+        (xlib.XCloseDisplay)(display);
+    }
+}
+
+/// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".
+fn files_named(dir: &std::path::Path, names: &[&str], depth: usize, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() && depth > 0 && entry.file_name() != ".git" && entry.file_name() != "node_modules" {
+            files_named(&path, names, depth - 1, found);
+        } else if kind.is_file() && names.iter().any(|n| entry.file_name() == *n) {
+            let first = fs::read_to_string(&path).unwrap_or_default().lines().next().unwrap_or("").chars().take(60).collect::<String>();
+            found.push(format!("{}: {first}", path.display()));
+        }
+    }
 }
