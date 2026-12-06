@@ -2217,8 +2217,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     const pdfPreview=await fetch('/api/projects/sample-project/reference?path=review.pdf');
     const pdfExcerpt=await pdfPreview.json();
-    if(!pdfPreview.ok||pdfExcerpt.source!=='pdf'||pdfExcerpt.text.trim()!=='Reviewed PDF fixture')
-      throw Error('The committed PDF did not produce a reviewed excerpt: '+(pdfExcerpt.error||'incorrect text'));
+    if(!pdfPreview.ok||pdfExcerpt.source!=='pdf'||pdfExcerpt.text?.trim()!=='Reviewed PDF fixture explains orbital motion.')
+      throw Error('Unexpected excerpt from review.pdf: '+(pdfExcerpt.error||JSON.stringify(pdfExcerpt.text)));
     const pdfReference={path:'review.pdf',start_line:null,end_line:null,version:pdfExcerpt.version};
     const pdfPrompt={text:'Summarize the document.',model:'GPT',references:[pdfReference]};
     const beforeAttach=await post('/api/chats/sample-chat/context/preview',pdfPrompt);
