@@ -226,6 +226,8 @@ async function calmSmoke() {
     throw Error('The picked project was not remembered');
   trace('Switched projects from the chip (' + items.join(', ') + ') and the pick was remembered');
 
+  await soloTask();
+
   named(document, 'button', 'Switch to Dark').click();
   await waitFor(() => named(document, 'button', 'Switch to Light'), 'The dark theme did not apply');
   for (const label of ['Files', 'Search', 'Changes', 'Terminal', 'Integrations']) {
@@ -242,6 +244,43 @@ async function calmSmoke() {
   await shot('settings-dark');
   trace('Dark theme frames taken for every panel, Add project and Settings');
   window.ipc.postMessage('PASS');
+}
+
+// Audit #6: a solo task started from New task opens its own conversation with what you asked, and a follow-up reaches
+// the engine, whose answer (accepted, or the reason it was not sent) shows where it was typed. Clicks are real pointer
+// input; text is set as typing would set it.
+async function soloTask() {
+  const main = document.querySelector('main');
+  const title = 'Write notes.txt with one line.';
+  await realClick(document.querySelector('button.c-newtask'), 'New task in the sidebar');
+  const dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet');
+  inputValue(dialog.querySelector('#c-newtask-text'), title);
+  await realClick(named(dialog, 'button', 'Start task'), 'Start task for a solo task');
+  await waitFor(() => !sheet('New task'), 'Start task did not start the solo task: ' + (sheet('New task')?.querySelector('[role="alert"]')?.textContent ?? 'no reason shown'));
+  const row = await waitFor(() => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => b.textContent.includes(title)), 'The solo task did not appear in the task list');
+  await realClick(row, 'the solo task in the task list');
+  const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');
+  await waitFor(() => log.textContent.includes(title), 'The solo conversation does not show the task you started: ' + log.textContent.slice(0, 200));
+  await shot('solo-conversation');
+  const box = main.querySelector('textarea[aria-label="Message"]');
+  inputValue(box, 'Also add a title line.');
+  await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');
+  const outcome = await waitFor(() => (box.value === '' ? 'accepted by the engine' : main.querySelector('.c-composer [role="alert"]')?.textContent), 'The follow-up got no answer from the engine', 150);
+  trace(`Solo task "${title}" started from New task, opened its own conversation (${row.getAttribute('data-task')}); the follow-up was ${outcome}`);
+  // Audit #11: Code opens a file the task changed or, with none, the project's file chooser; a pick opens that file.
+  const tabs = main.querySelector('[role="tablist"][aria-label="Task views"]');
+  await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Code')), 'the Code tab');
+  const code = await waitFor(() => main.querySelector('[role="tabpanel"][aria-label="Code"]'), 'The Code tab did not open');
+  const opened = await waitFor(() => code.querySelector('section[aria-label]') ?? code.querySelector('ul[aria-label="Project files"] button'), 'Code shows neither a file nor the file chooser', 150);
+  if (opened.tagName === 'BUTTON') {
+    named(code, 'button', 'README.md')?.scrollIntoView({ block: 'center' });
+    await realClick(named(code, 'button', 'README.md'), 'README.md in the Code tab chooser');
+    await waitFor(() => code.querySelector('section[aria-label="README.md"]')?.textContent.includes('# Desktop Markdown'), 'Code did not open README.md from its chooser');
+  }
+  const file = code.querySelector('section[aria-label]').getAttribute('aria-label');
+  await shot('code-tab');
+  trace(`Code tab opened ${file} ${opened.tagName === 'BUTTON' ? 'from its chooser (the task changed no file)' : 'as the file the task changed'}`);
+  await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Conversation')), 'the Conversation tab');
 }
 
 window.addEventListener('DOMContentLoaded', async () => {

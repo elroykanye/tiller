@@ -106,7 +106,15 @@ export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean
 
 /** Added/removed sum verified edits during this assignment. Files are distinct paths. */
 export interface AppliedEditCounts { added: number; removed: number; files: number }
-export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean }
+/** review is the automatic review's verdict when one finished (e.g. "Passed"), else null. */
+export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean; review?: string | null }
+/** A message to a chat (POST /api/chats/{id}/messages), as the engine's Input takes it. */
+export interface ChatMessage { text: string; chat_model: string; run_model: string; mode: string; auto: boolean; manual: boolean; request_id: string }
+/** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
+export interface SoloConversation {
+  runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
+  patch: string; model: string; messages: { speaker: string; text: string; runId: Id | null }[];
+}
 export interface ArchivedTask { teamId: Id; teamName: string; task: Task }
 export interface EditPrompt {
   id: Id; teamId: Id; laneId: Id | null; sessionId: Id; projectId: Id;

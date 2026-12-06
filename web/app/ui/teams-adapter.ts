@@ -1,8 +1,8 @@
 // One adapter from the engine contract (lib/teams-api.ts) to the frame's view model. When the real snapshot replaces the
 // mock, only the caller's data source changes.
-import type { EditPrompt, NativeConversation, Snapshot, SoloTask, Task, Team } from '../../lib/teams-api';
+import type { EditPrompt, NativeConversation, Snapshot, SoloConversation, SoloTask, Task, Team } from '../../lib/teams-api';
 import { changesFromNative, type TaskChanges } from './changes';
-import { conversationFromNative, type Conversation } from './conversation';
+import { conversationFromNative, parseUnifiedDiff, type ChatEntry, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
 export function formatTokens(n: number): string {
@@ -36,9 +36,37 @@ const SOLO: Record<string, TaskState> = {
   Queued: 'queued', Running: 'running', Checking: 'running', Delivering: 'running', Paused: 'paused', Blocked: 'blocked',
   Completed: 'done', Imported: 'done', Cancelled: 'stopped',
 };
+// A solo run's review is the engine's own independent review, not one a person answers: the note says whether it is
+// running or how it ended, and the task is never put in Ready to review (audit 4a4824d #6).
 function soloView(solo: SoloTask, project: string): CalmTask {
-  const state = solo.reviewPending ? 'review' : SOLO[solo.status] ?? 'blocked';
-  return { id: solo.id, title: solo.title, state, note: `Solo · ${solo.status}`, project, lane: null, branch: null };
+  const state = SOLO[solo.status] ?? 'blocked';
+  const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
+  return { id: solo.id, title: solo.title, state, note: `Solo · ${solo.status}${review}`, project, lane: null, branch: null };
+}
+
+/** Each solo task's conversation: the messages of its own run's chat, read by run id. */
+export function soloConversations(snapshot: Snapshot, reads: Record<string, SoloConversation>): Record<string, Conversation> {
+  const out: Record<string, Conversation> = {};
+  for (const solo of snapshot.soloTasks ?? []) {
+    const read = reads[solo.id];
+    if (!read || read.runId !== solo.id) continue;
+    const entries: ChatEntry[] = read.messages.map((m, i) => m.speaker === 'You'
+      ? { kind: 'you', id: `${solo.id}:${i}`, text: m.text }
+      : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text });
+    out[solo.id] = { running: SOLO[read.status] === 'running', policy: null, contextPercent: null, entries };
+  }
+  return out;
+}
+
+/** Each solo task's changes: the files in its own run's patch. */
+export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConversation>): Record<string, TaskChanges> {
+  const out: Record<string, TaskChanges> = {};
+  for (const solo of snapshot.soloTasks ?? []) {
+    const read = reads[solo.id];
+    if (!read || read.runId !== solo.id) continue;
+    out[solo.id] = { files: parseUnifiedDiff(read.patch).map((d) => ({ path: d.path, status: d.status, added: d.added, removed: d.removed, edits: [d], uncaptured: 0 })) };
+  }
+  return out;
 }
 
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }): CalmWorkspace {

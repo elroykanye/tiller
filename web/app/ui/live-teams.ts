@@ -3,12 +3,12 @@
 // to the engine. Every route exists here because the engine has it; the frame disables a control only when its route
 // is missing. After each post the state is read again, so what the screen shows is what the engine holds.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Command, Model, NativeConversation, Snapshot, Team } from '../../lib/teams-api';
+import type { Command, Model, NativeConversation, Snapshot, SoloConversation, SoloTask, Team } from '../../lib/teams-api';
 import type { TaskChanges } from './changes';
 import type { Conversation } from './conversation';
 import type { ChatRoutes, TeamData } from './frame';
 import type { CalmWorkspace } from './sample';
-import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
+import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, soloChanges, soloConversations, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
 import { newRequestId, type TeamsClient } from './teams-client';
 
 const ALLOW_ALL = 'Allowed, and this lane edits without asking';
@@ -31,11 +31,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
   const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
+  const [solos, setSolos] = useState<Record<string, SoloConversation>>({});
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
-  const state = useRef({ snapshot, natives });
-  state.current = { snapshot, natives };
+  const state = useRef({ snapshot, natives, solos });
+  state.current = { snapshot, natives, solos };
   const [models, setModels] = useState<Model[]>([]);
   useEffect(() => {
     let live = true;
@@ -79,21 +80,29 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     r.published = mine;
     setSnapshot(snap);
     setError(null);
-    await Promise.all(sessionRefs(snap).filter((ref) => !r.sessionOut.has(ref.sessionId)).map(async (ref) => {
-      r.sessionOut.add(ref.sessionId);
+    // Each lane session and each solo run is read on its own, keyed so a failure or a slow read stays with it.
+    const readOne = async <T,>(key: string, read: () => Promise<T>, keep: (value: T) => void) => {
+      if (r.sessionOut.has(key)) return;
+      r.sessionOut.add(key);
       try {
-        const native = await client.session(ref.projectId, ref.sessionId);
-        if ((r.sessionRead[ref.sessionId] ?? 0) > mine) return;
-        r.sessionRead[ref.sessionId] = mine;
-        setNatives((all) => ({ ...all, [ref.sessionId]: native }));
-        setSessionErrors((all) => { if (!(ref.sessionId in all)) return all; const { [ref.sessionId]: _ok, ...rest } = all; return rest; });
+        const value = await read();
+        if ((r.sessionRead[key] ?? 0) > mine) return;
+        r.sessionRead[key] = mine;
+        keep(value);
+        setSessionErrors((all) => { if (!(key in all)) return all; const { [key]: _ok, ...rest } = all; return rest; });
       } catch (err) {
-        // This session keeps what was last read and says it could not be read; the board and the other sessions go on.
-        if ((r.sessionRead[ref.sessionId] ?? 0) <= mine) setSessionErrors((all) => ({ ...all, [ref.sessionId]: err instanceof Error ? err.message : String(err) }));
+        // This read keeps what was last read and says it could not be read; the board and the other reads go on.
+        if ((r.sessionRead[key] ?? 0) <= mine) setSessionErrors((all) => ({ ...all, [key]: err instanceof Error ? err.message : String(err) }));
       } finally {
-        r.sessionOut.delete(ref.sessionId);
+        r.sessionOut.delete(key);
       }
-    }));
+    };
+    await Promise.all([
+      ...sessionRefs(snap).map((ref) => readOne(ref.sessionId, () => client.session(ref.projectId, ref.sessionId),
+        (native) => setNatives((all) => ({ ...all, [ref.sessionId]: native })))),
+      ...(client.soloConversation ? (snap.soloTasks ?? []).map((solo) => readOne(`solo:${solo.id}`, () => client.soloConversation!(project, solo.id),
+        (read) => setSolos((all) => ({ ...all, [solo.id]: read })))) : []),
+    ]);
   }, [client, project]);
 
   useEffect(() => {
@@ -164,17 +173,37 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }
   };
 
+  // A solo task talks to its own run's chat and stops by cancelling its own run (audit 4a4824d #6).
+  const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
+  const sendSolo = async (solo: SoloTask, text: string) => {
+    const model = state.current.solos[solo.id]?.model;
+    if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
+    if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
+    await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
+      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id }));
+  };
+
   const routes: Required<ChatRoutes> = {
     onSend: (taskId, text) => post(async () => {
+      const solo = soloOf(taskId);
+      if (solo) return sendSolo(solo, text);
       const r = session(taskId);
       const working = ['working', 'starting'].includes(state.current.natives[r.sessionId]?.state ?? '');
       await intent(`send|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: working ? 'steer' : 'send', request_id, text }));
     }),
     onQueue: (taskId, text) => post(async () => {
+      const solo = soloOf(taskId);
+      if (solo) return sendSolo(solo, text);
       const r = session(taskId);
       await intent(`queue|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: 'follow_up', request_id, text }));
     }),
     onStop: (taskId) => post(async () => {
+      const solo = soloOf(taskId);
+      if (solo) {
+        if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
+        await client.cancelRun(solo.id);
+        return;
+      }
       const r = session(taskId);
       const epoch = state.current.natives[r.sessionId]?.owner?.epoch;
       if (!epoch) throw new Error('No running writer to stop.');
@@ -202,9 +231,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
 
   const views = useMemo(() => snapshot ? {
     workspace: workspaceFromSnapshot(snapshot, { project, sample: false }),
-    conversations: withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
-    changes: changesFromSnapshot(snapshot, natives),
-  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, sessionErrors, project]);
+    conversations: { ...withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
+      ...withSoloReadErrors(snapshot, soloConversations(snapshot, solos), sessionErrors) },
+    changes: { ...changesFromSnapshot(snapshot, natives), ...soloChanges(snapshot, solos) },
+  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, solos, sessionErrors, project]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
     team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };
@@ -218,6 +248,16 @@ function withReadErrors(snapshot: Snapshot, conversations: Record<string, Conver
     const ref = sessionFor(team, task);
     const readError = ref ? errors[ref.sessionId] : undefined;
     if (readError) out[task.id] = { ...(out[task.id] ?? { running: false, contextPercent: null, entries: [] }), readError };
+  }
+  return out;
+}
+
+/** Marks each solo task whose run could not be read, keeping the entries of the last read that worked. */
+function withSoloReadErrors(snapshot: Snapshot, conversations: Record<string, Conversation>, errors: Record<string, string>): Record<string, Conversation> {
+  const out = { ...conversations };
+  for (const solo of snapshot.soloTasks ?? []) {
+    const readError = errors[`solo:${solo.id}`];
+    if (readError) out[solo.id] = { ...(out[solo.id] ?? { running: false, contextPercent: null, entries: [] }), readError };
   }
   return out;
 }

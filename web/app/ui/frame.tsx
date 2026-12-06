@@ -229,6 +229,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     setOverlay('settings');
   }, []);
 
+  // If the project closes while Code is showing, go back to the conversation rather than show a tab that is gone.
+  useEffect(() => { if (!projectId) setView((v) => (v === 'code' ? 'chat' : v)); }, [projectId]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -236,7 +239,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
       else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewTask(); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
-      else if (mod && e.key === '\\') { e.preventDefault(); setView((v) => (v === 'code' ? 'chat' : 'code')); }
+      // Code reads files from the open project, so with none open there is nothing for it to show (audit #11).
+      else if (mod && e.key === '\\') { e.preventDefault(); if (projectId) setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
         const t = workspace.tasks[Number(e.key) - 1];
         if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
@@ -244,7 +248,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [workspace.tasks, hasProject]);
+  }, [workspace.tasks, hasProject, projectId]);
 
   const commands = useMemo(() => [
     ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
@@ -363,7 +367,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <div className="c-views" role="tablist" aria-label="Task views">
                   <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
                   <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}</button>
-                  <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>
+                  {projectId && <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>}
                 </div>
               </div>
               <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
@@ -392,6 +396,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}
                     initialPath={pickedPath} />
+                ) : view === 'code' && projectId ? (
+                  // The first file the task changed (and that still exists), read from the project; Back to files is the chooser.
+                  <FilesPanel key={`${projectId}:${current.id}`} project={projectId}
+                    open={taskChanges.files.find((f) => f.status !== 'deleted')?.path ?? null} />
                 ) : (
                   <p className="c-empty">{current.note}</p>
                 )}

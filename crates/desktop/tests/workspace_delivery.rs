@@ -1933,6 +1933,30 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         PAGE
     );
 
+    // Audit 4a4824d #6: a solo run is read by its own id, with its own chat's entries and its own patch.
+    let conversation = request(&router, &format!("{runs}/{id}/conversation"), None).await;
+    assert_eq!(conversation["runId"], id);
+    assert_eq!(conversation["chatId"], run["chatId"]);
+    let state = request(&router, "/api/state", None).await;
+    let own: Vec<Value> = state["chats"].as_array().unwrap().iter()
+        .find(|c| c["id"] == run["chatId"]).unwrap()["messages"].as_array().unwrap().iter()
+        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]})).collect();
+    let read: Vec<Value> = conversation["messages"].as_array().unwrap().iter()
+        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]})).collect();
+    assert!(!own.is_empty());
+    assert_eq!(read, own, "the conversation is exactly the run's own chat");
+    let other = request(&router, &format!("{runs}/{consultation_id}/conversation"), None).await;
+    assert_ne!(other["chatId"], conversation["chatId"]);
+    assert_ne!(other["messages"], conversation["messages"]);
+    assert_eq!(conversation["patch"], ready["patch"]);
+    assert!(conversation["model"].is_string());
+    let patch = conversation["patch"].as_str().unwrap();
+    for line in PAGE.lines() {
+        assert!(patch.lines().any(|l| l == format!("+{line}")), "the applied file line {line:?} is not in the run's patch");
+    }
+    let unknown = call(&router, &format!("{runs}/no-such-run/conversation"), None).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND, "an unknown run is not an empty conversation: {}", unknown.1);
+
     let reviewed=request(&router,&runs,Some(json!({"task":"Independent receipt fixture","model":"GPT","review_model":"GPT","delivery":"review"}))).await;
     let reviewed = wait_run(
         &router,
@@ -1941,6 +1965,10 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     )
     .await;
     let receipt = &reviewed["review_receipt"];
+    // The board's solo row carries the automatic review's verdict, so the task can say whether it passed.
+    let board = request(&router, &format!("/api/v1/projects/{project_id}/teams"), None).await;
+    let row = board["soloTasks"].as_array().unwrap().iter().find(|t| t["id"] == reviewed["id"]).unwrap().clone();
+    assert_eq!(row["review"], "Passed");
     assert_eq!(
         receipt["session_id"].as_str().unwrap(),
         fs::read_to_string(folder.path().join("pi.sh.reviewer"))
