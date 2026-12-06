@@ -2,7 +2,7 @@
 // (lib/teams-api.ts). Copy and rules follow the approved prototype (tasks/active/_HARNESS/tiller-redesign/prototype.html).
 // Nothing here makes up a number: an unknown stays unknown and the screen says so.
 import type {
-  Authority, Budget, Command, InboxItem, Job, Lane, LaneSpec, ModelChoice, Rule, Rules, Source, Task, Team,
+  Authority, Budget, Command, EditPrompt, InboxItem, Job, Lane, LaneSpec, ModelChoice, Rule, Rules, Source, Task, Team,
 } from '../../lib/teams-api';
 import { formatTokens } from './teams-adapter';
 import type { TaskState } from './sample';
@@ -69,6 +69,24 @@ export function setAuth(rules: Rules, k: Rule, v: Authority): Rules | null {
 
 export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i.status === 'pending');
 export const needsYouCount = (team: Team): number => openInbox(team).length;
+
+/** One thing waiting on a person: the plan to approve, an inbox question or an edit to answer. */
+export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'inbox' | 'edit' };
+
+/**
+ * Everything in a team that waits on a person, as the board's Needs you section shows it. The bell reads this same list,
+ * so the two can never disagree (audit 4a4824d #10).
+ */
+export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[] {
+  const plan: Decision[] = team.plan && !team.plan.approved ? [{ key: `plan:${team.id}`, teamId: team.id, title: 'Approve the plan?', taskId: null, kind: 'plan' }] : [];
+  const inbox = openInbox(team).filter((i) => i.kind !== 'plan')
+    .map((i): Decision => ({ key: `inbox:${i.id}`, teamId: team.id, title: i.title, taskId: i.taskId, kind: 'inbox' }));
+  const edits = pendingEdits.filter((e) => e.teamId === team.id).map((e): Decision => ({
+    key: `edit:${e.id}`, teamId: team.id, title: `Apply edit to ${e.path}`, kind: 'edit',
+    taskId: team.lanes.find((l) => l.id === e.laneId)?.taskId ?? null,
+  }));
+  return [...plan, ...inbox, ...edits];
+}
 export const askCount = (team: Team): number => Object.values(team.rules).filter((v) => v === 'ask').length;
 
 export function laneDisplayState(lane: Lane, team: Team): LaneShown {

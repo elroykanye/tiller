@@ -10,6 +10,7 @@ import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
+import { teamDecisions, type Decision } from './team-model';
 import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
@@ -196,7 +197,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   }, []);
 
   const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
-  const needs = workspace.tasks.filter((t) => t.state === 'needs').length;
+  // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
+  // you which no decision already covers (sample data, a solo run).
+  const decisions: Decision[] = useMemo(() => (team?.teams ?? []).flatMap((t) => teamDecisions(t, team?.pendingEdits ?? [])), [team]);
+  const waitingTasks = workspace.tasks.filter((t) => t.state === 'needs' && !decisions.some((d) => d.taskId === t.id));
+  const needs = decisions.length + waitingTasks.length;
+  const openDecision = (d: Decision) => {
+    setOverlay(null);
+    if (d.taskId && workspace.tasks.some((t) => t.id === d.taskId)) openTask(d.taskId);
+    else { setTeamId(d.teamId); setLaneId(null); setMainMode('board'); }
+  };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
@@ -486,9 +496,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       {overlay === 'needs' && (
         <Dialog label="Needs you" onClose={() => setOverlay(null)}>
-          {workspace.tasks.some((t) => t.state === 'needs') ? (
-            <ul className="c-palette-list" aria-label="Tasks waiting on you">
-              {workspace.tasks.filter((t) => t.state === 'needs').map((t) => (
+          {needs > 0 ? (
+            <ul className="c-palette-list" aria-label="Waiting on you">
+              {decisions.map((d) => (
+                <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
+                  <span>{d.title}</span><span className="c-meta">{workspace.tasks.find((t) => t.id === d.taskId)?.title ?? (team?.teams.find((t) => t.id === d.teamId)?.name ?? 'Team')}</span></button></li>
+              ))}
+              {waitingTasks.map((t) => (
                 <li key={t.id}><button type="button" className="c-palette-item" onClick={() => { setOverlay(null); openTask(t.id); }}>
                   <span>{t.title}</span><span className="c-meta">{t.note}</span></button></li>
               ))}

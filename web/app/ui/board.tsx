@@ -9,7 +9,7 @@ import { Icon } from './team-icons';
 import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag,
+  envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions,
   slotsText, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -103,7 +103,7 @@ export function TeamBoard(props: TeamBoardProps) {
   const settled = team.inbox.filter((i) => i.status !== 'pending').slice(-2);
   const planPending = !!team.plan && !team.plan.approved;
   const edits = pendingEdits.filter((e) => e.teamId === team.id);
-  const needs = open.length + edits.length + (planPending ? 1 : 0);
+  const needs = teamDecisions(team, pendingEdits).length;
   const mst = teamManagerState(team);
   const paused = team.state === 'paused';
   const backlog = team.tasks.filter((t) => t.state === 'backlog');

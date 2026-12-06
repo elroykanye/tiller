@@ -215,3 +215,51 @@ describe('a New task draft survives a rejection (engine check 0a73023, audit #9)
     expect(within(sheet).getByRole('textbox')).toHaveValue('team draft');
   });
 });
+
+describe('the bell and the board read the same decisions (audit #10)', () => {
+  // Audit (4a4824d) #10: "With a team-level approval and no task row, the bell count, dialog and board must all show
+  // the same actionable item."
+  const budgetAsk = { id: 'ib-budget', laneId: null, taskId: null, kind: 'budget' as const, title: 'Raise the token budget to 600k?',
+    proposed: 'Raise the limit', tried: 'Paused at 90%', recommendation: 'Raise once', choices: [{ id: 'yes', label: 'Raise' }, { id: 'no', label: 'Keep' }],
+    status: 'pending' as const, answer: null };
+  const quiet = { ...sampleWorkspace, tasks: sampleWorkspace.tasks.filter((t) => t.state !== 'needs') };
+  const teamOnly = () => {
+    const t = structuredClone(mockSnapshot.teams[0]);
+    for (const i of t.inbox) i.status = 'answered';
+    t.inbox.push(budgetAsk);
+    return { teams: [t], templates: [], models: [], pendingEdits: [] };
+  };
+
+  it('counts a team-level approval with no task, lists it, and opens it on the board', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={quiet} team={teamOnly()} routes={{ onTeamCommand: vi.fn() }} />);
+    await user.click(screen.getByRole('button', { name: '1 need you' }));
+    const list = screen.getByRole('dialog', { name: 'Needs you' });
+    await user.click(within(list).getByRole('button', { name: /Raise the token budget to 600k\?/ }));
+    expect(screen.getByRole('article', { name: 'Raise the token budget to 600k?' })).toBeInTheDocument();
+  });
+
+  it('shows the same count as the board Needs you section, edits included', async () => {
+    const user = userEvent.setup();
+    const team = { ...teams, pendingEdits: mockSnapshot.pendingEdits ?? [] };
+    render(<CalmFrame workspace={quiet} team={team} routes={{ onTeamCommand: vi.fn() }} />);
+    const bell = screen.getByRole('button', { name: /need you$/ });
+    const n = Number(bell.getAttribute('aria-label')!.split(' ')[0]);
+    await user.click(screen.getByRole('button', { name: /^Board/ }));
+    const manager = screen.getByRole('region', { name: 'Manager' });
+    expect(within(manager).getByText('Needs you').nextElementSibling).toHaveTextContent(String(n));
+    expect(n).toBeGreaterThan(0);
+  });
+
+  it('counts a task waiting on a team question once, and picking it opens that task', async () => {
+    const user = userEvent.setup();
+    const t = structuredClone(mockSnapshot.teams[0]);
+    t.inbox = t.inbox.filter((i) => i.id === 'ib-npm');
+    const ws = { ...sampleWorkspace, tasks: [{ id: 'other', title: 'Something else', state: 'running' as const, note: 'Working', project: 'p', lane: null, branch: null }, { id: 'cal', title: 'Calendar export', state: 'needs' as const, note: 'Allow npm install ics?', project: 'p', lane: null, branch: null }] };
+    render(<CalmFrame workspace={ws} team={{ teams: [t], templates: [], models: [], pendingEdits: [] }} routes={{ onTeamCommand: vi.fn() }} />);
+    expect(document.querySelector('[data-task="cal"]')).not.toHaveAttribute('aria-current', 'true');
+    await user.click(screen.getByRole('button', { name: '1 need you' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Needs you' })).getByRole('button', { name: /Allow npm install ics\?/ }));
+    expect(document.querySelector('[data-task="cal"]')).toHaveAttribute('aria-current', 'true');
+  });
+});
