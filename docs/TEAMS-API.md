@@ -1,0 +1,29 @@
+# Teams API v1
+
+The board, activity rail, lane inspector, wizard and team channel use a project-scoped service. The wire types are in [teams-api.ts](../web/lib/teams-api.ts). Coordinates, open panels, wizard progress and drag state belong to the frontend. One Pi session owns each lane's conversation. Tiller owns the scheduling and policy records.
+
+## Endpoints
+
+| Method and route | Meaning |
+| --- | --- |
+| GET /api/v1/projects/{project}/teams | Return Snapshot, including the committed event cursor and team templates. |
+| POST /api/v1/projects/{project}/teams/commands | Accept CommandRequest from the local desktop, return Receipt after the state transition is durable. |
+| GET /api/v1/projects/{project}/teams/events?after={cursor} | Return EventPage in sequence order. Refetch the snapshot after events, or when reset is true. An empty page keeps the caller's cursor. |
+
+Use a fresh requestId per human intent and reuse it on retries. Creation has null teamId and revision. Other commands require the team ID and last observed revision. A repeated identical request returns its original receipt. A different payload with the same key or a stale revision returns 409. Missing project, team, lane or task returns 404. Invalid commands return 400 and prohibited operations return 403. Failures have an error string. A request ID, inbox item, and approval belong to their originating project.
+
+## UI requests
+
+- Wizard and empty board: list templates, collect a TeamSpec, then create. Show planning until the manager supplies its actual plan. Submit approve_plan against that plan revision. Creating a team never implicitly approves the plan.
+- Board and rail: display Team, Lane, Task and Budget from a single snapshot. A queued lane owns no running slot. Show pausing until the running turn acknowledges its boundary. Tasks stay attributable to their original history across lane moves. Both menu moves and drag-and-drop submit move_task.
+- Lane inspector: edit name, scope, environment, exact model or permission, toggle status, set deadlines and token caps. Stop now requires explicit confirmation. Handover and stop preserves a checkpoint. Remove becomes available only after work is quiescent.
+- Team controls: pause/resume, stop a specific provider, stop all lanes in this team, save as template, handover or delete. Show the affected team before confirmation. A team deletion preserves task evidence.
+- Inbox: present pending Ask decisions, what was tried, the recommended option and the exact proposed action. Bind answers to itemId and a supplied choiceId. Prior approval does not transfer to changed content.
+- Channel: resolve recipients to IDs. Mentioning @Name selects a lane; a name is not an identity or permission grant. Show manager, lane and service updates with timestamps. Display overdue status from deadlines in the configured timezone.
+- Runtime: report real provider usage in raw tokens; flag estimates. Smaller-model fallback requires a configured exact model. Unavailable providers or execution environments surface a reason; a Docker lane must not silently execute on the host.
+
+## Engine requirements
+
+Slot ownership, budget exhaustion, plan approval and permissions are enforced when the service dispatches an effect. Session ownership and task ownership are independent. A coordinator may not grant authority by putting a command in channel text. Live writes and messages to people require a specific human decision or a denial. Credential-file reads are always denied. The opposite-vendor selector resolves against the author being reviewed. Tickets and external effects retain provenance and request identity through retries and restart.
+
+C1–C7 cover creation and plan approval. C8–C10 cover controls and reassignment. C11–C12 cover inbox and channel. C13–C15 cover dispatch, budgets, refill and overdue work. C16–C17 distinguish prototype fixtures from real provider and process evidence. The API contract is a client target; it does not assert that these runtime flows have passed acceptance.
