@@ -68,12 +68,7 @@ async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>
         return response(StatusCode::METHOD_NOT_ALLOWED, "text/plain", Vec::new());
     }
 
-    let asset = if path == "/" {
-        "index.html"
-    } else {
-        path.trim_start_matches('/')
-    };
-    if let Some(file) = UI.get_file(asset) {
+    if let Some(file) = ui_asset(path) {
         let mime = mime_guess::from_path(file.path()).first_or_octet_stream();
         let bytes = if parts.method == Method::HEAD {
             Vec::new()
@@ -83,6 +78,19 @@ async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>
         return response(StatusCode::OK, mime.essence_str(), bytes);
     }
     response(StatusCode::NOT_FOUND, "text/plain", Vec::new())
+}
+
+/// The exported UI file for a path. A route without an extension also tries its exported `.html` page, so links such as
+/// `/classic` work the same in the desktop as in the dev server.
+fn ui_asset(path: &str) -> Option<&'static include_dir::File<'static>> {
+    let asset = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    if asset.split('/').any(|part| part == ".." || part.is_empty()) {
+        return None;
+    }
+    UI.get_file(asset).or_else(|| {
+        let last = asset.rsplit('/').next().unwrap_or(asset);
+        (!last.contains('.')).then(|| UI.get_file(format!("{asset}.html"))).flatten()
+    })
 }
 
 fn response(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
@@ -649,6 +657,17 @@ pub fn webview<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_routes_resolve_without_their_html_suffix() {
+        let name = |path: &str| ui_asset(path).map(|file| file.path().to_string_lossy().into_owned());
+        assert_eq!(name("/").as_deref(), Some("index.html"));
+        assert_eq!(name("/classic").as_deref(), Some("classic.html"));
+        assert_eq!(name("/classic.html").as_deref(), Some("classic.html"));
+        assert_eq!(name("/calm").as_deref(), Some("calm.html"));
+        assert_eq!(name("/no-such-page"), None);
+        assert_eq!(name("/../Cargo.toml"), None);
+    }
 
     #[test]
     fn evidence_export_validates_run_id_and_preserves_existing_files() {
