@@ -201,7 +201,7 @@ async function teamsLive(teams) {
   trace(`Models arrived ${Math.round((Date.now() - waited) / 1000)} s after the Manager step opened: ${[...model.options].map(o => o.textContent).join(', ')}`);
   await walkClick('A goal in words', wizard);
   walkSet(await walkWait(() => wizard.querySelector('textarea[aria-label="Goal"]'), 'No goal field'),
-    'Create hello.txt containing the word hello, and notes.txt containing the word notes. One file per lane, nothing else.');
+    'Three tasks, one file each: hello.txt containing the word hello, notes.txt containing the word notes, and todo.txt containing the word todo. Two lanes, so one task waits in a queue. Nothing else.');
   await frame('live-c3-manager');
   await walkClick('Next', wizard);
   for (let i = 1; i <= 2; i++) {
@@ -267,33 +267,111 @@ async function teamsLive(teams) {
   if (direct.to !== writer.id) throw Error('@Writer went to ' + direct.to);
   trace(`C12 live: the manager message reached the channel (to ${sent.to}); @Writer went to the Writer lane only`);
 
-  // C13, C11, C12 replies: watch the board for up to six minutes and record what it shows.
-  const seen = { queuedWhileRunning: false, budgetMoved: false, needs: 0, replies: new Set(), states: new Set() };
+  // C14: leave a task unassigned (move the queued one to Backlog) and watch the manager assign it again.
+  let unassigned = null;
+  {
+    const t = await walkWait(async () => { const x = await now(); return x.tasks.some(k => k.state === 'queued' && k.laneId) && x; }, 'No task was queued after approval', minutes(2)).catch(() => null);
+    const task = t?.tasks.find(k => k.state === 'queued' && k.laneId);
+    if (task) {
+      await walkClick('Move ' + task.title);
+      (await walkWait(() => [...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === 'Backlog'), 'No Backlog in the card menu')).click();
+      await walkWait(async () => (await now()).tasks.find(k => k.id === task.id).laneId == null, 'Moving the task to Backlog did not reach the engine');
+      unassigned = { id: task.id, title: task.title, at: new Date().toISOString() };
+      await frame('live-c14-backlog');
+      trace('C14 live: "' + task.title + '" moved to Backlog, unassigned');
+    } else trace('C14 live: no queued task to move to Backlog (both started at once)');
+  }
+
+  // C15: a deadline one minute ahead on a lane that holds a task.
+  let deadline = null;
+  const setDeadline = async (lane, tz) => {
+    const hhmm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(Date.now() + 60000));
+    await walkClick(lane.name + ' settings');
+    const field = await walkWait(() => document.querySelector('#lp-dl'), 'No deadline field in the lane panel');
+    walkSet(field, hhmm);
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await walkWait(async () => (await now()).lanes.find(l => l.id === lane.id).deadline, 'The deadline did not reach the engine');
+    await frame('live-c15-deadline');
+    const close = [...document.querySelectorAll('aside.c-lp button')].find(b => b.getAttribute('aria-label') === 'Close');
+    close?.click();
+    return { lane: lane.name, hhmm, set: new Date().toISOString(), due: (await now()).lanes.find(l => l.id === lane.id).deadline };
+  };
+
+  // C13, C11, C12 replies: watch the board for up to eight minutes; answer each request card. An edit card is allowed from
+  // the board (C11: the lane's file must land); for other cards the first is denied and the rest take their first choice.
+  const seen = { queuedWhileRunning: false, budgetMoved: false, cards: [], replies: new Set(), states: new Set(), reassigned: null, overdue: [] };
+  const answered = new Set();
   const start = (await now()).budget?.used ?? 0;
   let last = null;
-  for (let i = 0; i < 72; i++) {
+  for (let i = 0; i < 96; i++) {
     const t = await now();
     last = t;
     t.lanes.forEach(l => seen.states.add(l.name + ' ' + l.state));
     if (t.lanes.some(l => l.state === 'running') && t.lanes.some(l => l.state === 'queued')) seen.queuedWhileRunning = true;
     if ((t.budget?.used ?? 0) > start) seen.budgetMoved = true;
-    seen.needs = Math.max(seen.needs, document.querySelectorAll('article.c-inb').length);
-    t.channel.filter(m => m.from !== 'human' && m.at >= sent.at).forEach(m => seen.replies.add(m.from + ': ' + m.text.slice(0, 80)));
-    if (seen.queuedWhileRunning && i % 6 === 0) await frame('live-c13-queued');
-    if (t.tasks.length && t.tasks.every(task => ['complete', 'ready_for_review', 'stopped'].includes(task.state)) && seen.replies.size) break;
+    t.channel.filter(m => m.from !== 'human' && m.at >= sent.at).forEach(m => seen.replies.add(m.from + ': ' + m.text.slice(0, 100)));
+    if (!deadline) {
+      const busy = t.lanes.find(l => l.taskId && l.state === 'running');
+      if (busy) { deadline = await setDeadline(busy, t.limits.timezone); trace('C15 live: deadline ' + deadline.hhmm + ' set on ' + deadline.lane + ' (due ' + deadline.due + ')'); }
+    } else if (Date.parse(deadline.due) <= Date.now()) {
+      t.channel.filter(m => m.at >= deadline.due && m.from !== 'human').forEach(m => { const x = m.from + ': ' + m.text.slice(0, 140); if (!seen.overdue.includes(x)) seen.overdue.push(x); });
+    }
+    if (unassigned && !seen.reassigned) {
+      const k = t.tasks.find(x => x.id === unassigned.id);
+      if (k?.laneId) seen.reassigned = { lane: t.lanes.find(l => l.id === k.laneId)?.name, notice: t.channel.filter(m => m.at >= unassigned.at && /assign/i.test(m.text)).map(m => m.from + ': ' + m.text.slice(0, 100)).join(' | ') || 'none' };
+    }
+    for (const card of [...document.querySelectorAll('article.c-inb')]) {
+      const label = card.getAttribute('aria-label');
+      if (label === 'Approve the plan?' || card.dataset.done === 'true' || answered.has(card)) continue;
+      const buttons = [...card.querySelectorAll('.c-inb-acts button')];
+      if (!buttons.length) continue;
+      const deny = buttons.find(b => /^(no|deny|not)/i.test(b.textContent.trim()));
+      const allow = label?.startsWith('Apply edit to') ? buttons.find(b => b.textContent.trim() === 'Allow') : null;
+      const pick = allow ?? (seen.cards.length === 0 && deny ? deny : buttons[0]);
+      seen.cards.push({ title: label, text: card.innerText.replace(/\s+/g, ' ').slice(0, 300), choices: buttons.map(b => b.textContent.trim()), picked: pick.textContent.trim() });
+      await frame('live-c11-card-' + seen.cards.length);
+      answered.add(card);
+      pick.click();
+      const confirm = await walkWait(() => [...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent.trim() === pick.textContent.trim()), 'no confirm', 10).catch(() => null);
+      confirm?.click();
+    }
+    if (seen.queuedWhileRunning && i % 8 === 0) await frame('live-c13-queued');
+    const settled = t.tasks.length && t.tasks.every(task => ['complete', 'ready_for_review', 'stopped'].includes(task.state));
+    const deadlineDone = !deadline || seen.overdue.length || Date.parse(deadline.due) + minutes(3) < Date.now();
+    if (settled && seen.replies.size && deadlineDone && (!unassigned || seen.reassigned)) break;
+    // Stop is proved on a lane that is still running: once the deadline is observed, stop while work is live.
+    if (deadlineDone && seen.cards.length && t.lanes.some(l => l.state === 'running')) { seen.stopWhileRunning = true; break; }
     await new Promise(r => setTimeout(r, 5000));
   }
   await frame('live-board-after-run');
+  const inbox = (last.inbox ?? []).map(x => x.title + ' -> ' + x.status + (x.answer ? ' (' + (x.choices?.find(c => c.id === x.answer)?.label ?? x.answer) + ')' : ''));
   trace(`C13 live: one running while another queued: ${seen.queuedWhileRunning}; budget moved: ${seen.budgetMoved} (${start} -> ${last.budget?.used}); lane states seen: ${[...seen.states].join(', ')}`);
-  trace(`C11 live: most Needs-you cards on the board at once: ${seen.needs}`);
+  trace(`C11 live: ${seen.cards.length} request cards answered: ${JSON.stringify(seen.cards)}; engine inbox: ${inbox.join(' | ') || 'empty'}`);
   trace(`C12 live: replies in the channel after the message: ${[...seen.replies].join(' | ') || 'none'}`);
+  trace(`C14 live: ${unassigned ? 'reassigned: ' + JSON.stringify(seen.reassigned) : 'not exercised'}`);
+  trace(`C15 live: ${deadline ? 'after the deadline the channel shows: ' + (seen.overdue.join(' | ') || 'nothing') : 'no lane held a running task to set a deadline on'}`);
   trace(`Tasks at the end: ${last.tasks.map(t => t.title + ' ' + t.state).join('; ')}`);
 
   // Stop every lane so nothing keeps spending.
+  const lanesBrief = x => x.lanes.map(l => ({ name: l.name, state: l.state, taskId: l.taskId ?? null, stopRequested: l.stopRequested ?? null, status: (l.status ?? '').slice(0, 120) }));
+  const beforeStop = await now();
+  trace('Before Stop: team ' + beforeStop.state + ' ' + JSON.stringify(lanesBrief(beforeStop)) + (seen.stopWhileRunning ? '' : '; NOTE: no lane was running at Stop'));
   await walkClick('Stop');
   (await walkWait(() => [...document.querySelectorAll('[role="menu"] button, [role="menuitem"]')].find(b => b.textContent.includes('Stop every lane')), 'No Stop every lane')).click();
   (await walkWait(() => [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find(b => b.textContent.trim() === 'Stop every lane'), 'No stop confirmation')).click();
-  await walkWait(async () => (await now()).lanes.every(l => ['stopped', 'pausing'].includes(l.state)), 'Stop every lane did not stop the live team', minutes(2));
-  trace('Live team stopped: ' + (await now()).lanes.map(l => l.name + ' ' + l.state).join(', '));
+  const stopAt = new Date().toISOString();
+  await walkWait(async () => (await now()).lanes.every(l => ['stopped', 'pausing'].includes(l.state)), 'Stop every lane did not stop the live team', minutes(2)).catch(async (failure) => {
+    const x = await now();
+    await frame('live-stop-failed');
+    trace('Stop failed. Team ' + x.state + ' ' + JSON.stringify(lanesBrief(x)) + ' status line: ' + (document.querySelector('[role="status"]')?.textContent || 'none')
+      + ' channel since Stop: ' + x.channel.filter(m => m.at >= stopAt).map(m => m.from + ': ' + m.text.slice(0, 120)).join(' | '));
+    throw failure;
+  });
+  // Stopped lanes must stay stopped: watch a further minute.
+  const settledStop = await now();
+  await new Promise(r => setTimeout(r, minutes(1)));
+  const after = await now();
+  trace('Live team stopped: ' + settledStop.state + ' ' + JSON.stringify(lanesBrief(settledStop)) + '; one minute later: ' + after.state + ' ' + JSON.stringify(lanesBrief(after)));
+  if (!after.lanes.every(l => ['stopped', 'pausing'].includes(l.state))) throw Error('A stopped lane came back: ' + JSON.stringify(lanesBrief(after)));
   window.ipc.postMessage('PASS');
 }
