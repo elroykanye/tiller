@@ -28,6 +28,11 @@ pub enum RuntimeEvent {
         text: String,
         entry_id: String,
     },
+    FallbackRequested {
+        lane_id: String,
+        session_id: String,
+        claim: String,
+    },
     ClaimInterrupted {
         lane_id: String,
         task_id: String,
@@ -294,6 +299,47 @@ pub(crate) fn apply(
                 json!(entry_id);
             team["channel"].as_array_mut().unwrap().last_mut().unwrap()["reply"] = json!(reply);
             Ok(("channel", key))
+        }
+        RuntimeEvent::FallbackRequested {
+            lane_id,
+            session_id,
+            claim,
+        } => {
+            let lane = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["id"] == lane_id)
+                .ok_or_else(|| conflict("Lane no longer exists"))?;
+            let model = &lane["session"]["model"];
+            let target = model["provider"]
+                .as_str()
+                .map(|p| &team["limits"]["smallerModels"][p])
+                .filter(|m| m.is_object() && *m != model)
+                .ok_or_else(|| conflict("No different fallback model configured"))?
+                .clone();
+            if team["state"] != "active"
+                || team["limits"]["exhaustion"] != "smaller"
+                || !consumed(&team["budget"])
+                || consumed(&lane["budget"])
+                || lane["session"]["id"] != session_id
+                || lane["state"] != "running"
+            {
+                return Err(conflict("The current lane cannot switch models"));
+            }
+            let task_id = lane["taskId"]
+                .as_str()
+                .ok_or_else(|| conflict("No assigned task"))?
+                .to_owned();
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim
+                || !task["report"].is_null()
+                || task["handoverRequested"] == true
+            {
+                return Err(conflict("Assignment changed before model handoff"));
+            }
+            task["fallbackRequest"] = json!({"claim":claim,"target":target});
+            Ok(("task", task_id))
         }
         RuntimeEvent::ClaimInterrupted {
             lane_id,
@@ -602,6 +648,7 @@ pub(crate) fn apply(
             t["state"] = json!("running");
             t["claim"] = json!(grant);
             t["report"] = Value::Null;
+            t["fallbackRequest"] = Value::Null;
             t["progress"] = json!("Assigned to lane");
             note(
                 team,
@@ -803,6 +850,9 @@ pub(crate) fn apply(
             summary,
             commit,
         } => {
+            let fallback_policy =
+                team["state"] == "active" && team["limits"]["exhaustion"] == "smaller";
+            let fallbacks = team["limits"]["smallerModels"].clone();
             let decisions: Vec<Value> = team["inbox"]
                 .as_array()
                 .unwrap()
@@ -863,6 +913,19 @@ pub(crate) fn apply(
                 } else {
                     "queued"
                 });
+            } else if !stopped
+                && !paused
+                && fallback_policy
+                && t["report"].is_null()
+                && t["fallbackRequest"]["claim"] == claim
+                && t["fallbackRequest"]["target"]["provider"]
+                    .as_str()
+                    .is_some_and(|p| fallbacks[p] == t["fallbackRequest"]["target"])
+                && matches!(outcome, Outcome::Interrupted | Outcome::Blocked)
+            {
+                t["state"] = json!("queued");
+                t["progress"] =
+                    json!("Context saved. Queued to continue after the budget handoff.");
             } else {
                 t["state"] = json!(match outcome {
                     Outcome::Complete => "complete",
@@ -882,6 +945,57 @@ pub(crate) fn apply(
             }
             let entry = note(team, "service", "team", &reason, at, None);
             Ok(("channel", entry))
+        }
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_interrupted_assignment_with_a_requested_fallback_is_requeued() {
+        let model = json!({"provider":"test","id":"small"});
+        let team = json!({"id":"team","state":"active","limits":{"timezone":"UTC","exhaustion":"smaller","smallerModels":{"test":model}},
+            "budget":{"day":"1970-01-01","used":100,"limit":100},"channel":[],"inbox":[],
+            "lanes":[{"id":"lane","state":"running","taskId":"task","budget":{"day":"1970-01-01","used":5,"limit":10},
+                      "session":{"id":"pi","cwd":"/project","model":{"provider":"test","id":"large"}}}],
+            "tasks":[{"id":"task","state":"running","claim":"claim","laneId":"lane"}]});
+        for requested in [true, false] {
+            let mut current = team.clone();
+            if requested {
+                apply(
+                    &mut current,
+                    RuntimeEvent::FallbackRequested {
+                        lane_id: "lane".into(),
+                        session_id: "pi".into(),
+                        claim: "claim".into(),
+                    },
+                    0,
+                    "now",
+                )
+                .unwrap();
+            }
+            apply(
+                &mut current,
+                RuntimeEvent::Settled {
+                    lane_id: "lane".into(),
+                    session_id: "pi".into(),
+                    claim: "claim".into(),
+                    task_id: "task".into(),
+                    entry_id: "entry".into(),
+                    outcome: Outcome::Interrupted,
+                    summary: "Paused mid-task".into(),
+                    commit: None,
+                },
+                0,
+                "now",
+            )
+            .unwrap();
+            let task = &current["tasks"][0];
+            assert_eq!(task["state"], if requested { "queued" } else { "stopped" });
+            assert_eq!(task["checkpoint"]["entryId"], "entry");
+            assert!(task["claim"].is_null());
         }
     }
 }

@@ -1472,6 +1472,37 @@ pub(super) async fn native(
             if (full && !fallback)
                 || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
             {
+                let claim = active_delivery
+                    .and_then(|d| d["details"]["key"].as_str())
+                    .and_then(|k| k.strip_prefix("peer:"));
+                if full
+                    && !fallback
+                    && team["limits"]["exhaustion"] == "smaller"
+                    && let Some(claim) = claim
+                    && model["provider"]
+                        .as_str()
+                        .is_some_and(|p| team["limits"]["smallerModels"][p].is_object())
+                {
+                    match store.record(
+                        &binding.project,
+                        &binding.team,
+                        &format!("fallback-{claim}"),
+                        tiller_teams::RuntimeEvent::FallbackRequested {
+                            lane_id: id.into(),
+                            session_id: session.into(),
+                            claim: claim.into(),
+                        },
+                        evidence_now() as i64,
+                    ) {
+                        Ok(_) => {
+                            return Ok(
+                                json!({"allowed":false,"reason":"Budget reached. The assigned lane will continue from its checkpoint with the configured smaller model."}),
+                            );
+                        }
+                        Err(Error::Conflict(_)) => {}
+                        Err(e) => return Err(format!("{e:?}")),
+                    }
+                }
                 return Ok(json!({"allowed":false,"reason":"The daily token budget was reached"}));
             }
             let key = active_delivery.and_then(|d| d["details"]["key"].as_str());
