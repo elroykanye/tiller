@@ -57,7 +57,14 @@ async function realClick(el, label, at = 'centre') {
 async function realInput() {
   const main = document.querySelector('main');
   // An open project with no tasks: No tasks yet with New task, which opens the sheet; with no team it says why.
-  await waitFor(() => main.querySelector('h1')?.textContent === 'No tasks yet', 'An open project with no tasks shows no empty state');
+  const t0 = Date.now();
+  try {
+    await waitFor(() => main.querySelector('h1')?.textContent === 'No tasks yet', 'An open project with no tasks shows no empty state');
+  } catch (err) {
+    // Say what was on screen instead, so a failure names its cause (reading, an engine error, or something else).
+    throw Error(`${err.message}; after ${Date.now() - t0} ms the main pane shows: ${JSON.stringify(main.textContent.trim().slice(0, 300))}`);
+  }
+  trace(`No tasks yet showed ${Date.now() - t0} ms after the project opened`);
   await realClick(named(main, 'button', 'New task'), 'New task in the empty state');
   let dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet on a real click');
   await shot('real-newtask-light');
