@@ -32,3 +32,14 @@ it('creates a file and refreshes the tree', async () => {
   expect(await screen.findByRole('button', { name: 'hello.txt' })).toBeInTheDocument();
   expect(request).toHaveBeenCalledWith('projects/p/tree', { action: 'create_file', path: 'hello.txt' });
 });
+
+it('blocks renaming an item when an open editor needs to be closed', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: [{ path: 'note.txt', kind: 'file' }] });
+  render(<FileTree project="p" onOpen={() => {}} beforeRename={() => 'Close the editor first.'} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'note.txt' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'New path' }), { target: { value: 'other.txt' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rename item' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Close the editor first.');
+  expect(request).toHaveBeenCalledTimes(1);
+});

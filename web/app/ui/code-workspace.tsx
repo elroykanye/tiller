@@ -60,7 +60,7 @@ function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
     </div>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {filter && paths.length === 4000 && <p className="c-meta">The current quick-open index may be incomplete. Browse folders to see all files.</p>}
-    <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} /></details>
+    <details><summary>Browse folders</summary><FileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before renaming. Save or discard any changes first.' : null} /></details>
     {filter && <ul className="c-palette-list" aria-label="Matching files">
       {paths.filter((path) => path.toLowerCase().includes(filter.toLowerCase())).slice(0, 50).map((path) => <li key={path}>
         <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>

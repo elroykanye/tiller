@@ -41,7 +41,7 @@ function FolderContents({ project, folder, onOpen, onSelect }: { project: string
     {entries.length > shown && <li><button className="c-btn" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</button> <button className="c-btn" type="button" onClick={() => setShown(entries.length)}>Show all</button></li>}
   </ul>;
 }
-export function FileTree({ project, onOpen }: { project: string; onOpen: (path: string) => void }) {
+export function FileTree({ project, onOpen, beforeRename }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null }) {
   const [round, setRound] = useState(0);
   const [selected, setSelected] = useState<Entry | null>(null);
   const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | null>(null);
@@ -55,6 +55,10 @@ export function FileTree({ project, onOpen }: { project: string; onOpen: (path: 
   };
   const submit = async () => {
     if (!action || !path.trim() || busy) return;
+    if (action === 'rename' && selected && beforeRename) {
+      const problem = beforeRename(selected.path);
+      if (problem) { setError(problem); return; }
+    }
     const body = action === 'rename' ? { action, source: selected?.path, destination: path } : { action, path };
     setBusy(true); setError(null);
     try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); }
