@@ -16,6 +16,8 @@ const ALLOW_ALL = 'Allowed, and edits allowed for this task';
 export type LiveTeams = {
   status: 'loading' | 'live' | 'error'; error: string | null;
   workspace: CalmWorkspace; conversations: Record<string, Conversation>; changes: Record<string, TaskChanges>; routes: Required<ChatRoutes>;
+  /** Reads the engine again now. */
+  retry: () => void;
 };
 
 export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number } = {}): LiveTeams {
@@ -105,5 +107,5 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     changes: changesFromSnapshot(snapshot, natives),
   } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, project]);
 
-  return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes };
+  return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh() };
 }

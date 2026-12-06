@@ -120,10 +120,12 @@ const NO_CONVERSATIONS: Record<string, Conversation> = {};
 const NO_CHANGES: Record<string, TaskChanges> = {};
 const NO_ROUTES: ChatRoutes = {};
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null }: {
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null }: {
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
+  /** What the main pane says when there is no task to show, e.g. the engine could not be read, with an optional retry. */
+  empty?: { title: string; detail?: string; onRetry?: () => void } | null;
 }) {
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
@@ -245,6 +247,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </nav>
 
         <main className="c-main">
+          {!current && empty && (
+            <div className="c-main-body">
+              <div className="c-empty">
+                <h1 className="c-headline">{empty.title}</h1>
+                {empty.detail && <p>{empty.detail}</p>}
+                {empty.onRetry && <button type="button" className="c-btn c-btn-primary" onClick={empty.onRetry}>Retry</button>}
+              </div>
+            </div>
+          )}
           {current && (
             <>
               <div className="c-main-head">
@@ -324,7 +335,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <span className="c-status-right">
           {needs > 0 && <span className="c-status-needs"><Bell size={12} aria-hidden="true" /> {needs} needs you</span>}
           <span>{running} running</span>
-          <span>Today {workspace.spendToday}</span>
+          {workspace.spendToday && <span>Today {workspace.spendToday}</span>}
         </span>
       </footer>
 

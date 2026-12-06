@@ -23,7 +23,24 @@ describe('the live /calm page', () => {
 
   it('says the engine could not be read, with its error, and shows no sample tasks', async () => {
     render(<LiveCalm project="pi-workbench" client={client({ snapshot: vi.fn(async () => { throw new Error('connection refused'); }) })} pollMs={0} />);
-    expect(await screen.findByRole('status')).toHaveTextContent('connection refused');
+    expect(await screen.findByRole('main')).toHaveTextContent(/can.t be read.*connection refused/);
     expect(screen.queryByRole('button', { name: /Fix session restore/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('when the engine cannot be read (MGR on df0e254)', () => {
+  it('says so in the main pane with the HTTP status, shows the requested project, and retries', async () => {
+    const snapshot = vi.fn<TeamsClient['snapshot']>()
+      .mockRejectedValueOnce(new Error('The engine returned HTTP 503.'))
+      .mockResolvedValue(mockSnapshot);
+    render(<LiveCalm project="proj-42" client={client({ snapshot })} pollMs={0} />);
+    const main = await screen.findByRole('main');
+    expect(await within(main).findByText(/can.t be read/i)).toBeInTheDocument();
+    expect(main).toHaveTextContent('HTTP 503');
+    expect(screen.getByRole('button', { name: 'Project proj-42' })).toBeInTheDocument();
+    expect(screen.getByRole('contentinfo')).not.toHaveTextContent('Today');
+    within(main).getByRole('button', { name: 'Retry' }).click();
+    expect(await screen.findByRole('button', { name: /Fix session restore/ })).toBeInTheDocument();
+    expect(snapshot).toHaveBeenCalledTimes(2);
   });
 });
