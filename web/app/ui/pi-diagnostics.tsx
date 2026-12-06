@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 
-type Diagnostics = { tiller_version: string; pi_version: string | null; bundled_runtime: boolean; parked_pi_workers: number; subscriptions: { gpt: boolean; claude: boolean }; last_run_turn: { observed_at_ms: number } | null };
+type Diagnostics = { tiller_version: string; pi_version: string | null; bundled_runtime: boolean; parked_pi_workers: number; subscriptions: { gpt: boolean; claude: boolean }; last_run_turn: { observed_at_ms: number; settings?: Record<string, string | number | boolean | null> | null } | null };
 
 export function PiDiagnostics() {
   const [data, setData] = useState<Diagnostics | null>(null);
@@ -39,6 +39,7 @@ export function PiDiagnostics() {
       <p>{data.subscriptions.claude ? 'Claude ready' : 'Claude needs sign-in'}</p>
       <p>{data.parked_pi_workers} parked Pi workers</p>
       <p className="c-meta">{data.last_run_turn ? `Last recorded run settings ${new Date(data.last_run_turn.observed_at_ms).toLocaleString()}` : 'No run settings recorded yet.'}</p>
+      {data.last_run_turn?.settings && <details><summary>Settings observed on the last run</summary><dl>{Object.entries(data.last_run_turn.settings).map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{value === null ? 'Not reported' : String(value)}</dd></div>)}</dl></details>}
       <button type="button" className="c-btn" onClick={() => setRound((value) => value + 1)}>Refresh diagnostics</button>
       <button type="button" className="c-btn" onClick={() => void exportReport()}>Export diagnostics</button>
     </>}

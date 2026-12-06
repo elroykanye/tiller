@@ -11,10 +11,14 @@ import { BackupSettings } from './backup-settings';
 import { HarnessSettings } from './harness-settings';
 import { PiResources } from './pi-resources';
 import { PiDiagnostics } from './pi-diagnostics';
+import { PiPackages } from './pi-packages';
+import { SchedulesSettings } from './schedules-settings';
+import { PiProjectOptions } from './pi-project-options';
+import { BackgroundSettings } from './background-settings';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Project resources', 'Diagnostics', 'MCP servers', 'Accounts'] },
-  { label: 'Tiller', sections: ['Harness', 'Appearance', 'Workspace backup', 'Keyboard'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Accounts'] },
+  { label: 'Tiller', sections: ['Harness', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
@@ -143,7 +147,9 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
+        {section === 'Project overrides' && <PiProjectOptions />}
         {section === 'Project resources' && <PiResources />}
+        {section === 'Packages' && <PiPackages />}
         {section === 'Diagnostics' && <PiDiagnostics />}
         {section === 'MCP servers' && <McpSettings />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
@@ -154,6 +160,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
             <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
           </div>
         )}
+        {section === 'Background tasks' && <BackgroundSettings />}
+        {section === 'Schedules' && <SchedulesSettings />}
         {section === 'Harness' && <HarnessSettings />}
         {section === 'Workspace backup' && <BackupSettings />}
         {section === 'Keyboard' && KEYS.map(([k, what]) => <Row key={k} label={what}><Kbd>{k}</Kbd></Row>)}

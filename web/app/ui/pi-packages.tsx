@@ -1,0 +1,67 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { request } from '../../lib/runner';
+
+type Project = { id: string; name: string; archived?: boolean };
+type Package = { source: string; scope: string; status: string; version?: string; installed_path?: string; pinned?: boolean; can_change_version?: boolean; rollback?: string };
+type Reply = { packages: Package[]; message?: string };
+
+export function PiPackages() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [project, setProject] = useState('');
+  const [packages, setPackages] = useState<Package[] | null>(null);
+  const [source, setSource] = useState('');
+  const [target, setTarget] = useState<Record<string, string>>({});
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void request<{ projects: Project[] }>('state').then((result) => { if (live) setProjects(result.projects.filter((item) => !item.archived)); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; };
+  }, []);
+  useEffect(() => {
+    if (!project) { setPackages(null); return; }
+    let live = true;
+    setPackages(null); setError(null); setMessage(null);
+    void request<Reply>(`projects/${encodeURIComponent(project)}/pi/packages`, { action: 'list' })
+      .then((reply) => { if (live) setPackages(reply.packages); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; };
+  }, [project]);
+  const act = async (body: object) => {
+    if (!project || busy) return;
+    setBusy(true); setError(null); setMessage(null);
+    try { const reply = await request<Reply>(`projects/${encodeURIComponent(project)}/pi/packages`, body); setPackages(reply.packages); setMessage(reply.message ?? null); setSource(''); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { setBusy(false); setRemoving(null); }
+  };
+  return <section aria-label="Pi packages">
+    <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={busy} onChange={(event) => setProject(event.target.value)}>
+      <option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></label>
+    {error && <p role="alert" className="c-meta">{error}</p>}{message && <p role="status" className="c-meta">{message}</p>}
+    {project && !packages && !error && <p className="c-meta">Reading packages…</p>}
+    {packages?.length === 0 && <p className="c-meta">No packages reported.</p>}
+    {packages?.map((item) => <section key={`${item.scope}:${item.source}`} aria-label={item.source}>
+      <p><b>{item.source}</b> · {item.scope} · {item.status}{item.version ? ` · ${item.version}` : ''}{item.pinned ? ' · pinned' : ''}</p>
+      {item.installed_path && <p className="c-meta"><code>{item.installed_path}</code></p>}
+      {item.scope === 'project' && <div className="c-crow">
+        <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'set_enabled', source: item.source, enabled: item.status === 'disabled' })}>{item.status === 'disabled' ? 'Enable' : 'Disable'} {item.source}</button>
+        <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'update', source: item.source })}>Update</button>
+        {item.rollback && <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'rollback', source: item.source })}>Roll back</button>}
+        <button className="c-btn" type="button" disabled={busy} onClick={() => setRemoving(item.source)}>Remove</button>
+      </div>}
+      {item.scope === 'project' && item.can_change_version && <div className="c-crow"><input className="c-field" aria-label={`New version source for ${item.source}`} placeholder="Pinned package source" value={target[item.source] ?? ''} onChange={(event) => setTarget((current) => ({ ...current, [item.source]: event.target.value }))} />
+        <button className="c-btn" type="button" disabled={busy || !target[item.source]?.trim()} onClick={() => void act({ action: 'change_version', source: item.source, target: target[item.source] })}>Change version</button></div>}
+    </section>)}
+    {project && <div className="c-crow"><input className="c-field" aria-label="Package source" placeholder="npm:package or git URL" value={source} onChange={(event) => setSource(event.target.value)} />
+      <button className="c-btn" type="button" disabled={busy || !source.trim()} onClick={() => void act({ action: 'install', source })}>Install</button></div>}
+    {removing && <div role="dialog" aria-modal="true" aria-label="Remove Pi package"><p>Remove {removing} from this project?</p>
+      <button className="c-btn" type="button" onClick={() => setRemoving(null)}>Cancel</button>
+      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'remove', source: removing })}>Remove package</button></div>}
+  </section>;
+}
