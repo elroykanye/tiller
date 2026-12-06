@@ -91,6 +91,16 @@ pub enum RuntimeEvent {
         lane_id: Option<String>,
         reason: String,
     },
+    MailStarted {
+        lane_id: String,
+        key: String,
+        epoch: String,
+    },
+    MailEnded {
+        lane_id: String,
+        key: String,
+        epoch: String,
+    },
     DayBoundary,
     Usage {
         session_id: String,
@@ -156,6 +166,31 @@ fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
         rollover(&mut l["budget"], &day);
     }
     Ok(())
+}
+fn occupied_slots(team: &Value) -> usize {
+    team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| !l["taskId"].is_null() || l["mailSlot"].is_object())
+        .count()
+}
+pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
+    team["state"] == "active"
+        && team["plan"]["approved"] == true
+        && matches!(lane["state"].as_str(), Some("idle" | "queued"))
+        && lane["taskId"].is_null()
+        && lane["mailSlot"].is_null()
+        && !consumed(&lane["budget"])
+        && (!consumed(&team["budget"])
+            || (team["limits"]["exhaustion"] == "smaller"
+                && lane["session"]["model"].is_object()
+                && lane["session"]["model"]["provider"]
+                    .as_str()
+                    .is_some_and(|p| {
+                        lane["session"]["model"] == team["limits"]["smallerModels"][p]
+                    })))
+        && occupied_slots(team) < team["limits"]["slots"].as_u64().unwrap_or(0) as usize
 }
 fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
@@ -367,12 +402,7 @@ pub(crate) fn apply(
                 return Err(conflict("An active, approved plan is required"));
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
-            let occupied = team["lanes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|l| !l["taskId"].is_null())
-                .count();
+            let occupied = occupied_slots(team);
             if occupied >= team["limits"]["slots"].as_u64().unwrap() as usize {
                 return Err(conflict("No free team slot"));
             }
@@ -391,6 +421,7 @@ pub(crate) fn apply(
             let grant = id();
             let l = find(team, "lanes", &lane_id)?;
             if l["session"]["id"].is_null()
+                || l["mailSlot"].is_object()
                 || !l["taskId"].is_null()
                 || !matches!(l["state"].as_str(), Some("idle" | "queued"))
                 || consumed(&l["budget"])
@@ -539,6 +570,44 @@ pub(crate) fn apply(
             }
             let key = note(team, "service", "team", &reason, at, None);
             Ok(("channel", key))
+        }
+        RuntimeEvent::MailStarted {
+            lane_id,
+            key,
+            epoch,
+        } => {
+            let lane = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["id"] == lane_id)
+                .ok_or_else(|| conflict("Lane is unavailable"))?;
+            if !mail_slot_available(team, lane) {
+                return Err(conflict("Lane mail is waiting for capacity"));
+            }
+            let lane = find(team, "lanes", &lane_id)?;
+            lane["mailSlot"] = json!({"key":key,"epoch":epoch});
+            lane["session"]["status"] = json!("working");
+            Ok(("lane", lane_id))
+        }
+        RuntimeEvent::MailEnded {
+            lane_id,
+            key,
+            epoch,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["mailSlot"]["key"] != key || lane["mailSlot"]["epoch"] != epoch {
+                return Err(conflict("Another delivery owns this slot"));
+            }
+            lane["mailSlot"] = Value::Null;
+            lane["session"]["status"] = json!("idle");
+            if lane["stopRequested"].is_string() {
+                lane["state"] = json!("stopped");
+                lane["stopRequested"] = Value::Null;
+            } else if lane["state"] == "pausing" {
+                lane["state"] = json!("paused");
+            }
+            Ok(("lane", lane_id))
         }
         RuntimeEvent::DayBoundary => Ok(("budget", team["id"].as_str().unwrap().into())),
         RuntimeEvent::Usage {

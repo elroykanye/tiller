@@ -9,3 +9,5 @@ pub use store::{Error, Request, Store};
 mod runtime;
 mod templates;
 pub use runtime::{EditCounts, Outcome, PlanTask, RuntimeEvent};
+
+pub use runtime::mail_slot_available;

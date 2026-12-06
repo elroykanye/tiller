@@ -131,6 +131,34 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
         json!({"kind":"approve_plan","planRevision":1}),
     )
     .unwrap();
+    let wake = RuntimeEvent::MailStarted {
+        lane_id: lanes[1].clone(),
+        key: "team-letter-a".into(),
+        epoch: "writer-a".into(),
+    };
+    store.record("project", team, "wake", wake, clock).unwrap();
+    assert!(matches!(
+        store.record("project", team, "occupied-by-message", claim(0), clock),
+        Err(Error::Conflict(_))
+    ));
+    let finish = |epoch: &str| RuntimeEvent::MailEnded {
+        lane_id: lanes[1].clone(),
+        key: "team-letter-a".into(),
+        epoch: epoch.into(),
+    };
+    assert!(matches!(
+        store.record("project", team, "wrong-writer", finish("writer-b"), clock),
+        Err(Error::Conflict(_))
+    ));
+    store
+        .record(
+            "project",
+            team,
+            "release-message",
+            finish("writer-a"),
+            clock,
+        )
+        .unwrap();
     let first = store
         .record("project", team, "claim0", claim(0), clock)
         .unwrap();

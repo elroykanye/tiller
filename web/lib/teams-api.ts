@@ -43,6 +43,7 @@ export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
   status: string; handover: string | null;
+  mailSlot?: {key: string; epoch: string} | null;
 }
 export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;

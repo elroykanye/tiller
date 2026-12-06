@@ -167,7 +167,7 @@ export function installMail(pi,lease){
           const gate=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),
             'delivery_gate',{key:mail.key,at_tool_boundary:atToolBoundary},'receive-'+mail.key);
           if(closing)return;
-          if(gate.held)continue;
+          if(gate.held || gate.waiting_for_slot)continue;
           if(gate.expired){
             if(!ctx.sessionManager.getLeafId())pi.appendEntry('tiller.start',{session:ctx.sessionManager.getSessionId()});
             await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'delivery_expired',{key:mail.key},'expired-'+mail.key);
@@ -225,6 +225,9 @@ export function installMail(pi,lease){
       }
       if(entry.type!=='custom_message')continue;
       if(entry.customType==='tiller.lane-continuation')continue;
+      if(entry.customType==='tiller.delivery' && /^team-(letter|decision)-/.test(entry.details?.key??'')){
+        await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'board_settled',{},'board-settled-'+entry.id).catch(reportError);
+      }
       if(entry.customType==='tiller.delivery' && entry.details?.key?.startsWith('peer:')){
         const key=entry.details.key;
         const reply=event.aborted?'The receiving session was stopped.':answer||'The receiving session settled without a text reply.';

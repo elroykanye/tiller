@@ -84,7 +84,9 @@ fn reset_plan(team: &mut Value) {
     }
 }
 fn has_work(l: &Value) -> bool {
-    !l["taskId"].is_null() || matches!(l["state"].as_str(), Some("running" | "pausing"))
+    l["mailSlot"].is_object()
+        || !l["taskId"].is_null()
+        || matches!(l["state"].as_str(), Some("running" | "pausing"))
 }
 fn pause(l: &mut Value) {
     if l["state"] != "stopped" {

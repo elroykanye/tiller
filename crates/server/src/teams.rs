@@ -512,7 +512,22 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                     )
                     .map_err(|e| e.to_string())?;
             }
-            native_sessions::wake_addressed(app, target).await;
+            if let Some(l) = team["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|l| l["id"] == target)
+                && l["mailSlot"]["key"] != key
+                && !tiller_teams::mail_slot_available(team, l)
+            {
+                continue;
+            }
+            if registry.owner(target).map_err(|e| e.to_string())?.is_some() {
+                continuity::atomic(&file.with_file_name(".wake"), b"ready")
+                    .map_err(|e| e.to_string())?;
+            } else {
+                native_sessions::wake_addressed(app, target).await;
+            }
         }
     }
     Ok(())
@@ -574,6 +589,37 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
 
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
+    for l in t["lanes"].as_array().unwrap() {
+        let Some(epoch) = l["mailSlot"]["epoch"].as_str() else {
+            continue;
+        };
+        let lane = l["id"].as_str().unwrap();
+        let reg = app.engine.native_registry();
+        match reg.owner(lane).map_err(|e| e.to_string())? {
+            Some(owner) if owner["epoch"] == epoch => {
+                if l["stopRequested"] == "immediate" && Uuid::parse_str(epoch).is_ok() {
+                    continuity::atomic(
+                        &reg.directory(lane)
+                            .map_err(|e| e.to_string())?
+                            .join(format!("stop-{epoch}")),
+                        b"stop",
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            Some(owner) if owner["epoch"].is_null() => {}
+            _ => release_board_slot(
+                app,
+                &project.id,
+                team,
+                lane,
+                l["mailSlot"]["key"]
+                    .as_str()
+                    .ok_or("Missing reserved message")?,
+                epoch,
+            )?,
+        }
+    }
     let now = evidence_now() as i64;
     let timezone = t["limits"]["timezone"]
         .as_str()
@@ -875,6 +921,102 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
     Ok((ready, direct))
 }
 
+pub(super) fn board_gate(
+    app: &App,
+    session: &str,
+    key: &str,
+    epoch: &str,
+) -> Result<Value, String> {
+    let (binding, team) = member(app, session)?;
+    let Some(lane) = binding.lane else {
+        return Ok(json!({"allowed":!matches!(team["state"].as_str(),Some("paused"|"stopped"))}));
+    };
+    let dir = app
+        .engine
+        .native_registry()
+        .directory(session)
+        .map_err(|e| e.to_string())?
+        .join("mail");
+    let path = dir.join(format!("{key}.json"));
+    let envelope: Value =
+        serde_json::from_reader(fs::File::open(&path).map_err(|_| "Missing team message")?)
+            .map_err(|_| "Invalid team message")?;
+    if envelope["delivery"]["teamId"] != binding.team
+        || envelope["target"] != session
+        || envelope["key"] != key
+    {
+        return Err("Team message belongs to another lane".into());
+    }
+    if path
+        .with_extension("received")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(json!({"allowed":false}));
+    }
+    let receiver = team["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == lane)
+        .ok_or("Lane removed")?;
+    if team["state"] != "active" || !matches!(receiver["state"].as_str(), Some("idle" | "queued")) {
+        return Ok(json!({"allowed":false,"waiting_for_slot":true}));
+    }
+    let event = tiller_teams::RuntimeEvent::MailStarted {
+        lane_id: lane,
+        key: key.into(),
+        epoch: epoch.into(),
+    };
+    let digest = format!("{:x}", Sha256::digest(format!("{session}/{epoch}/{key}")));
+    match Store::open(&app.runtime.join("teams")).and_then(|s| {
+        s.record(
+            &binding.project,
+            &binding.team,
+            &format!("board-{digest}"),
+            event,
+            evidence_now() as i64,
+        )
+    }) {
+        Ok(_) => Ok(json!({"allowed":true})),
+        Err(Error::Conflict(_)) => Ok(json!({"allowed":false,"waiting_for_slot":true})),
+        Err(e) => Err(format!("{e:?}")),
+    }
+}
+fn release_board_slot(
+    app: &App,
+    project: &str,
+    team: &str,
+    lane: &str,
+    key: &str,
+    epoch: &str,
+) -> Result<(), String> {
+    let digest = format!("{:x}", Sha256::digest(format!("{lane}/{epoch}/{key}")));
+    record(
+        app,
+        project,
+        team,
+        &format!("end-board-{digest}"),
+        tiller_teams::RuntimeEvent::MailEnded {
+            lane_id: lane.into(),
+            key: key.into(),
+            epoch: epoch.into(),
+        },
+    )?;
+    Ok(())
+}
+pub(super) fn board_settled(
+    app: &App,
+    session: &str,
+    key: &str,
+    epoch: &str,
+) -> Result<Value, String> {
+    let (binding, _) = member(app, session)?;
+    if let Some(lane) = binding.lane {
+        release_board_slot(app, &binding.project, &binding.team, &lane, key, epoch)?;
+    }
+    Ok(Value::Null)
+}
 pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Value, String> {
     let (binding, team) = member(app, session)?;
     let Some(lane) = team["lanes"]
@@ -1108,6 +1250,9 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         {
             bind(app, p, team, Some(l)).await?;
             return Ok(());
+        }
+        if l["mailSlot"].is_object() {
+            continue;
         }
         if l["taskId"].is_null() {
             if !active || !matches!(l["state"].as_str(), Some("idle" | "queued")) {
