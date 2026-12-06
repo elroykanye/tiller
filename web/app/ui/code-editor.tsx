@@ -7,6 +7,7 @@ import { basicSetup } from 'codemirror';
 import { languages } from '@codemirror/language-data';
 import { LanguageDescription } from '@codemirror/language';
 import { request } from '../../lib/runner';
+import { MessageMarkdown } from './message-markdown';
 
 type EditorFile = { text: string; version: string; line_ending: string };
 
@@ -25,6 +26,8 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [preview, setPreview] = useState(() => /\.(md|markdown)$/i.test(path));
+  const [content, setContent] = useState('');
   const [selection, setSelection] = useState<{ text: string; fromLine: number; toLine: number } | null>(null);
   const [line, setLine] = useState('');
   const [showLine, setShowLine] = useState(false);
@@ -55,6 +58,8 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
     saving.current = false;
     setBusy(false);
     setLoaded(false);
+    setPreview(/\.(md|markdown)$/i.test(path));
+    setContent('');
     setSelection(null);
     setError(null);
     markDirty(false);
@@ -66,6 +71,7 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
         if (!active || !host.current) return;
         version.current = file.version;
         saved.current = file.text;
+        setContent(file.text);
         view.current = new EditorView({
           parent: host.current,
           state: EditorState.create({ doc: file.text, extensions: [
@@ -73,7 +79,7 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
             EditorState.lineSeparator.of(file.line_ending === '\r\n' ? '\r\n' : '\n'),
             EditorView.contentAttributes.of({ 'aria-label': `Editing ${path}` }),
             EditorView.updateListener.of((update) => {
-              if (update.docChanged) markDirty(update.state.sliceDoc() !== saved.current);
+              if (update.docChanged) { const text = update.state.sliceDoc(); setContent(text); markDirty(text !== saved.current); }
               if (update.selectionSet || update.docChanged) {
                 const range = update.state.selection.main;
                 setSelection(range.empty ? null : { text: update.state.sliceDoc(range.from, range.to), fromLine: update.state.doc.lineAt(range.from).number, toLine: update.state.doc.lineAt(Math.max(range.from, range.to - 1)).number });
@@ -89,9 +95,12 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
     return () => { active = false; generation.current += 1; view.current?.destroy(); view.current = null; };
   }, [project, path]);
 
+  useEffect(() => { if (!preview) view.current?.requestMeasure(); }, [preview]);
+
   return <section aria-label={`Editor ${path}`}>
     <div className="c-crow"><code>{path}{dirty ? ' •' : ''}</code>
-      <button type="button" className="c-btn" disabled={!loaded} onClick={() => setShowLine(true)}>Go to line</button>
+      {/\.(md|markdown)$/i.test(path) && <button type="button" className="c-btn" disabled={!loaded} onClick={() => setPreview((value) => !value)}>{preview ? 'Edit Markdown' : 'Preview Markdown'}</button>}
+      <button type="button" className="c-btn" disabled={!loaded || preview} onClick={() => setShowLine(true)}>Go to line</button>
       <button type="button" className="c-btn" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</button>
     </div>
     {showLine && <form onSubmit={(event) => {
@@ -107,6 +116,7 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection }: { proj
     {selection && onSelection && <div className="c-crow" aria-label="Selection actions">{['Ask', 'Explain', 'Fix', 'Write a test', 'Add to task'].map((action) => <button key={action} type="button" className="c-btn" onClick={() => onSelection(action, path, selection.text, selection.fromLine, selection.toLine)}>{action}</button>)}</div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!loaded && !error && <p className="c-meta">Opening file…</p>}
-    <div ref={host} />
+    <div ref={host} hidden={preview} />
+    {preview && loaded && <MessageMarkdown text={content} project={project} sourcePath={path} />}
   </section>;
 }

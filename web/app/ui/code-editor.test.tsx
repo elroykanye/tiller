@@ -92,3 +92,12 @@ it('retains unsaved files when changing projects and returning', async () => {
   rerender(<CodeWorkspace project="p1" initialPath="a.txt" />);
   expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
 });
+
+it('opens Markdown rendered with project images and can switch to editing', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ text: '**Hello**\n\n![chart](images/chart.png)', version: 'v1', line_ending: '\n' });
+  render(<CodeEditor project="p" path="docs/readme.md" />);
+  expect(await screen.findByRole('img', { name: 'chart' })).toHaveAttribute('src', '/api/projects/p/image?path=docs%2Fimages%2Fchart.png');
+  expect(screen.getByText('Hello', { selector: 'strong' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Markdown' }));
+  expect(screen.getByRole('textbox', { name: 'Editing docs/readme.md' })).toBeVisible();
+});
