@@ -1,6 +1,6 @@
 // The conversation view model for the Calm chat. It is read from the 0.1.0 run API shapes (Chat and Run in
 // app/workspace.tsx) through conversationFromRun, so a later engine route for chat only needs a new adapter.
-import type { EditPrompt, LaneSpec, NativeConversation } from '../../lib/teams-api';
+import type { EditPrompt, InboxItem, LaneSpec, NativeConversation } from '../../lib/teams-api';
 import type { Chat, Run } from '../workspace';
 
 export type PermissionMode = LaneSpec['mode'];
@@ -19,7 +19,7 @@ export type ChatEntry =
   | { kind: 'say'; id: string; by: string; text: string }
   | { kind: 'tool'; id: string; tool: string; target: string; running: boolean; failed?: boolean }
   | { kind: 'ask-edit'; id: string; file: DiffFile; answer: string | null }
-  | { kind: 'ask-command'; id: string; command: string; why: string; answer: string | null }
+  | { kind: 'ask-command'; id: string; command: string; why: string; answer: string | null; choices?: { id: string; label: string }[] }
   | { kind: 'ask-plan'; id: string; by: string; steps: string[]; answer: string | null };
 
 export interface Conversation {
@@ -115,7 +115,27 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
  * The native session carries no run state or context usage in the typed contract, so running is false and context
  * is unmeasured rather than guessed.
  */
-export function conversationFromNative(native: NativeConversation, pendingEdits: EditPrompt[]): Conversation {
+export type UnresolvedCall = { entry: string; tool: string; path: string | null };
+
+/**
+ * The one place that reads session fields the server returns but the typed contract does not declare yet (engine
+ * request 8): `unresolved`, the tool calls still waiting for a result. Anything malformed reads as nothing.
+ */
+export function readUntypedSession(raw: unknown): { unresolved: UnresolvedCall[] } {
+  const list = raw && typeof raw === 'object' ? (raw as { unresolved?: unknown }).unresolved : undefined;
+  if (!Array.isArray(list)) return { unresolved: [] };
+  const unresolved = list.flatMap((c): UnresolvedCall[] => {
+    if (!c || typeof c !== 'object') return [];
+    const { entry, tool, path } = c as Record<string, unknown>;
+    if (typeof entry !== 'string' || typeof tool !== 'string') return [];
+    return [{ entry, tool, path: typeof path === 'string' ? path : null }];
+  });
+  return { unresolved };
+}
+
+export function conversationFromNative(native: NativeConversation, pendingEdits: EditPrompt[],
+  extras: { unresolved?: UnresolvedCall[]; commands?: InboxItem[] } = {}): Conversation {
+  const waiting = [...(extras.unresolved ?? [])];
   const entries: ChatEntry[] = [];
   const open: Extract<ChatEntry, { kind: 'tool' }>[] = [];
   const asks = pendingEdits.filter((p) => p.sessionId === native.session);
@@ -132,7 +152,9 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     } else if (n.role === 'assistant') {
       if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
       n.calls.forEach((c, i) => {
-        const tool: Extract<ChatEntry, { kind: 'tool' }> = { kind: 'tool', id: `${n.entry}:c${i}`, tool: toolName(c.name), target: c.path ?? '', running: false, failed: false };
+        const w = waiting.findIndex((u) => u.entry === n.entry && u.tool === c.name && u.path === c.path);
+        const running = w >= 0 && waiting.splice(w, 1).length > 0;
+        const tool: Extract<ChatEntry, { kind: 'tool' }> = { kind: 'tool', id: `${n.entry}:c${i}`, tool: toolName(c.name), target: c.path ?? '', running, failed: false };
         entries.push(tool);
         open.push(tool);
       });
@@ -143,5 +165,10 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     for (const p of asks) if (p.entryId === n.entry && !placed.has(p.id)) askFor(p);
   }
   for (const p of asks) if (!placed.has(p.id)) askFor(p);
+  // Commands wait on you through the team inbox (kind cmd), with the item's own choices.
+  for (const item of extras.commands ?? []) {
+    if (item.kind !== 'cmd' || item.status !== 'pending') continue;
+    entries.push({ kind: 'ask-command', id: item.id, command: item.proposed, why: item.recommendation, answer: null, choices: item.choices });
+  }
   return { running: false, contextPercent: null, entries };
 }

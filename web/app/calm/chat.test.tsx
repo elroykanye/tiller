@@ -29,13 +29,13 @@ const base = (over: Partial<Conversation> = {}): Conversation => ({
   ...over,
 });
 
-function Harness({ start, onSend = () => {}, onStop = () => {} }: {
-  start: Conversation; onSend?: (t: string, o: { queue: boolean }) => void; onStop?: () => void;
+function Harness({ start, onSend, onQueue, onStop }: {
+  start: Conversation; onSend?: (t: string) => void; onQueue?: (t: string) => void; onStop?: () => void;
 }) {
   const [c, setC] = useState(start);
   const [mode, setMode] = useState<PermissionMode>('ask_edits');
   return (
-    <ChatView conversation={c} model="GPT-5 Codex" mode={mode} onModeChange={setMode} onSend={onSend} onStop={onStop}
+    <ChatView conversation={c} model="GPT-5 Codex" mode={mode} onModeChange={setMode} onSend={onSend} onQueue={onQueue} onStop={onStop}
       onAnswer={(id, answer) => setC((x) => ({ ...x, entries: x.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))} />
   );
 }
@@ -104,18 +104,20 @@ describe('the composer', () => {
     render(<Harness start={base()} onSend={onSend} />);
     const box = screen.getByRole('textbox', { name: 'Message' });
     await user.type(box, 'first{Shift>}{Enter}{/Shift}second{Enter}');
-    expect(onSend).toHaveBeenCalledWith('first\nsecond', { queue: false });
+    expect(onSend).toHaveBeenCalledWith('first\nsecond');
     expect(box).toHaveValue('');
   });
 
   it('queues with Alt Enter while the agent runs, and says how to steer', async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
-    render(<Harness start={base({ running: true })} onSend={onSend} />);
+    const onQueue = vi.fn();
+    render(<Harness start={base({ running: true })} onSend={onSend} onQueue={onQueue} />);
     const box = screen.getByRole('textbox', { name: 'Message' });
     expect(box).toHaveAttribute('placeholder', expect.stringContaining('Steer the agent, or queue a follow-up with Alt ↵'));
     await user.type(box, 'then the tests{Alt>}{Enter}{/Alt}');
-    expect(onSend).toHaveBeenCalledWith('then the tests', { queue: true });
+    expect(onQueue).toHaveBeenCalledWith('then the tests');
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it('cycles the permission mode with Shift Tab and with the mode chip', async () => {
@@ -161,5 +163,46 @@ describe('the composer', () => {
     render(<Harness start={base()} />);
     const hints = screen.getByRole('note', { name: 'Composer keys' });
     for (const k of ['send', 'queue', 'mode', 'stop']) expect(hints).toHaveTextContent(k);
+  });
+});
+
+describe('controls the engine has no route for yet (engine request 9)', () => {
+  it('disables sending and says why when there is no send route', async () => {
+    const user = userEvent.setup();
+    render(<Harness start={base()} />);
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription(/not connected yet/i);
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    expect(box).toHaveAttribute('placeholder', expect.stringMatching(/^Sending is not connected yet/));
+    await user.type(box, 'hello{Enter}');
+    expect(box).toHaveValue('hello');
+  });
+
+  it('marks queue and stop as not connected when their routes are missing, and Esc and Alt Enter do nothing', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    render(<Harness start={base({ running: true })} onSend={onSend} />);
+    const hints = screen.getByRole('note', { name: 'Composer keys' });
+    expect(within(hints).getByText(/queue/).closest('[data-unavailable]')).toHaveAttribute('data-unavailable', 'true');
+    expect(within(hints).getByText(/stop/).closest('[data-unavailable]')).toHaveAttribute('data-unavailable', 'true');
+    expect(within(hints).getByText(/send/).closest('[data-unavailable]')).toHaveAttribute('data-unavailable', 'false');
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    await user.type(box, 'later{Alt>}{Enter}{/Alt}');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue('later');
+  });
+});
+
+describe('a command card with the inbox item own choices', () => {
+  it('offers exactly those choices, the first as the primary on the right', async () => {
+    const user = userEvent.setup();
+    render(<Harness start={base({ entries: [{ kind: 'ask-command', id: 'c1', command: 'npm install ics', why: 'Small package.', answer: null,
+      choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }] })} />);
+    const card = screen.getByRole('group', { name: /Run a command/ });
+    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Deny', 'Allow once ↵']);
+    await user.click(within(card).getByRole('button', { name: 'Deny' }));
+    expect(card).toHaveTextContent('Deny');
+    expect(within(card).queryAllByRole('button')).toHaveLength(0);
   });
 });

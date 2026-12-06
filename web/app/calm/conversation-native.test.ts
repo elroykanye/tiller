@@ -2,7 +2,8 @@
 // at 7e0e8a5) plus snapshot.pendingEdits for the Apply edit card.
 import { describe, expect, it } from 'vitest';
 import type { EditPrompt, NativeConversation, NativeEntry } from '../../lib/teams-api';
-import { conversationFromNative } from './conversation';
+import type { InboxItem } from '../../lib/teams-api';
+import { conversationFromNative, readUntypedSession } from './conversation';
 
 const e = (over: Partial<NativeEntry>): NativeEntry => ({ entry: 'x', type: 'message', role: null, text: '', model: null, tool: null, error: null, calls: [], ...over });
 const PATCH = `diff --git a/crates/desktop/src/session.rs b/crates/desktop/src/session.rs
@@ -54,5 +55,31 @@ describe('conversationFromNative', () => {
 
   it('leaves running and context unmeasured, since the native session reports neither', () => {
     expect(conversationFromNative(native, [])).toMatchObject({ running: false, contextPercent: null });
+  });
+});
+
+describe('the fields the server returns beyond the typed contract (engine request 8)', () => {
+  it('reads unresolved tool calls from the raw session, and nothing from a malformed one', () => {
+    expect(readUntypedSession({ unresolved: [{ entry: 'a1', call: 'k', tool: 'bash', path: null }, { entry: 'a1' }] }).unresolved)
+      .toEqual([{ entry: 'a1', tool: 'bash', path: null }]);
+    for (const raw of [null, 'x', {}, { unresolved: 'no' }]) expect(readUntypedSession(raw).unresolved).toEqual([]);
+  });
+
+  it('shows an unresolved tool call as running', () => {
+    const c = conversationFromNative({ ...native, entries: native.entries!.slice(0, 3) }, [], { unresolved: [{ entry: 'a1', tool: 'bash', path: null }] });
+    const tools = c.entries.filter((x) => x.kind === 'tool');
+    expect(tools.map((t) => t.kind === 'tool' && [t.tool, t.running])).toEqual([['Read', false], ['Run', true]]);
+  });
+});
+
+describe('command prompts from the team inbox', () => {
+  const item: InboxItem = { id: 'ib-npm', laneId: 'ln-frontend', taskId: 'cal', kind: 'cmd', title: 'Allow npm install ics?', proposed: 'npm install ics@3.8',
+    tried: 'none', recommendation: 'Allow once. Small, well-known package.', choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }], status: 'pending', answer: null };
+
+  it('asks about a pending command with the item own choices, and skips answered and non-command items', () => {
+    const c = conversationFromNative(native, [], { commands: [item, { ...item, id: 'done', status: 'answered' }, { ...item, id: 'pr', kind: 'pr' }] });
+    const asks = c.entries.filter((x) => x.kind === 'ask-command');
+    expect(asks).toEqual([{ kind: 'ask-command', id: 'ib-npm', command: 'npm install ics@3.8', why: 'Allow once. Small, well-known package.', answer: null,
+      choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]);
   });
 });

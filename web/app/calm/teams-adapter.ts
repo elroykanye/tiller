@@ -1,7 +1,7 @@
 // One adapter from the engine contract (lib/teams-api.ts) to the frame's view model. When the real snapshot replaces the
 // mock, only the caller's data source changes.
 import type { NativeConversation, Snapshot, Task, Team } from '../../lib/teams-api';
-import { conversationFromNative, type Conversation } from './conversation';
+import { conversationFromNative, readUntypedSession, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
 export function formatTokens(n: number): string {
@@ -36,12 +36,20 @@ export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: strin
   return { sample: opts.sample, project: opts.project, tasks, spendToday };
 }
 
-/** Each task's conversation: the native session of the lane working on it (TEAMS-API.md, request 4), with its pending edits. */
+/**
+ * Each task's conversation: the native session of the lane working on it (TEAMS-API.md, request 4) with its pending
+ * edits, plus the commands waiting in the team inbox for that task. Sessions are passed as the server returned them, so
+ * the untyped running calls are read here through readUntypedSession.
+ */
 export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<string, NativeConversation>): Record<string, Conversation> {
   const out: Record<string, Conversation> = {};
-  for (const team of snapshot.teams) for (const lane of team.lanes) {
-    const native = lane.taskId && lane.session ? natives[lane.session.id] : undefined;
-    if (lane.taskId && native) out[lane.taskId] = conversationFromNative(native, snapshot.pendingEdits ?? []);
+  for (const team of snapshot.teams) for (const task of team.tasks) {
+    const lane = team.lanes.find((l) => l.taskId === task.id && l.session);
+    const native = lane?.session ? natives[lane.session.id] : undefined;
+    const commands = team.inbox.filter((i) => i.taskId === task.id && i.kind === 'cmd' && i.status === 'pending');
+    if (!native && !commands.length) continue;
+    const session: NativeConversation = native ?? { version: 1, session: lane?.session?.id ?? '', revision: '', entries: [] };
+    out[task.id] = conversationFromNative(session, snapshot.pendingEdits ?? [], { unresolved: readUntypedSession(native).unresolved, commands });
   }
   return out;
 }

@@ -102,8 +102,11 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex' }: {
-  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; model?: string;
+/** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
+export type ChatRoutes = { onSend?: (taskId: string, text: string) => void; onQueue?: (taskId: string, text: string) => void; onStop?: (taskId: string) => void };
+
+export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex', routes = {} }: {
+  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; model?: string; routes?: ChatRoutes;
 }) {
   // Conversations are held per task here until the engine serves them; answers and sends change only local state.
   const [chats, setChats] = useState(conversations);
@@ -129,6 +132,11 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
   const changed = (current?.added ?? 0) + (current?.removed ?? 0);
+  const chatRoutes = current ? {
+    onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
+    onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
+    onStop: routes.onStop && (() => routes.onStop!(current.id)),
+  } : {};
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
   const applied = current && current.added != null && current.removed != null
     ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
@@ -232,8 +240,7 @@ export function CalmFrame({ workspace, conversations = {}, model = 'GPT-5 Codex'
                 {view === 'chat' && chats[current.id] ? (
                   <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
                     onAnswer={(id, answer) => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))}
-                    onSend={(text, { queue }) => updateChat(current.id, (c) => ({ ...c, entries: [...c.entries, { kind: 'you', id: `local-${c.entries.length}`, text, tag: queue ? 'queued' : c.running ? 'steering' : undefined }] }))}
-                    onStop={() => updateChat(current.id, (c) => ({ ...c, running: false }))} />
+                    {...chatRoutes} />
                 ) : (
                   <p className="c-empty">{current.note}</p>
                 )}

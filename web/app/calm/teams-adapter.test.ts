@@ -95,12 +95,26 @@ describe('the fields the engine added for HP (contract at 7e0e8a5)', () => {
 
 describe('conversationsFromSnapshot', () => {
   it('gives each task the native conversation of the lane session working on it, with its pending edits', () => {
-    const s = snap();
+    const t = team();
+    for (const i of t.inbox) i.status = 'answered';
+    const s = snap(t);
     const lane = s.teams[0].lanes.find((l) => l.taskId === 'restore')!;
     const natives = { [lane.session!.id]: { version: 1 as const, session: lane.session!.id, revision: 'r', entries: [] } };
     const pendingEdits = [{ id: 'ed1', teamId: s.teams[0].id, laneId: lane.id, sessionId: lane.session!.id, projectId: 'p', entryId: 'none', epoch: 'e', atMs: 1, path: 'a.rs', patch: 'diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-a\n+b\n' }];
     const out = conversationsFromSnapshot({ ...s, pendingEdits }, natives);
     expect(Object.keys(out)).toEqual(['restore']);
     expect(out.restore.entries.map((e) => [e.kind, e.id])).toEqual([['ask-edit', 'ed1']]);
+  });
+});
+
+describe('conversationsFromSnapshot with inbox commands and untyped running calls', () => {
+  it('gives a task its pending command even before its session is read, and marks unresolved calls running', () => {
+    const s = snap();
+    const lane = s.teams[0].lanes.find((l) => l.taskId === 'restore')!;
+    const raw = { version: 1 as const, session: lane.session!.id, revision: 'r', unresolved: [{ entry: 'a', call: 'k', tool: 'bash', path: null }],
+      entries: [{ entry: 'a', type: 'message', role: 'assistant', text: '', model: null, tool: null, error: null, calls: [{ name: 'bash', path: null }] }] };
+    const out = conversationsFromSnapshot(s, { [lane.session!.id]: raw });
+    expect(out.restore.entries.filter((e) => e.kind === 'tool').map((e) => e.kind === 'tool' && e.running)).toEqual([true]);
+    expect(out.cal.entries.map((e) => [e.kind, e.id])).toEqual([['ask-command', 'ib-npm']]);
   });
 });

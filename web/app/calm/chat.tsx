@@ -21,8 +21,12 @@ const PLAN_ANSWERS: Answer[] = [
   { label: 'Keep planning', answer: 'Kept planning', ghost: true },
   { label: 'Approve plan', answer: 'Approved', primary: true },
 ];
+// An inbox command carries its own choices: the first is the recommended one and sits on the right as the primary.
 const answersFor = (e: ChatEntry): Answer[] =>
-  e.kind === 'ask-edit' ? EDIT_ANSWERS : e.kind === 'ask-command' ? COMMAND_ANSWERS : e.kind === 'ask-plan' ? PLAN_ANSWERS : [];
+  e.kind === 'ask-edit' ? EDIT_ANSWERS
+  : e.kind === 'ask-command' ? (e.choices?.length ? e.choices.map((c, i) => ({ label: c.label, answer: c.label, primary: i === 0, ghost: i > 0 })).reverse() : COMMAND_ANSWERS)
+  : e.kind === 'ask-plan' ? PLAN_ANSWERS : [];
+const NOT_CONNECTED = 'Not connected yet: the engine has no route for this.';
 const isAsk = (e: ChatEntry): e is Extract<ChatEntry, { answer: string | null }> => e.kind.startsWith('ask-');
 
 const TOOL_ICON: Record<string, typeof FileText> = { Read: FileText, Search, Run: SquareTerminal, Edit: Pencil, Write: Pencil };
@@ -108,9 +112,13 @@ function Entry({ e, onAnswer }: { e: ChatEntry; onAnswer: (id: string, a: string
   }
 }
 
-export function ChatView({ conversation, model, mode, onModeChange, onSend, onAnswer, onStop }: {
+/**
+ * onSend (also steers while the agent runs), onQueue and onStop are given only when the engine has a route for them.
+ * A missing one leaves its control disabled and labelled, never faked (engine request 9).
+ */
+export function ChatView({ conversation, model, mode, onModeChange, onSend, onQueue, onStop, onAnswer }: {
   conversation: Conversation; model: string; mode: PermissionMode; onModeChange: (m: PermissionMode) => void;
-  onSend: (text: string, o: { queue: boolean }) => void; onAnswer: (id: string, answer: string) => void; onStop: () => void;
+  onSend?: (text: string) => void; onQueue?: (text: string) => void; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [text, setText] = useState('');
   const feedRef = useRef<HTMLDivElement>(null);
@@ -138,12 +146,13 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onAn
     return () => document.removeEventListener('keydown', onKey);
   }, [waiting, onAnswer]);
 
-  const send = (queue: boolean) => {
+  const submit = (to: ((t: string) => void) | undefined) => {
     const value = text.trim();
-    if (!value) return;
-    onSend(value, { queue });
+    if (!value || !to) return;
+    to(value);
     setText('');
   };
+  const canQueue = !!onQueue && conversation.running;
 
   return (
     <div className="c-chat">
@@ -153,12 +162,13 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onAn
       <div className="c-composer">
         <div className="c-cbox">
           <textarea aria-label="Message" value={text} rows={2}
-            placeholder={`${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : 'Follow up, or ask about the changes'}  ·  @ to add context`}
+            placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
+              : `${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : 'Follow up, or ask about the changes'}  ·  @ to add context`}
             onChange={(ev) => setText(ev.target.value)}
             onKeyDown={(ev) => {
-              if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(ev.altKey && conversation.running); }
+              if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
               else if (ev.key === 'Tab' && ev.shiftKey) { ev.preventDefault(); nextMode(); }
-              else if (ev.key === 'Escape' && conversation.running) { onStop(); }
+              else if (ev.key === 'Escape' && conversation.running && onStop) { onStop(); }
             }} />
           <div className="c-crow">
             <button type="button" className="c-chip c-chip-mode" aria-label={`Permission mode: ${modeLabel}. Change`} onClick={nextMode}>
@@ -166,11 +176,15 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onAn
             </button>
             <span className="c-chip">{model}</span>
             <span className="c-crow-fill" />
-            <button type="button" className="c-send" aria-label="Send" onClick={() => send(false)}><ArrowUp size={16} aria-hidden="true" /></button>
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend} aria-describedby={onSend ? undefined : 'c-send-why'} title={onSend ? undefined : NOT_CONNECTED}
+              onClick={() => submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
+            {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
-          <span><Kbd>↵</Kbd> send</span><span><Kbd>Alt ↵</Kbd> queue</span><span><Kbd>Shift Tab</Kbd> mode</span><span><Kbd>Esc</Kbd> stop</span>
+          {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', true], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
+            <span key={word} data-unavailable={ok ? 'false' : 'true'} title={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
+          ))}
           {conversation.contextPercent != null && <span className="c-hints-right">{conversation.contextPercent}% of context used</span>}
         </div>
       </div>
