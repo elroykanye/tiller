@@ -56,7 +56,8 @@
 .c-sym-needs { background: var(--orange); border-radius: 2px; transform: rotate(45deg) scale(.9); }
 .c-sym-review { border-radius: 50%; border: 1.5px solid var(--moss); background: linear-gradient(90deg, var(--moss) 50%, transparent 50%); }
 .c-sym-stopped { border-radius: 2px; background: var(--ink-3); }
-.c-sym-done, .c-sym-queued { border-radius: 50%; border: 1.5px solid var(--ink-3); }
+.c-sym-blocked { border-radius: 2px; border: 1.5px solid var(--ink-3); }
+.c-sym-done, .c-sym-queued, .c-sym-backlog { border-radius: 50%; border: 1.5px solid var(--ink-3); }
 .c-sym-paused { width: 8px; background: linear-gradient(90deg, var(--ink-3) 0 3px, transparent 3px 5px, var(--ink-3) 5px 8px); }
 
 /* title bar */

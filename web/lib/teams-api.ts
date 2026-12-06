@@ -1,0 +1,88 @@
+// Tiller desktop HTTP contract, v1. Dates are ISO 8601 with offsets, counts are raw tokens.
+export type Id = string;
+export type Model = { provider: string; id: string };
+export type ModelChoice = Model | { strategy: 'opposite_vendor' };
+export type Authority = 'manager' | 'ask' | 'never';
+export type Rule = 'routine' | 'next' | 'move' | 'cmd' | 'pr' | 'merge' | 'live' | 'msg' | 'product' | 'ticket' | 'secret';
+export type Rules = Record<Rule, Authority>;
+export type Job = 'hourly' | 'idle' | 'morning' | 'handover';
+export type Source = { kind: 'jira'; query: string } | { kind: 'goal'; text: string } | { kind: 'picked'; taskIds: Id[] };
+export interface Limits {
+  slots: number;
+  dailyTokens: number;
+  exhaustion: 'pause' | 'smaller';
+  smallerModels: Record<string, Model>;
+  timezone: string;
+}
+export interface LaneSpec {
+  name: string;
+  model: ModelChoice;
+  scope: string;
+  environment: 'worktree' | 'docker' | 'project';
+  mode: 'ask_edits' | 'allow_edits' | 'plan_first' | 'allow_all';
+  dailyTokens: number;
+  deadline: string | null;
+  showStatus: boolean;
+}
+export interface TeamSpec {
+  name: string;
+  managerModel: Model;
+  source: Source;
+  jobs: Job[];
+  rules: Rules;
+  limits: Limits;
+  lanes: LaneSpec[];
+}
+export interface Template { id: Id; name: string; spec: TeamSpec }
+export interface Session {
+  id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
+  entryId: Id | null; lastError: string | null;
+}
+export interface Budget { day: string; used: number; limit: number; estimated: boolean }
+export interface Lane extends LaneSpec {
+  id: Id; session: Session | null; budget: Budget; taskId: Id | null;
+  state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
+  status: string; handover: string | null;
+}
+export interface Task {
+  id: Id; title: string; sourceRef: string | null; laneId: Id | null;
+  state: 'backlog' | 'queued' | 'running' | 'blocked' | 'complete' | 'stopped';
+  checkpoint: { entryId: Id; commit: string | null; cwd: string } | null;
+}
+export interface InboxItem {
+  id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
+  proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
+  status: 'pending' | 'answered' | 'expired'; answer: string | null;
+}
+export interface Letter {
+  id: Id; from: Id | 'human' | 'service'; to: Id | 'team'; at: string;
+  text: string; taskId: Id | null; entryId: Id | null;
+}
+export interface Team {
+  id: Id; projectId: Id; revision: number; name: string;
+  state: 'planning' | 'awaiting_approval' | 'active' | 'paused' | 'stopped';
+  managerModel: Model; manager: Session | null; source: Source; jobs: Job[];
+  rules: Rules; limits: Limits; budget: Budget; lanes: Lane[];
+  plan: { revision: number; text: string; approved: boolean } | null;
+  tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
+}
+export type Command =
+  | { kind: 'create'; spec: TeamSpec }
+  | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
+  | { kind: 'save_template'; name: string }
+  | { kind: 'approve_plan'; planRevision: number }
+  | { kind: 'add_lane'; spec: LaneSpec }
+  | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }
+  | { kind: 'remove_lane' | 'pause_lane' | 'resume_lane' | 'handover_lane' | 'stop_lane'; laneId: Id }
+  | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
+  | { kind: 'stop_provider'; provider: string }
+  | { kind: 'add_task'; title: string; sourceRef: string | null }
+  | { kind: 'move_task'; taskId: Id; laneId: Id | null }
+  | { kind: 'answer'; itemId: Id; choiceId: string; note?: string }
+  | { kind: 'message'; to: Id | 'team'; text: string };
+export interface CommandRequest { requestId: Id; teamId: Id | null; revision: number | null; command: Command }
+export interface Receipt { requestId: Id; teamId: Id; revision: number; cursor: number }
+export type EventKind = 'team' | 'plan' | 'lane' | 'task' | 'session' | 'budget' | 'inbox' | 'channel' | 'template' | 'deleted';
+export interface TeamEvent { seq: number; teamId: Id; revision: number; kind: EventKind; entityId: Id; at: string }
+export interface Snapshot { cursor: number; teams: Team[]; templates: Template[] }
+export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean }

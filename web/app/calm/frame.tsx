@@ -38,12 +38,12 @@ type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 const STATE_WORD: Record<TaskState, string> = {
   needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
-  paused: 'paused', stopped: 'stopped',
+  backlog: 'backlog', blocked: 'blocked', paused: 'paused', stopped: 'stopped',
 };
 const STATUS_GROUPS: { state: TaskState; label: string }[] = [
   { state: 'needs', label: 'Needs you' }, { state: 'running', label: 'Running' }, { state: 'review', label: 'Ready to review' },
-  { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
-  { state: 'done', label: 'Done' },
+  { state: 'blocked', label: 'Blocked' }, { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
+  { state: 'backlog', label: 'Backlog' }, { state: 'done', label: 'Done' },
 ];
 
 function readTheme(): Theme {
