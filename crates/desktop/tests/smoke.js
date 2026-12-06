@@ -256,6 +256,20 @@ async function soloTask() {
   await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');
   const outcome = await waitFor(() => (box.value === '' ? 'accepted by the engine' : main.querySelector('.c-composer [role="alert"]')?.textContent), 'The follow-up got no answer from the engine', 150);
   trace(`Solo task "${title}" started from New task, opened its own conversation (${row.getAttribute('data-task')}); the follow-up was ${outcome}`);
+  // Audit #11: Code opens a file the task changed or, with none, the project's file chooser; a pick opens that file.
+  const tabs = main.querySelector('[role="tablist"][aria-label="Task views"]');
+  await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Code')), 'the Code tab');
+  const code = await waitFor(() => main.querySelector('[role="tabpanel"][aria-label="Code"]'), 'The Code tab did not open');
+  const opened = await waitFor(() => code.querySelector('section[aria-label]') ?? code.querySelector('ul[aria-label="Project files"] button'), 'Code shows neither a file nor the file chooser', 150);
+  if (opened.tagName === 'BUTTON') {
+    named(code, 'button', 'README.md')?.scrollIntoView({ block: 'center' });
+    await realClick(named(code, 'button', 'README.md'), 'README.md in the Code tab chooser');
+    await waitFor(() => code.querySelector('section[aria-label="README.md"]')?.textContent.includes('# Desktop Markdown'), 'Code did not open README.md from its chooser');
+  }
+  const file = code.querySelector('section[aria-label]').getAttribute('aria-label');
+  await shot('code-tab');
+  trace(`Code tab opened ${file} ${opened.tagName === 'BUTTON' ? 'from its chooser (the task changed no file)' : 'as the file the task changed'}`);
+  await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Conversation')), 'the Conversation tab');
 }
 
 window.addEventListener('DOMContentLoaded', async () => {

@@ -1,10 +1,12 @@
 // The Calm frame (DESIGN.md "Layout"): title bar, sidebar, main pane, right panel with its icon strip, status bar; Light and
 // Dark; and the global keys the prototype has (Ctrl K, Ctrl N, Ctrl ,, Ctrl \, Esc).
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
+
+afterEach(() => vi.unstubAllGlobals());
 
 const setup = () => {
   const user = userEvent.setup();
@@ -95,7 +97,10 @@ describe('the Calm frame', () => {
   });
 
   it('toggles Conversation and Code with Ctrl \\', async () => {
-    const { user } = setup();
+    // Code reads the open project's files (audit #11), so this needs a project; with none the tab is not offered.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ paths: [] }), { status: 200 })));
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={{ list: [{ id: 'p1', name: 'docs-site' }], current: 'p1', pick: () => {}, added: () => {} }} />);
     const tabs = screen.getByRole('tablist', { name: 'Task views' });
     expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
     await user.keyboard('{Control>}\\{/Control}');
