@@ -134,3 +134,21 @@ describe('changesFromSnapshot and the checkpoint entry', () => {
     expect(icon?.checkpointEntry).toBe('v-icon');
   });
 });
+
+describe('which session a task reads (checkpoint.sessionId at 22eac8a)', () => {
+  it('reads a settled task from its checkpoint session when no lane works on it, and a lane task from the lane session', async () => {
+    const { changesFromSnapshot, sessionRefs } = await import('./teams-adapter');
+    const { mockSnapshot } = await import('./teams-mock');
+    const v = (path: string) => ({ entry: path, type: 'message', role: 'toolResult', text: '', model: null, tool: 'edit', error: false, calls: [],
+      verified: { cwd: '/w', path, sha256: 'h', patch: '@@ -1,1 +1,1 @@\n-a\n+b\n' } });
+    const icon = mockSnapshot.teams[0].tasks.find((t) => t.id === 'icon')!;
+    const ck = icon.checkpoint!.sessionId!;
+    const c = changesFromSnapshot(mockSnapshot, { [ck]: { version: 1, session: ck, revision: 'r', entries: [v('src/icon.rs')] }, 's-platform': { version: 1, session: 's-platform', revision: 'r', entries: [v('a.rs')] } });
+    expect(c.icon.files.map((f) => f.path)).toEqual(['src/icon.rs']);
+    expect(c.restore.files.map((f) => f.path)).toEqual(['a.rs']);
+    const refs = sessionRefs(mockSnapshot);
+    expect(refs).toContainEqual({ projectId: 'pi-workbench', sessionId: ck });
+    expect(refs).toContainEqual({ projectId: 'pi-workbench', sessionId: 's-platform' });
+    expect(new Set(refs.map((r) => r.sessionId)).size).toBe(refs.length);
+  });
+});

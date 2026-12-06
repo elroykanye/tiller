@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EditPrompt, NativeConversation, NativeEntry } from '../../lib/teams-api';
 import type { InboxItem } from '../../lib/teams-api';
-import { conversationFromNative, readUntypedSession } from './conversation';
+import { conversationFromNative } from './conversation';
 
 const e = (over: Partial<NativeEntry>): NativeEntry => ({ entry: 'x', type: 'message', role: null, text: '', model: null, tool: null, error: null, calls: [], ...over });
 const PATCH = `diff --git a/crates/desktop/src/session.rs b/crates/desktop/src/session.rs
@@ -58,17 +58,44 @@ describe('conversationFromNative', () => {
   });
 });
 
-describe('the fields the server returns beyond the typed contract (engine request 8)', () => {
-  it('reads unresolved tool calls from the raw session, and nothing from a malformed one', () => {
-    expect(readUntypedSession({ unresolved: [{ entry: 'a1', call: 'k', tool: 'bash', path: null }, { entry: 'a1' }] }).unresolved)
-      .toEqual([{ entry: 'a1', tool: 'bash', path: null }]);
-    for (const raw of [null, 'x', {}, { unresolved: 'no' }]) expect(readUntypedSession(raw).unresolved).toEqual([]);
+describe('the typed session status (engine items 8 to 10, at 22eac8a)', () => {
+  const calls = { ...native, entries: [
+    e({ entry: 'a1', role: 'assistant', model: 'gpt-5-codex', text: 'Two reads.', calls: [{ call: 'k1', name: 'read', path: 'a.rs' }, { call: 'k2', name: 'read', path: 'b.rs' }] }),
+    e({ entry: 'r2', role: 'toolResult', tool: 'read', toolCallId: 'k2', error: true, text: 'missing' }),
+  ] };
+
+  it('matches a tool result to its call by the call id, not by the tool name', () => {
+    const tools = conversationFromNative(calls, []).entries.filter((x) => x.kind === 'tool');
+    expect(tools.map((t) => t.kind === 'tool' && [t.target, !!t.failed])).toEqual([['a.rs', false], ['b.rs', true]]);
   });
 
-  it('shows an unresolved tool call as running', () => {
-    const c = conversationFromNative({ ...native, entries: native.entries!.slice(0, 3) }, [], { unresolved: [{ entry: 'a1', tool: 'bash', path: null }] });
-    const tools = c.entries.filter((x) => x.kind === 'tool');
-    expect(tools.map((t) => t.kind === 'tool' && [t.tool, t.running])).toEqual([['Read', false], ['Run', true]]);
+  it('shows a call listed as unresolved as running, matched by its call id', () => {
+    const c = conversationFromNative({ ...calls, entries: calls.entries.slice(0, 1), unresolved: [{ entry: 'a1', call: 'k2', tool: 'read', path: 'b.rs' }] }, []);
+    expect(c.entries.filter((x) => x.kind === 'tool').map((t) => t.kind === 'tool' && [t.target, t.running])).toEqual([['a.rs', false], ['b.rs', true]]);
+  });
+
+  it('is running while the session works or starts, and idle otherwise', () => {
+    expect(conversationFromNative({ ...native, state: 'working' }, []).running).toBe(true);
+    expect(conversationFromNative({ ...native, state: 'starting' }, []).running).toBe(true);
+    expect(conversationFromNative({ ...native, state: 'idle' }, []).running).toBe(false);
+  });
+
+  it('reads the context share from the session, rounded, and leaves it unmeasured when unknown', () => {
+    const ctx = { source: 'live' as const, tokens: 48_400, window: 200_000, percent: 24.2, model: 'gpt-5', at: 1 };
+    expect(conversationFromNative({ ...native, context: ctx }, []).contextPercent).toBe(24);
+    expect(conversationFromNative({ ...native, context: { ...ctx, percent: null } }, []).contextPercent).toBeNull();
+    expect(conversationFromNative({ ...native, context: null }, []).contextPercent).toBeNull();
+  });
+
+  it('shows your queued steer and follow-up inputs at the end, tagged', () => {
+    const c = conversationFromNative({ ...native, live_inputs: [
+      { id: 'i1', text: 'use the saved id', epoch: 'ep', action: 'steer', status: 'queued' },
+      { id: 'i2', text: 'then run the tests', epoch: 'ep', action: 'follow_up', status: 'queued' },
+    ] }, []);
+    expect(c.entries.slice(-2)).toEqual([
+      { kind: 'you', id: 'i1', text: 'use the saved id', tag: 'steering' },
+      { kind: 'you', id: 'i2', text: 'then run the tests', tag: 'queued' },
+    ]);
   });
 });
 

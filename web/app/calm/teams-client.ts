@@ -1,0 +1,39 @@
+// The engine routes the Calm UI calls (docs/TEAMS-API.md at 22eac8a). One injectable fetch, so tests never reach a
+// live server. Paths are relative: the dev server rewrites /api to the local runner, the desktop build serves it.
+import type { CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot } from '../../lib/teams-api';
+
+export interface TeamsClient {
+  snapshot(project: string): Promise<Snapshot>;
+  session(projectId: string, sessionId: string): Promise<NativeConversation>;
+  command(project: string, request: CommandRequest): Promise<Receipt>;
+  input(projectId: string, sessionId: string, input: SessionInput): Promise<SessionInputResult>;
+  stop(projectId: string, sessionId: string, epoch: string): Promise<unknown>;
+  answerEdit(projectId: string, sessionId: string, editId: string, answer: EditAnswer): Promise<unknown>;
+}
+
+/** A stable 32-character lowercase hex ID per human intent (reused on a retry of the same intent). */
+export function newRequestId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a)): TeamsClient {
+  const e = encodeURIComponent;
+  const call = async <T>(path: string, body?: object): Promise<T> => {
+    const res = await fetcher(`/api/v1/${path}`, body === undefined ? { cache: 'no-store' }
+      : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
+    return data as T;
+  };
+  const sess = (p: string, s: string) => `projects/${e(p)}/sessions/${e(s)}`;
+  return {
+    snapshot: (project) => call(`projects/${e(project)}/teams`),
+    session: (p, s) => call(sess(p, s)),
+    command: (project, request) => call(`projects/${e(project)}/teams/commands`, request),
+    input: (p, s, input) => call(`${sess(p, s)}/input`, input),
+    stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
+    answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
+  };
+}

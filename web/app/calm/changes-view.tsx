@@ -31,7 +31,8 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
   return (
     <div>
       {files.length === 0 ? (
-        <p className="c-empty">No verified edits in this task yet.</p>
+        // The engine's totals can arrive before the session is read; then say so rather than contradict them.
+        <p className="c-empty">{applied ? `${applied}. Their diffs have not been read yet.` : 'No verified edits in this task yet.'}</p>
       ) : (
         <div className="c-settings">
           <div>
@@ -43,7 +44,8 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               }}>
               {files.map((f, i) => (
                 <li key={f.path} id={`${why}-f${i}`} role="option" aria-selected={i === at} className="c-palette-item" onClick={() => setPicked(i)}>
-                  <span><span className="c-diffstat">{FILE_LETTER[f.status]}</span>{' '}<code>{f.path}</code></span>{' '}
+                  <span className="c-diffstat">{FILE_LETTER[f.status]}</span>{' '}
+                  <span className="c-task-note-text c-path-start" title={f.path}><bdi>{f.path}</bdi></span>{' '}
                   <FileCounts added={f.added} removed={f.removed} />
                 </li>
               ))}

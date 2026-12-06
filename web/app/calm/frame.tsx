@@ -105,17 +105,29 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
 }
 
 /** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
+type Done = void | Promise<void>;
 export type ChatRoutes = {
-  onSend?: (taskId: string, text: string) => void; onQueue?: (taskId: string, text: string) => void; onStop?: (taskId: string) => void;
+  onSend?: (taskId: string, text: string) => Done; onQueue?: (taskId: string, text: string) => Done; onStop?: (taskId: string) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
-  onReview?: (taskId: string, accepted: boolean, entryId: string | null) => void;
+  onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
+  /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
+  onAnswer?: (taskId: string, cardId: string, answer: string) => Done;
 };
 
-export function CalmFrame({ workspace, conversations = {}, changes = {}, model = 'GPT-5 Codex', routes = {} }: {
+const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
+
+const NO_CONVERSATIONS: Record<string, Conversation> = {};
+const NO_CHANGES: Record<string, TaskChanges> = {};
+const NO_ROUTES: ChatRoutes = {};
+
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null }: {
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
+  /** A line for the status bar, such as the engine's last error. */
+  notice?: string | null;
 }) {
-  // Conversations are held per task here until the engine serves them; answers and sends change only local state.
+  // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
+  useEffect(() => { setChats(conversations); }, [conversations]);
   const [mode, setMode] = useState<PermissionMode>('ask_edits');
   const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
   const [theme, setTheme] = useState<Theme>('light');
@@ -139,15 +151,16 @@ export function CalmFrame({ workspace, conversations = {}, changes = {}, model =
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
-  // The tab counts files: the verified ones read from the session, else the engine's measured distinct paths.
-  const changed = taskChanges.files.length || current?.files || 0;
+  // The tab counts the files the body lists, from the same read; blank until the session is read.
+  const changed = taskChanges.files.length;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const chatRoutes = current ? {
-    onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
-    onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
-    onStop: routes.onStop && (() => routes.onStop!(current.id)),
+    // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
+    onSend: routes.onSend && ((t: string) => quiet(routes.onSend!(current.id, t))),
+    onQueue: routes.onQueue && ((t: string) => quiet(routes.onQueue!(current.id, t))),
+    onStop: routes.onStop && (() => quiet(routes.onStop!(current.id))),
   } : {};
-  const onReview = current && routes.onReview ? (accepted: boolean) => routes.onReview!(current.id, accepted, current.checkpointEntry ?? null) : undefined;
+  const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
   const applied = current && current.added != null && current.removed != null
     ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
@@ -250,7 +263,12 @@ export function CalmFrame({ workspace, conversations = {}, changes = {}, model =
               <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
                 {view === 'chat' && chats[current.id] ? (
                   <ChatView conversation={chats[current.id]} model={model} mode={mode} onModeChange={setMode}
-                    onAnswer={(id, answer) => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))}
+                    onAnswer={(id, answer) => {
+                      const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
+                      // With an engine route the card shows the answer only once the engine accepted it.
+                      if (routes.onAnswer) void Promise.resolve(routes.onAnswer(current.id, id, answer)).then(mark, () => {});
+                      else mark();
+                    }}
                     {...chatRoutes} />
                 ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
@@ -300,6 +318,7 @@ export function CalmFrame({ workspace, conversations = {}, changes = {}, model =
 
       <footer className="c-status" role="contentinfo">
         {workspace.sample && <span className="c-muted">Sample data</span>}
+        {notice && <span className="c-status-needs" role="status">{notice}</span>}
         {current?.branch && <span><GitBranch size={12} aria-hidden="true" /> {current.branch}</span>}
         {applied && <span>{applied}</span>}
         <span className="c-status-right">

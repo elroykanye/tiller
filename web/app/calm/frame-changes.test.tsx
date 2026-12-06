@@ -62,3 +62,16 @@ describe('the Changes tab in the frame', () => {
     expect(screen.queryByRole('group', { name: 'Review' })).not.toBeInTheDocument();
   });
 });
+
+describe('one source for the counts (MGR on 2141e40)', () => {
+  it('leaves the tab count blank and says the diffs are not read yet when only the engine totals are known', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    expect(tab(/Changes/)).toHaveTextContent(/^Changes$/);
+    await user.click(tab(/Changes/));
+    const body = screen.getByRole('tabpanel', { name: 'Changes' });
+    expect(body).toHaveTextContent('Applied edits +3 −1 in 2 files');
+    expect(body).toHaveTextContent(/diffs have not been read yet/);
+    expect(body).not.toHaveTextContent(/No verified edits/);
+  });
+});

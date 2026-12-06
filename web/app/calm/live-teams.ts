@@ -1,0 +1,109 @@
+'use client';
+// The live data source for /calm: the engine snapshot and each task's session, polled, and the frame routes that post
+// to the engine. Every route exists here because the engine has it; the frame disables a control only when its route
+// is missing. After each post the state is read again, so what the screen shows is what the engine holds.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Command, NativeConversation, Snapshot, Team } from '../../lib/teams-api';
+import type { TaskChanges } from './changes';
+import type { Conversation } from './conversation';
+import type { ChatRoutes } from './frame';
+import type { CalmWorkspace } from './sample';
+import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
+import { newRequestId, type TeamsClient } from './teams-client';
+
+const ALLOW_ALL = 'Allowed, and edits allowed for this task';
+
+export type LiveTeams = {
+  status: 'loading' | 'live' | 'error'; error: string | null;
+  workspace: CalmWorkspace; conversations: Record<string, Conversation>; changes: Record<string, TaskChanges>; routes: Required<ChatRoutes>;
+};
+
+export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number } = {}): LiveTeams {
+  const pollMs = opts.pollMs ?? 2000;
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
+  const [error, setError] = useState<string | null>(null);
+  const state = useRef({ snapshot, natives });
+  state.current = { snapshot, natives };
+
+  const refresh = useCallback(async () => {
+    try {
+      const snap = await client.snapshot(project);
+      const read = await Promise.all(sessionRefs(snap).map(async (r) => [r.sessionId, await client.session(r.projectId, r.sessionId)] as const));
+      setSnapshot(snap);
+      setNatives(Object.fromEntries(read));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [client, project]);
+
+  useEffect(() => {
+    void refresh();
+    if (!pollMs) return;
+    const t = setInterval(() => void refresh(), pollMs);
+    return () => clearInterval(t);
+  }, [refresh, pollMs]);
+
+  const find = useCallback((taskId: string): { team: Team; ref: SessionRef | null } => {
+    for (const team of state.current.snapshot?.teams ?? []) {
+      const task = team.tasks.find((t) => t.id === taskId);
+      if (task) return { team, ref: sessionFor(team, task) };
+    }
+    throw new Error(`Task ${taskId} is not in the snapshot.`);
+  }, []);
+  const session = (taskId: string) => {
+    const { ref } = find(taskId);
+    if (!ref) throw new Error('This task has no session yet.');
+    return ref;
+  };
+  const command = async (team: Team, cmd: Command) => {
+    await client.command(project, { requestId: newRequestId(), teamId: team.id, revision: team.revision, command: cmd });
+  };
+  // A failed post shows its error and rethrows, so the frame keeps the card unanswered.
+  const post = (fn: () => Promise<unknown>) => fn().then(refresh, (err: unknown) => {
+    setError(err instanceof Error ? err.message : String(err));
+    throw err;
+  });
+
+  const routes: Required<ChatRoutes> = {
+    onSend: (taskId, text) => post(async () => {
+      const r = session(taskId);
+      const working = ['working', 'starting'].includes(state.current.natives[r.sessionId]?.state ?? '');
+      await client.input(r.projectId, r.sessionId, { action: working ? 'steer' : 'send', request_id: newRequestId(), text });
+    }),
+    onQueue: (taskId, text) => post(async () => {
+      const r = session(taskId);
+      await client.input(r.projectId, r.sessionId, { action: 'follow_up', request_id: newRequestId(), text });
+    }),
+    onStop: (taskId) => post(async () => {
+      const r = session(taskId);
+      const epoch = state.current.natives[r.sessionId]?.owner?.epoch;
+      if (!epoch) throw new Error('No running writer to stop.');
+      await client.stop(r.projectId, r.sessionId, epoch);
+    }),
+    onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
+      { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
+    onAnswer: (taskId, cardId, answer) => post(async () => {
+      const { team } = find(taskId);
+      const item = team.inbox.find((i) => i.id === cardId);
+      if (item) {
+        const choice = item.choices.find((c) => c.label === answer);
+        if (!choice) throw new Error(`"${answer}" is not a choice on this item.`);
+        return command(team, { kind: 'answer', itemId: item.id, choiceId: choice.id });
+      }
+      const edit = state.current.snapshot?.pendingEdits?.find((p) => p.id === cardId || cardId.startsWith(`${p.id}:`));
+      if (!edit) throw new Error('This edit is no longer pending.');
+      await client.answerEdit(edit.projectId, edit.sessionId, edit.id, { epoch: edit.epoch, approved: answer !== 'Rejected' });
+      if (answer === ALLOW_ALL && edit.laneId) await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });
+    }),
+  };
+
+  const views = useMemo(() => snapshot ? {
+    workspace: workspaceFromSnapshot(snapshot, { project, sample: false }),
+    conversations: conversationsFromSnapshot(snapshot, natives),
+    changes: changesFromSnapshot(snapshot, natives),
+  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, project]);
+
+  return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes };
+}

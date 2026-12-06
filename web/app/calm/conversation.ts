@@ -111,33 +111,15 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
 }
 
 /**
- * The conversation from the engine's native session (NativeConversation) and the snapshot's pending edit prompts.
- * The native session carries no run state or context usage in the typed contract, so running is false and context
- * is unmeasured rather than guessed.
+ * The conversation from the engine's native session (NativeConversation at 22eac8a) and the snapshot's pending edit
+ * prompts. Run state, context usage, unresolved calls and queued inputs come from the session's typed status; a 0.1
+ * history without them reads as idle with context unmeasured, never guessed.
  */
-export type UnresolvedCall = { entry: string; tool: string; path: string | null };
-
-/**
- * The one place that reads session fields the server returns but the typed contract does not declare yet (engine
- * request 8): `unresolved`, the tool calls still waiting for a result. Anything malformed reads as nothing.
- */
-export function readUntypedSession(raw: unknown): { unresolved: UnresolvedCall[] } {
-  const list = raw && typeof raw === 'object' ? (raw as { unresolved?: unknown }).unresolved : undefined;
-  if (!Array.isArray(list)) return { unresolved: [] };
-  const unresolved = list.flatMap((c): UnresolvedCall[] => {
-    if (!c || typeof c !== 'object') return [];
-    const { entry, tool, path } = c as Record<string, unknown>;
-    if (typeof entry !== 'string' || typeof tool !== 'string') return [];
-    return [{ entry, tool, path: typeof path === 'string' ? path : null }];
-  });
-  return { unresolved };
-}
-
 export function conversationFromNative(native: NativeConversation, pendingEdits: EditPrompt[],
-  extras: { unresolved?: UnresolvedCall[]; commands?: InboxItem[] } = {}): Conversation {
-  const waiting = [...(extras.unresolved ?? [])];
+  extras: { commands?: InboxItem[] } = {}): Conversation {
+  const waiting = [...(native.unresolved ?? [])];
   const entries: ChatEntry[] = [];
-  const open: Extract<ChatEntry, { kind: 'tool' }>[] = [];
+  const open: { call: string | null; tool: Extract<ChatEntry, { kind: 'tool' }> }[] = [];
   const asks = pendingEdits.filter((p) => p.sessionId === native.session);
   const placed = new Set<string>();
   const askFor = (p: EditPrompt) => {
@@ -152,15 +134,16 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     } else if (n.role === 'assistant') {
       if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
       n.calls.forEach((c, i) => {
-        const w = waiting.findIndex((u) => u.entry === n.entry && u.tool === c.name && u.path === c.path);
+        // Matched by the call id when both sides carry one; older entries fall back to entry, tool and path.
+        const w = waiting.findIndex((u) => u.entry === n.entry && (c.call ? u.call === c.call : u.tool === c.name && u.path === c.path));
         const running = w >= 0 && waiting.splice(w, 1).length > 0;
         const tool: Extract<ChatEntry, { kind: 'tool' }> = { kind: 'tool', id: `${n.entry}:c${i}`, tool: toolName(c.name), target: c.path ?? '', running, failed: false };
         entries.push(tool);
-        open.push(tool);
+        open.push({ call: c.call ?? null, tool });
       });
     } else if (n.role === 'toolResult') {
-      const i = open.findIndex((t) => t.tool === toolName(n.tool ?? ''));
-      if (i >= 0) { const [t] = open.splice(i, 1); t.failed = !!n.error; }
+      const i = n.toolCallId ? open.findIndex((o) => o.call === n.toolCallId) : open.findIndex((o) => o.tool.tool === toolName(n.tool ?? ''));
+      if (i >= 0) { const [o] = open.splice(i, 1); o.tool.failed = !!n.error; }
     }
     for (const p of asks) if (p.entryId === n.entry && !placed.has(p.id)) askFor(p);
   }
@@ -170,5 +153,9 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     if (item.kind !== 'cmd' || item.status !== 'pending') continue;
     entries.push({ kind: 'ask-command', id: item.id, command: item.proposed, why: item.recommendation, answer: null, choices: item.choices });
   }
-  return { running: false, contextPercent: null, entries };
+  for (const li of native.live_inputs ?? []) {
+    if (li.status === 'queued') entries.push({ kind: 'you', id: li.id, text: li.text, tag: li.action === 'steer' ? 'steering' : 'queued' });
+  }
+  const percent = native.context?.percent;
+  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries };
 }

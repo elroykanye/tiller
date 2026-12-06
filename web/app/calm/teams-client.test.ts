@@ -1,0 +1,41 @@
+// The engine routes the Calm UI calls (docs/TEAMS-API.md at 22eac8a), through one injectable fetch.
+import { describe, expect, it, vi } from 'vitest';
+import { createTeamsClient, newRequestId } from './teams-client';
+
+const ok = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+const setup = (body: unknown = {}) => { const f = vi.fn((_u: string, _i?: RequestInit) => ok(body)); return { f, c: createTeamsClient(f as unknown as typeof fetch) }; };
+const sent = (f: ReturnType<typeof vi.fn>, n = 0) => ({ url: f.mock.calls[n][0], method: f.mock.calls[n][1]?.method ?? 'GET', body: f.mock.calls[n][1]?.body ? JSON.parse(f.mock.calls[n][1].body) : undefined });
+
+describe('the teams client', () => {
+  it('reads the snapshot and a session from their routes, with ids escaped', async () => {
+    const { f, c } = setup({ cursor: 1, teams: [], templates: [] });
+    await c.snapshot('pi workbench');
+    await c.session('p1', 's/1');
+    expect(sent(f, 0)).toMatchObject({ url: '/api/v1/projects/pi%20workbench/teams', method: 'GET' });
+    expect(sent(f, 1)).toMatchObject({ url: '/api/v1/projects/p1/sessions/s%2F1', method: 'GET' });
+  });
+
+  it('posts a command, a session input, a stop with the writer epoch, and an edit answer', async () => {
+    const { f, c } = setup();
+    await c.command('p1', { requestId: 'r1', teamId: 't1', revision: 7, command: { kind: 'review_task', taskId: 'icon', accepted: true, entryId: 'v9' } });
+    await c.input('p1', 's1', { action: 'steer', request_id: 'r2', text: 'go' });
+    await c.stop('p1', 's1', 'ep3');
+    await c.answerEdit('p1', 's1', 'ed1', { epoch: 'ep1', approved: false });
+    expect(sent(f, 0)).toEqual({ url: '/api/v1/projects/p1/teams/commands', method: 'POST', body: { requestId: 'r1', teamId: 't1', revision: 7, command: { kind: 'review_task', taskId: 'icon', accepted: true, entryId: 'v9' } } });
+    expect(sent(f, 1)).toEqual({ url: '/api/v1/projects/p1/sessions/s1/input', method: 'POST', body: { action: 'steer', request_id: 'r2', text: 'go' } });
+    expect(sent(f, 2)).toEqual({ url: '/api/v1/projects/p1/sessions/s1/stop', method: 'POST', body: { epoch: 'ep3' } });
+    expect(sent(f, 3)).toEqual({ url: '/api/v1/projects/p1/sessions/s1/edits/ed1', method: 'POST', body: { epoch: 'ep1', approved: false } });
+  });
+
+  it('fails with the server error string, or the status when there is none', async () => {
+    const bad = (status: number, body: unknown) => createTeamsClient((() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch);
+    await expect(bad(409, { error: 'stale revision' }).snapshot('p')).rejects.toThrow('stale revision');
+    await expect(bad(503, {}).snapshot('p')).rejects.toThrow('HTTP 503');
+  });
+
+  it('makes 32-character lowercase hex request ids, fresh each time', () => {
+    const a = newRequestId();
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(newRequestId()).not.toBe(a);
+  });
+});

@@ -93,3 +93,12 @@ describe('reviewing a task', () => {
     }
   });
 });
+
+describe('a file row', () => {
+  it('keeps status, path and counts in one row, with the full path in its title for a truncated name', () => {
+    render(<ChangesView changes={changes} branch={null} applied={null} reviewing={false} />);
+    const row = screen.getByRole('option', { name: /src\/a.rs/ });
+    expect(row.children).toHaveLength(3);
+    expect(within(row).getByTitle('src/a.rs')).toHaveTextContent('src/a.rs');
+  });
+});

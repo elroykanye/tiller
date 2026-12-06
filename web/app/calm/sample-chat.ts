@@ -39,5 +39,36 @@ const platform: NativeConversation = {
   ],
 };
 
-export const sampleConversations: Record<string, Conversation> = conversationsFromSnapshot(mockSnapshot, { [platform.session]: platform });
-export const sampleChanges: Record<string, TaskChanges> = changesFromSnapshot(mockSnapshot, { [platform.session]: platform });
+const ICON_RS = `diff --git a/crates/desktop/src/icon.rs b/crates/desktop/src/icon.rs
+--- a/crates/desktop/src/icon.rs
++++ b/crates/desktop/src/icon.rs
+@@ -12,3 +12,6 @@
+ pub fn window_icon(theme: &Theme) -> Icon {
+-    theme.icon("tiller").expect("theme icon")
++    theme
++        .icon("tiller")
++        .or_else(|| Icon::from_png(BUNDLED_PNG).ok())
++        .unwrap_or_default()
+ }
+`;
+const BUNDLED_RS = `diff --git a/crates/desktop/src/bundled.rs b/crates/desktop/src/bundled.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/desktop/src/bundled.rs
+@@ -0,0 +1,2 @@
++/// The PNG shipped with the app, used when the theme has no Tiller icon.
++pub const BUNDLED_PNG: &[u8] = include_bytes!("../icons/tiller-256.png");
+`;
+// The settled pass of the icon task: the session its checkpoint names (task.checkpoint.sessionId).
+const iconPass: NativeConversation = {
+  version: 1, session: 's-icon', revision: 'sample-1',
+  entries: [
+    e({ entry: 'v1', role: 'toolResult', tool: 'edit', error: false, verified: { cwd: '/work/s-icon', path: 'crates/desktop/src/icon.rs', sha256: 'sample', patch: ICON_RS } }),
+    e({ entry: 'v2', role: 'toolResult', tool: 'write', error: false, verified: { cwd: '/work/s-icon', path: 'crates/desktop/src/bundled.rs', sha256: 'sample', patch: BUNDLED_RS } }),
+    e({ entry: 'v-icon', role: 'assistant', model: 'gpt-5-codex', text: 'Falls back to the bundled PNG when the theme has no Tiller icon.' }),
+  ],
+};
+const sessions = { [platform.session]: platform, [iconPass.session]: iconPass };
+
+export const sampleConversations: Record<string, Conversation> = conversationsFromSnapshot(mockSnapshot, sessions);
+export const sampleChanges: Record<string, TaskChanges> = changesFromSnapshot(mockSnapshot, sessions);

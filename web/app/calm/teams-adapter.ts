@@ -2,7 +2,7 @@
 // mock, only the caller's data source changes.
 import type { NativeConversation, Snapshot, Task, Team } from '../../lib/teams-api';
 import { changesFromNative, type TaskChanges } from './changes';
-import { conversationFromNative, readUntypedSession, type Conversation } from './conversation';
+import { conversationFromNative, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
 export function formatTokens(n: number): string {
@@ -37,30 +37,54 @@ export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: strin
   return { sample: opts.sample, project: opts.project, tasks, spendToday };
 }
 
+export type SessionRef = { projectId: string; sessionId: string };
+
 /**
- * Each task's conversation: the native session of the lane working on it (TEAMS-API.md, request 4) with its pending
- * edits, plus the commands waiting in the team inbox for that task. Sessions are passed as the server returned them, so
- * the untyped running calls are read here through readUntypedSession.
+ * The session a task is read from: the lane working on it now, else the session its checkpoint was settled in
+ * (TEAMS-API.md request 2). A worktree lane's session carries its own project ID.
+ */
+export function sessionFor(team: Team, task: Task): SessionRef | null {
+  const lane = team.lanes.find((l) => l.taskId === task.id && l.session);
+  if (lane?.session) return { projectId: lane.session.projectId ?? team.projectId, sessionId: lane.session.id };
+  const ck = task.checkpoint?.sessionId;
+  if (!ck) return null;
+  const owner = team.lanes.find((l) => l.id === task.laneId)?.session;
+  return { projectId: owner?.projectId ?? team.projectId, sessionId: ck };
+}
+
+/** Every session the frame needs read, once each. */
+export function sessionRefs(snapshot: Snapshot): SessionRef[] {
+  const seen = new Map<string, SessionRef>();
+  for (const team of snapshot.teams) for (const task of team.tasks) {
+    const ref = sessionFor(team, task);
+    if (ref && !seen.has(ref.sessionId)) seen.set(ref.sessionId, ref);
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Each task's conversation: its session (sessionFor) with its pending edits, plus the commands waiting in the team
+ * inbox for that task.
  */
 export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<string, NativeConversation>): Record<string, Conversation> {
   const out: Record<string, Conversation> = {};
   for (const team of snapshot.teams) for (const task of team.tasks) {
-    const lane = team.lanes.find((l) => l.taskId === task.id && l.session);
-    const native = lane?.session ? natives[lane.session.id] : undefined;
+    const ref = sessionFor(team, task);
+    const native = ref ? natives[ref.sessionId] : undefined;
     const commands = team.inbox.filter((i) => i.taskId === task.id && i.kind === 'cmd' && i.status === 'pending');
     if (!native && !commands.length) continue;
-    const session: NativeConversation = native ?? { version: 1, session: lane?.session?.id ?? '', revision: '', entries: [] };
-    out[task.id] = conversationFromNative(session, snapshot.pendingEdits ?? [], { unresolved: readUntypedSession(native).unresolved, commands });
+    const session: NativeConversation = native ?? { version: 1, session: ref?.sessionId ?? '', revision: '', entries: [] };
+    out[task.id] = conversationFromNative(session, snapshot.pendingEdits ?? [], { commands });
   }
   return out;
 }
 
-/** Each task's verified edits, from the native session of the lane working on it. A task with no session read has none. */
+/** Each task's verified edits, from its session (sessionFor). A task whose session was not read has none. */
 export function changesFromSnapshot(snapshot: Snapshot, natives: Record<string, NativeConversation>): Record<string, TaskChanges> {
   const out: Record<string, TaskChanges> = {};
   for (const team of snapshot.teams) for (const task of team.tasks) {
-    const lane = team.lanes.find((l) => l.taskId === task.id && l.session);
-    const native = lane?.session ? natives[lane.session.id] : undefined;
+    const ref = sessionFor(team, task);
+    const native = ref ? natives[ref.sessionId] : undefined;
     if (native) out[task.id] = changesFromNative(native);
   }
   return out;
