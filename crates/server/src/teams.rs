@@ -49,7 +49,43 @@ pub(super) async fn snapshot(
     Path(project): Path<String>,
 ) -> ResultJson {
     let id = project.clone();
-    read(&app, &project, move |store| store.snapshot(&id)).await
+    let mut board = read(&app, &project, move |store| store.snapshot(&id))
+        .await?
+        .0;
+    let registry = app.engine.native_registry();
+    let mut pending = Vec::new();
+    for team in board["teams"].as_array_mut().unwrap() {
+        let mut sessions = Vec::new();
+        for lane in team["lanes"].as_array_mut().unwrap() {
+            if let Some(id) = lane["session"]["id"].as_str().map(str::to_owned) {
+                let project_id = registry
+                    .directory(&id)
+                    .ok()
+                    .and_then(|dir| fs::read_to_string(dir.join("project-id")).ok())
+                    .unwrap_or_else(|| project.clone());
+                lane["session"]["projectId"] = json!(project_id);
+                sessions.push((id, project_id, Some(lane["id"].clone())));
+            }
+        }
+        if let Some(id) = team["manager"]["id"].as_str().map(str::to_owned) {
+            team["manager"]["projectId"] = json!(project);
+            sessions.push((id, project.clone(), None));
+        }
+        for (id, project_id, lane) in sessions {
+            for edit in native_sessions::pending(&registry, &id).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not read pending Pi edits",
+                )
+            })? {
+                pending.push(json!({"id":edit["id"],"teamId":team["id"],"laneId":lane,"projectId":project_id,"sessionId":id,"epoch":edit["epoch"],"entryId":edit["entry"],"atMs":edit["requested_ms"],"path":edit["path"],"patch":edit["patch"]}));
+            }
+        }
+    }
+    board["pendingEdits"] = json!(pending);
+    let data = app.data.lock().await;
+    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":r.goal,"status":r.status,"reviewPending":r.review_pending})).collect::<Vec<_>>());
+    Ok(Json(board))
 }
 #[derive(Deserialize)]
 pub(super) struct Cursor {
@@ -107,6 +143,64 @@ fn record(
         .map_err(|e| format!("{e:?}"))
 }
 
+fn desired_model(
+    app: &App,
+    team: &Value,
+    lane: Option<&Value>,
+) -> Result<tiller_teams::Model, String> {
+    let requested = lane.map(|l| &l["model"]).unwrap_or(&team["managerModel"]);
+    let mut model: tiller_teams::Model = if requested["strategy"] == "opposite_vendor" {
+        let task = team["tasks"].as_array().into_iter().flatten().find(|t| {
+            lane.is_some_and(|l| t["laneId"] == l["id"])
+                && matches!(t["state"].as_str(), Some("queued" | "backlog"))
+        });
+        let author = task
+            .and_then(|t| t["checkpoint"].get("model"))
+            .filter(|m| m["provider"].is_string())
+            .or_else(|| {
+                team["lanes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|l| l["model"]["provider"].is_string().then_some(&l["model"]))
+            })
+            .unwrap_or(&team["managerModel"]);
+        let author: tiller_teams::Model =
+            serde_json::from_value(author.clone()).map_err(|_| "Missing author model")?;
+        let settings = app.engine.settings();
+        let (provider, name, vendor) = if platform(&author)? == "GPT" {
+            (
+                "claude-code-cli",
+                settings
+                    .profiles
+                    .review
+                    .claude_model
+                    .or(settings.claude_model),
+                "Claude",
+            )
+        } else {
+            (
+                "openai-codex",
+                settings.profiles.review.gpt_model.or(settings.gpt_model),
+                "GPT",
+            )
+        };
+        tiller_teams::Model {
+            provider: provider.into(),
+            id: name.unwrap_or_else(|| Engine::default_model(vendor)),
+        }
+    } else {
+        serde_json::from_value(requested.clone()).map_err(|_| "Choose an exact model")?
+    };
+    if lane.is_some()
+        && team["limits"]["exhaustion"] == "smaller"
+        && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
+    {
+        model=serde_json::from_value(team["limits"]["smallerModels"][&model.provider].clone()).map_err(|_|"Team budget reached. Configure a smaller model for this provider or raise the limit")?;
+    }
+    Ok(model)
+}
+
 /// Only desktop-created IDs can enter this function. Reconcile register, policy and
 /// chat before publishing the binding to a Pi process or waking its mailbox.
 async fn bind(
@@ -115,15 +209,10 @@ async fn bind(
     team: &Value,
     lane: Option<&Value>,
 ) -> Result<(), String> {
-    use tiller_teams::{Model, RuntimeEvent};
+    use tiller_teams::RuntimeEvent;
     let team_id = team["id"].as_str().ok_or("Missing team ID")?;
     let id = lane.and_then(|l| l["id"].as_str()).unwrap_or(team_id);
-    let requested = lane.map(|l| &l["model"]).unwrap_or(&team["managerModel"]);
-    if requested["strategy"] == "opposite_vendor" {
-        return Err("Assign an author model before resolving the opposite-vendor reviewer".into());
-    }
-    let model: Model =
-        serde_json::from_value(requested.clone()).map_err(|_| "Missing exact model")?;
+    let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
     let existing = registry.get(id);
@@ -154,6 +243,11 @@ async fn bind(
     let separate = native.cwd != FsPath::new(&project.root);
     let pid = if separate { id } else { &project.id };
     registry.bind_project(id, pid).map_err(|e| e.to_string())?;
+    if separate && !registry.worktree_peers(id, team_id) {
+        registry
+            .link_worktree(id, team_id)
+            .map_err(|e| e.to_string())?;
+    }
     if let Some(tree) = checkout.as_mut() {
         tree.publish()
     }
@@ -165,7 +259,7 @@ async fn bind(
     };
     let mut tools = vec!["read", "ls", "grep", "find", "team_status", "team_message"];
     if lane.is_none() {
-        tools.extend(["team_plan", "team_decide"])
+        tools.extend(["team_plan", "team_decide", "team_action"])
     } else {
         tools.extend(["team_finish", "team_decide", "continue_lane"]);
         if lane.is_some_and(|l| l["mode"] != "plan_first") {
@@ -213,6 +307,10 @@ async fn bind(
             };
             chat.agent_parent = lane.map(|_| team_id.into());
             next.chats.push(chat);
+        } else if let Some(chat) = next.chats.iter_mut().find(|c| c.id == id) {
+            chat.model = provider.into();
+        }
+        {
             persist(app, &mut next).map_err(|e| e.to_string())?;
             *data = next;
         }
@@ -221,7 +319,7 @@ async fn bind(
         app,
         &project.id,
         team_id,
-        &format!("bind-{id}"),
+        &format!("bind-{id}-{}", team["revision"]),
         RuntimeEvent::SessionReady {
             lane_id: binding.lane,
             session_id: id.into(),
@@ -424,6 +522,61 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
 
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
+    let now = evidence_now() as i64;
+    let timezone = t["limits"]["timezone"]
+        .as_str()
+        .ok_or("Missing time zone")?;
+    let day = tiller_teams::budget_day(now, timezone)?;
+    if t["budget"]["day"] != day {
+        record(
+            app,
+            &project.id,
+            team,
+            &format!("day-{day}"),
+            tiller_teams::RuntimeEvent::DayBoundary,
+        )?;
+        return Ok(());
+    }
+    if t["state"] == "active" && t["budget"]["used"].as_u64() < t["budget"]["limit"].as_u64() {
+        let registry = app.engine.native_registry();
+        let dir = registry
+            .directory(team)
+            .map_err(|e| e.to_string())?
+            .join("mail");
+        let jobs = serde_json::from_value(t["jobs"].clone()).map_err(|_| "Invalid team jobs")?;
+        let mut due = tiller_teams::standing_jobs(now, timezone, &jobs)?
+            .into_iter()
+            .map(|(key, prompt)| (key, prompt.to_owned()))
+            .collect::<Vec<_>>();
+        for lane in t["lanes"].as_array().unwrap() {
+            if let Some(deadline) = lane["deadline"]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                && deadline.timestamp_millis() <= now
+                && lane["taskId"].is_string()
+            {
+                due.push((format!("overdue-{}-{}",lane["taskId"].as_str().unwrap(),deadline.timestamp()),format!("Review this overdue assignment and post the next action. Lane {}. Task {}.",lane["id"],lane["taskId"])));
+            }
+        }
+        for (key, text) in due {
+            let key = format!("team-job-{key}");
+            if !dir.join(format!("{key}.json")).exists() {
+                registry
+                    .enqueue(team, &key, "service", None, &text)
+                    .map_err(|e| e.to_string())?;
+            }
+            if !dir.join(format!("{key}.received")).exists() {
+                native_sessions::wake_addressed(app, team).await;
+            }
+        }
+    }
+    if !t["manager"].is_null() && t["manager"]["model"] != t["managerModel"] {
+        let registry = app.engine.native_registry();
+        if registry.owner(team).map_err(|e| e.to_string())?.is_none() {
+            bind(app, project, t, None).await?;
+        }
+        return Ok(());
+    }
     if !matches!(t["state"].as_str(), Some("paused" | "stopped")) {
         deliver_board_mail(app, t).await?;
     }
@@ -460,15 +613,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
     Ok(())
 }
 
-pub(super) async fn native(
-    app: &Arc<App>,
-    session: &str,
-    entry: &str,
-    operation: &str,
-    args: &Value,
-    request_id: &str,
-    active_delivery: Option<&Value>,
-) -> Result<Value, String> {
+fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
     let reg = app.engine.native_registry();
     let path = reg
         .directory(session)
@@ -487,7 +632,8 @@ pub(super) async fn native(
         .unwrap()
         .iter()
         .find(|t| t["id"] == binding.team)
-        .ok_or("Team unavailable")?;
+        .ok_or("Team unavailable")?
+        .clone();
     if binding.lane.as_deref().unwrap_or(&binding.team) != session {
         return Err("Wrong session binding".into());
     }
@@ -502,6 +648,124 @@ pub(super) async fn native(
         }
     } else if team["manager"]["id"] != session {
         return Err("This manager is no longer registered with the team".into());
+    }
+    Ok((binding, team))
+}
+
+pub(super) fn effect(
+    app: &App,
+    session: &str,
+    tool: &str,
+    active: Option<&Value>,
+    path: Option<&str>,
+    cwd: &FsPath,
+) -> Result<Option<Value>, String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(session).map_err(|e| e.to_string())?;
+    if !dir
+        .join("team-binding.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(None);
+    }
+    let (binding, team) = member(app, session)?;
+    let allowed: Vec<String> = serde_json::from_reader(
+        fs::File::open(dir.join("allowed-tools.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|_| "Unreadable team tool policy")?;
+    if !allowed.iter().any(|s| s == tool) {
+        return Err("Tool is disabled for this team session".into());
+    }
+    if let Some(reason) = operations::held(app) {
+        return Err(reason);
+    }
+    if tool.starts_with("team_") {
+        return Ok(Some(json!({"allowed":true})));
+    }
+    if let Some(lane_id) = binding.lane {
+        let lane = team["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == lane_id)
+            .ok_or("Lane removed")?;
+        let task = team["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == lane["taskId"] && t["state"] == "running")
+            .ok_or("No running team task")?;
+        let key = format!(
+            "peer:{}",
+            task["claim"].as_str().ok_or("Missing team claim")?
+        );
+        if team["state"] != "active"
+            || lane["state"] != "running"
+            || lane["stopRequested"].is_string()
+            || active.is_none_or(|a| {
+                a["details"]["key"] != key
+                    || a["details"]["source"] != binding.team
+                    || a["details"]["origin_entry"] != team["plan"]["entryId"]
+            })
+        {
+            return Err("The team assignment is paused or stale".into());
+        }
+        if matches!(tool, "edit" | "write") {
+            if !path.is_some_and(|p| FsPath::new(p).starts_with(cwd))
+                || lane["mode"] == "plan_first"
+                || team["rules"]["routine"] == "never"
+            {
+                return Err("This team assignment cannot edit that path".into());
+            }
+            return Ok(Some(
+                json!({"allowed":true,"review_required":lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask"}),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Value, String> {
+    let (binding, team) = member(app, session)?;
+    let Some(lane) = team["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| binding.lane.as_deref() == l["id"].as_str())
+    else {
+        return Err("Missing team lane".into());
+    };
+    let valid = team["tasks"].as_array().unwrap().iter().any(|t| {
+        t["id"] == lane["taskId"]
+            && t["claim"].as_str() == key.strip_prefix("peer:")
+            && t["state"] == "running"
+    });
+    if !valid || lane["stopRequested"] == "immediate" {
+        return Ok(json!({"allowed":false,"expired":true}));
+    }
+    Ok(json!({"allowed":team["state"]=="active" && lane["state"]=="running"}))
+}
+
+pub(super) async fn native(
+    app: &Arc<App>,
+    session: &str,
+    entry: &str,
+    operation: &str,
+    args: &Value,
+    request_id: &str,
+    active_delivery: Option<&Value>,
+) -> Result<Value, String> {
+    let reg = app.engine.native_registry();
+    let (binding, team) = member(app, session)?;
+    let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+    if !matches!(operation, "team_usage" | "team_status" | "team_finish") {
+        if let Some(reason) = operations::held(app) {
+            return Err(reason);
+        }
+        if matches!(team["state"].as_str(), Some("paused" | "stopped")) {
+            return Err("Team is on hold".into());
+        }
     }
     match operation {
         "team_usage" => {
@@ -631,6 +895,20 @@ pub(super) async fn native(
                 event,
             )
         }
+        "team_action" if binding.lane.is_none() => record(
+            app,
+            &binding.project,
+            &binding.team,
+            &format!("action-{request_id}"),
+            tiller_teams::RuntimeEvent::ManagerAction {
+                session_id: session.into(),
+                entry_id: entry.into(),
+                operation: serde_json::from_value(args["operation"].clone())
+                    .map_err(|_| "Unknown manager action")?,
+                lane_id: args["laneId"].as_str().ok_or("Missing lane ID")?.into(),
+                task_id: args["taskId"].as_str().map(str::to_owned),
+            },
+        ),
         "team_status" => Ok(team.clone()),
         "team_plan" if binding.lane.is_none() => {
             let tasks = serde_json::from_value(args["tasks"].clone())
@@ -675,7 +953,19 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             }) else {
                 continue;
             };
-            if l["session"].is_null() {
+            let expected = desired_model(app, team, Some(l));
+            if l["session"].is_null()
+                || expected
+                    .as_ref()
+                    .is_ok_and(|m| json!(m) != l["session"]["model"])
+                || expected.is_err()
+                || l["rebind"] == true
+            {
+                if !l["session"].is_null() && reg.owner(lane).map_err(|e| e.to_string())?.is_some()
+                {
+                    continue;
+                }
+
                 if let Err(reason) = bind(app, p, team, Some(l)).await {
                     record(
                         app,
@@ -759,7 +1049,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
 
 /// The authenticated native lease supplies the entry. Only the settlement of
 /// the exact claim can release its slot or move its task to another lane.
-pub(super) fn settled(
+pub(super) async fn settled(
     app: &App,
     source: &str,
     key: &str,
@@ -809,6 +1099,28 @@ pub(super) fn settled(
     } else {
         serde_json::from_value(report["outcome"].clone()).unwrap_or(tiller_teams::Outcome::Blocked)
     };
+    let native = reg.get(source).map_err(|e| e.to_string())?;
+    let history = reg.entries(source).map_err(|e| e.to_string())?;
+    let changes = edit_counts(&history, entry, key);
+    let (branch, commit) = tokio::join!(
+        project::current_branch(&native.cwd),
+        project::revision(&native.cwd, "HEAD")
+    );
+    record(
+        app,
+        &binding.project,
+        &binding.team,
+        &format!("evidence-{claim}"),
+        tiller_teams::RuntimeEvent::TaskEvidence {
+            task_id: task["id"].as_str().unwrap().into(),
+            lane_id: lane.clone(),
+            claim: claim.into(),
+            session_id: source.into(),
+            entry_id: entry.into(),
+            branch,
+            changes,
+        },
+    )?;
     let result = tiller_teams::RuntimeEvent::Settled {
         lane_id: lane,
         task_id: task["id"].as_str().unwrap().into(),
@@ -822,7 +1134,7 @@ pub(super) fn settled(
             .chars()
             .take(8000)
             .collect(),
-        commit: None,
+        commit: commit.ok(),
     };
     record(
         app,
@@ -832,4 +1144,48 @@ pub(super) fn settled(
         result,
     )?;
     Ok(())
+}
+
+fn edit_counts(history: &[Value], leaf: &str, key: &str) -> Option<tiller_teams::EditCounts> {
+    let entries: HashMap<_, _> = history
+        .iter()
+        .filter_map(|v| Some((v["id"].as_str()?, v)))
+        .collect();
+    let mut cursor = Some(leaf);
+    let mut paths = std::collections::HashSet::new();
+    let (mut added, mut removed) = (0u64, 0u64);
+    for _ in 0..entries.len() {
+        let entry = entries.get(cursor?)?;
+        if entry["customType"] == "tiller.delivery" {
+            if entry["details"]["key"] != key {
+                return None;
+            }
+            return Some(tiller_teams::EditCounts {
+                files: paths.len() as u64,
+                added,
+                removed,
+            });
+        }
+        if entry["message"]["role"] == "user" {
+            return None;
+        }
+        let m = &entry["message"];
+        if m["role"] == "toolResult"
+            && m["isError"] != true
+            && matches!(m["toolName"].as_str(), Some("edit" | "write"))
+        {
+            let v = &m["details"]["verified"];
+            let counts = &v["changes"];
+            if !v.is_object() {
+                return None;
+            }
+            if !counts.is_null() {
+                paths.insert(v["path"].as_str()?);
+                added = added.checked_add(counts["added"].as_u64()?)?;
+                removed = removed.checked_add(counts["removed"].as_u64()?)?;
+            }
+        }
+        cursor = entry["parentId"].as_str();
+    }
+    None
 }

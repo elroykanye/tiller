@@ -27,3 +27,17 @@ Use a fresh requestId per human intent and reuse it on retries. Creation has nul
 Slot ownership, budget exhaustion, plan approval and permissions are enforced when the service dispatches an effect. Session ownership and task ownership are independent. A coordinator may not grant authority by putting a command in channel text. Live writes and messages to people require a specific human decision or a denial. Credential-file reads are always denied. The opposite-vendor selector resolves against the author being reviewed. Tickets and external effects retain provenance and request identity through retries and restart.
 
 C1–C7 cover creation and plan approval. C8–C10 cover controls and reassignment. C11–C12 cover inbox and channel. C13–C15 cover dispatch, budgets, refill and overdue work. C16–C17 distinguish prototype fixtures from real provider and process evidence. The API contract is a client target; it does not assert that these runtime flows have passed acceptance.
+
+## HP’s seven engine requests
+
+| UI surface | Source and behavior |
+| --- | --- |
+| 1. Task changes | On native settlement, `task.changes` gives added and removed lines across verified Pi file edits during this assignment, plus the distinct path count. Repeated edits can count the same line twice. `task.branch` is the Git branch observed at settlement. Detached HEAD, missing evidence and older tasks can have null or absent fields. Show the measure as “Applied edits.” |
+| 2. Ready for review | A lane can report `ready_for_review` via `team_finish`. It becomes the task state only after Pi settles. Send `review_task` with the task ID and `accepted` boolean. Accept completes it, return queues it for another pass. Neither action merges a Git branch. |
+| 3. Task progress | `task.progress` records the latest assignment or settlement summary. It remains available after the lane takes another task. Use `task` events to refresh the snapshot. Older tasks may have no progress line. |
+| 4. Conversation | Read `GET /api/v1/projects/{session.projectId}/sessions/{session.id}` for native entries, tool calls, results, and verified edit details. A verified patch is included for team edits up to 64 KiB. Poll with `?revision=...` for owner and prompt changes. A worktree lane uses its own session project ID. Team plans come from `team.plan` with proposed tasks. Submit `approve_plan` with its revision. |
+| 5. Decision time and edit preview | `InboxItem.at` is the creation timestamp for new team decisions. For the “Apply edit” card, `snapshot.pendingEdits` supplies the exact pending diff, native entry, timestamp and epoch. Post `EditAnswer` to `/api/v1/projects/{projectId}/sessions/{sessionId}/edits/{id}`. The writer checks the file again before applying. Poll for native edit prompts independently of the team event cursor. |
+| 6. Solo tasks | `snapshot.soloTasks` projects real project runs with their chat IDs and native run status. Create one through `POST /api/projects/{project}/runs` with task text and model. `archivedTasks` preserves read-only tasks from deleted teams. Neither consumes a team slot. |
+| 7. Money | Omit money from the UI. Subscription token usage does not establish a billed amount. Use the daily raw-token budget and estimate flag. |
+
+Types are additive so the existing mock can still be used while HP connects each screen. HTTP receipts and Rust type checks establish the contract shape. Desktop and provider acceptance checks remain pending.

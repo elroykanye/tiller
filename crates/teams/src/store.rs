@@ -123,7 +123,23 @@ impl Store {
             [project],
             |r| r.get(0),
         )?;
-        Ok(json!({"cursor":cursor,"teams":teams,"templates":templates}))
+        let archived = rows(
+            &tx,
+            "SELECT data FROM archived_teams WHERE project=? ORDER BY rowid",
+            project,
+        )?;
+        let archived_tasks: Vec<_> =
+            archived
+                .iter()
+                .flat_map(|team| {
+                    team["tasks"].as_array().into_iter().flatten().map(
+                        |task| json!({"teamId":team["id"],"teamName":team["name"],"task":task}),
+                    )
+                })
+                .collect();
+        Ok(
+            json!({"cursor":cursor,"teams":teams,"templates":templates,"archivedTasks":archived_tasks}),
+        )
     }
     pub fn events(&self, project: &str, after: u64) -> Result<Value> {
         let c = self.connection()?;

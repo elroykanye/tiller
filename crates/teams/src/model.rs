@@ -172,3 +172,30 @@ pub fn budget_day(ms: i64, zone: &str) -> Result<String, String> {
         .date_naive()
         .to_string())
 }
+
+/// Local-time slot keys survive restarts and DST. A repeated local hour shares
+/// a key; missed periods never create a backlog of obsolete status requests.
+pub fn standing_jobs(
+    ms: i64,
+    zone: &str,
+    jobs: &BTreeSet<Job>,
+) -> Result<Vec<(String, &'static str)>, String> {
+    use chrono::Timelike;
+    let now = DateTime::<Utc>::from_timestamp_millis(ms)
+        .ok_or("Invalid clock")?
+        .with_timezone(&zone.parse::<Tz>().map_err(|_| "Invalid timezone")?);
+    let mut due = vec![];
+    if jobs.contains(&Job::Hourly) {
+        due.push((
+            format!("hourly-{}", now.format("%Y%m%d%H")),
+            "Review team progress and post a brief status to the team channel.",
+        ));
+    }
+    if jobs.contains(&Job::Morning) && now.hour() >= 8 {
+        due.push((
+            format!("morning-{}", now.format("%Y%m%d")),
+            "Prepare the team's morning briefing from current tasks, blockers and deadlines.",
+        ));
+    }
+    Ok(due)
+}

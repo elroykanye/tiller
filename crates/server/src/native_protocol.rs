@@ -661,6 +661,10 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     let op = call.operation.as_str();
     let args = &call.args;
     if op.starts_with("team_"){return super::teams::native(app,source,&call.entry,op,args,&call.request,active_delivery).await;}
+    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),&session.cwd)? {
+        if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
+        return Ok(result);
+    }
     let text = |key: &str| -> Result<&str, String> {
         args[key]
             .as_str()
@@ -844,6 +848,10 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
+            if mail["delivery"]["teamId"].is_string() {
+                let gate=super::teams::assignment_gate(app,source,key)?;
+                if gate["allowed"]!=true{return Ok(gate);}
+            }
             if mail["delivery"]["expires_at"].as_u64().is_some_and(|until| until <= evidence_now()) {
                 return Ok(json!({"allowed":false,"expired":true}));
             }
@@ -1038,7 +1046,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && active_delivery.is_some_and(|active| active["id"] == event["id"])
                 && event["details"]["origin_entry"] == original["origin_entry"];
             if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
-                super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or(""))?;
+                super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or("")).await?;
             }
             let can_return = completed
                 && assignment_is_current(&registry,&original,event,source,&session.cwd,evidence_now())

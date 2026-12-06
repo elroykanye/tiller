@@ -173,6 +173,18 @@ pub(crate) fn apply(
                             "Hand over or finish the current task before changing its execution settings",
                         ));
                     }
+                    if !l["session"].is_null()
+                        && c["changes"]
+                            .get("environment")
+                            .is_some_and(|e| e != &l["environment"])
+                    {
+                        return Err(conflict(
+                            "This Pi session is bound to its working directory. Create a lane in the new environment and move the task.",
+                        ));
+                    }
+                    if c["changes"].get("mode").is_some() {
+                        l["rebind"] = json!(true);
+                    }
                     patch(l, &c["changes"], LANE_OPTIONS)?;
                     l["budget"]["limit"] = l["dailyTokens"].clone();
                     spec(team)?;
@@ -282,6 +294,23 @@ pub(crate) fn apply(
             }
             team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"title":title,"sourceRef":c["sourceRef"],"laneId":null,"state":"backlog","checkpoint":null}));
             Ok(("task", key))
+        }
+        "review_task" => {
+            let key = field(c, "taskId", 128)?;
+            let task = find(team, "tasks", key)?;
+            if task["state"] != "ready_for_review" {
+                return Err(conflict("Task is not awaiting review"));
+            }
+            let accepted = c["accepted"]
+                .as_bool()
+                .ok_or_else(|| invalid("Choose accept or return"))?;
+            task["state"] = json!(if accepted { "complete" } else { "queued" });
+            task["progress"] = json!(if accepted {
+                "Accepted by operator"
+            } else {
+                "Returned by operator for further work"
+            });
+            Ok(("task", key.to_owned()))
         }
         "move_task" => {
             let key = field(c, "taskId", 128)?;

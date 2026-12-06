@@ -62,6 +62,22 @@ pub enum RuntimeEvent {
         lane_id: String,
         task_id: String,
     },
+    ManagerAction {
+        session_id: String,
+        entry_id: String,
+        operation: ManagerOperation,
+        lane_id: String,
+        task_id: Option<String>,
+    },
+    TaskEvidence {
+        task_id: String,
+        lane_id: String,
+        claim: String,
+        session_id: String,
+        entry_id: String,
+        branch: Option<String>,
+        changes: Option<EditCounts>,
+    },
     DayBoundary,
     Usage {
         session_id: String,
@@ -84,10 +100,24 @@ pub enum RuntimeEvent {
         reason: String,
     },
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditCounts {
+    pub added: u64,
+    pub removed: u64,
+    pub files: u64,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagerOperation {
+    Assign,
+    Move,
+    Pause,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Complete,
+    ReadyForReview,
     Blocked,
     Interrupted,
     Handover,
@@ -203,7 +233,7 @@ pub(crate) fn apply(
                 Value::Null
             };
             let key = id();
-            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":key,"at":at,"kind":action,"title":proposed,"proposed":proposed,"tried":tried,"recommendation":recommendation,"entryId":entry_id,"laneId":lane_id,"taskId":task,"status":"pending","answer":null,"choices":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}));
             Ok(("inbox", key))
         }
         RuntimeEvent::SessionReady {
@@ -217,14 +247,17 @@ pub(crate) fn apply(
                 return Err(Error::Invalid("Invalid managed session".into()));
             }
             let slot = if let Some(key) = lane_id.as_ref() {
-                &mut find(team, "lanes", key)?["session"]
+                let lane = find(team, "lanes", key)?;
+                lane["rebind"] = json!(false);
+                &mut lane["session"]
             } else {
                 &mut team["manager"]
             };
             if !slot.is_null() && slot["id"] != session_id {
                 return Err(conflict("Session binding already exists"));
             }
-            *slot = json!({"id":session_id,"model":model,"cwd":cwd,"status":"idle","entryId":null,"lastError":null});
+            let entry = slot["entryId"].clone();
+            *slot = json!({"id":session_id,"model":model,"cwd":cwd,"status":"idle","entryId":entry,"lastError":null});
             Ok(("session", session_id))
         }
         RuntimeEvent::Plan {
@@ -329,6 +362,8 @@ pub(crate) fn apply(
             t["laneId"] = json!(lane_id);
             t["state"] = json!("running");
             t["claim"] = json!(grant);
+            t["report"] = Value::Null;
+            t["progress"] = json!("Assigned to lane");
             note(
                 team,
                 "service",
@@ -337,6 +372,83 @@ pub(crate) fn apply(
                 at,
                 Some(&task_id),
             );
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ManagerAction {
+            session_id,
+            entry_id,
+            operation,
+            lane_id,
+            task_id,
+        } => {
+            if team["manager"]["id"] != session_id
+                || team["state"] != "active"
+                || team["plan"]["approved"] != true
+                || !text(&entry_id, 128)
+            {
+                return Err(forbidden("An active approved manager session is required"));
+            }
+            let (action, command) = match operation {
+                ManagerOperation::Pause => (
+                    Action::Routine,
+                    json!({"kind":"pause_lane","laneId":lane_id}),
+                ),
+                ManagerOperation::Move | ManagerOperation::Assign => {
+                    let key = task_id
+                        .as_deref()
+                        .ok_or_else(|| conflict("Choose a task"))?;
+                    let task = find(team, "tasks", key)?;
+                    if matches!(operation, ManagerOperation::Assign) && !task["laneId"].is_null() {
+                        return Err(conflict("The task is already assigned"));
+                    }
+                    (
+                        if matches!(operation, ManagerOperation::Assign) {
+                            Action::Next
+                        } else {
+                            Action::Move
+                        },
+                        json!({"kind":"move_task","taskId":key,"laneId":lane_id}),
+                    )
+                }
+            };
+            let rules: Rules = serde_json::from_value(team["rules"].clone())?;
+            if rules.authority(action) != Authority::Manager {
+                return Err(forbidden(
+                    "The operator's rule does not delegate this action to the manager",
+                ));
+            }
+            let result = crate::commands::apply(team, &command, ms, at)?;
+            note(
+                team,
+                &session_id,
+                &lane_id,
+                &format!("Manager requested {operation:?}"),
+                at,
+                task_id.as_deref(),
+            );
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"] =
+                json!(entry_id);
+            Ok(result)
+        }
+        RuntimeEvent::TaskEvidence {
+            task_id,
+            lane_id,
+            claim,
+            session_id,
+            entry_id,
+            branch,
+            changes,
+        } => {
+            if find(team, "lanes", &lane_id)?["session"]["id"] != session_id {
+                return Err(forbidden("Wrong lane for this evidence"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim || task["laneId"] != lane_id {
+                return Err(conflict("Evidence belongs to another claim"));
+            }
+            task["changes"] = json!(changes);
+            task["branch"] = json!(branch);
+            task["evidenceEntryId"] = json!(entry_id);
             Ok(("task", task_id))
         }
         RuntimeEvent::DayBoundary => Ok(("budget", team["id"].as_str().unwrap().into())),
@@ -408,6 +520,7 @@ pub(crate) fn apply(
                 return Err(conflict("Settlement belongs to a different execution"));
             }
             let cwd = l["session"]["cwd"].clone();
+            let model = l["session"]["model"].clone();
             let paused = l["state"] == "pausing";
             let stopped = !l["stopRequested"].is_null();
             if stopped || matches!(outcome, Outcome::Handover) {
@@ -428,8 +541,9 @@ pub(crate) fn apply(
             if t["claim"] != claim {
                 return Err(conflict("Stale task claim"));
             }
-            t["checkpoint"] = json!({"cwd":cwd,"entryId":entry_id,"commit":commit});
+            t["checkpoint"] = json!({"cwd":cwd,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
             t["claim"] = Value::Null;
+            t["progress"] = json!(summary);
             if t["handoverRequested"] == true {
                 t["laneId"] = t["pendingLaneId"].take();
                 t["handoverRequested"] = json!(false);
@@ -437,6 +551,7 @@ pub(crate) fn apply(
             } else {
                 t["state"] = json!(match outcome {
                     Outcome::Complete => "complete",
+                    Outcome::ReadyForReview => "ready_for_review",
                     Outcome::Blocked => "blocked",
                     Outcome::Interrupted | Outcome::Handover => "stopped",
                 });

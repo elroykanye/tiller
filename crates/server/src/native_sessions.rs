@@ -152,7 +152,7 @@ pub(super) async fn inspect(
             let text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
                 .filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n"));
             let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
-            Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"]}))
+            Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"]}))
         }).collect::<Vec<_>>();
         Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;

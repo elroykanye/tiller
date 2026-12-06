@@ -170,12 +170,17 @@ export default function nativeOwner(pi) {
       content=bom+restoreLineEndings(result.newContent,detectLineEnding(text));
     }
     if(typeof content!=='string')return {block:true,reason:'Invalid file content.'};
-    const effect={path:full,root:writeRoot,grant,hash:digest(content),display:path};
+    const teamEdit=existsSync(join(lease.dir,'team-binding.json'));
+    const diff=teamEdit?generateUnifiedPatch(path,original,content):undefined;
+    const lines=diff?.split('\n');
+    const body=lines?.slice(lines.findIndex(line=>line.startsWith('@@'))+1);
+    const counts=body&&original!==content?{added:body.filter(line=>line.startsWith('+')).length,removed:body.filter(line=>line.startsWith('-')).length}:undefined;
+    const effect={path:full,root:writeRoot,grant,hash:digest(content),display:path,counts,patch:diff && Buffer.byteLength(diff)<=65536 ? diff:undefined};
     if(!reviewRequired&&process.env.TILLER_NATIVE_EDIT_MODE!=='review'){expected.set(event.toolCallId,effect);return;}
     const entry=ctx.sessionManager.getLeafId();
     if(!entry)return {block:true,reason:'A native history entry is required to request an edit.'};
     const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
-      tool:event.toolName,call:event.toolCallId,path:grant?full:relative(root,full),before,input:event.input,patch:generateUnifiedPatch(path,original,content),requested_ms:Date.now()};
+      tool:event.toolName,call:event.toolCallId,path:grant?full:relative(root,full),before,input:event.input,patch:diff??generateUnifiedPatch(path,original,content),requested_ms:Date.now()};
     const bytes=JSON.stringify(payload);
     if(Buffer.byteLength(bytes)>512*1024)return {block:true,reason:'Split this change into smaller reviewable edits.'};
     const pending=join(approvals,id+'.pending.json');
@@ -227,7 +232,7 @@ export default function nativeOwner(pi) {
       if(effect.grant&&!currentRootGrant(effect.grant))throw Error('The granted directory changed.');
       const hash=stamp(effect.root,effect.path);
       if(hash!==effect.hash)throw Error('The bytes in the open project differ from the requested change.');
-      return {details:{...event.details,verified:{cwd:effect.root,path:relative(effect.root,effect.path),sha256:hash}},
+      return {details:{...event.details,verified:{cwd:effect.root,path:relative(effect.root,effect.path),sha256:hash,changes:effect.counts,patch:effect.patch}},
         content:[...event.content,{type:'text',text:'Tiller verified '+effect.display+' in '+effect.root+' by reading the file back.'}]};
     }catch(error){
       return {isError:true,content:[{type:'text',text:'File verification failed for '+effect.path+': '+error.message}]};

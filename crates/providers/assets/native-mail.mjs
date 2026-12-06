@@ -56,7 +56,8 @@ export function installMail(pi,lease){
       }});
   }
   register("team_message","Post to the internal team channel. Address a session ID or team.",{to:txt,text:txt},["to","text"]);
-  register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
+  register("team_action","Assign a backlog task, move a task, or pause a lane under the operator’s rules.",{operation:{type:"string",enum:["assign","move","pause"]},laneId:txt,taskId:txt},["operation","laneId"]);
+  register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","ready_for_review","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
   register("team_decide","Request an operator decision under an Ask me team rule.",{action:txt,proposed:txt,tried:txt,recommendation:txt},["action","proposed","tried","recommendation"]);
   register("team_status","Read the current team board.",{});
   register("team_plan","Propose tasks for human approval. Use lane IDs from the board.",{text:txt,tasks:{type:"array",items:{type:"object",properties:{title:txt,laneId:{type:["string","null"]},sourceRef:{type:["string","null"]}},required:["title","laneId","sourceRef"],additionalProperties:false}}},["text","tasks"]);
@@ -264,7 +265,7 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['team_status','team_plan','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    if(external && !['team_status','team_plan','team_action','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);

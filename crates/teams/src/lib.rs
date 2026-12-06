@@ -8,4 +8,4 @@ mod store;
 pub use store::{Error, Request, Store};
 mod runtime;
 mod templates;
-pub use runtime::{Outcome, PlanTask, RuntimeEvent};
+pub use runtime::{EditCounts, Outcome, PlanTask, RuntimeEvent};
