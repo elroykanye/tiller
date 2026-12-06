@@ -125,6 +125,19 @@ pub(crate) fn apply(
             {
                 return Err(conflict("Plan revision is not awaiting approval"));
             }
+            let proposed = team["plan"]["proposedTasks"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| conflict("Missing plan tasks"))?;
+            let tasks = team["tasks"].as_array_mut().unwrap();
+            for task in proposed {
+                if !task["sourceRef"].is_null()
+                    && tasks.iter().any(|t| t["sourceRef"] == task["sourceRef"])
+                {
+                    return Err(conflict("A plan task is already in the backlog"));
+                }
+                tasks.push(task);
+            }
             team["plan"]["approved"] = json!(true);
             team["state"] = json!("active");
             Ok(("plan", tid))

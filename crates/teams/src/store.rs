@@ -80,6 +80,7 @@ impl Store {
    CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, data TEXT NOT NULL);
    CREATE INDEX IF NOT EXISTS events_project ON events(project,seq);
    CREATE TABLE IF NOT EXISTS receipts(project TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(project,request));
+   CREATE TABLE IF NOT EXISTS archived_teams(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));
    CREATE TABLE IF NOT EXISTS templates(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));")?;
         Ok(store)
     }
@@ -104,11 +105,12 @@ impl Store {
             "SELECT data FROM teams WHERE project=? ORDER BY rowid",
             project,
         )?;
-        let templates = rows(
+        let mut templates = crate::templates::builtins();
+        templates.extend(rows(
             &tx,
             "SELECT data FROM templates WHERE project=? ORDER BY rowid",
             project,
-        )?;
+        )?);
         let cursor: i64 = tx.query_row(
             "SELECT coalesce(max(seq),0) FROM events WHERE project=?",
             [project],
@@ -135,6 +137,32 @@ impl Store {
         Ok(json!({"cursor":cursor,"events":events,"reset":false}))
     }
     pub fn execute(&self, project: &str, input: &Request, ms: i64) -> Result<Value> {
+        self.transaction(project, input, ms, false)
+    }
+    /// Only the local trusted runtime adapter may use this path. Its namespace
+    /// cannot collide with a request ID supplied through the desktop API.
+    pub fn record(
+        &self,
+        project: &str,
+        team: &str,
+        key: &str,
+        event: crate::RuntimeEvent,
+        ms: i64,
+    ) -> Result<Value> {
+        let input = Request {
+            request_id: key.into(),
+            team_id: Some(team.into()),
+            revision: None,
+            command: serde_json::to_value(event)?,
+        };
+        self.transaction(project, &input, ms, true)
+    }
+    fn transaction(&self, project: &str, input: &Request, ms: i64, runtime: bool) -> Result<Value> {
+        let receipt_key = format!(
+            "{}:{}",
+            if runtime { "runtime" } else { "desktop" },
+            input.request_id
+        );
         if !text(project, 256) || !text(&input.request_id, 128) {
             return Err(Error::Invalid("Missing project or request ID".into()));
         }
@@ -144,7 +172,7 @@ impl Store {
         if let Some((old, receipt)) = tx
             .query_row(
                 "SELECT payload,result FROM receipts WHERE project=? AND request=?",
-                params![project, input.request_id],
+                params![project, receipt_key],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
@@ -176,14 +204,19 @@ impl Store {
                 .optional()?
                 .ok_or_else(|| Error::Missing("Team not found".into()))?;
             let team: Value = serde_json::from_str(&data)?;
-            if input.revision.is_none() || input.revision != team["revision"].as_u64() {
+            if !runtime && (input.revision.is_none() || input.revision != team["revision"].as_u64())
+            {
                 return Err(Error::Conflict("Team changed; reload and retry".into()));
             }
             team
         };
         let team_id = team["id"].as_str().unwrap().to_owned();
         let at = instant(ms)?;
-        let (kind, entity) = crate::commands::apply(&mut team, cmd, ms, &at)?;
+        let (kind, entity) = if runtime {
+            crate::runtime::apply(&mut team, serde_json::from_value(cmd.clone())?, ms, &at)?
+        } else {
+            crate::commands::apply(&mut team, cmd, ms, &at)?
+        };
         let revision = team["revision"].as_u64().unwrap() + 1;
         team["revision"] = json!(revision);
         if kind == "template" {
@@ -195,6 +228,10 @@ impl Store {
             )?;
         }
         if kind == "deleted" {
+            tx.execute(
+                "INSERT INTO archived_teams VALUES(?,?,?)",
+                params![project, team_id, team.to_string()],
+            )?;
             tx.execute(
                 "DELETE FROM teams WHERE project=? AND id=?",
                 params![project, team_id],
@@ -211,7 +248,7 @@ impl Store {
         let receipt = json!({"requestId":input.request_id,"teamId":team_id,"revision":revision,"cursor":tx.last_insert_rowid()});
         tx.execute(
             "INSERT INTO receipts VALUES(?,?,?,?)",
-            params![project, input.request_id, payload, receipt.to_string()],
+            params![project, receipt_key, payload, receipt.to_string()],
         )?;
         tx.commit()?;
         Ok(receipt)

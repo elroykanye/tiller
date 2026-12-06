@@ -1,0 +1,323 @@
+//! Transitions attested by the local Pi adapter. Desktop commands cannot construct these.
+use crate::commands::{find, note};
+use crate::store::{Error, Result, id};
+use crate::{Action, Authority, Model, Rules, budget_day, text};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanTask {
+    pub title: String,
+    pub lane_id: Option<String>,
+    pub source_ref: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RuntimeEvent {
+    SessionReady {
+        lane_id: Option<String>,
+        session_id: String,
+        model: Model,
+        cwd: String,
+    },
+    Plan {
+        session_id: String,
+        entry_id: String,
+        text: String,
+        tasks: Vec<PlanTask>,
+    },
+    Claim {
+        lane_id: String,
+        task_id: String,
+    },
+    Usage {
+        session_id: String,
+        entry_id: String,
+        tokens: u64,
+        estimated: bool,
+    },
+    Settled {
+        lane_id: String,
+        task_id: String,
+        session_id: String,
+        entry_id: String,
+        claim: String,
+        outcome: Outcome,
+        summary: String,
+        commit: Option<String>,
+    },
+    Problem {
+        lane_id: Option<String>,
+        reason: String,
+    },
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Complete,
+    Blocked,
+    Interrupted,
+    Handover,
+}
+fn conflict(s: &str) -> Error {
+    Error::Conflict(s.into())
+}
+fn forbidden(s: &str) -> Error {
+    Error::Forbidden(s.into())
+}
+fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
+    let day =
+        budget_day(ms, team["limits"]["timezone"].as_str().unwrap()).map_err(Error::Invalid)?;
+    fn rollover(b: &mut Value, day: &str) {
+        if b["day"] != day {
+            b["day"] = json!(day);
+            b["used"] = json!(0);
+            b["estimated"] = json!(false);
+        }
+    }
+    rollover(&mut team["budget"], &day);
+    for l in team["lanes"].as_array_mut().unwrap() {
+        rollover(&mut l["budget"], &day);
+    }
+    Ok(())
+}
+fn consumed(b: &Value) -> bool {
+    b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
+}
+fn charge(b: &mut Value, tokens: u64, estimated: bool) {
+    b["used"] = json!(b["used"].as_u64().unwrap_or(0).saturating_add(tokens));
+    b["estimated"] = json!(estimated || b["estimated"] == true);
+}
+pub(crate) fn apply(
+    team: &mut Value,
+    event: RuntimeEvent,
+    ms: i64,
+    at: &str,
+) -> Result<(&'static str, String)> {
+    refresh_days(team, ms)?;
+    match event {
+        RuntimeEvent::SessionReady {
+            lane_id,
+            session_id,
+            model,
+            cwd,
+        } => {
+            model.validate().map_err(Error::Invalid)?;
+            if !text(&cwd, 4096) || !text(&session_id, 128) {
+                return Err(Error::Invalid("Invalid managed session".into()));
+            }
+            let slot = if let Some(key) = lane_id.as_ref() {
+                &mut find(team, "lanes", key)?["session"]
+            } else {
+                &mut team["manager"]
+            };
+            if !slot.is_null() && slot["id"] != session_id {
+                return Err(conflict("Session binding already exists"));
+            }
+            *slot = json!({"id":session_id,"model":model,"cwd":cwd,"status":"idle","entryId":null,"lastError":null});
+            Ok(("session", session_id))
+        }
+        RuntimeEvent::Plan {
+            session_id,
+            entry_id,
+            text: body,
+            tasks,
+        } => {
+            if team["manager"]["id"] != session_id
+                || !matches!(
+                    team["state"].as_str(),
+                    Some("planning" | "awaiting_approval")
+                )
+            {
+                return Err(forbidden(
+                    "Plan must come from this team's manager before dispatch",
+                ));
+            }
+            if !text(&body, 32000) || !text(&entry_id, 128) || tasks.len() > 1000 {
+                return Err(Error::Invalid("Invalid plan".into()));
+            }
+            let lanes: HashSet<_> = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v["id"].as_str())
+                .collect();
+            let mut proposed = Vec::new();
+            let mut sources = HashSet::new();
+            for t in tasks {
+                if !text(&t.title, 8000)
+                    || t.lane_id
+                        .as_ref()
+                        .is_some_and(|v| !lanes.contains(v.as_str()))
+                    || t.source_ref
+                        .as_ref()
+                        .is_some_and(|v| !text(v, 256) || !sources.insert(v.clone()))
+                {
+                    return Err(Error::Invalid(
+                        "Plan contains an invalid assignment or duplicate source".into(),
+                    ));
+                }
+                proposed.push(json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,"state":"backlog","checkpoint":null}));
+            }
+            let revision = team["plan"]["revision"].as_u64().unwrap_or(0) + 1;
+            team["plan"] = json!({"revision":revision,"text":body,"approved":false,"entryId":entry_id,"proposedTasks":proposed});
+            team["state"] = json!("awaiting_approval");
+            team["manager"]["entryId"] = json!(entry_id);
+            note(team, &session_id, "team", &body, at, None);
+            Ok(("plan", session_id))
+        }
+        RuntimeEvent::Claim { lane_id, task_id } => {
+            if team["state"] != "active" || team["plan"]["approved"] != true {
+                return Err(conflict("An active, approved plan is required"));
+            }
+            let rules: Rules = serde_json::from_value(team["rules"].clone())?;
+            let occupied = team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| !l["taskId"].is_null())
+                .count();
+            if occupied >= team["limits"]["slots"].as_u64().unwrap() as usize {
+                return Err(conflict("No free team slot"));
+            }
+            let full = consumed(&team["budget"]);
+            let fallback = team["limits"]["smallerModels"].clone();
+            let smaller = team["limits"]["exhaustion"] == "smaller";
+            let task = find(team, "tasks", &task_id)?;
+            if !matches!(task["state"].as_str(), Some("backlog" | "queued"))
+                || !task["laneId"].is_null() && task["laneId"] != lane_id
+            {
+                return Err(conflict("Task is already owned"));
+            }
+            if task["laneId"].is_null() && rules.authority(Action::Next) != Authority::Manager {
+                return Err(forbidden("Automatic assignment requires Manager authority"));
+            }
+            let grant = id();
+            let l = find(team, "lanes", &lane_id)?;
+            if l["session"]["id"].is_null()
+                || !l["taskId"].is_null()
+                || !matches!(l["state"].as_str(), Some("idle" | "queued"))
+                || consumed(&l["budget"])
+            {
+                return Err(conflict("Lane cannot dispatch"));
+            }
+            if full {
+                let provider = l["session"]["model"]["provider"].as_str().unwrap_or("");
+                if !smaller
+                    || fallback[provider].is_null()
+                    || l["session"]["model"] != fallback[provider]
+                {
+                    return Err(conflict(
+                        "Team budget exhausted; pause or switch to configured smaller model",
+                    ));
+                }
+            }
+            l["taskId"] = json!(task_id);
+            l["state"] = json!("running");
+            l["session"]["status"] = json!("starting");
+            let t = find(team, "tasks", &task_id)?;
+            t["laneId"] = json!(lane_id);
+            t["state"] = json!("running");
+            t["claim"] = json!(grant);
+            note(
+                team,
+                "service",
+                &lane_id,
+                "Task assigned",
+                at,
+                Some(&task_id),
+            );
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::Usage {
+            session_id,
+            entry_id,
+            tokens,
+            estimated,
+        } => {
+            if !text(&entry_id, 128) {
+                return Err(Error::Invalid("Missing Pi usage entry".into()));
+            }
+            if team["manager"]["id"] != session_id {
+                let l = team["lanes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|l| l["session"]["id"] == session_id)
+                    .ok_or_else(|| forbidden("Unknown lane session"))?;
+                charge(&mut l["budget"], tokens, estimated);
+                if consumed(&l["budget"]) && l["state"] == "running" {
+                    l["state"] = json!("pausing");
+                }
+            }
+            charge(&mut team["budget"], tokens, estimated);
+            Ok(("budget", session_id))
+        }
+        RuntimeEvent::Settled {
+            lane_id,
+            task_id,
+            session_id,
+            entry_id,
+            claim,
+            outcome,
+            summary,
+            commit,
+        } => {
+            let l = find(team, "lanes", &lane_id)?;
+            if l["session"]["id"] != session_id || l["taskId"] != task_id || !text(&entry_id, 128) {
+                return Err(conflict("Settlement belongs to a different execution"));
+            }
+            let cwd = l["session"]["cwd"].clone();
+            let paused = l["state"] == "pausing";
+            let stopped = !l["stopRequested"].is_null();
+            if stopped || matches!(outcome, Outcome::Handover) {
+                l["handover"] = json!(summary)
+            }
+            l["taskId"] = Value::Null;
+            l["stopRequested"] = Value::Null;
+            l["state"] = json!(if stopped {
+                "stopped"
+            } else if paused {
+                "paused"
+            } else {
+                "idle"
+            });
+            l["session"]["status"] = json!("idle");
+            l["session"]["entryId"] = json!(entry_id);
+            let t = find(team, "tasks", &task_id)?;
+            if t["claim"] != claim {
+                return Err(conflict("Stale task claim"));
+            }
+            t["checkpoint"] = json!({"cwd":cwd,"entryId":entry_id,"commit":commit});
+            t["claim"] = Value::Null;
+            if t["handoverRequested"] == true {
+                t["laneId"] = t["pendingLaneId"].take();
+                t["handoverRequested"] = json!(false);
+                t["state"] = json!("queued");
+            } else {
+                t["state"] = json!(match outcome {
+                    Outcome::Complete => "complete",
+                    Outcome::Blocked => "blocked",
+                    Outcome::Interrupted | Outcome::Handover => "stopped",
+                });
+            }
+            note(team, &session_id, "team", &summary, at, Some(&task_id));
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::Problem { lane_id, reason } => {
+            if let Some(key) = &lane_id {
+                let l = find(team, "lanes", key)?;
+                l["status"] = json!(reason);
+                l["state"] = json!("interrupted");
+            }
+            let entry = note(team, "service", "team", &reason, at, None);
+            Ok(("channel", entry))
+        }
+    }
+}

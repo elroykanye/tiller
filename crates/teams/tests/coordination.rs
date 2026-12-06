@@ -1,0 +1,147 @@
+use serde_json::{Value, json};
+use tiller_teams::{Error, Model, PlanTask, Request, RuntimeEvent, Store};
+
+fn command(
+    store: &Store,
+    key: &str,
+    team: Option<&str>,
+    rev: Option<u64>,
+    command: Value,
+) -> Result<Value, Error> {
+    store.execute(
+        "project",
+        &Request {
+            request_id: key.into(),
+            team_id: team.map(str::to_owned),
+            revision: rev,
+            command,
+        },
+        1_800_000_000_000,
+    )
+}
+#[test]
+fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let create = json!({"kind":"create","spec":spec});
+    let a = command(&store, "request", None, None, create.clone()).unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(command(&store, "request", None, None, create).unwrap(), a);
+    let team = a["teamId"].as_str();
+    assert!(matches!(
+        command(&store, "bad", team, Some(0), json!({"kind":"pause_team"})),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store.snapshot("project").unwrap()["teams"][0]["state"],
+        "planning"
+    );
+    assert_eq!(store.snapshot("other").unwrap()["teams"], json!([]));
+    assert_eq!(
+        store.events("project", 0).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[test]
+fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = store.snapshot("project").unwrap()["templates"][1]["spec"].clone();
+    spec["limits"]["slots"] = json!(1);
+    let res = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = res["teamId"].as_str().unwrap();
+    let clock = 1_800_000_000_000;
+    let t = store.snapshot("project").unwrap()["teams"][0].clone();
+    let lanes: Vec<_> = t["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap().to_owned())
+        .collect();
+    for (n, l) in [None, Some(lanes[0].clone()), Some(lanes[1].clone())]
+        .into_iter()
+        .enumerate()
+    {
+        store
+            .record(
+                "project",
+                team,
+                &format!("bind-{n}"),
+                RuntimeEvent::SessionReady {
+                    lane_id: l,
+                    session_id: format!("session-{n}"),
+                    model: Model {
+                        provider: "test".into(),
+                        id: "fixture".into(),
+                    },
+                    cwd: "/project".into(),
+                },
+                clock,
+            )
+            .unwrap();
+    }
+    store
+        .record(
+            "project",
+            team,
+            "plan",
+            RuntimeEvent::Plan {
+                session_id: "session-0".into(),
+                entry_id: "entry".into(),
+                text: "Two independent tasks".into(),
+                tasks: lanes
+                    .iter()
+                    .map(|l| PlanTask {
+                        title: format!("work for {l}"),
+                        lane_id: Some(l.clone()),
+                        source_ref: None,
+                    })
+                    .collect(),
+            },
+            clock,
+        )
+        .unwrap();
+    let t = store.snapshot("project").unwrap()["teams"][0].clone();
+    let claim = |n: usize| RuntimeEvent::Claim {
+        lane_id: lanes[n].clone(),
+        task_id: t["plan"]["proposedTasks"][n]["id"].as_str().unwrap().into(),
+    };
+    assert!(
+        store
+            .record("project", team, "early", claim(0), clock)
+            .is_err()
+    );
+    command(
+        &store,
+        "approve",
+        Some(team),
+        t["revision"].as_u64(),
+        json!({"kind":"approve_plan","planRevision":1}),
+    )
+    .unwrap();
+    let first = store
+        .record("project", team, "claim0", claim(0), clock)
+        .unwrap();
+    assert_eq!(
+        store
+            .record("project", team, "claim0", claim(0), clock)
+            .unwrap(),
+        first
+    );
+    assert!(matches!(
+        store.record("project", team, "claim1", claim(1), clock),
+        Err(Error::Conflict(_))
+    ));
+}
