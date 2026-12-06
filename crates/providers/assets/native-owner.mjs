@@ -103,7 +103,7 @@ export default function nativeOwner(pi) {
         if(!ctx.isIdle())ctx.abort();else release(ctx);
         return;
       }
-      if (ctx.isIdle() && existsSync(join(lease.dir, 'release-'+lease.epoch))) release(ctx);
+      if (ctx.isIdle() && (existsSync(join(lease.dir, 'release-'+lease.epoch)) || existsSync(join(lease.dir, 'model-reload-'+lease.epoch)))) release(ctx);
     },500);
     timer.unref();
   });

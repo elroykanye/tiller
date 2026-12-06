@@ -218,7 +218,7 @@ export function installMail(pi,lease){
     pi.on('before_provider_request',async(_,context)=>{
       try{
         const entry=context.sessionManager.getLeafId();
-        const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{},'provider-'+entry);
+        const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{model:{provider:context.model?.provider,id:context.model?.id}},'provider-'+entry);
         if(decision.allowed){turnSlot=decision.turnSlot??turnSlot;return;}
         context.abort();
         context.ui.notify(decision.reason,'warning');

@@ -656,6 +656,9 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
             else {
                 continue;
             };
+            if Some(target) == manager && team["manager"]["model"] != team["managerModel"] {
+                continue;
+            }
             if target == source {
                 continue;
             }
@@ -775,6 +778,29 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
     Ok(result)
 }
 
+// Desktop and headless writers observe this epoch-specific request at idle.
+fn request_model_reload(
+    registry: &tiller_native_sessions::Registry,
+    session: &str,
+    owner: &Value,
+) -> Result<(), String> {
+    if !matches!(owner["surface"].as_str(), Some("desktop" | "headless")) {
+        return Ok(());
+    }
+    let Some(epoch) = owner["epoch"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(());
+    };
+    let dir = registry.directory(session).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("model-reload-{epoch}"));
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        continuity::atomic(&path, b"reload").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
     for l in t["lanes"].as_array().unwrap() {
@@ -824,7 +850,18 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         )?;
         return Ok(());
     }
-    if t["state"] == "active" && t["budget"]["used"].as_u64() < t["budget"]["limit"].as_u64() {
+    let changing_manager = !t["manager"].is_null() && t["manager"]["model"] != t["managerModel"];
+    if changing_manager {
+        let registry = app.engine.native_registry();
+        match registry.owner(team).map_err(|e| e.to_string())? {
+            None => bind(app, project, t, None).await?,
+            Some(owner) => request_model_reload(&registry, team, &owner)?,
+        }
+    }
+    if !changing_manager
+        && t["state"] == "active"
+        && t["budget"]["used"].as_u64() < t["budget"]["limit"].as_u64()
+    {
         let registry = app.engine.native_registry();
         let dir = registry
             .directory(team)
@@ -857,17 +894,13 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             }
         }
     }
-    if !t["manager"].is_null() && t["manager"]["model"] != t["managerModel"] {
-        let registry = app.engine.native_registry();
-        if registry.owner(team).map_err(|e| e.to_string())?.is_none() {
-            bind(app, project, t, None).await?;
-        }
-        return Ok(());
-    }
     if !matches!(t["state"].as_str(), Some("paused" | "stopped")) {
         deliver_board_mail(app, t).await?;
     }
     if t["state"] == "planning" {
+        if changing_manager {
+            return Ok(());
+        }
         if t["manager"].is_null() {
             bind(app, project, t, None).await?;
         }
@@ -1140,7 +1173,11 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
         return Ok((false, false));
     }
     let Some(id) = b.lane else {
-        return Ok((team["manager"]["lastError"].is_null(), false));
+        return Ok((
+            team["manager"]["lastError"].is_null()
+                && team["manager"]["model"] == team["managerModel"],
+            false,
+        ));
     };
     let lane = team["lanes"]
         .as_array()
@@ -1148,6 +1185,14 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
         .iter()
         .find(|l| l["id"] == id)
         .ok_or("Lane removed")?;
+    if lane["taskId"].is_null()
+        && lane["mailSlot"].is_null()
+        && (lane["rebind"] == true
+            || !desired_model(app, &team, Some(lane))
+                .is_ok_and(|m| json!(m) == lane["session"]["model"]))
+    {
+        return Ok((false, false));
+    }
     let ready = team["state"] == "active"
         && !matches!(
             lane["state"].as_str(),
@@ -1447,6 +1492,26 @@ pub(super) async fn native(
             },
         ),
         "team_request" => {
+            let bound = if let Some(lane_id) = binding.lane.as_ref() {
+                team["lanes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|l| l["id"] == *lane_id)
+                    .map(|l| &l["session"]["model"])
+            } else {
+                Some(&team["manager"]["model"])
+            };
+            let bound: tiller_teams::Model =
+                serde_json::from_value(bound.cloned().unwrap_or(Value::Null))
+                    .map_err(|_| "No model is bound to this session")?;
+            let actual: tiller_teams::Model = serde_json::from_value(args["model"].clone())
+                .map_err(|_| "Pi did not report a model for this request")?;
+            if platform(&bound)? != platform(&actual)? || bound.id != actual.id {
+                return Ok(
+                    json!({"allowed":false,"reason":"Pi's selected model differs from the team session. Reopen the session with its assigned model."}),
+                );
+            }
             if let Some(reason) = operations::held(app) {
                 return Ok(json!({"allowed":false,"reason":reason}));
             }
@@ -1708,19 +1773,6 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
     for l in team["lanes"].as_array().unwrap() {
         let lane = l["id"].as_str().unwrap();
         let session = l["session"]["id"].as_str();
-        if active
-            && l["session"].is_null()
-            && l["state"] == "idle"
-            && (l["nextSessionId"].is_string()
-                || team["channel"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|letter| letter["to"] == lane && letter["from"] != "service"))
-        {
-            bind(app, p, team, Some(l)).await?;
-            return Ok(());
-        }
         if l["mailSlot"].is_object() {
             continue;
         }
@@ -1728,11 +1780,15 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             if !active || !matches!(l["state"].as_str(), Some("idle" | "queued")) {
                 continue;
             }
-            let Some(task) = tiller_teams::next_task(team, lane) else {
-                continue;
-            };
-            if tiller_teams::occupied_slots(team)
-                >= team["limits"]["slots"].as_u64().unwrap_or(0) as usize
+            let next_task = tiller_teams::next_task(team, lane);
+            if session.is_none()
+                && next_task.is_none()
+                && !l["nextSessionId"].is_string()
+                && !team["channel"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|letter| letter["to"] == lane && letter["from"] != "service")
             {
                 continue;
             }
@@ -1745,8 +1801,9 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                 || l["rebind"] == true
             {
                 if let Some(session) = session
-                    && reg.owner(session).map_err(|e| e.to_string())?.is_some()
+                    && let Some(owner) = reg.owner(session).map_err(|e| e.to_string())?
                 {
+                    request_model_reload(&reg, session, &owner)?;
                     continue;
                 }
 
@@ -1763,6 +1820,12 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                     )?;
                 }
                 return Ok(());
+            }
+            let Some(task) = next_task else { continue };
+            if tiller_teams::occupied_slots(team)
+                >= team["limits"]["slots"].as_u64().unwrap_or(0) as usize
+            {
+                continue;
             }
             let task_id = task["id"].as_str().unwrap();
             // A competing reader must win the same database reservation before any Pi process starts.
@@ -2054,4 +2117,35 @@ fn handover_page(edits: &[&Value], args: &Value) -> Result<Value, String> {
     }).collect();
     let next = offset.saturating_add(page.len());
     Ok(json!({"edits":page,"total":edits.len(),"nextOffset":(next<edits.len()).then_some(next)}))
+}
+
+#[cfg(test)]
+mod model_reload_tests {
+    use super::*;
+
+    #[test]
+    fn reloading_an_assigned_model_only_addresses_the_managed_writer_epoch() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(root.path());
+        let session = registry.create(root.path()).unwrap();
+        let epoch = Uuid::new_v4().to_string();
+        let directory = registry.directory(&session.id).unwrap();
+        let marker = directory.join(format!("model-reload-{epoch}"));
+        request_model_reload(
+            &registry,
+            &session.id,
+            &json!({"surface":"terminal","epoch":epoch}),
+        )
+        .unwrap();
+        assert!(!marker.exists());
+        request_model_reload(
+            &registry,
+            &session.id,
+            &json!({"surface":"desktop","epoch":epoch}),
+        )
+        .unwrap();
+        assert!(marker.is_file());
+        assert!(!directory.join(format!("stop-{epoch}")).exists());
+        assert!(!directory.join(format!("release-{epoch}")).exists());
+    }
 }
