@@ -12,7 +12,7 @@ export const FILE_LETTER = { modified: 'M', added: 'A', deleted: 'D' } as const;
 /** Unmeasured counts read as a dash, never as zero. */
 export function FileCounts({ added, removed }: { added: number | null; removed: number | null }) {
   return added == null || removed == null
-    ? <span className="c-diffstat" title="Not measured">–</span>
+    ? <span className="c-diffstat" data-tip="Not measured">–</span>
     : <span className="c-diffstat"><span className="c-add">+{added}</span> <span className="c-rem">−{removed}</span></span>;
 }
 
@@ -45,7 +45,7 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               {files.map((f, i) => (
                 <li key={f.path} id={`${why}-f${i}`} role="option" aria-selected={i === at} className="c-palette-item" onClick={() => setPicked(i)}>
                   <span className="c-diffstat">{FILE_LETTER[f.status]}</span>{' '}
-                  <span className="c-task-note-text c-path-start" title={f.path}><bdi>{f.path}</bdi></span>{' '}
+                  <span className="c-task-note-text c-path-start" data-tip={f.path}><bdi>{f.path}</bdi></span>{' '}
                   <FileCounts added={f.added} removed={f.removed} />
                 </li>
               ))}
@@ -74,7 +74,7 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
           <span className="c-crow-fill" />
           {(['Return for another pass', 'Accept'] as const).map((label) => (
             <button key={label} type="button" className={`c-btn${label === 'Accept' ? ' c-btn-primary' : ' c-btn-ghost'}`} disabled={!onReview}
-              aria-describedby={onReview ? undefined : why} title={onReview ? undefined : NOT_CONNECTED}
+              aria-describedby={onReview ? undefined : why} data-tip={onReview ? undefined : NOT_CONNECTED}
               onClick={() => onReview?.(label === 'Accept')}>{label}</button>
           ))}
           {!onReview && <span id={why} className="c-sr">{NOT_CONNECTED}</span>}

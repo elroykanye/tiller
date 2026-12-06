@@ -99,6 +99,6 @@ describe('a file row', () => {
     render(<ChangesView changes={changes} branch={null} applied={null} reviewing={false} />);
     const row = screen.getByRole('option', { name: /src\/a.rs/ });
     expect(row.children).toHaveLength(3);
-    expect(within(row).getByTitle('src/a.rs')).toHaveTextContent('src/a.rs');
+    expect(row.querySelector('[data-tip="src/a.rs"]')).toHaveTextContent('src/a.rs');
   });
 });

@@ -230,7 +230,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     return (
       <article key={e.id} className="c-inb" aria-label={`Apply edit to ${e.path}`}>
-        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" title={`lane permissions: ${modeLabel(lane.mode).toLowerCase()}`}>lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
+        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode).toLowerCase()}`}>lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
         <b>Apply edit to {e.path}</b>
         <div className="c-inb-acts">
           {onAnswerEdit && <>
@@ -289,12 +289,12 @@ export function TeamBoard(props: TeamBoardProps) {
         onDrop={(e) => { e.preventDefault(); setDrop(null); const id = e.dataTransfer.getData('text/plain'); const t = team.tasks.find((x) => x.id === id);
           if (t && t.laneId !== l.id) dispatch({ kind: 'move_task', taskId: id, laneId: l.id }); }}>
         <div className="c-lh">
-          <button type="button" className="c-lname" title="Lane settings" onClick={() => onSelectLane(l.id)}>{l.name}</button>
-          <button type="button" className="c-dots" aria-label={`${held ? 'Resume' : 'Pause'} ${l.name}`} title={held ? 'Resume' : 'Pause after this turn'}
+          <button type="button" className="c-lname" data-tip="Lane settings" onClick={() => onSelectLane(l.id)}>{l.name}</button>
+          <button type="button" className="c-dots" aria-label={`${held ? 'Resume' : 'Pause'} ${l.name}`} data-tip={held ? 'Resume' : 'Pause after this turn'}
             onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: l.id })}><Icon name={held ? 'play' : 'pause'} /></button>
-          <button type="button" className="c-dots" aria-label={`${l.name} settings`} title="Lane settings" aria-pressed={selectedLaneId === l.id}
+          <button type="button" className="c-dots" aria-label={`${l.name} settings`} data-tip="Lane settings" aria-pressed={selectedLaneId === l.id}
             onClick={() => onSelectLane(l.id)}><Icon name="sliders" /></button>
-          <button type="button" className="c-dots" aria-label={`${l.name} menu`} title="Hand over, stop, move, remove" onClick={(e) => laneMenu(l, e.currentTarget)}><Icon name="dots" /></button>
+          <button type="button" className="c-dots" aria-label={`${l.name} menu`} data-tip="Hand over, stop, move, remove" onClick={(e) => laneMenu(l, e.currentTarget)}><Icon name="dots" /></button>
         </div>
         <div className="c-lmeta">
           <div className="c-lmeta-r"><LaneState state={ds} label={STATE_LABEL[ds]} /></div>
@@ -328,7 +328,7 @@ export function TeamBoard(props: TeamBoardProps) {
         <div className="c-team-row">
           <div className="c-team-info"><div className="c-chips">
             <span className="c-chip"><Icon name="layers" />Manager · {team.managerModel.id}</span>
-            <button type="button" className="c-chip" title="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
+            <button type="button" className="c-chip" data-tip="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
             <span className="c-chip">{slotsText(team)}</span>
             <span className="c-chip"><Budget b={team.budget} label="today" className="c-team-bud" /></span>
           </div></div>
@@ -336,9 +336,9 @@ export function TeamBoard(props: TeamBoardProps) {
             <button type="button" className="c-btn" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
               {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</button>
             <button type="button" className="c-btn" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</button>
-            <button type="button" className="c-btn c-btn-primary" title="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</button>
-            <button type="button" className="c-btn" title="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</button>
-            <button type="button" className="c-btn" title="New team" onClick={onNewTeam}><Icon name="board" /> New team</button>
+            <button type="button" className="c-btn c-btn-primary" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</button>
+            <button type="button" className="c-btn" data-tip="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</button>
+            <button type="button" className="c-btn" data-tip="New team" onClick={onNewTeam}><Icon name="board" /> New team</button>
             <button type="button" className="c-btn c-team-stop" onClick={(e) => stopMenu(e.currentTarget)}>Stop <Icon name="down" /></button>
           </div>
         </div>

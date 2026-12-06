@@ -254,7 +254,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
             <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
           {!team && <span id="c-board-why" className="c-meta">No team yet</span>}
-          <span className="c-meter" title="Spend today across subscriptions">{workspace.spendToday}</span>
+          <span className="c-meter" data-tip="Spend today across subscriptions">{workspace.spendToday}</span>
           <button type="button" className="c-ib" aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
           <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
@@ -390,7 +390,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <div className="c-strip" role="toolbar" aria-label="Panels" aria-orientation="vertical">
             {PANELS.map((p, n) => (
               <span key={p.key} className="c-strip-item">
-                <button type="button" aria-label={p.label} title={p.label} aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
+                <button type="button" aria-label={p.label} data-tip={p.label} aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
                   <p.icon size={16} aria-hidden="true" />
                 </button>
               </span>

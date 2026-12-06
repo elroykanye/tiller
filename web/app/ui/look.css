@@ -45,6 +45,10 @@ body { margin: 0; }
 .calm :focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
 .calm ::selection { background: var(--teal-soft); }
 .c-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Hints are drawn by the page, never as a native tooltip window (which can sit over a control and take its click). */
+.calm [data-tip] { position: relative; }
+.calm [data-tip]:hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 70; pointer-events: none; padding: 4px 8px; border-radius: 6px; background: var(--ink); color: var(--raised); font: 500 12px/1.3 var(--sans); white-space: nowrap; }
+.calm .c-strip [data-tip]:hover::after { top: 50%; left: auto; right: calc(100% + 6px); transform: translateY(-50%); }
 .c-muted, .c-meta { color: var(--ink-3); }
 .c-meta { font-size: 12px; }
 

@@ -176,14 +176,14 @@ export function ChatView({ conversation, model, mode, onModeChange, onSend, onQu
             </button>
             <span className="c-chip">{model}</span>
             <span className="c-crow-fill" />
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend} aria-describedby={onSend ? undefined : 'c-send-why'} title={onSend ? undefined : NOT_CONNECTED}
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
           {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', true], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
-            <span key={word} data-unavailable={ok ? 'false' : 'true'} title={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
+            <span key={word} data-unavailable={ok ? 'false' : 'true'} data-tip={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
           ))}
           {conversation.contextPercent != null && <span className="c-hints-right">{conversation.contextPercent}% of context used</span>}
         </div>

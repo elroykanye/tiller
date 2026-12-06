@@ -273,10 +273,10 @@ describe('menus are popovers anchored to their button (prototype), not centred s
 });
 
 describe('the lane permissions tag on an inbox card', () => {
-  it('carries its full text as a title, so it can be cut short inside the card', () => {
+  it('carries its full text as a hint, so it can be cut short inside the card', () => {
     setup({ pendingEdits: mockSnapshot.pendingEdits ?? [] });
     const tag = screen.getAllByText(/^lane permissions:/)[0];
-    expect(tag).toHaveAttribute('title', tag.textContent ?? '');
+    expect(tag).toHaveAttribute('data-tip', tag.textContent ?? '');
   });
 });
 

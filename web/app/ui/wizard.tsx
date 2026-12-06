@@ -179,7 +179,7 @@ export function TeamWizard(props: TeamWizardProps) {
               <div className="c-seg" role="radiogroup" aria-label={r.label}>
                 {(['manager', 'ask', 'never'] as Authority[]).map((v) => (
                   <button key={v} type="button" role="radio" className="c-seg-opt" data-auth={v} aria-checked={w.rules[r.k] === v}
-                    disabled={r.lock?.includes(v)} title={r.lock?.includes(v) ? (v === 'manager' ? 'Tiller never lets an agent approve this' : 'Fixed for every agent') : undefined}
+                    disabled={r.lock?.includes(v)} data-tip={r.lock?.includes(v) ? (v === 'manager' ? 'Tiller never lets an agent approve this' : 'Fixed for every agent') : undefined}
                     onClick={() => { const next = setAuth(w.rules, r.k, v); if (next) up({ rules: next }); }}>{WHO[v]}</button>
                 ))}
               </div>
@@ -317,7 +317,7 @@ export function TeamWizard(props: TeamWizardProps) {
         <div className="c-sheet-foot">
           {edit && <>
             <button type="button" className="c-btn c-btn-ghost" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</button>
-            <button type="button" className="c-btn c-btn-ghost" title="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</button>
+            <button type="button" className="c-btn c-btn-ghost" data-tip="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</button>
           </>}
           <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you · {w.slots} at once</span>
           {w.step > first && <button type="button" className="c-btn" onClick={() => go(w.step - 1)}>Back</button>}
