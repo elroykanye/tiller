@@ -10,6 +10,18 @@ type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; erro
 type Catalog = { servers: Record<string, Server>; sign_in: Record<string, SignIn>; projects?: Record<string, Record<string, string[]>> };
 type Project = { id: string; name: string; archived?: boolean };
 type Inspection = { state: string; tools: string[]; error?: string | null };
+// Endpoints from each provider's published MCP setup documentation.
+const presets = [
+  { name: 'slack', label: 'Slack', url: 'https://mcp.slack.com/mcp' },
+  { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/' },
+  { name: 'atlassian', label: 'Jira and Confluence', url: 'https://mcp.atlassian.com/v2/mcp' },
+  { name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp' },
+  { name: 'figma', label: 'Figma', url: 'https://mcp.figma.com/mcp' },
+  { name: 'cloudflare', label: 'Cloudflare', url: 'https://mcp.cloudflare.com/mcp' },
+  { name: 'notion', label: 'Notion', url: 'https://mcp.notion.com/mcp' },
+  { name: 'stripe', label: 'Stripe', url: 'https://mcp.stripe.com' },
+  { name: 'vercel', label: 'Vercel', url: 'https://mcp.vercel.com' },
+] as const;
 
 export function McpSettings() {
   const [showHistory, setShowHistory] = useState(false);
@@ -115,6 +127,8 @@ export function McpSettings() {
       <button className="c-btn" type="button" onClick={() => setRemove(null)}>Cancel</button>
       <button className="c-btn" type="button" onClick={() => void action(remove, 'remove')}>Remove server</button></div>}
     <h3 className="c-group-label">Add server</h3>
+    <p className="c-meta">Choose a provider to fill its server details, or enter your own. Slack sign-in may require an app registration.</p>
+    <div className="c-crow" style={{ flexWrap: 'wrap' }}>{presets.map((preset) => <button className="c-btn" type="button" key={preset.name} onClick={() => { setKind('http'); setName(preset.name); setUrl(preset.url); }}>Use {preset.label}</button>)}</div>
     <label className="c-field-row">Transport <select className="c-field" value={kind} onChange={(e) => setKind(e.target.value as 'http' | 'stdio')}><option value="http">Remote HTTP</option><option value="stdio">Local executable</option></select></label>
     <label className="c-field-row">Name <input className="c-field" value={name} onChange={(e) => setName(e.target.value)} /></label>
     {kind === 'http' ? <label className="c-field-row">Server URL <input className="c-field" type="url" value={url} onChange={(e) => setUrl(e.target.value)} /></label> : <>

@@ -48,3 +48,11 @@ it('saves the selected tools for a chosen project', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save tool access' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/demo', { action: 'tools', project: 'p1', tools: ['read', 'search'] }));
 });
+
+it('fills the official Slack server details from the preset', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path === 'connectors' ? { servers: {}, sign_in: {} } as never : { approvals: [] } as never);
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Use Slack' }));
+  expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('slack');
+  expect(screen.getByRole('textbox', { name: 'Server URL' })).toHaveValue('https://mcp.slack.com/mcp');
+});
