@@ -1,5 +1,6 @@
 // The prototype's line icons (prototype.html, const P) used by the team screens. Decorative: the button carries the name.
-const P: Record<string, JSX.Element> = {
+import type { ReactElement } from 'react';
+const P: Record<string, ReactElement> = {
   plus: <path d="M12 5v14M5 12h14" />,
   sliders: <><path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1" /><circle cx="15" cy="6" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="18" r="2" /></>,
   board: <><rect x="3.5" y="4" width="5" height="16" rx="1.5" /><rect x="10" y="4" width="5" height="11" rx="1.5" /><rect x="16.5" y="4" width="4" height="13" rx="1.5" /></>,
