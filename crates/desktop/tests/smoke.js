@@ -2636,7 +2636,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       (await waitFor(()=>button('GPT Origin'),'The GPT chat was not visible')).click();
-      const originDraft=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The GPT composer did not open');
+      let originDraft=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The GPT composer did not open');
       // Select GPT as the visible chat provider for the real submit path.
       const providerPicker=document.querySelector('[aria-label="Chat model"]');
       providerPicker.focus();
@@ -2660,6 +2660,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       const explicitQuestion=await waitFor(()=>document.querySelector('[aria-label="Question for this session"]'),'The directory did not open the question composer');
       inputValue(explicitQuestion,'CROSS-CHAT-RECEIVE: Confirm the color from the directory.');
       button('Send question').click();
+      await waitFor(()=>document.querySelector('[aria-label="Session inbox"]'),'Sending from the directory did not open the inbox');
+      document.querySelector('button[aria-label="Close session directory"]').click();
+      originDraft=await waitFor(()=>document.querySelector('textarea[aria-label="Chat message"]'),'The originating composer did not reopen');
       await waitFor(()=>[...document.querySelectorAll('[aria-label="Session exchange"]')].find(card=>
         card.textContent.includes('Confirm the color from the directory')&&card.textContent.includes('Replied')),
         'The manual question did not return to its exchange card',200);
