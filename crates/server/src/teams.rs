@@ -496,59 +496,86 @@ pub(super) fn start(app: &Arc<App>) {
     }
     let weak = Arc::downgrade(app);
     tokio::spawn(async move {
-        let mut retry = std::collections::HashMap::<String, (tokio::time::Instant, u64)>::new();
+        // These are coordinator operations. Pi writers and their slot claims are
+        // managed separately. A slow external source can occupy only one worker.
+        let mut workers = HashMap::<String, tokio::task::JoinHandle<Result<(), String>>>::new();
+        let mut eligible = HashMap::<String, (tokio::time::Instant, u64)>::new();
         loop {
-            let Some(app) = weak.upgrade() else { return };
-            if app.runtime.join("teams/teams-v1.sqlite3").is_file()
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let now = tokio::time::Instant::now();
+            let done = workers
+                .iter()
+                .filter(|(_, job)| job.is_finished())
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in done {
+                let result = workers.remove(&id).unwrap().await;
+                let delay = if matches!(result, Ok(Ok(()))) {
+                    0
+                } else {
+                    eligible
+                        .get(&id)
+                        .map_or(5, |(_, prior)| (prior * 2).clamp(5, 300))
+                };
+                eligible.insert(id, (now + std::time::Duration::from_secs(delay), delay));
+            }
+            let root = app.runtime.join("teams");
+            if root.join("teams-v1.sqlite3").is_file()
                 && operations::held(&app).is_none()
+                && workers.len() < 8
             {
-                let projects = app
-                    .data
-                    .lock()
-                    .await
-                    .projects
-                    .iter()
-                    .filter(|p| !p.archived && p.backup_folder.is_none())
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if let Ok(store) = Store::open(&app.runtime.join("teams")) {
-                    let project_ids = store.project_ids().unwrap_or_default();
-                    for p in projects.into_iter().filter(|p| project_ids.contains(&p.id)) {
-                        let Ok(teams) = store.active_teams(&p.id) else {
+                let keys =
+                    tokio::task::spawn_blocking(move || Store::open(&root)?.team_keys()).await;
+                if let Ok(Ok(mut keys)) = keys {
+                    let live: std::collections::HashSet<_> =
+                        keys.iter().map(|(_, id)| id.as_str()).collect();
+                    eligible.retain(|id, _| live.contains(id.as_str()));
+                    keys.retain(|(_, id)| {
+                        !workers.contains_key(id)
+                            && eligible.get(id).is_none_or(|(due, _)| *due <= now)
+                    });
+                    keys.sort_by_key(|(_, id)| eligible.get(id).map(|(due, _)| *due));
+                    let projects = app
+                        .data
+                        .lock()
+                        .await
+                        .projects
+                        .iter()
+                        .filter(|p| !p.archived && p.backup_folder.is_none())
+                        .map(|p| (p.id.clone(), p.clone()))
+                        .collect::<HashMap<_, _>>();
+                    for (project, id) in keys {
+                        let Some(project) = projects.get(&project).cloned() else {
                             continue;
                         };
-                        for t in &teams {
-                            let Some(id) = t["id"].as_str() else { continue };
-                            if retry
-                                .get(id)
-                                .is_some_and(|(until, _)| *until > tokio::time::Instant::now())
-                            {
-                                continue;
-                            }
-                            if let Err(reason) = advance(&app, &p, t).await {
-                                let delay = retry.get(id).map_or(5, |(_, n)| (n * 2).min(300));
-                                retry.insert(
-                                    id.into(),
-                                    (
-                                        tokio::time::Instant::now()
-                                            + std::time::Duration::from_secs(delay),
-                                        delay,
-                                    ),
-                                );
-                                let digest = format!("{:x}", Sha256::digest(reason.as_bytes()));
-                                let _ = record(
-                                    &app,
-                                    &p.id,
-                                    t["id"].as_str().unwrap(),
-                                    &format!("problem-{digest}"),
-                                    tiller_teams::RuntimeEvent::Problem {
-                                        lane_id: None,
-                                        reason,
-                                    },
-                                );
-                            } else {
-                                retry.remove(id);
-                            }
+                        let app = app.clone();
+                        workers.insert(
+                            id.clone(),
+                            tokio::spawn(async move {
+                                let team = Store::open(&app.runtime.join("teams"))
+                                    .and_then(|s| s.team(&project.id, &id))
+                                    .map_err(|e| format!("{e:?}"))?;
+                                let result = advance(&app, &project, &team).await;
+                                if let Err(reason) = &result {
+                                    let digest = format!("{:x}", Sha256::digest(reason.as_bytes()));
+                                    let _ = record(
+                                        &app,
+                                        &project.id,
+                                        &id,
+                                        &format!("problem-{id}-{digest}"),
+                                        tiller_teams::RuntimeEvent::Problem {
+                                            lane_id: None,
+                                            reason: reason.clone(),
+                                        },
+                                    );
+                                }
+                                result
+                            }),
+                        );
+                        if workers.len() == 8 {
+                            break;
                         }
                     }
                 }
@@ -817,6 +844,21 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             return Ok(());
         }
         let source = planning_source(app, project, t).await?;
+        // Fetching a Jira source can outlive a pause, project close or replan.
+        if operations::held(app).is_some() || access(app, &project.id).await.is_err() {
+            return Ok(());
+        }
+        let latest = Store::open(&app.runtime.join("teams"))
+            .and_then(|s| s.team(&project.id, team))
+            .map_err(|e| format!("{e:?}"))?;
+        if latest["state"] != "planning"
+            || plan_key(&latest) != key
+            || latest["lanes"] != t["lanes"]
+            || latest["managerModel"] != t["managerModel"]
+        {
+            return Ok(());
+        }
+
         let lanes: Vec<_> = t["lanes"]
             .as_array()
             .unwrap()

@@ -360,3 +360,48 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
     assert_eq!(item["budget"]["used"], 125);
     assert_eq!(item["lanes"][0]["budget"]["used"], 125);
 }
+
+#[test]
+fn two_teams_can_record_the_same_day_boundary_and_replay_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = store.snapshot("project").unwrap()["templates"][0]["spec"].clone();
+    let mut receipts = Vec::new();
+    for key in ["first", "second"] {
+        let created = command(
+            &store,
+            key,
+            None,
+            None,
+            json!({"kind":"create","spec":spec}),
+        )
+        .unwrap();
+        let id = created["teamId"].as_str().unwrap().to_owned();
+        let receipt = store
+            .record(
+                "project",
+                &id,
+                "day-2027-01-16",
+                RuntimeEvent::DayBoundary,
+                1_800_000_000_000,
+            )
+            .unwrap();
+        receipts.push((id, receipt));
+    }
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    for (id, receipt) in receipts {
+        assert_eq!(
+            store
+                .record(
+                    "project",
+                    &id,
+                    "day-2027-01-16",
+                    RuntimeEvent::DayBoundary,
+                    1_800_000_000_000
+                )
+                .unwrap(),
+            receipt
+        );
+    }
+}

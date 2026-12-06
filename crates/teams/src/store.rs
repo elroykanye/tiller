@@ -151,6 +151,13 @@ impl Store {
         c.busy_timeout(Duration::from_secs(5))?;
         Ok(c)
     }
+    pub fn team_keys(&self) -> Result<Vec<(String, String)>> {
+        let c = self.connection()?;
+        let mut query = c.prepare("SELECT project,id FROM teams ORDER BY project,id")?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     pub fn project_ids(&self) -> Result<std::collections::HashSet<String>> {
         let c = self.connection()?;
         let mut stmt = c.prepare("SELECT DISTINCT project FROM teams")?;
@@ -263,11 +270,16 @@ impl Store {
         self.transaction(project, &input, ms, true)
     }
     fn transaction(&self, project: &str, input: &Request, ms: i64, runtime: bool) -> Result<Value> {
-        let receipt_key = format!(
-            "{}:{}",
-            if runtime { "runtime" } else { "desktop" },
-            input.request_id
-        );
+        let legacy_key = format!("runtime:{}", input.request_id);
+        let receipt_key = if runtime {
+            let team = input
+                .team_id
+                .as_deref()
+                .ok_or_else(|| Error::Invalid("Choose a team".into()))?;
+            format!("team-runtime:{team}:{}", input.request_id)
+        } else {
+            format!("desktop:{}", input.request_id)
+        };
         if !text(project, 256) || !text(&input.request_id, 128) {
             return Err(Error::Invalid("Missing project or request ID".into()));
         }
@@ -276,8 +288,10 @@ impl Store {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some((old, receipt)) = tx
             .query_row(
-                "SELECT payload,result FROM receipts WHERE project=? AND request=?",
-                params![project, receipt_key],
+                "SELECT payload,result FROM receipts WHERE project=?1 AND
+                   (request=?2 OR (?3 AND request=?4 AND json_extract(payload,'$.teamId')=?5))
+                 ORDER BY (request=?2) DESC LIMIT 1",
+                params![project, receipt_key, runtime, legacy_key, input.team_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
