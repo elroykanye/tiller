@@ -210,10 +210,10 @@ pub(super) async fn run(
 #[derive(Deserialize)]
 pub(super) struct DraftPull {
     #[serde(flatten)]
-    branch: super::PushReleaseBranch,
-    ticket: String,
-    title: String,
-    body: String,
+    pub(super) branch: super::PushReleaseBranch,
+    pub(super) ticket: String,
+    pub(super) title: String,
+    pub(super) body: String,
 }
 
 pub(super) async fn open_pull(
@@ -222,6 +222,11 @@ pub(super) async fn open_pull(
     headers: HeaderMap,
     Json(input): Json<DraftPull>,
 ) -> ResultJson {
+    open_pull_checked(app,id,headers,input, |_| Ok(())).await
+}
+
+pub(super) async fn open_pull_checked(app:Arc<App>,id:String,headers:HeaderMap,input:DraftPull,
+    authorize:impl FnOnce(&App) -> Result<(), (StatusCode,Json<serde_json::Value>)>) -> ResultJson {
     origin(&app, &headers)?;
     super::operations::gate(&app)?;
     let ticket = ticket_name(&input.ticket)?;
@@ -286,6 +291,8 @@ pub(super) async fn open_pull(
             "The target, queue, or branch divergence changed. Refresh release checks.",
         ));
     }
+    super::operations::gate(&app)?;
+    authorize(&app)?;
     let url = app
         .integrations
         .open_draft_pull(

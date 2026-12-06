@@ -429,6 +429,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
+    "team_status", "team_handover", "team_plan", "team_action", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
     "inspect_project",
@@ -485,6 +486,9 @@ const SESSION_PROJECT_TOOLS: &[&str] = &[
     "watch_file",
     "watch_start",
     "watch_stop",
+    "team_jira_options",
+    "team_pull",
+    "team_draft_outbound",
     "draft_outbound",
     "artifact_publish",
     "artifact_comment",
@@ -515,6 +519,7 @@ impl Engine {
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
             ("native-shell.mjs", include_str!("../assets/native-shell.mjs")),
             ("project_mounts.py", PROJECT_MOUNTS),
+            ("docker_lane.py",include_str!("../assets/docker_lane.py")),
             ("local_git.py", include_str!("../assets/local_git.py")),
             ("connect.mjs", include_str!("../assets/connect.mjs")),
             (

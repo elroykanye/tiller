@@ -19,8 +19,19 @@ pub struct OutboundFile {
     pub inline: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JiraCreate {
+    pub project_key: String,
+    pub issue_type_id: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub fields: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jira: Option<JiraCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileRequest>,
     pub action: String,
@@ -57,7 +68,37 @@ impl Outbound {
         {
             return Err("Choose up to six project files for Gmail or Jira. Only a Gmail image may be inline.".into());
         }
+        if let Some(issue) = &self.jira {
+            if self.action != "jira_create"
+                || !safe_id(&issue.project_key)
+                || issue.issue_type_id.is_empty()
+                || issue.issue_type_id.len() > 32
+                || !issue.issue_type_id.bytes().all(|b| b.is_ascii_digit())
+                || issue.fields.keys().any(|k| {
+                    !safe_id(k)
+                        || matches!(
+                            k.as_str(),
+                            "project" | "issuetype" | "summary" | "description"
+                        )
+                })
+                || serde_json::to_vec(&issue.fields)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    > 32000
+            {
+                return Err("Invalid Jira project, issue type or additional fields.".into());
+            }
+        }
         match self.action.as_str() {
+            "jira_create"
+                if self.jira.is_some()
+                    && super::jira_site(&self.target).is_some()
+                    && !self.subject.trim().is_empty()
+                    && self.subject.chars().count() <= 255
+                    && self.thread.is_empty() =>
+            {
+                ()
+            }
             "slack_post" | "slack_react"
                 if safe_id(&self.target)
                     && self.thread.len() < 32
@@ -104,6 +145,32 @@ impl Integrations {
     pub async fn outbound_state(&self, m: &Outbound) -> Result<Value, String> {
         m.validate()?;
         match m.action.as_str() {
+            "jira_create" => {
+                let issue = m.jira.as_ref().ok_or("Missing Jira issue settings")?;
+                let (api, token) = self.jira_write_site(&m.target).await?;
+                let get = |path: String| {
+                    json(self.client.get(format!("{api}/{path}")).bearer_auth(&token))
+                };
+                let (project, kind, actor) = tokio::try_join!(
+                    get(format!("project/{}", issue.project_key)),
+                    get(format!("issuetype/{}", issue.issue_type_id)),
+                    get("myself".into())
+                )?;
+                let project_id = project["id"]
+                    .as_str()
+                    .filter(|id| safe_id(id))
+                    .ok_or("Jira project identity unavailable")?;
+                let account = actor["accountId"]
+                    .as_str()
+                    .ok_or("Jira account identity unavailable")?;
+                if project["key"] != issue.project_key || kind["id"] != issue.issue_type_id {
+                    return Err("Jira project or issue type changed.".into());
+                }
+                Ok(
+                    json!({"site":super::jira_site(&m.target),"account":account,"projectId":project_id,"projectKey":project["key"],
+                    "projectName":project["name"],"issueTypeId":kind["id"],"issueTypeName":kind["name"]}),
+                )
+            }
             "bitbucket_pipeline" => self.bitbucket_before(m).await,
             "confluence_create" | "confluence_update" => self.confluence_before(m).await,
             "gmail_send" | "gmail_draft" => {
@@ -176,6 +243,58 @@ impl Integrations {
     ) -> Result<Value, String> {
         m.validate()?;
         match m.action.as_str() {
+            "jira_create" => {
+                let issue = m.jira.as_ref().ok_or("Missing Jira issue settings")?;
+                if before["projectKey"] != issue.project_key
+                    || before["issueTypeId"] != issue.issue_type_id
+                    || before["site"].as_str() != super::jira_site(&m.target).as_deref()
+                {
+                    return Err(
+                        "Review the exact Jira project and issue type before creating a ticket."
+                            .into(),
+                    );
+                }
+                let (api, token) = self.jira_write_site(&m.target).await?;
+                let project = before["projectId"]
+                    .as_str()
+                    .ok_or("Missing approved project ID")?;
+                let mut fields = issue.fields.clone();
+                fields.insert("project".into(), json!({"id":project}));
+                fields.insert("issuetype".into(), json!({"id":issue.issue_type_id}));
+                fields.insert("summary".into(), json!(m.subject));
+                let paragraphs = m
+                    .text
+                    .lines()
+                    .map(|line| {
+                        if line.is_empty() {
+                            json!({"type":"paragraph","content":[]})
+                        } else {
+                            json!({"type":"paragraph","content":[{"type":"text","text":line}]})
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                fields.insert(
+                    "description".into(),
+                    json!({"type":"doc","version":1,"content":paragraphs}),
+                );
+                let receipt = json(
+                    self.client
+                        .post(format!("{api}/issue"))
+                        .bearer_auth(token)
+                        .json(&json!({"fields":fields})),
+                )
+                .await?;
+                let key = receipt["key"]
+                    .as_str()
+                    .filter(|key| safe_id(key))
+                    .ok_or("Jira did not return an issue key; reconcile before retrying.")?;
+                let id = receipt["id"]
+                    .as_str()
+                    .ok_or("Jira did not return an issue ID; reconcile before retrying.")?;
+                Ok(
+                    json!({"id":id,"key":key,"url":format!("{}/browse/{key}",before["site"].as_str().unwrap())}),
+                )
+            }
             "bitbucket_pipeline" => self.bitbucket_dispatch(m, before).await,
             "confluence_create" | "confluence_update" => self.publish_confluence(m, before).await,
             "slack_post" | "slack_react" => {
@@ -334,4 +453,42 @@ fn gmail_message(m: &Outbound, nonce: &str, subject: &str, files: &[OutboundFile
         }
     }
     mail
+}
+
+#[cfg(test)]
+mod jira_create_tests {
+    use super::*;
+
+    #[test]
+    fn issue_fields_cannot_override_the_reviewed_destination_or_summary() {
+        let draft = json!({"action":"jira_create","target":"https://fixture.atlassian.net","subject":"Review the sample",
+            "text":"Fixture details","jira":{"projectKey":"TEST","issueTypeId":"10001","fields":{"labels":["desktop"]}}});
+        let valid = |data: Value| {
+            serde_json::from_value::<Outbound>(data)
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
+        assert!(valid(draft.clone()));
+        for protected in ["project", "issuetype", "summary", "description"] {
+            let mut changed = draft.clone();
+            changed["jira"]["fields"][protected] = json!("different");
+            assert!(!valid(changed));
+        }
+        for site in [
+            "https://example.org",
+            "https://user@fixture.atlassian.net",
+            "https://fixture.atlassian.net/browse/A-1",
+        ] {
+            let mut changed = draft.clone();
+            changed["target"] = json!(site);
+            assert!(!valid(changed));
+        }
+        let mut missing = draft.clone();
+        missing.as_object_mut().unwrap().remove("jira");
+        assert!(!valid(missing));
+        let mut invalid_type = draft;
+        invalid_type["jira"]["issueTypeId"] = json!("1/../another");
+        assert!(!valid(invalid_type));
+    }
 }

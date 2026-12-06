@@ -15,10 +15,42 @@ struct Record {
     #[serde(default)]
     authority: Option<String>,
     status: String,
+    #[serde(default)]
+    team: Option<teams::DraftOrigin>,
+    #[serde(default)]
+    proposal: Option<DraftRequest>,
     message: Outbound,
     result: Option<Value>,
     #[serde(default)]
     rules: Vec<Value>,
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct DraftRequest {
+    entry: String,
+    request: String,
+    tried: String,
+    recommendation: String,
+}
+impl DraftRequest {
+    pub(super) fn new(entry: &str, request: &str, args: &Value) -> Result<Self, String> {
+        let field = |key: &str| {
+            args[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 4000 && !tiller_channel::private(s))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Supply a concise {key} for the operator"))
+        };
+        Ok(Self {
+            entry: entry.into(),
+            request: request.into(),
+            tried: field("tried")?,
+            recommendation: field("recommendation")?,
+        })
+    }
+}
+pub(super) fn team_pending(app: &App, project: &str) -> io::Result<Vec<Value>> {
+    Ok(all(app)?.into_iter().filter(|r|r.status=="waiting" && r.team.as_ref().is_some_and(|t| t.project_id==project))
+        .map(|r|json!({"id":r.id,"sessionId":r.chat,"projectId":r.project,"team":r.team,"proposal":r.proposal,"message":r.message,"files":r.files,"before":r.before,"atMs":r.created})).collect())
 }
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -166,6 +198,15 @@ async fn dispatch(app: &App, r: &mut Record) -> Result<(), String> {
             "An attachment changed. Review its new size and digest before approving.".into(),
         );
     }
+    let current = teams::outbound_origin(
+        app,
+        &r.chat,
+        &r.message.action,
+        r.team.as_ref().and_then(|t| t.task_id.as_deref()),
+    )?;
+    if r.team != current {
+        return Err("The team assignment changed. Prepare a new draft before sending.".into());
+    }
     r.status = "sending".into();
     save(app, r).map_err(|e| e.to_string())?;
     match app
@@ -191,26 +232,51 @@ async fn dispatch(app: &App, r: &mut Record) -> Result<(), String> {
     super::ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"outbound approval","id":r.id,"action":r.status,"chat":r.chat,"authority":r.authority})]).map_err(|e|e.to_string())
 }
 pub(super) async fn propose(app: &App, chat: &str, message: Outbound) -> Result<Value, String> {
+    propose_with_context(app, chat, message, None).await
+}
+pub(super) async fn propose_with_context(
+    app: &App,
+    chat: &str,
+    message: Outbound,
+    proposal: Option<DraftRequest>,
+) -> Result<Value, String> {
     if !app.private_connector_host {
         return Err("Outbound drafts require a local desktop.".into());
     }
     message.validate()?;
-    if [&message.text, &message.target, &message.subject]
-        .iter()
-        .any(|s| tiller_channel::private(s))
-    {
+    if tiller_channel::private(&serde_json::to_string(&message).map_err(|e| e.to_string())?) {
         return Err("Remove credentials before drafting.".into());
     }
     let project = project(app, chat).await?;
+    let team = teams::outbound_origin(app, chat, &message.action, None)?;
+    if proposal.is_some() && team.is_none() {
+        return Err("Team session no longer available".into());
+    }
     let root = super::pi_runtime::project_root(app, &project)
         .await
         .map_err(|_| "Open a local project.")?;
     let _guard = app.outbox_update.lock().await;
     let rows = all(app).map_err(|e| e.to_string())?;
-    if let Some(r) = rows
-        .iter()
-        .find(|r| r.chat == chat && r.status == "waiting" && json!(r.message) == json!(message))
+    if let Some(context) = &proposal
+        && let Some(prior) = rows.iter().find(|r| {
+            r.chat == chat
+                && r.proposal
+                    .as_ref()
+                    .is_some_and(|p| p.request == context.request && p.entry == context.entry)
+        })
     {
+        if prior.proposal != proposal || json!(prior.message) != json!(message) {
+            return Err("This tool request already identifies a different draft".into());
+        }
+        return Ok(json!({"draft":prior.id,"status":prior.status}));
+    }
+    if let Some(r) = rows.iter().find(|r| {
+        proposal.is_none()
+            && r.team == team
+            && r.chat == chat
+            && r.status == "waiting"
+            && json!(r.message) == json!(message)
+    }) {
         return Ok(json!({"draft":r.id,"status":"waiting for human approval"}));
     }
     let rules = super::continuity::action_rules(app, &project, &message.action)
@@ -218,6 +284,8 @@ pub(super) async fn propose(app: &App, chat: &str, message: Outbound) -> Result<
     let before = app.integrations.outbound_state(&message).await.ok();
     let (files, _) = attachment_bytes(&root, &message)?;
     let mut r = Record {
+        team,
+        proposal,
         files,
         before,
         authority: None,
@@ -232,7 +300,8 @@ pub(super) async fn propose(app: &App, chat: &str, message: Outbound) -> Result<
         result: None,
     };
     save(app, &r).map_err(|e| e.to_string())?;
-    if let Some(policy) = policy(app, &r.project).map_err(|e| e.to_string())?
+    if r.team.is_none()
+        && let Some(policy) = policy(app, &r.project).map_err(|e| e.to_string())?
         && r.before
             .as_ref()
             .is_some_and(|state| state["public_channel"] == true && policy["state"] == *state)
@@ -309,6 +378,12 @@ pub(super) async fn handle(
                     ));
                 }
                 if allow {
+                    if standing && r.team.is_some() {
+                        return Err(error(
+                            StatusCode::CONFLICT,
+                            "Team drafts require individual approval",
+                        ));
+                    }
                     super::operations::gate(&app)?;
                     let rules = super::continuity::action_rules(&app, &project, &r.message.action)
                         .map_err(problem)?;

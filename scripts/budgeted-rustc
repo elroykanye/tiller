@@ -1,7 +1,8 @@
 #!/bin/sh
 # Cargo already holds its build lock. Never remove artifacts while rustc is running.
 set -eu
-target=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)/target
+default_target=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)/target
+target=${CARGO_TARGET_DIR:-$default_target}
 if [ -d "$target" ]; then
     (
         flock -x 9

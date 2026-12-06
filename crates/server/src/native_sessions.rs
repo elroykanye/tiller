@@ -99,6 +99,86 @@ pub(super) fn live_input_receipts(
     }).collect()
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum SessionInput {
+    Send { text: String, request_id: String },
+    Steer { text: String, request_id: String },
+    FollowUp { text: String, request_id: String },
+}
+
+pub(super) async fn input(
+    State(app): State<Arc<App>>,
+    Path((pid, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<SessionInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    registry_for(&app, &pid, &id).await?;
+    let live = match input {
+        SessionInput::Send { text, request_id } => {
+            let model = app
+                .data
+                .lock()
+                .await
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found"))?
+                .model
+                .clone();
+            return super::send(
+                State(app),
+                Path(id),
+                headers,
+                Json(Input {
+                    text,
+                    chat_model: model.clone(),
+                    run_model: model,
+                    auto: false,
+                    manual: false,
+                    mode: None,
+                    review_model: None,
+                    references: Vec::new(),
+                    request_id: Some(request_id),
+                    resume_live_input: false,
+                    delivery: None,
+                    context_version: None,
+                }),
+            )
+            .await;
+        }
+        SessionInput::Steer { text, request_id } => pi_runtime::ChatLiveInput::Steer {
+            text,
+            request_id: Some(request_id),
+        },
+        SessionInput::FollowUp { text, request_id } => pi_runtime::ChatLiveInput::FollowUp {
+            text,
+            request_id: Some(request_id),
+        },
+    };
+    pi_runtime::chat_input(State(app), Path(id), headers, Json(live)).await
+}
+
+fn conversation_context(registry: &Registry, id: &str, owner: Option<&Value>) -> io::Result<Option<Value>> {
+    if let Some(owner) = owner {
+        return Ok(owner["context"].as_object().map(|context| json!({
+            "source": "live", "tokens": context.get("tokens"), "window": context.get("window"),
+            "percent": context.get("percent"), "model": owner["model"], "at": owner["updated_ms"]
+        })));
+    }
+    let file = match fs::File::open(registry.directory(id)?.join("context-usage.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let sample: Value = serde_json::from_reader(file)?;
+    Ok(Some(json!({
+        "source": "last_settled", "tokens": sample["tokens"], "window": sample["window"],
+        "percent": sample["percent"], "model": sample["model"], "at": sample["at"]
+    })))
+}
+
 pub(super) async fn inspect(
     State(app): State<Arc<App>>,
     Path((pid, id)): Path<(String, String)>,
@@ -106,12 +186,23 @@ pub(super) async fn inspect(
 ) -> ResultJson {
     let registry = registry_for(&app, &pid, &id).await?;
     let result=tokio::task::spawn_blocking(move||{
-        let revision=registry.revision(&id)?;
+        let history_revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
+        let state = match owner.as_ref() {
+            None => "idle",
+            Some(owner) if owner["epoch"].is_null() => "starting",
+            Some(owner) if owner["busy"] == true => "working",
+            Some(_) => "idle",
+        };
+        let context = conversation_context(&registry, &id, owner.as_ref())?;
+        // Queued input becomes interrupted when its busy writer exits, even if Pi
+        // never appended another entry. Invalidate cached receipts on that transition.
+        let epoch = owner.as_ref().and_then(|writer| writer["epoch"].as_str()).unwrap_or("");
+        let revision = format!("{history_revision}:{state}:{epoch}");
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
-            return Ok(json!({"version":1,"session":id,"revision":revision,"owner":owner,"held":held,"approvals":approvals}));
+            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals}));
         }
         let entries=registry.entries(&id)?;
         let live_inputs=live_input_receipts(&entries,&id,owner.as_ref()).into_iter()
@@ -123,8 +214,8 @@ pub(super) async fn inspect(
             let text=if row["type"]=="message"{entry_text(row)}else{
                 row["summary"].as_str().or_else(||row["content"].as_str()).unwrap_or_default().to_owned()
             };
-            let calls=message["content"].as_array().into_iter().flatten().filter(|b|b["type"]=="toolCall").map(|b|json!({"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
-            return Ok(json!({"version":1,"session":id,"entry":key,"kind":row["type"],"role":message["role"],"model":message["model"],"tool":message["toolName"],"calls":calls,"text":text}));
+            let calls=message["content"].as_array().into_iter().flatten().filter(|b|b["type"]=="toolCall").map(|b|json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
+            return Ok(json!({"version":1,"session":id,"entry":key,"kind":row["type"],"role":message["role"],"toolCallId":message["toolCallId"],"model":message["model"],"tool":message["toolName"],"calls":calls,"text":text}));
         }
         let inherited=registry.inherited_entries(&id)?;
         let mut ancestors=std::collections::HashSet::new();
@@ -151,10 +242,10 @@ pub(super) async fn inspect(
             let content=if e["type"]=="custom_message"{&e["content"]}else{&m["content"]};
             let text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
                 .filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n"));
-            let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
-            Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"]}))
+            let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
+            Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"]}))
         }).collect::<Vec<_>>();
-        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
+        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
     Ok(Json(result))
 }
@@ -360,7 +451,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
-                child.wait().await.is_ok_and(|status| status.success())
+                let status=child.wait().await;
+                if status.as_ref().is_ok_and(|s|!s.success()) && let Some(code)=status.as_ref().ok().and_then(|s|s.code()) {
+                    let _=super::teams::launch_failed(&app,&id,&format!("Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."));
+                }
+                status.is_ok_and(|status| status.success())
                     && mail.parent().is_some_and(|dir| {
                         let owner = fs::File::open(dir.join("owner.json"))
                             .ok()
@@ -374,6 +469,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                             })
                     })
             } else {
+                let _=super::teams::launch_failed(&app,&id,"Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.");
                 false
             };
             let mut wakes = app.native_wakes.lock().await;
@@ -432,9 +528,11 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         }
         chat.model.clone()
     };
+    let (ready,allow_edits)=super::teams::headless_access(app,id).ok()?;
+    if !ready{return None;}
     let mut command = app
         .engine
-        .terminal_session(&session.cwd, id, &provider, false, None)
+        .terminal_session(&session.cwd, id, &provider, allow_edits, None)
         .ok()?;
     command
         .args(["--mode", "rpc"])

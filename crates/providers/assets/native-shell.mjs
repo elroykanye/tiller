@@ -6,7 +6,7 @@ import {clean} from './redact-text.mjs';
 const mounts=fileURLToPath(new URL('./project_mounts.py',import.meta.url));
 const quote=text=>"'"+text.replaceAll("'","'\"'\"'")+"'";
 
-export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{commandCache,npmRoot,npmDownloads}={}){
+export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{commandCache,npmRoot,npmDownloads,dockerImage}={}){
   if(!privateRoot)return false;
   const local=sdk.createLocalBashOperations({shellPath:'/usr/bin/bash'});
   const node=realpathSync(process.execPath);
@@ -16,6 +16,11 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
     operations:{
       exec(command,cwd,options){
         if(realpathSync(cwd)!==root)throw Error('The command is outside the open project folder.');
+        if(dockerImage){
+          const runner=fileURLToPath(new URL('./docker_lane.py',import.meta.url));
+          const argv=['/usr/bin/python3','-I','-S',runner,root,dockerImage,command];
+          return local.exec('exec '+argv.map(quote).join(' '),root,{...options,env:{PATH:'/usr/bin:/bin',TILLER_PRIVATE_ROOT:privateRoot}});
+        }
         const call=scope.getStore();
         const args=['/usr/bin/python3','-I','-S',mounts,root,
           '--die-with-parent','--new-session','--unshare-all',
@@ -50,7 +55,7 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
       },
     },
   });
-  if(commandCache){
+  if(commandCache && !dockerImage){
     function registerGit(name,label,description,fields={},required=[]){
       const inspect=name==='git_inspect';
       pi.registerTool({
@@ -89,7 +94,7 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
     execute(call,...args){
       return scope.run({roots:takeCommandRoots?.(call)},()=>tool.execute(call,...args));
     },
-    description:'Run a local command with a read-only project view, writable build caches and /tmp, and no network. Use project_roots for additional command mount paths, file tools for edits, and git_inspect for Git status, diffs and history. Returns output and exit status.',
+    description:dockerImage?'Run a command in the configured local Docker image. Changes inside the container expire with the command. Use file tools for persistent edits.':'Run a local command with a read-only project view, writable build caches and /tmp, and no network. Use project_roots for additional command mount paths, file tools for edits, and git_inspect for Git status, diffs and history. Returns output and exit status.',
     promptSnippet:'Run tests and inspect the project in an isolated shell',
     promptGuidelines:[],
   });

@@ -660,6 +660,22 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     };
     let op = call.operation.as_str();
     let args = &call.args;
+    if op=="chat_slot_settled" {
+        let key=args["key"].as_str().filter(|s|s.starts_with("chat-")&&s.len()<=140).ok_or("Missing lane turn slot")?;
+        return super::teams::board_settled(app,source,key,&call.epoch);
+    }
+    if op=="board_settled"{
+        let key=active_delivery.and_then(|d|d["details"]["key"].as_str()).filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")).ok_or("Missing addressed team delivery")?;
+        return super::teams::board_settled(app,source,key,&call.epoch);
+    }
+    if op.starts_with("team_"){
+        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"){return Err("This writer has read-only access".into());}
+        return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
+    }
+    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {
+        if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
+        return Ok(result);
+    }
     let text = |key: &str| -> Result<&str, String> {
         args[key]
             .as_str()
@@ -830,6 +846,11 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         if let Some(reason) = operations::held(app) {
             return Ok(json!({"allowed":false,"reason":reason}));
         }
+        if let Some(key)=args["key"].as_str().filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")){
+            let id=key.strip_prefix("team-letter-").or_else(||key.strip_prefix("team-decision-")).unwrap();
+            if Uuid::parse_str(id).is_err(){return Err("Invalid team delivery ID".into());}
+            return super::teams::board_gate(app,source,key,&call.epoch);
+        }
         if let Some(key) = args["key"].as_str().filter(|key| key.starts_with("peer:")) {
             if key[5..].parse::<Uuid>().is_err() {
                 return Err("Invalid peer question".into());
@@ -843,6 +864,10 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
+            if mail["delivery"]["teamId"].is_string() {
+                let gate=super::teams::assignment_gate(app,source,key)?;
+                if gate["allowed"]!=true{return Ok(gate);}
+            }
             if mail["delivery"]["expires_at"].as_u64().is_some_and(|until| until <= evidence_now()) {
                 return Ok(json!({"allowed":false,"expired":true}));
             }
@@ -1036,6 +1061,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")
                 && active_delivery.is_some_and(|active| active["id"] == event["id"])
                 && event["details"]["origin_entry"] == original["origin_entry"];
+            if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
+                super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or("")).await?;
+            }
             let can_return = completed
                 && assignment_is_current(&registry,&original,event,source,&session.cwd,evidence_now())
                 && original["delivery"]["task"].as_str().is_some_and(peer_key);
