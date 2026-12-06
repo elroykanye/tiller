@@ -7,7 +7,16 @@ import { CodeEditor } from './code-editor';
 type Tab = { path: string; dirty: boolean };
 
 /** Holds open editors in the DOM so switching files preserves unsaved text. */
-export function CodeWorkspace({ project, initialPath, onSelection }: { project: string; initialPath?: string | null; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void }) {
+type Props = { project: string; initialPath?: string | null; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void };
+export function CodeWorkspace(props: Props) {
+  const [projects, setProjects] = useState([props.project]);
+  useEffect(() => setProjects((current) => current.includes(props.project) ? current : [...current, props.project]), [props.project]);
+  return <>{projects.map((project) => <div key={project} hidden={project !== props.project}>
+    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} onSelection={props.onSelection} />
+  </div>)}</>;
+}
+
+function CodeProjectWorkspace({ project, initialPath, onSelection }: Props) {
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
   const [tabs, setTabs] = useState<Tab[]>([]);

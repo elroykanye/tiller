@@ -79,3 +79,16 @@ it('loads language support for a TypeScript file', async () => {
   render(<CodeEditor project="p" path="src/example.ts" />);
   expect(await screen.findByRole('textbox', { name: 'Editing src/example.ts' })).toHaveTextContent('const answer = 42;');
 });
+
+it('retains unsaved files when changing projects and returning', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/files') ? { paths: [] } as never : { text: 'original', version: 'v1', line_ending: '\n' } as never);
+  const { rerender } = render(<CodeWorkspace project="p1" initialPath="a.txt" />);
+  const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'unsaved' } }));
+  rerender(<CodeWorkspace project="p2" initialPath={null} />);
+  expect(await screen.findByText('Find a file to open in the editor.')).toBeInTheDocument();
+  rerender(<CodeWorkspace project="p1" initialPath="a.txt" />);
+  expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
+});
