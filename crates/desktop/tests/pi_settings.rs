@@ -82,7 +82,7 @@ async fn bundled_catalog_and_launch_preferences_are_available_and_persisted() {
             .unwrap()
             .contains(&json!("sonnet"))
     );
-    assert!(!models["gpt"].as_array().unwrap().is_empty());
+    // The live GPT list needs a ChatGPT sign-in; signed_in_gpt_catalog_lists_models checks it on its own.
 
     let mut desired = initial["settings"].clone();
     desired["claude_model"] = json!("sonnet");
@@ -241,6 +241,21 @@ async fn bundled_catalog_and_launch_preferences_are_available_and_persisted() {
     assert_eq!(reopened_harness["defaults"], harness["defaults"]);
     let (_, reopened_options) = call(&runner.router(), "/api/settings/pi/runtime", None).await;
     assert_eq!(reopened_options["overrides"], options);
+}
+
+#[tokio::test]
+#[ignore = "Uses a signed-in ChatGPT subscription to list its live GPT models"]
+async fn signed_in_gpt_catalog_lists_models() {
+    let state = tempfile::tempdir().unwrap();
+    let runner = Runner::open_with_pi(
+        state.path(),
+        ORIGIN.into(),
+        Some(install_pi(state.path()).unwrap()),
+    )
+    .unwrap();
+    let (status, models) = call(&runner.router(), "/api/settings/pi/models", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!models["gpt"].as_array().unwrap().is_empty(), "{models}");
 }
 
 #[tokio::test]
