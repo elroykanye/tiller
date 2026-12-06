@@ -561,6 +561,74 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     Ok(entries)
 }
 
+fn tree_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), String> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("Choose a path inside the working project.".into());
+    }
+    let root = open_project_root(dir).map_err(|_| "The working project could not be opened.")?;
+    let folder = path
+        .parent()
+        .filter(|part| !part.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = openat2(
+        &root,
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| "The parent folder could not be opened.")?;
+    Ok((
+        parent,
+        path.file_name().ok_or("Choose a file or folder name.")?,
+    ))
+}
+
+pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String> {
+    use rustix::fs::{Mode, OFlags, fsync, mkdirat, openat};
+    let (parent, name) = tree_parent(dir, path)?;
+    if directory {
+        mkdirat(&parent, name, Mode::from_raw_mode(0o777))
+            .map_err(|_| "Could not create the folder. It may already exist or be read-only.")?;
+    } else {
+        let file = openat(
+            &parent,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )
+        .map_err(|_| "Could not create the file. It may already exist or be read-only.")?;
+        fsync(&file).map_err(|_| "The file was created, but its contents could not be synced.")?;
+    }
+    fsync(&parent).map_err(|_| "The item was created, but the folder could not be synced.")?;
+    Ok(())
+}
+
+pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, FileType, RenameFlags, fsync, renameat_with, statat};
+    let (from, name) = tree_parent(dir, source)?;
+    let (to, target) = tree_parent(dir, destination)?;
+    let metadata = statat(&from, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|_| "The selected item is unavailable.")?;
+    if !matches!(
+        FileType::from_raw_mode(metadata.st_mode),
+        FileType::RegularFile | FileType::Directory
+    ) {
+        return Err("Choose a regular file or folder.".into());
+    }
+    renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE)
+        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+    fsync(&from)
+        .and_then(|_| fsync(&to))
+        .map_err(|_| "The item was renamed, but its folders could not be synced.")?;
+    Ok(())
+}
+
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
     let bytes = read_file(dir, requested, 128_000, "Select a text file under 128 KB.")?;
     String::from_utf8(bytes).map_err(|_| "This file could not be opened as text.".into())
@@ -1517,6 +1585,36 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn tree_creates_and_renames_without_overwriting_or_escaping() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        super::tree_create(root.path(), "folder", true).unwrap();
+        super::tree_create(root.path(), "folder/new.txt", false).unwrap();
+        fs::write(root.path().join("folder/new.txt"), "keep").unwrap();
+        fs::write(root.path().join("folder/existing.txt"), "other").unwrap();
+        assert!(super::tree_create(root.path(), "folder/new.txt", false).is_err());
+        assert!(super::tree_rename(root.path(), "folder/new.txt", "folder/existing.txt").is_err());
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/new.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/existing.txt")).unwrap(),
+            "other"
+        );
+        super::tree_rename(root.path(), "folder/new.txt", "folder/renamed.txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/renamed.txt")).unwrap(),
+            "keep"
+        );
+        symlink(outside.path(), root.path().join("link")).unwrap();
+        assert!(super::tree_create(root.path(), "link/escape.txt", false).is_err());
+        assert!(super::tree_rename(root.path(), "folder/renamed.txt", "../escape.txt").is_err());
+        assert!(!outside.path().join("escape.txt").exists());
+    }
 
     #[test]
     fn tree_lists_large_directories_and_refuses_escape() {

@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-reac
 import { request } from '../../lib/runner';
 
 type Entry = { path: string; kind: 'directory' | 'file' };
-function FolderContents({ project, folder, onOpen }: { project: string; folder: string; onOpen: (path: string) => void }) {
+function FolderContents({ project, folder, onOpen, onSelect }: { project: string; folder: string; onOpen: (path: string) => void; onSelect: (entry: Entry) => void }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -28,13 +28,14 @@ function FolderContents({ project, folder, onOpen }: { project: string; folder: 
       const open = expanded.includes(entry.path);
       return <li key={entry.path}>
         <button className="c-task" type="button" aria-expanded={entry.kind === 'directory' ? open : undefined} onClick={() => {
+          onSelect(entry);
           if (entry.kind === 'file') onOpen(entry.path);
           else setExpanded((current) => open ? current.filter((item) => item !== entry.path) : [...current, entry.path]);
         }}>
           {entry.kind === 'directory' ? <>{open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}{open ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}</> : <File size={15} aria-hidden="true" />}
           <span>{name}</span>
         </button>
-        {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} />}
+        {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} />}
       </li>;
     })}
     {entries.length > shown && <li><button className="c-btn" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</button> <button className="c-btn" type="button" onClick={() => setShown(entries.length)}>Show all</button></li>}
@@ -42,8 +43,39 @@ function FolderContents({ project, folder, onOpen }: { project: string; folder: 
 }
 export function FileTree({ project, onOpen }: { project: string; onOpen: (path: string) => void }) {
   const [round, setRound] = useState(0);
+  const [selected, setSelected] = useState<Entry | null>(null);
+  const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | null>(null);
+  const [path, setPath] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setSelected(null); setAction(null); setPath(''); setError(null); }, [project]);
+  const begin = (kind: 'create_file' | 'create_directory' | 'rename') => {
+    setError(null); setAction(kind);
+    setPath(kind === 'rename' ? selected?.path ?? '' : selected?.kind === 'directory' ? `${selected.path}/` : '');
+  };
+  const submit = async () => {
+    if (!action || !path.trim() || busy) return;
+    const body = action === 'rename' ? { action, source: selected?.path, destination: path } : { action, path };
+    setBusy(true); setError(null);
+    try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { setBusy(false); }
+  };
+  const label = action === 'create_file' ? 'File path' : action === 'create_directory' ? 'Folder path' : 'New path';
   return <section className="c-file-tree" aria-label="File tree">
-    <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh files</button>
-    <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} />
+    <div className="c-crow" style={{ flexWrap: 'wrap' }}>
+      <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh files</button>
+      <button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
+      <button className="c-btn" type="button" onClick={() => begin('create_directory')}>New folder</button>
+      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('rename')}>Rename</button>
+    </div>
+    {selected && <p className="c-meta">Selected: {selected.path}</p>}
+    {action && <div role="group" aria-label={label}>
+      <label>{label} <input className="c-field" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>
+      <button className="c-btn" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : 'Rename item'}</button>
+      <button className="c-btn" type="button" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
+    </div>}
+    {error && <p role="alert" className="c-meta">{error}</p>}
+    <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} onSelect={setSelected} />
   </section>;
 }

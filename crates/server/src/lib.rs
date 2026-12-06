@@ -5278,6 +5278,52 @@ async fn browse_tree(
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum TreeAction {
+    CreateFile { path: String },
+    CreateDirectory { path: String },
+    Rename { source: String, destination: String },
+}
+
+async fn mutate_tree(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<TreeAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.applying.lock().await;
+    let path = match &action {
+        TreeAction::CreateFile { path } | TreeAction::CreateDirectory { path } => path,
+        TreeAction::Rename {
+            source,
+            destination,
+        } => {
+            active_working_folder(&app, &id, destination).await?;
+            source
+        }
+    };
+    let root = active_working_folder(&app, &id, path).await?;
+    tokio::task::spawn_blocking(move || match action {
+        TreeAction::CreateFile { path } => project::tree_create(&root, &path, false),
+        TreeAction::CreateDirectory { path } => project::tree_create(&root, &path, true),
+        TreeAction::Rename {
+            source,
+            destination,
+        } => project::tree_rename(&root, &source, &destination),
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not change the project folder.",
+        )
+    })?
+    .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditorInput {
     path: String,
@@ -6515,7 +6561,7 @@ impl Runner {
                 get(get_harness_settings).post(set_harness_settings),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
-            .route("/api/projects/{id}/tree", get(browse_tree))
+            .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
             .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
@@ -6839,6 +6885,41 @@ mod evidence_export_tests {
 mod file_tree_route_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn tree_mutations_use_origin_and_do_not_replace_files() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let workspace = Workbench { projects: vec![Project {
+            id: "tree-project".into(), name: "Tree fixture".into(),
+            root: project.path().to_string_lossy().into(), extra_roots: Vec::new(),
+            version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+            verification_setup: String::new(), verification_runtimes: Default::default(),
+            routing: Default::default(), archived: false, run_limit: 1,
+        }], ..Workbench::default() };
+        store(&runtime.path().join("state.json"), &workspace).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        async fn post(address: std::net::SocketAddr, origin: &str, body: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = format!("POST /api/projects/tree-project/tree HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            String::from_utf8(response).unwrap()
+        }
+        let create = r#"{"action":"create_file","path":"new.txt"}"#;
+        assert!(post(address, "http://evil.example", create).await.starts_with("HTTP/1.1 403"));
+        assert!(!project.path().join("new.txt").exists());
+        assert!(post(address, "http://127.0.0.1", create).await.starts_with("HTTP/1.1 200"));
+        fs::write(project.path().join("existing.txt"), "keep").unwrap();
+        let rename = r#"{"action":"rename","source":"new.txt","destination":"existing.txt"}"#;
+        assert!(post(address, "http://127.0.0.1", rename).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(fs::read_to_string(project.path().join("existing.txt")).unwrap(), "keep");
+        assert!(project.path().join("new.txt").exists());
+        server.abort();
+    }
 
     #[tokio::test]
     async fn tree_route_lists_the_requested_project_folder() {
