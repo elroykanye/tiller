@@ -2,11 +2,11 @@ mod bitbucket;
 mod confluence;
 mod github;
 mod github_actions;
-pub mod public_page;
-pub mod npm_registry;
 mod jira;
 pub mod mobile;
+pub mod npm_registry;
 mod outbound;
+pub mod public_page;
 pub use jira::Transition as JiraTransition;
 pub use outbound::{Outbound, OutboundFile};
 mod keyring;
@@ -50,10 +50,10 @@ impl Tool {
 
 #[derive(Serialize)]
 pub struct Entry {
-    id: String,
-    title: String,
-    detail: String,
-    url: Option<String>,
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub url: Option<String>,
 }
 
 pub struct Integrations {
@@ -188,6 +188,88 @@ impl Integrations {
             _ => Err("Choose Slack or Gmail to search messages.".into()),
         }
     }
+    pub async fn jira_team_source(&self, query: &str) -> Result<Vec<Entry>, String> {
+        if query.trim().is_empty() || query.len() > 4000 {
+            return Err("Invalid team JQL".into());
+        }
+        let token = self.oauth.access(Tool::Jira).await?;
+        self.jira_query(&token, query, true).await
+    }
+    async fn jira_query(
+        &self,
+        token: &str,
+        query: &str,
+        require_complete: bool,
+    ) -> Result<Vec<Entry>, String> {
+        let sites = json(
+            self.client
+                .get("https://api.atlassian.com/oauth/token/accessible-resources")
+                .bearer_auth(token),
+        )
+        .await?;
+
+        let mut entries = Vec::new();
+        for site in sites
+            .as_array()
+            .ok_or("Invalid Jira site list")?
+            .iter()
+            .take(if require_complete { usize::MAX } else { 5 })
+        {
+            let Some(id) = site["id"].as_str().filter(|id| safe_id(id)) else {
+                continue;
+            };
+            let Some(url) = site["url"].as_str().and_then(jira_site) else {
+                continue;
+            };
+            if !site["scopes"].as_array().is_some_and(|scopes| {
+                scopes
+                    .iter()
+                    .any(|scope| scope.as_str() == Some("read:jira-work"))
+            }) {
+                continue;
+            }
+            let mut cursor: Option<String> = None;
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                let mut request = self
+                    .client
+                    .get(format!(
+                        "https://api.atlassian.com/ex/jira/{id}/rest/api/3/search/jql"
+                    ))
+                    .bearer_auth(token)
+                    .query(&[
+                        ("jql", query),
+                        ("fields", "summary,status,priority"),
+                        ("maxResults", "30"),
+                    ]);
+                if let Some(next) = &cursor {
+                    request = request.query(&[("nextPageToken", next)]);
+                }
+                let page = json(request).await?;
+                if !page["issues"].is_array() {
+                    return Err("Invalid Jira issue list".into());
+                }
+                entries.extend(jira_entries(&page, &url));
+                if !require_complete {
+                    break;
+                }
+                if entries.len() > 1000 {
+                    return Err("Team plans support 1,000 tasks. Narrow this Jira query.".into());
+                }
+                let Some(next) = page["nextPageToken"].as_str().filter(|s| !s.is_empty()) else {
+                    if page["isLast"] == false {
+                        return Err("Jira did not supply the next page token".into());
+                    }
+                    break;
+                };
+                if !seen.insert(next.to_owned()) {
+                    return Err("Jira returned a repeated page token".into());
+                }
+                cursor = Some(next.into());
+            }
+        }
+        Ok(entries)
+    }
     pub async fn slack_thread(&self, channel: &str, ts: &str) -> Result<Vec<Entry>, String> {
         if !safe_id(channel) || !slack_time(ts) {
             return Err("Choose a Slack thread.".into());
@@ -242,35 +324,12 @@ impl Integrations {
                 Ok(slack_entries(&data, channel))
             }
             Tool::Jira => {
-                let sites = json(
-                    self.client
-                        .get("https://api.atlassian.com/oauth/token/accessible-resources")
-                        .bearer_auth(token),
+                self.jira_query(
+                    token,
+                    "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+                    false,
                 )
-                .await?;
-                let mut entries = Vec::new();
-                for site in sites.as_array().into_iter().flatten().take(5) {
-                    let Some(id) = site["id"].as_str().filter(|id| safe_id(id)) else {
-                        continue;
-                    };
-                    let Some(url) = site["url"].as_str().and_then(jira_site) else {
-                        continue;
-                    };
-                    if !site["scopes"].as_array().is_some_and(|scopes| {
-                        scopes
-                            .iter()
-                            .any(|scope| scope.as_str() == Some("read:jira-work"))
-                    }) {
-                        continue;
-                    }
-                    let data = json(self.client.get(format!("https://api.atlassian.com/ex/jira/{id}/rest/api/3/search/jql"))
-                        .bearer_auth(token).query(&[
-                            ("jql","assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"),
-                            ("fields","summary,status,priority"),("maxResults","30"),
-                        ])).await?;
-                    entries.extend(jira_entries(&data, &url));
-                }
-                Ok(entries)
+                .await
             }
             Tool::Gmail => {
                 let base = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
@@ -445,7 +504,14 @@ impl Integrations {
         let slug = repository.slug();
         let branch_path = format!("repos/{slug}/branches/{}", branch.replace('/', "%2F"));
         let remote = match &token {
-            Some(token) => json(self.client.get(format!("https://api.github.com/{branch_path}")).bearer_auth(token)).await?,
+            Some(token) => {
+                json(
+                    self.client
+                        .get(format!("https://api.github.com/{branch_path}"))
+                        .bearer_auth(token),
+                )
+                .await?
+            }
             None => self.github.read_resource(&branch_path).await?,
         };
         if remote.pointer("/commit/sha").and_then(Value::as_str) != Some(expected) {
@@ -458,7 +524,15 @@ impl Integrations {
             serde_json::json!({"title":title,"body":body,"head":branch,"base":base,"draft":true});
         let path = format!("repos/{slug}/pulls");
         let response = match token {
-            Some(token) => json(self.client.post(format!("https://api.github.com/{path}")).bearer_auth(token).json(&payload)).await?,
+            Some(token) => {
+                json(
+                    self.client
+                        .post(format!("https://api.github.com/{path}"))
+                        .bearer_auth(token)
+                        .json(&payload),
+                )
+                .await?
+            }
             None => self.github.create_resource(&path, &payload).await?,
         };
         let number = response["number"]

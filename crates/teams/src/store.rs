@@ -89,6 +89,13 @@ impl Store {
         c.busy_timeout(Duration::from_secs(5))?;
         Ok(c)
     }
+    pub fn project_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let c = self.connection()?;
+        let mut stmt = c.prepare("SELECT DISTINCT project FROM teams")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     pub fn snapshot(&self, project: &str) -> Result<Value> {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
@@ -120,6 +127,14 @@ impl Store {
     }
     pub fn events(&self, project: &str, after: u64) -> Result<Value> {
         let c = self.connection()?;
+        let latest: u64 = c.query_row(
+            "SELECT coalesce(max(seq),0) FROM events WHERE project=?",
+            [project],
+            |r| r.get(0),
+        )?;
+        if after > latest {
+            return Ok(json!({"cursor":latest,"events":[],"reset":true}));
+        }
         let mut stmt = c.prepare(
             "SELECT seq,data FROM events WHERE project=? AND seq>? ORDER BY seq LIMIT 256",
         )?;

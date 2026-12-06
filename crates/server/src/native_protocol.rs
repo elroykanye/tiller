@@ -660,7 +660,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     };
     let op = call.operation.as_str();
     let args = &call.args;
-    if op.starts_with("team_"){return super::teams::native(app,source,&call.entry,op,args,&call.request).await;}
+    if op.starts_with("team_"){return super::teams::native(app,source,&call.entry,op,args,&call.request,active_delivery).await;}
     let text = |key: &str| -> Result<&str, String> {
         args[key]
             .as_str()

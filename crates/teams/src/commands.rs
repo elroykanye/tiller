@@ -202,9 +202,21 @@ pub(crate) fn apply(
             Ok(("lane", key.into()))
         }
         "pause_team" | "resume_team" | "stop_team" | "stop_provider" | "handover_team" => {
-            if kind == "resume_team" && team["plan"]["approved"] != true {
-                return Err(conflict("Approve the team plan first"));
+            if kind == "resume_team" && team["state"] != "paused" {
+                return Err(conflict("Only a paused team can resume"));
             }
+            if kind == "pause_team"
+                && !matches!(
+                    team["state"].as_str(),
+                    Some("active" | "planning" | "awaiting_approval")
+                )
+            {
+                return Err(conflict("This team cannot pause"));
+            }
+            if kind == "pause_team" {
+                team["beforePause"] = team["state"].clone();
+            }
+
             let provider = if kind == "stop_provider" {
                 Some(field(c, "provider", 128)?)
             } else {
@@ -217,10 +229,19 @@ pub(crate) fn apply(
                     continue;
                 }
                 match kind {
-                    "pause_team" => pause(l),
+                    "pause_team"
+                        if matches!(l["state"].as_str(), Some("queued" | "running" | "idle")) =>
+                    {
+                        l["teamPause"] = json!(true);
+                        pause(l);
+                    }
+                    "pause_team" => {}
                     "resume_team" => {
-                        if l["state"] == "paused" {
-                            resume(l)?
+                        if l["teamPause"] == true
+                            && matches!(l["state"].as_str(), Some("paused" | "pausing"))
+                        {
+                            resume(l)?;
+                            l["teamPause"] = Value::Null;
                         }
                     }
                     _ => request_stop(l, kind == "handover_team"),
@@ -228,7 +249,12 @@ pub(crate) fn apply(
             }
             match kind {
                 "pause_team" => team["state"] = json!("paused"),
-                "resume_team" => team["state"] = json!("active"),
+                "resume_team" => {
+                    team["state"] = team["beforePause"]
+                        .as_str()
+                        .map_or(json!("active"), |v| json!(v));
+                    team["beforePause"] = Value::Null;
+                }
                 "stop_team" | "handover_team" => team["state"] = json!("stopped"),
                 _ => {}
             }
@@ -308,6 +334,9 @@ pub(crate) fn apply(
             }
             item["status"] = json!("answered");
             item["answer"] = json!(choice);
+            if !c["note"].is_null() && !c["note"].as_str().is_some_and(|n| n.len() <= 8000) {
+                return Err(invalid("Invalid decision note"));
+            }
             item["answerNote"] = c["note"].clone();
             let lane = item["laneId"].as_str().map(str::to_owned);
             if let Some(lane) = lane {

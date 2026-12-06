@@ -21,6 +21,8 @@ pub struct PlanTask {
 )]
 pub enum RuntimeEvent {
     Letter {
+        #[serde(default)]
+        reply: bool,
         session_id: String,
         to: String,
         text: String,
@@ -60,6 +62,7 @@ pub enum RuntimeEvent {
         lane_id: String,
         task_id: String,
     },
+    DayBoundary,
     Usage {
         session_id: String,
         entry_id: String,
@@ -127,6 +130,7 @@ pub(crate) fn apply(
     refresh_days(team, ms)?;
     match event {
         RuntimeEvent::Letter {
+            reply,
             session_id,
             to,
             text: body,
@@ -141,6 +145,7 @@ pub(crate) fn apply(
             let key = note(team, &session_id, &to, &body, at, None);
             team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"] =
                 json!(entry_id);
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["reply"] = json!(reply);
             Ok(("channel", key))
         }
         RuntimeEvent::Report {
@@ -334,6 +339,7 @@ pub(crate) fn apply(
             );
             Ok(("task", task_id))
         }
+        RuntimeEvent::DayBoundary => Ok(("budget", team["id"].as_str().unwrap().into())),
         RuntimeEvent::Usage {
             session_id,
             entry_id,
@@ -342,6 +348,11 @@ pub(crate) fn apply(
         } => {
             if !text(&entry_id, 128) {
                 return Err(Error::Invalid("Missing Pi usage entry".into()));
+            }
+            let day = budget_day(ms, team["limits"]["timezone"].as_str().unwrap())
+                .map_err(Error::Invalid)?;
+            if team["budget"]["day"] != day {
+                return Ok(("budget", session_id));
             }
             if team["manager"]["id"] != session_id {
                 let l = team["lanes"]
@@ -363,6 +374,7 @@ pub(crate) fn apply(
                 team["state"] = json!("paused");
                 for lane in team["lanes"].as_array_mut().unwrap() {
                     if matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
+                        lane["teamPause"] = json!(true);
                         lane["state"] = json!(if lane["taskId"].is_null() {
                             "paused"
                         } else {
