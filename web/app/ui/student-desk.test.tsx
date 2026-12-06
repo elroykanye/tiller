@@ -13,3 +13,15 @@ it('creates a quiz from a chosen project passage', async () => {
   expect(await screen.findByText('The sky is ____')).toBeInTheDocument();
   await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'practice', path: 'notes.pdf', first: 1, last: 10, quiz: true }));
 });
+
+it('records an answer against the current attempt and displays the source explanation', async () => {
+  const card = { id: 'card', question: 'The sky is ____', explanation: 'The sky is blue.', source: { file: 'notes.pdf', locator: { span: 'Lines 1–2' } } };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: { title: 'Notes', cards: [card] }, attempt: 'attempt', grades: [] })
+    .mockResolvedValueOnce({ deck: { title: 'Notes', cards: [card] }, attempt: 'attempt', grades: [{ cardId: 'card', assessment: 'got-it', answer: 'blue', reviewDate: '2027-01-01' }] });
+  render(<StudentDesk project="p" />);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Answer The sky is ____' }), { target: { value: 'blue' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  expect(await screen.findByText('The sky is blue.')).toBeInTheDocument();
+  expect(screen.getByText(/notes.pdf · Lines 1–2/)).toBeInTheDocument();
+  await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'grade', attempt: 'attempt', card: 'card', assessment: 'got-it', answer: 'blue' }));
+});

@@ -41,10 +41,10 @@ export function SchedulesSettings() {
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
-  const act = async (body: object) => {
+  const act = async (body: { action: string } & Record<string, unknown>) => {
     if (!chat || busy) return;
     setBusy(true); setError(null);
-    try { const result = await request<{ jobs: Job[] }>(`chats/${encodeURIComponent(chat)}/schedules`, body); setJobs(result.jobs); setRemoving(null); }
+    try { const result = await request<{ jobs: Job[] }>(`chats/${encodeURIComponent(chat)}/schedules`, body); setJobs(result.jobs); setRemoving(null); if (body.action === 'create') { setPrompt(''); setCron(''); } }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };

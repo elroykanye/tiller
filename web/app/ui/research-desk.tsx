@@ -33,11 +33,11 @@ export function ResearchDesk({ project }: { project: string }) {
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { live = false; generation.current += 1; };
   }, [project]);
-  const act = async (body: object) => {
+  const act = async (body: { action: string } & Record<string, unknown>) => {
     if (busy) return;
     const currentGeneration = generation.current;
     setBusy(true); setError(null);
-    try { const result = await request<Book>(`projects/${encodeURIComponent(project)}/notebook`, body); if (generation.current === currentGeneration) setBook(result); }
+    try { const result = await request<Book>(`projects/${encodeURIComponent(project)}/notebook`, body); if (generation.current === currentGeneration) { setBook(result); if (body.action === 'claim') setTitle(''); } }
     catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { if (generation.current === currentGeneration) setBusy(false); }
   };
