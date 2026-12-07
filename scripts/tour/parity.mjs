@@ -1,0 +1,68 @@
+// Prototype parity: which elements are compared between the prototype and the app, and how. Kept apart from report.mjs so
+// the matcher has its own tests (parity.test.mjs).
+
+// Elements matched between the prototype and the app, region by region. A matcher picks the first element of the region
+// whose fields match: text/label/tag are exact strings or /regexes/, path (prototype) and cls (app) are substrings.
+export const PARITY = [
+  ['titlebar', 'title bar', { root: true }, { root: true }],
+  ['titlebar', 'app name', { text: 'Tiller' }, { text: 'Tiller' }],
+  ['titlebar', 'search', { text: /^Search files/ }, { text: /^Search files/ }],
+  ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }],
+  ['sidebar', 'task list', { root: true }, { root: true }],
+  ['sidebar', 'New task', { text: 'New task', tag: 'button' }, { text: /^New task/ }],
+  ['sidebar', 'grouping', { text: 'Status' }, { text: 'Status' }],
+  ['sidebar', 'footer', { text: /running · \d+ tasks/ }, { label: 'Task totals' }],
+  ['main', 'main pane', { root: true }, { root: true }],
+  ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }],
+  ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }],
+  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }],
+  ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }],
+  ['rail', 'side panel', { root: true }, { root: true }],
+  ['rail', 'rail strip', { path: '.strip' }, { cls: 'strip' }],
+  ['rail', 'panel heading', { path: '.panel-h > span' }, { tag: /^h[1-6]$/ }],
+  ['rail', 'Files button', { label: 'Files' }, { label: 'Files' }],
+  ['rail', 'Context button', { label: 'Context' }, { label: 'Context' }],
+  ['status', 'status bar', { root: true }, { root: true }],
+  ['status', 'branch', { text: /^task\// }, { label: /^Branch / }],
+  ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }],
+  ['overlay', 'sheet', { path: '.sheet', tag: 'div' }, { role: 'dialog' }],
+  ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
+];
+export const matches = (v, m) => (m instanceof RegExp ? m.test(v ?? '') : v === m);
+export const find = (items, m, side) => {
+  if (!items || !items.length) return null;
+  if (m.root) return items[0];
+  const i = items.findIndex((el) => Object.entries(m).every(([k, v]) => {
+    if (k === 'path') return side === 'proto' && (el.path || '').includes(v);
+    if (k === 'cls') return side === 'app' && (el.cls || '').includes(v);
+    return matches(el[k], v);
+  }));
+  if (i < 0) return null;
+  return 'text' in m ? controlOf(items, i) : items[i];
+};
+
+// The dumps list elements in document order without parent links, so an ancestor is an earlier element whose box
+// contains this one. Text matched inside a control is compared as the control, as the prototype's text sits in its own.
+const CONTROL_TAGS = new Set(['button', 'a', 'input', 'select', 'textarea', 'label']);
+const CONTROL_ROLES = new Set(['button', 'tab', 'link', 'menuitem', 'option', 'radio', 'checkbox', 'switch']);
+const isControl = (el) => CONTROL_TAGS.has(el.tag) || CONTROL_ROLES.has(el.role);
+const contains = (o, b) => o.x <= b.x + 0.5 && o.y <= b.y + 0.5 && o.x + o.w >= b.x + b.w - 0.5 && o.y + o.h >= b.y + b.h - 0.5;
+const controlOf = (items, i) => {
+  const el = items[i];
+  if (isControl(el)) return el;
+  for (let j = i - 1; j >= 0; j--) if (isControl(items[j]) && contains(items[j].box, el.box)) return items[j];
+  return el;
+};
+export const family = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim();
+export const compare = (p, a, styleOf = (el) => el.style) => {
+  const out = [];
+  const pb = p.box, ab = a.box;
+  for (const k of ['x', 'y', 'h']) if (Math.abs(pb[k] - ab[k]) > 2) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
+  if (!p.text && Math.abs(pb.w - ab.w) > 2) out.push(`w ${ab.w} vs ${pb.w}`);
+  const ps = styleOf(p), as = styleOf(a);
+  if (family(ps['font-family']) !== family(as['font-family'])) out.push(`font ${family(as['font-family'])} vs ${family(ps['font-family'])}`);
+  for (const k of ['font-size', 'font-weight', 'line-height', 'color', 'background-color', 'border-top-left-radius', 'padding-left', 'padding-top'])
+    if ((ps[k] || '') !== (as[k] || '')) out.push(`${k} ${as[k]} vs ${ps[k]}`);
+  return out;
+};
+

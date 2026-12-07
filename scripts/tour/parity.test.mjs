@@ -1,0 +1,53 @@
+// node --test scripts/tour/parity.test.mjs
+// The parity matcher must compare like with like: a text matcher that lands on a label inside a control (Mantine puts a
+// button's text in an inner span) compares the control, the same element the prototype's own text sits in.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { find } from './parity.mjs';
+
+const box = (x, y, w, h) => ({ x, y, w, h });
+
+test('a text match inside a button resolves to the button', () => {
+  const items = [
+    { tag: 'nav', box: box(0, 42, 268, 792) },
+    { tag: 'button', box: box(12, 54, 244, 32) },
+    { tag: 'span', box: box(20, 60, 40, 20) },
+    { tag: 'span', text: 'New task', box: box(40, 63, 60, 14) },
+  ];
+  assert.equal(find(items, { text: /^New task/ }, 'app'), items[1]);
+});
+
+test('an element that is itself the control stays as it is', () => {
+  const items = [{ tag: 'nav', box: box(0, 0, 200, 200) }, { tag: 'button', text: 'New task', box: box(10, 10, 100, 28) }];
+  assert.equal(find(items, { text: 'New task' }, 'proto'), items[1]);
+});
+
+test('text outside any control is compared as text', () => {
+  const items = [{ tag: 'footer', box: box(0, 834, 1360, 26) }, { tag: 'span', text: '2 running', box: box(983, 840, 60, 14) }];
+  assert.equal(find(items, { text: /\d+ running/ }, 'app'), items[1]);
+});
+
+test('a control that does not contain the text is never taken for its parent', () => {
+  const items = [
+    { tag: 'div', box: box(0, 0, 300, 100) },
+    { tag: 'button', box: box(0, 0, 50, 28) },
+    { tag: 'span', text: 'Status', box: box(100, 10, 40, 14) },
+  ];
+  assert.equal(find(items, { text: 'Status' }, 'app'), items[2]);
+});
+
+test('role tab and role button count as controls', () => {
+  const items = [{ tag: 'div', role: 'tab', box: box(290, 120, 120, 32) }, { tag: 'span', text: 'Conversation', box: box(309, 131, 80, 12) }];
+  assert.equal(find(items, { text: 'Conversation' }, 'app'), items[0]);
+});
+
+test('the title-bar search matcher finds the app\'s search button (dump of run 3, step 008)', async () => {
+  const { PARITY } = await import('./parity.mjs');
+  const [, , , app] = PARITY.find(([r, name]) => r === 'titlebar' && name === 'search');
+  const items = [
+    { tag: 'header', role: 'banner', box: box(0, 0, 1360, 42) },
+    { tag: 'button', cls: 'Zli-oq_search', box: box(250.4, 6.5, 460, 28) },
+    { tag: 'span', text: 'Search files, tasks and commands', cls: 'Zli-oq_searchLabel', box: box(284.4, 11, 359.1, 19) },
+  ];
+  assert.equal(find(items, app, 'app'), items[1]);
+});
