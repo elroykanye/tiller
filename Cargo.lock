@@ -3180,6 +3180,7 @@ dependencies = [
  "tiller-terminal",
  "tokio",
  "toml",
+ "url",
  "uuid",
 ]
 

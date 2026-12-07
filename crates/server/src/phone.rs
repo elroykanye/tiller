@@ -1,10 +1,16 @@
 //! The phone surface has its own router. Binding is limited to a local tailnet IP.
 use super::*;
 use std::net::Ipv4Addr;
-use tokio::net::TcpListener;
+use tokio::{io::{AsyncBufReadExt, BufReader}, net::{TcpListener, UnixListener}};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::process::Stdio;
 
 pub(super) struct Remote {
     addr: String,
+    login_url: Option<String>,
+    status: String,
+    run_id: Option<String>,
+    failure: Option<String>,
     code: Option<String>,
     expires: u64,
     key: Option<String>,
@@ -24,7 +30,7 @@ pub(super) enum Action {
     Disable,
 }
 fn receipt(r: &Remote) -> Value {
-    json!({"enabled":true,"url":format!("http://{}",r.addr),"paired":r.key.is_some(),"code":r.code.as_ref().filter(|_|evidence_now()<r.expires),"expires":r.expires})
+    json!({"enabled":true,"url":if r.addr.is_empty(){None}else{Some(format!("http://{}",r.addr))},"state":r.status,"transport":if r.run_id.is_some(){"embedded"}else{"system"},"loginUrl":r.login_url,"error":r.failure,"paired":r.key.is_some(),"code":r.code.as_ref().filter(|_|evidence_now()<r.expires),"expires":r.expires})
 }
 pub(super) async fn configure(
     State(app): State<Arc<App>>,
@@ -39,12 +45,22 @@ pub(super) async fn configure(
         }
         Action::Pair => {
             if let Some(r) = state.as_mut() {
+                if r.addr.is_empty(){return Err(error(StatusCode::CONFLICT,"Wait for Tailscale to connect before pairing."));}
                 r.key = None;
                 r.code = Some(Uuid::new_v4().simple().to_string());
                 r.expires = evidence_now() + 300000;
             }
         }
         Action::Enable if state.is_none() => {
+            let embedded=app.runtime.join("bundles/tiller-tailnet");
+            match fs::symlink_metadata(&embedded) {
+                Ok(meta) if meta.is_file() && meta.nlink()==1 && meta.permissions().mode()&0o077==0 => {
+                    *state=Some(start_embedded(&app,&embedded).await?);
+                    return Ok(Json(state.as_ref().map(receipt).unwrap()));
+                }
+                Err(problem) if problem.kind()==io::ErrorKind::NotFound=>(),
+                _=>return Err(error(StatusCode::CONFLICT,"The bundled Tailscale transport is not a private executable.")),
+            }
             let cmd=["/usr/bin/tailscale","/usr/local/bin/tailscale","/snap/bin/tailscale"].into_iter().find(|p|FsPath::new(p).is_file()).ok_or_else(||error(StatusCode::CONFLICT,"Connect this computer and your phone to Tailscale to enable private phone access."))?;
             let mut lookup = tokio::process::Command::new(cmd);
             lookup.args(["ip", "-4"]).kill_on_drop(true);
@@ -75,30 +91,17 @@ pub(super) async fn configure(
                 .local_addr()
                 .map_err(|_| error(StatusCode::CONFLICT, "Tailnet listener unavailable."))?
                 .to_string();
-            let routes = Router::new()
-                .route("/", get(home))
-                .route("/pair", post(pair))
-                .route("/artifacts/{id}", post(artifacts))
-                .route("/decisions", post(pending))
-                .route("/answer", post(answer))
-                .route("/chats", post(chats))
-                .route("/chat/{id}", post(transcript))
-                .route("/chat/{id}/send", post(send_text))
-                .route("/teams", post(teams))
-                .route("/team/{project}/{id}/channel", post(team_channel))
-                .route("/team/{project}/{id}/send", post(team_send))
-                .route("/sessions", post(sessions))
-                .route("/session/{id}", post(session_history))
-                .route("/edits", post(edits))
-                .route("/edits/{id}", post(edit_answer))
-                .layer(DefaultBodyLimit::max(12288))
-                .with_state(Arc::downgrade(&app));
+            let routes=private_routes(&app);
             let worker = tokio::spawn(async move {
                 let _ = axum::serve(socket, routes).await;
             })
             .abort_handle();
             *state = Some(Remote {
                 addr,
+                login_url:None,
+                status:"ready".into(),
+                run_id:None,
+                failure:None,
                 code: Some(Uuid::new_v4().simple().to_string()),
                 expires: evidence_now() + 300000,
                 key: None,
@@ -114,6 +117,73 @@ pub(super) async fn configure(
             .unwrap_or(json!({"enabled":false})),
     ))
 }
+fn private_routes(app:&Arc<App>)->Router {
+    Router::new().route("/",get(home)).route("/pair",post(pair)).route("/artifacts/{id}",post(artifacts))
+        .route("/decisions",post(pending)).route("/answer",post(answer)).route("/chats",post(chats))
+        .route("/chat/{id}",post(transcript)).route("/chat/{id}/send",post(send_text)).route("/teams",post(teams))
+        .route("/team/{project}/{id}/channel",post(team_channel)).route("/team/{project}/{id}/send",post(team_send))
+        .route("/sessions",post(sessions)).route("/session/{id}",post(session_history)).route("/edits",post(edits))
+        .route("/edits/{id}",post(edit_answer)).layer(DefaultBodyLimit::max(12288)).with_state(Arc::downgrade(app))
+}
+struct SocketCleanup(PathBuf);
+impl Drop for SocketCleanup {fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+fn safe_login(value:&str)->bool {
+    url::Url::parse(value).is_ok_and(|url|url.scheme()=="https" && url.host_str()==Some("login.tailscale.com") && url.port().is_none() && url.username().is_empty() && url.password().is_none() && url.path().starts_with("/a/") && url.fragment().is_none() && value.len()<=2048)
+}
+async fn start_embedded(app:&Arc<App>,binary:&FsPath)->Result<Remote,Denied> {
+    let folder=app.runtime.join("tailnet");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|_|error(StatusCode::CONFLICT,"Could not create private Tailscale state."))?;
+    let metadata=fs::symlink_metadata(&folder).map_err(|_|error(StatusCode::CONFLICT,"Could not inspect private Tailscale state."))?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {return Err(error(StatusCode::CONFLICT,"Tailscale state must be a private directory."));}
+    let socket=folder.join(format!("phone-{}.sock",Uuid::new_v4().simple()));
+    let listener=UnixListener::bind(&socket).map_err(|_|error(StatusCode::CONFLICT,"Could not start the private phone service."))?;
+    let cleanup=SocketCleanup(socket.clone());
+    fs::set_permissions(&socket,fs::Permissions::from_mode(0o600)).map_err(|_|error(StatusCode::CONFLICT,"Could not protect the private phone service."))?;
+    let mut command=tokio::process::Command::new(binary);
+    command.args(["--state"]).arg(folder.join("state")).arg("--socket").arg(&socket)
+        .env_clear().env("HOME",&folder).env("PATH","/usr/bin:/bin").env("LANG","C.UTF-8")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let mut child=command.spawn().map_err(|_|error(StatusCode::CONFLICT,"Could not start bundled Tailscale."))?;
+    let stdout=child.stdout.take().ok_or_else(||error(StatusCode::CONFLICT,"Bundled Tailscale did not start correctly."))?;
+    let keep_stdin=child.stdin.take().ok_or_else(||error(StatusCode::CONFLICT,"Bundled Tailscale did not start correctly."))?;
+    let routes=private_routes(app);let weak=Arc::downgrade(app);let run_id=socket.to_string_lossy().to_string();let identity=run_id.clone();
+    let worker=tokio::spawn(async move {
+        let _cleanup=cleanup;let _keep_stdin=keep_stdin;let mut lines=BufReader::new(stdout).lines();
+        let server=async move {axum::serve(listener,routes).await};tokio::pin!(server);
+        loop {
+            tokio::select! {
+                next=lines.next_line()=> {
+                    let Ok(Some(line))=next else {break};
+                    if line.len()>8192 {break;}
+                    let Ok(event)=serde_json::from_str::<Value>(&line) else {continue};
+                    let Some(app)=weak.upgrade() else {break};
+                    let mut remote=app.remote.lock().await;
+                    let Some(current)=remote.as_mut().filter(|r|r.run_id.as_deref()==Some(identity.as_str())) else {break};
+                    match event["type"].as_str() {
+                        Some("login") if current.addr.is_empty() => if let Some(url)=event["url"].as_str().filter(|url|safe_login(url)) {
+                            let first=current.login_url.as_deref()!=Some(url);
+                            current.login_url=Some(url.into());current.status="sign_in".into();
+                            if first {
+                                let url=url.to_owned();
+                                tokio::spawn(async move {let _=tokio::process::Command::new("/usr/bin/xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().await;});
+                            }
+                        },
+                        Some("ready") => if let Some(ip)=event["address"].as_str().and_then(|s|s.parse::<Ipv4Addr>().ok()).filter(|ip|{let b=ip.octets();b[0]==100 && (64..=127).contains(&b[1])}) {
+                            current.addr=ip.to_string();current.login_url=None;current.status="ready".into();current.code=Some(Uuid::new_v4().simple().to_string());current.expires=evidence_now()+300000;
+                        },
+                        Some("error")=>{current.status="error".into();current.failure=Some("The bundled Tailscale connection failed.".into());break;},
+                        _=>(),
+                    }
+                },
+                _=child.wait()=>break,
+                _=&mut server=>break,
+            }
+        }
+        if let Some(app)=weak.upgrade() {let mut remote=app.remote.lock().await;if let Some(current)=remote.as_mut().filter(|r|r.run_id.as_deref()==Some(identity.as_str())){current.addr.clear();current.login_url=None;current.status="error".into();current.failure.get_or_insert_with(||"The bundled Tailscale connection stopped.".into());}}
+    }).abort_handle();
+    Ok(Remote{addr:String::new(),login_url:None,status:"connecting".into(),run_id:Some(run_id),failure:None,code:None,expires:0,key:None,worker})
+}
+
 async fn home() -> Response {
     ([(header::CONTENT_TYPE,"text/html; charset=utf-8"),(header::CACHE_CONTROL,"no-store"),(header::REFERRER_POLICY,"no-referrer"),(header::X_FRAME_OPTIONS,"DENY"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")],include_str!("phone.html")).into_response()
 }
@@ -126,7 +196,7 @@ fn denied() -> Denied {
     )
 }
 fn same(r: &Remote, h: &HeaderMap) -> bool {
-    h.get("host").and_then(|v| v.to_str().ok()) == Some(r.addr.as_str())
+    !r.addr.is_empty() && h.get("host").and_then(|v| v.to_str().ok()) == Some(r.addr.as_str())
         && h.get("origin")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v == format!("http://{}", r.addr))
@@ -373,6 +443,26 @@ async fn edit_answer(State(weak):State<WeakApp>,Path(id):Path<String>,h:HeaderMa
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn embedded_phone_transport_uses_private_socket_and_stops_cleanly() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let root=tempfile::tempdir().unwrap();let runner=Runner::open(root.path(),"tiller://app".into()).unwrap();let app=runner.app.clone();
+        let script=root.path().join("fake-tailnet");fs::write(&script,"#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\",\"address\":\"100.64.1.2\"}'\ncat >/dev/null\n").unwrap();
+        fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
+        let remote=start_embedded(&app,&script).await.unwrap();let socket=remote.run_id.clone().unwrap();*app.remote.lock().await=Some(remote);
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {loop {if app.remote.lock().await.as_ref().is_some_and(|remote|remote.status=="ready"){break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;}}).await.expect("fake transport did not become ready");
+        let state=app.remote.lock().await.as_ref().map(receipt).unwrap();assert_eq!(state["url"],"http://100.64.1.2");assert!(state["code"].is_string());
+        let mut stream=tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream.write_all(b"POST /sessions HTTP/1.1\r\nHost: 100.64.1.2\r\nOrigin: http://100.64.1.2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut reply=String::new();stream.read_to_string(&mut reply).await.unwrap();assert!(reply.starts_with("HTTP/1.1 403"),"{reply}");
+        app.remote.lock().await.as_mut().unwrap().key=Some("fixture-key".into());
+        let mut stream=tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream.write_all(b"POST /sessions HTTP/1.1\r\nHost: 100.64.1.2\r\nOrigin: http://100.64.1.2\r\nX-Tiller-Phone: fixture-key\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut reply=String::new();stream.read_to_string(&mut reply).await.unwrap();assert!(reply.starts_with("HTTP/1.1 200"),"{reply}");assert!(reply.contains("sessions"));
+        app.remote.lock().await.take();
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {while FsPath::new(&socket).exists(){tokio::time::sleep(std::time::Duration::from_millis(20)).await;}}).await.expect("private socket was not removed");
+        assert!(safe_login("https://login.tailscale.com/a/fixture"));assert!(!safe_login("https://login.tailscale.com.evil/a/x"));
+    }
+    #[tokio::test]
     async fn phone_reads_only_bound_native_worktree_sessions() {
         let root=tempfile::tempdir().unwrap();let runtime=root.path().join("runtime");let project=root.path().join("project");let worktree=root.path().join("lane");
         fs::create_dir(&project).unwrap();fs::create_dir(&worktree).unwrap();
@@ -383,7 +473,7 @@ mod tests {
         let registry=app.engine.native_registry();let session=registry.create(&worktree).unwrap();registry.bind_project(&session.id,&project_id).unwrap();
         app.data.lock().await.chats.push(new_chat(session.id.clone(),Some(project_id)));
         let worker=tokio::spawn(std::future::pending::<()>()).abort_handle();
-        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),code:None,expires:0,key:Some("fixture-key".into()),worker});
+        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),login_url:None,status:"ready".into(),run_id:None,failure:None,code:None,expires:0,key:Some("fixture-key".into()),worker});
         let mut headers=HeaderMap::new();headers.insert(header::HOST,"100.64.0.1:88".parse().unwrap());headers.insert(header::ORIGIN,"http://100.64.0.1:88".parse().unwrap());headers.insert("x-tiller-phone","fixture-key".parse().unwrap());
         let Json(list)=sessions(State(Arc::downgrade(&app)),headers.clone()).await.unwrap();assert_eq!(list["sessions"][0]["id"],session.id);
         let Json(history)=session_history(State(Arc::downgrade(&app)),Path(session.id.clone()),headers.clone()).await.unwrap();assert_eq!(history["session"],session.id);
@@ -396,7 +486,7 @@ mod tests {
         let runner=Runner::open(root.path(),"tiller://app".into()).unwrap();
         let app=runner.app.clone();
         let worker=tokio::spawn(std::future::pending::<()>()).abort_handle();
-        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),code:None,expires:0,key:Some("fixture-key".into()),worker});
+        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),login_url:None,status:"ready".into(),run_id:None,failure:None,code:None,expires:0,key:Some("fixture-key".into()),worker});
         let mut headers=HeaderMap::new();headers.insert(header::HOST,"100.64.0.1:88".parse().unwrap());headers.insert(header::ORIGIN,"http://100.64.0.1:88".parse().unwrap());
         assert!(sessions(State(Arc::downgrade(&app)),headers.clone()).await.is_err());
         headers.insert("x-tiller-phone","wrong-key".parse().unwrap());

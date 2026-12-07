@@ -5,6 +5,7 @@ license.workspace = true
 edition.workspace = true
 
 [dependencies]
+url = "2"
 tiller-teams = { path = "../teams" }
 tiller-native-sessions = { path = "../native-sessions" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
