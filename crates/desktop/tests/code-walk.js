@@ -56,6 +56,8 @@ async function walk() {
   await waitFor(() => side.textContent.includes(`Working folder: ${window.testProject}/src`), 'Terminal cwd did not follow cd', 300);
   window.ipc.postMessage('TYPE pwd');
   await waitFor(() => side.querySelector('.xterm-rows')?.textContent.includes(`${window.testProject}/src`), 'Terminal did not show pwd output', 300);
+  await click(document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="History"]'), 'History panel');
+  await waitFor(() => side.textContent.includes('Pi history is unavailable for this task in this view.'), 'History did not explain its unavailable session');
   await click(document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Context"]'), 'Context panel');
   await waitFor(() => side.textContent.includes('This task has no Pi session reported for context inspection.'), 'Context did not explain its unavailable session');
   await click(document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Usage"]'), 'Usage panel');
