@@ -214,3 +214,13 @@ describe('Code phase 2 in the Code tab', () => {
     expect(within(pane).getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
   });
 });
+
+describe('the task view tabs (prototype .views, svg.i 16px)', () => {
+  it('draws each tab icon at the prototype 16px, so the tabs sit where the prototype puts them', () => {
+    serve();
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} />);
+    const tabs = within(screen.getByRole('tablist', { name: 'Task views' })).getAllByRole('tab');
+    expect(tabs.length).toBeGreaterThanOrEqual(2);
+    for (const tab of tabs) expect(tab.querySelector('svg')).toHaveAttribute('width', '16');
+  });
+});

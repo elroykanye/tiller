@@ -69,7 +69,7 @@
 .chip :global(.c-sym) { margin-right: 6px; }
 .tabs { /* The task views (prototype .views): one row, 32px buttons with 12px sides, 2px apart. */ gap: 2px; flex-wrap: nowrap; }
 .tabs::before { display: none; }
-.tab { /* prototype .views button: 13px, square, icon 7px from the word. */ height: 32px; padding: 0 12px; font-size: 13px; line-height: 1.55; border-radius: 0; color: var(--ink-3); border-bottom-width: 2px; white-space: nowrap; }
+.tab { /* prototype .views button: 13px, square, a 16px icon (prototype svg.i) 7px from the word. */ height: 32px; padding: 0 12px; font-size: 13px; line-height: 1.55; border-radius: 0; color: var(--ink-3); border-bottom-width: 2px; white-space: nowrap; }
 .tab [data-position='left'] { margin-inline-end: 7px; }
 /* A narrow header drops the Code tab's key chip rather than wrapping a tab to a second row. */
 @container (max-width: 480px) {

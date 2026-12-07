@@ -800,10 +800,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   </Group>
                   <Tabs id="task-views" value={view} onChange={(v) => v && setView(v as View)} variant="default" classNames={{ list: classes.tabs, tab: classes.tab }}>
                     <Tabs.List aria-label="Task views">
-                      <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
-                      <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
+                      <Tabs.Tab value="chat" leftSection={<MessageSquare size={16} aria-hidden="true" />}>Conversation</Tabs.Tab>
+                      <Tabs.Tab value="changes" leftSection={<FileStack size={16} aria-hidden="true" />}
                         rightSection={changesRead || proposed > 0 || currentComments.some((comment) => !comment.sent) ? <span className={classes.counts} data-counts="true">{changesRead && <span className={classes.n}>{changed}</span>}{proposed > 0 && <span className={classes.n} data-tone="warn" data-tip={`${counted(proposed, 'edit')} waiting for you in the conversation`}>{proposed} proposed</span>}{currentComments.some((comment) => !comment.sent) && <span className={classes.n} data-tone="warn">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</span> : undefined}>Changes</Tabs.Tab>
-                      {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
+                      {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={16} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
                     </Tabs.List>
                   </Tabs>
                 </div>
