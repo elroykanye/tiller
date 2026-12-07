@@ -3210,6 +3210,12 @@ async fn direct_pi_build_edits_plain_folder() {
     fs::write(&pi, r#"#!/bin/sh
 set -eu
 case "$1" in */connect.mjs) echo '{"connected":true}'; exit 0 ;; esac
+if [ "${2:-}" = --mode ] && [ "${3:-}" = rpc ] && [ -z "${TILLER_TOOL_ACCESS:-}" ]; then
+    IFS= read -r request
+    case "$request" in *get_available_models*) ;; *) exit 3 ;; esac
+    printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"test-router-model","contextWindow":200000},{"provider":"claude-code-cli","id":"test-claude-model","contextWindow":200000}]}}'
+    exit 0
+fi
 test "$TILLER_TOOL_ACCESS" = project
 shift
 tools=
@@ -3330,6 +3336,12 @@ async fn hello_world_review_and_auto_use_the_open_project() {
     let script = r#"#!/bin/sh
 set -eu
 case "$1" in */connect.mjs) echo '{"connected":true}'; exit 0 ;; esac
+if [ "${2:-}" = --mode ] && [ "${3:-}" = rpc ] && [ -z "${TILLER_TOOL_ACCESS:-}" ]; then
+    IFS= read -r request
+    case "$request" in *get_available_models*) ;; *) exit 3 ;; esac
+    printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"test-router-model","contextWindow":200000},{"provider":"claude-code-cli","id":"test-claude-model","contextWindow":200000}]}}'
+    exit 0
+fi
 shift
 for arg in "$@"; do
     if [ "$arg" = --list-models ]; then
