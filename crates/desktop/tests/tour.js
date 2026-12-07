@@ -283,6 +283,11 @@
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
     if (tallDiffs.length) out.push(`[geometry] a diff scrolls or clips vertically inside its card: ${tallDiffs.slice(0, 3).join(' | ')}`);
+    // A toolbar is one row (Manager, run 5 frame 181: the Files panel's five buttons wrapped to two rows at 900px).
+    for (const bar of [...document.querySelectorAll('[role="toolbar"]')].filter(visible)) {
+      const tops = [...bar.querySelectorAll('button')].filter(visible).map(b => b.getBoundingClientRect().top);
+      if (tops.length && Math.max(...tops) - Math.min(...tops) > 10) out.push(`[geometry] the ${bar.getAttribute('aria-label') || 'unnamed'} toolbar wraps onto more than one row`);
+    }
     // Changed file rows (prototype .rf): the status letter sits on the name's line, and every name has one weight (Manager, run 5 frame 045).
     const fileRows = [...document.querySelectorAll('.c-rf')].filter(visible);
     const offLine = fileRows.filter(r => { const b = r.querySelector('.c-rf-b'), n = r.querySelector('.c-rf-name'); if (!b || !n) return true;
