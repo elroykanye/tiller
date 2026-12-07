@@ -739,7 +739,7 @@ async fn project_run_conversation(
     let (model_id, context_percent) = run_model_context(&run.context_usage);
     let mut response = json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
-        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
+        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
     });
     let verified_session = response["nativeSession"]["sessionId"].as_str().map(str::to_owned);
@@ -771,6 +771,7 @@ async fn create_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
+    let base_branch = project::starting_branch(&root, base_revision.as_deref()).await;
     let task = input.task.trim();
     let mode = input.mode.as_deref().unwrap_or("Build");
     let reference_context = integration_reference::context(&input.integration_records)
@@ -857,6 +858,7 @@ async fn create_project_run(
         goal: task.into(),
         mode: mode.into(),
         base_revision,
+        base_branch,
         references,
         reference_context,
         reviewed_input,
@@ -2654,6 +2656,7 @@ async fn approve_plan(
             .map(|_| input.delivery.unwrap_or_default()),
         goal: source.goal.clone(),
         base_revision: source.base_revision.clone(),
+        base_branch: source.base_branch.clone(),
         model: input.model,
         mode: "Build".into(),
         status: "Queued".into(),
@@ -7256,5 +7259,41 @@ mod solo_native_event_tests {
         assert!(broken["nativeEvents"].is_null());
         assert!(broken["nativeEventsError"].is_string());
         assert!(broken["messages"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod run_base_branch_tests {
+    use super::*;
+    fn git(root: &FsPath, args: &[&str]) {
+        assert!(std::process::Command::new("git").args(args).current_dir(root).status().unwrap().success());
+    }
+    #[tokio::test]
+    async fn run_records_the_actual_starting_branch_and_never_invents_one_for_detached_head() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        git(project.path(), &["init", "-q", "-b", "research-base"]);
+        fs::write(project.path().join("hello.txt"), "hello").unwrap();
+        git(project.path(), &["add", "hello.txt"]);
+        git(project.path(), &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1})).unwrap();
+        store(&runtime.path().join("state.json"), &Workbench { projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        // Occupy the only project slot so this fixture never starts a model process.
+        let occupied = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("fixture-occupied".into(), RunJob { abort: occupied.abort_handle(), project: Some("p".into()) });
+        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
+        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
+        let Json(first) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
+        let id = first["runId"].as_str().unwrap().to_owned();
+        let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers.clone()).await.unwrap();
+        assert_eq!(view["baseBranch"], "research-base");
+        assert!(project::starting_branch(project.path(), Some("not-the-recorded-commit")).await.is_none());
+        git(project.path(), &["checkout", "--quiet", "--detach"]);
+        let Json(second) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
+        let id = second["runId"].as_str().unwrap().to_owned();
+        let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers).await.unwrap();
+        assert!(view["baseBranch"].is_null());
+        occupied.abort();
     }
 }

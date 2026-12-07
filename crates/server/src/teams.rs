@@ -240,7 +240,7 @@ pub(super) async fn snapshot(
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     );
     let data = app.data.lock().await;
-    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":r.goal,"status":r.status,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
+    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":r.goal,"status":r.status,"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
     Ok(Json(board))
 }
 #[derive(Deserialize)]

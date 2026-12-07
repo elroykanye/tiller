@@ -336,6 +336,8 @@ pub struct Run {
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     #[serde(default)]
     pub review_model: Option<String>,
     #[serde(default)]

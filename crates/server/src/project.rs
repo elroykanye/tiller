@@ -129,6 +129,20 @@ pub async fn current_branch(dir: &Path) -> Option<String> {
         .map(|branch| branch.trim_end().to_owned())
 }
 
+/// Report a branch only when it still names the run's starting commit.
+pub async fn starting_branch(dir: &Path, expected: Option<&str>) -> Option<String> {
+    let commit = match expected {
+        Some(commit) => commit.to_owned(),
+        None => revision(dir, "HEAD").await.ok()?,
+    };
+    let branch = current_branch(dir).await?;
+    let branch_commit = revision(dir, &format!("refs/heads/{branch}")).await.ok()?;
+    if branch_commit != commit || current_branch(dir).await.as_deref() != Some(branch.as_str()) {
+        return None;
+    }
+    Some(branch)
+}
+
 async fn push_from_objects(
     root: &Path,
     head: &str,
