@@ -646,6 +646,8 @@ async fn start(
 pub(super) struct AgentBrief {
     #[serde(skip)]
     stable_id: Option<uuid::Uuid>,
+    #[serde(skip)]
+    team_review: Option<TeamReviewScope>,
     #[serde(default)]
     isolated: bool,
     profile: Option<String>,
@@ -657,6 +659,14 @@ pub(super) struct AgentBrief {
     model: Option<String>,
 }
 
+#[derive(Clone,serde::Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(super) struct TeamReviewScope {
+    pub manager:String, pub team_project:String, pub team:String, pub task:String,
+    pub checkpoint:String, pub head:String, pub ticket:String, pub target_project:String,
+    pub reviewer:String, pub delivery:String,
+}
+
 fn reviewer_goal(brief: &str) -> String {
     format!("Independently derive the contract from the original sources before reading the implementation narrative. Use review_record to freeze the original sources and coverage inventory for the assigned ticket and exact HEAD before proceeding. Use review_record again to save findings and evidence. Record the exact revision, reproduce the evidence, and probe changed behavior with reversible mutations. Default to FAIL when evidence is missing. Respect the user’s testing schedule.\n\n{brief}")
 }
@@ -664,13 +674,14 @@ fn reviewer_goal(brief: &str) -> String {
 /// A team checkpoint gets a deterministic fresh reviewer and delivery. A retry
 /// after a crash can recreate a missing delivery without creating another chat.
 pub(super) async fn spawn_team_reviewer(
-    app:&Arc<App>, manager:&str, project:&str, task:&str, checkpoint:&str, head:&str, ticket:&str, provider:&str, origin_entry:&str,
+    app:&Arc<App>, manager:&str, team_project:&str, team:&str, target_project:&str, task:&str, checkpoint:&str, head:&str, ticket:&str, provider:&str, origin_entry:&str,
 ) -> Result<Value,String> {
     use sha2::{Digest,Sha256};
-    let digest=Sha256::digest(format!("{manager}\0{project}\0{task}\0{checkpoint}\0{head}").as_bytes());
+    let digest=Sha256::digest(format!("{manager}\0{team_project}\0{team}\0{target_project}\0{task}\0{checkpoint}\0{head}").as_bytes());
     let mut bytes=[0u8;16]; bytes.copy_from_slice(&digest[..16]);
     let stable=uuid::Uuid::from_bytes(bytes);
     let reviewer=stable.to_string();
+    let scope=TeamReviewScope{manager:manager.into(),team_project:team_project.into(),team:team.into(),task:task.into(),checkpoint:checkpoint.into(),head:head.into(),ticket:ticket.into(),target_project:target_project.into(),reviewer:reviewer.clone(),delivery:format!("peer:{stable}")};
     let registry=app.engine.native_registry();
     let directory=registry.directory(manager).map_err(|e|e.to_string())?;
     let lock=std::fs::File::options().read(true).write(true).create(true).truncate(false)
@@ -682,9 +693,11 @@ pub(super) async fn spawn_team_reviewer(
         data.chats.iter().find(|chat|chat.id==reviewer).cloned()
     };
     if let Some(existing)=existing {
-        if existing.agent_parent.as_deref()!=Some(manager) || existing.agent_kind.as_deref()!=Some("reviewer") || existing.project_id.as_deref()!=Some(project) || existing.archived {
+        if existing.agent_parent.as_deref()!=Some(manager) || existing.agent_kind.as_deref()!=Some("reviewer") || existing.project_id.as_deref()!=Some(target_project) || existing.archived {
             return Err("The saved review session no longer matches this task.".into());
         }
+        let saved:TeamReviewScope=serde_json::from_slice(&std::fs::read(registry.directory(&reviewer).map_err(|e|e.to_string())?.join("team-review.json")).map_err(|_|"Review scope is unavailable")?).map_err(|_|"Invalid review scope")?;
+        if saved!=scope {return Err("The saved review scope changed.".into());}
         let key=format!("peer:{stable}");
         let mail=registry.directory(&reviewer).map_err(|e|e.to_string())?.join("mail");
         if !mail.join(format!("{key}.json")).exists() && !mail.join(format!("{key}.received")).exists() {
@@ -696,7 +709,7 @@ pub(super) async fn spawn_team_reviewer(
         super::native_sessions::wake_addressed(app,&reviewer).await;
         return Ok(json!({"chat_id":reviewer,"delivery":key,"type":"reviewer","reused":true}));
     }
-    spawn_agent(app,manager,AgentBrief{stable_id:Some(stable),isolated:false,profile:None,
+    spawn_agent(app,manager,AgentBrief{stable_id:Some(stable),team_review:Some(scope),isolated:false,profile:None,
         name:format!("Review {}",&reviewer[..8]),kind:"reviewer".into(),brief,fork:false,model:Some(provider.into())},None).await
 }
 
@@ -789,6 +802,8 @@ async fn spawn_agent(
             Err(e)=>return Err(e.to_string()),
         }
     }
+    let review_project=brief.team_review.as_ref().map(|scope|data.projects.iter().find(|project|project.id==scope.target_project && !project.archived && project.backup_folder.is_none()).cloned().ok_or("The review project is unavailable")).transpose()?;
+    if review_project.is_some() && brief.isolated {return Err("A team reviewer uses the task's existing project folder.".into());}
     let mut pending_worktree=None;
     let isolated_project=if brief.isolated {
         let native=managed.as_ref().ok_or("Open a managed Pi session to create a Git worktree.")?;
@@ -803,8 +818,8 @@ async fn spawn_agent(
         project.extra_roots.clear();
         Some(project)
     } else {None};
-    let child_project=isolated_project.as_ref().map(|p|p.id.clone()).or_else(||parent.project_id.clone());
-    let worktree=isolated_project.as_ref().map(|p|std::path::Path::new(&p.root));
+    let child_project=isolated_project.as_ref().or(review_project.as_ref()).map(|p|p.id.clone()).or_else(||parent.project_id.clone());
+    let worktree=isolated_project.as_ref().or(review_project.as_ref()).map(|p|std::path::Path::new(&p.root));
     let id = if let Some(ref native) = managed {
         let id = if brief.fork {
             let history = registry.entries(source).map_err(|e| e.to_string())?;
@@ -833,6 +848,10 @@ async fn spawn_agent(
         registry
             .bind_project(&id, child_project.as_deref().ok_or("Missing project")?)
             .map_err(|e| e.to_string())?;
+        if let Some(scope)=&brief.team_review {
+            if scope.reviewer!=id {return Err("Review session identity changed.".into());}
+            super::continuity::atomic(&registry.directory(&id).map_err(|e|e.to_string())?.join("team-review.json"),&serde_json::to_vec(scope).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        }
         id
     } else {
         uuid::Uuid::new_v4().to_string()

@@ -1474,6 +1474,35 @@ pub(super) fn cross_project_assignment_reply(app:&App,source:&str,target:&str,ke
     let Ok((binding,team))=member(app,source) else {return false};
     cross_project_assignment_matches(&binding,&team,source,target,key,mail)
 }
+/// Validate a review-only relationship against the live team and exact checkpoint.
+pub(super) fn validate_team_review_scope(app:&App,scope:&chat_workflow::TeamReviewScope)->Result<(),String> {
+    let registry=app.engine.native_registry();
+    if scope.delivery!=format!("peer:{}",scope.reviewer) {return Err("Invalid review delivery".into());}
+    let team=Store::open(&app.runtime.join("teams")).and_then(|store|store.team(&scope.team_project,&scope.team)).map_err(|e|format!("{e:?}"))?;
+    if team["manager"]["id"]!=scope.manager {return Err("The review manager changed".into());}
+    let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==scope.task && task["state"]=="ready_for_review").ok_or("The review task changed")?;
+    let point=&task["checkpoint"];
+    if point["entryId"]!=scope.checkpoint || point["commit"]!=scope.head
+        || task["sourceRef"].as_str().filter(|value|!value.is_empty()).unwrap_or(&scope.task)!=scope.ticket
+    {return Err("The review checkpoint changed".into());}
+    let author=point["sessionId"].as_str().ok_or("Missing task author")?;
+    let author_session=registry.get(author).map_err(|e|e.to_string())?;
+    let reviewer=registry.get(&scope.reviewer).map_err(|e|e.to_string())?;
+    let author_project=fs::read_to_string(registry.directory(author).map_err(|e|e.to_string())?.join("project-id")).map_err(|_|"Missing author project")?;
+    let reviewer_project=fs::read_to_string(registry.directory(&scope.reviewer).map_err(|e|e.to_string())?.join("project-id")).map_err(|_|"Missing reviewer project")?;
+    if author_project!=scope.target_project || reviewer_project!=scope.target_project || author_session.cwd!=reviewer.cwd || point["cwd"].as_str()!=reviewer.cwd.to_str() {
+        return Err("The review folder changed".into());
+    }
+    Ok(())
+}
+
+pub(super) fn cross_project_review_reply(app:&App,source:&str,target:&str,key:&str)->bool {
+    let registry=app.engine.native_registry();
+    let Ok(dir)=registry.directory(source) else{return false};
+    let Ok(bytes)=fs::read(dir.join("team-review.json")) else{return false};
+    let Ok(scope)=serde_json::from_slice::<chat_workflow::TeamReviewScope>(&bytes) else{return false};
+    scope.reviewer==source && scope.manager==target && scope.delivery==key && validate_team_review_scope(app,&scope).is_ok()
+}
 fn cross_project_assignment_matches(binding:&Binding,team:&Value,source:&str,target:&str,key:&str,mail:&Value)->bool {
     let Some(lane)=binding.lane.as_deref() else {return false};
     if team["manager"]["id"]!=target || mail["source"]!=target || mail["target"]!=source
@@ -2011,10 +2040,8 @@ pub(super) async fn native(
             let author_session=reg.get(author).map_err(|_|"The author session is unavailable")?;
             let author_dir=reg.directory(author).map_err(|e|e.to_string())?;
             let author_project=fs::read_to_string(author_dir.join("project-id")).map_err(|_|"The task has no project binding")?;
-            let manager_session=reg.get(session).map_err(|_|"The manager session is unavailable")?;
-            if author_project!=binding.project || author_session.cwd!=manager_session.cwd || point["cwd"].as_str()!=author_session.cwd.to_str() {
-                return Err("This task is in another project or worktree. Start its reviewer in that folder.".into());
-            }
+            let root=active_working_folder(app,&author_project,"").await.map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("The task project is unavailable").to_owned())?;
+            if root!=author_session.cwd || point["cwd"].as_str()!=root.to_str() {return Err("The task project folder changed.".into());}
             if project::revision(&author_session.cwd,"HEAD").await?!=head || !project::clean_checkout(&author_session.cwd).await? {
                 return Err("The task files or commit changed after its checkpoint.".into());
             }
@@ -2024,13 +2051,13 @@ pub(super) async fn native(
             if operation=="team_verify" {
                 let mut headers=HeaderMap::new();
                 headers.insert(header::ORIGIN,app.ui_origin.parse().map_err(|_|"Invalid service origin")?);
-                let input=serde_json::from_value(json!({"ticket":ticket,"source":{"session":session,"entry":entry}})).map_err(|_|"Invalid ticket")?;
-                return release_verdict::run(State(app.clone()),Path(binding.project.clone()),headers,Json(input)).await
+                let input=serde_json::from_value(json!({"ticket":ticket,"source":{"session":author,"entry":checkpoint}})).map_err(|_|"Invalid ticket")?;
+                return release_verdict::run(State(app.clone()),Path(author_project.clone()),headers,Json(input)).await
                     .map(|Json(value)|value).map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("Gate failed").to_owned());
             }
             let author_model:tiller_teams::Model=serde_json::from_value(point["model"].clone()).map_err(|_|"The author model is unavailable")?;
             let provider=if platform(&author_model)?=="GPT" {"Claude"} else {"GPT"};
-            let reviewer=chat_workflow::spawn_team_reviewer(app,session,&binding.project,task_id,checkpoint,head,ticket,provider,entry).await?;
+            let reviewer=chat_workflow::spawn_team_reviewer(app,session,&binding.project,&binding.team,&author_project,task_id,checkpoint,head,ticket,provider,entry).await?;
             let review_id=reviewer["chat_id"].as_str().ok_or("The reviewer did not start")?;
             let key=format!("review-start-{:x}",Sha256::digest(format!("{task_id}/{checkpoint}/{entry}").as_bytes()));
             record(app,&binding.project,&binding.team,&key,tiller_teams::RuntimeEvent::Letter {
