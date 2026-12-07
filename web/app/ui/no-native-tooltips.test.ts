@@ -33,10 +33,9 @@ describe('hints without native tooltips', () => {
     expect(rule).toMatch(/pointer-events:\s*none/);
   });
 
-  it('on the rail the hint opens to the left, not over the next icon', () => {
-    const rule = ruleFor(css('look.css'), '.calm .c-strip [data-tip]:hover::after');
-    expect(rule).toMatch(/right:\s*calc\(100% \+/);
-    expect(rule).toMatch(/top:\s*50%/);
+  it('on the rail the hint is a Mantine tooltip opening to the left, not over the next icon', () => {
+    // The rail moved to Mantine (plan 2a); its rendered hint is checked in frame-panes.test.tsx.
+    expect(css('frame.tsx')).toMatch(/<Tooltip key=\{p\.key\} label=\{p\.label\} position="left">/);
   });
 });
 

@@ -1,10 +1,14 @@
 'use client';
 // The Calm frame (DESIGN.md, Layout): a 42px title bar, the workspace (sidebar, main pane, side panel with its icon strip)
-// and a 26px status bar. Light and Dark share every shape; only the tokens in look.css change.
+// and a 26px status bar, built on Mantine (plan 2a). Light and Dark are Mantine's colour scheme; the three panes resize
+// and remember their sizes.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BarChart3, Bell, Blocks, ChevronDown, CircleGauge, Code2, FileStack, Folder, GitBranch, History, Kanban, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun,
   SquareTerminal, X } from 'lucide-react';
+import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
+import classes from './frame.module.css';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
@@ -39,7 +43,6 @@ type Grouping = 'status' | 'project' | 'lane';
 type View = 'chat' | 'changes' | 'code';
 type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings' | 'addproject' | 'projects' | 'needs';
 
-const THEME_KEY = 'tiller.theme';
 
 /** The side panels: each reads the engine for the open project. */
 export const PANELS = [
@@ -66,9 +69,8 @@ const STATUS_GROUPS: { state: TaskState; label: string }[] = [
   { state: 'backlog', label: 'Backlog' }, { state: 'done', label: 'Done' },
 ];
 
-function readTheme(): Theme {
-  try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
-}
+/** A task header chip (DESIGN.md "Chips"): paper surface, 7px radius, meta type. */
+const CHIP = { variant: 'default', radius: 'sm', className: classes.chip } as const;
 
 function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: CalmTask[] }[] {
   if (by === 'status') {
@@ -148,7 +150,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // A permission asked of the engine per task, shown as pending until the engine's snapshot reports it.
   const [modeAsked, setModeAsked] = useState<Record<string, PermissionMode>>({});
   const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
-  const [theme, setTheme] = useState<Theme>('light');
+  const { setColorScheme } = useMantineColorScheme();
+  const theme: Theme = useComputedColorScheme('light', { getInitialValueInEffect: false });
   const [grouping, setGrouping] = useState<Grouping>('status');
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
   const [view, setView] = useState<View>('chat');
@@ -267,11 +270,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   };
   const openTask = (id: string) => { chooseDesk('developer'); setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
-  useEffect(() => { setTheme(readTheme()); }, []);
-  const chooseTheme = useCallback((next: Theme) => {
-    setTheme(next);
-    try { localStorage.setItem(THEME_KEY, next); } catch { /* the choice still applies for this session */ }
-  }, []);
+  const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
   const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
@@ -387,158 +386,190 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
   const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
+  const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
+  const sideOpen = lanePanelShown || panelShown;
+  // Pane sizes are kept per arrangement (with or without the side panel) and survive a restart.
+  const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: sideOpen ? ['side', 'main', 'right'] : ['side', 'main'] });
+  // The icon rail; each hint is drawn in the page by Mantine, never as a native tooltip window.
+  const rail = (
+    <div className={classes.strip} role="toolbar" aria-label="Panels" aria-orientation="vertical">
+      {PANELS.map((p) => (
+        <Tooltip key={p.key} label={p.label} position="left">
+          <ActionIcon variant="subtle" color="gray" size={32} className={classes.railButton} aria-label={p.label}
+            aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
+            <p.icon size={16} aria-hidden="true" />
+          </ActionIcon>
+        </Tooltip>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="calm" data-calm-root data-theme={theme}>
-      <header className="c-titlebar" role="banner">
-        <div className="c-brand"><TillerMark />Tiller</div>
-        <button type="button" ref={chip} className="c-proj" aria-haspopup={projects ? 'menu' : undefined} disabled={!projects} onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}><Folder size={15} aria-hidden="true" /><span>{hasProject ? projectName : 'Choose project'}</span><ChevronDown size={14} aria-hidden="true" /></button>
-        <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
-          <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
-        </button>
+    <Box className={`calm ${classes.frame}`} data-calm-root>
+      <header className={classes.titlebar} role="banner">
+        <Group gap={7} className={classes.brand}><TillerMark />Tiller</Group>
+        <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
+          onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}
+          leftSection={<Folder size={15} aria-hidden="true" />} rightSection={<ChevronDown size={14} aria-hidden="true" />}>{hasProject ? projectName : 'Choose project'}</Button>
+        <UnstyledButton className={classes.search} onClick={() => { setQuery(''); setOverlay('palette'); }}>
+          <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
+        </UnstyledButton>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
-        <div className="c-tb-right">
-          <button type="button" className="c-ib c-ib-text" aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }}><MessageSquare size={15} aria-hidden="true" /><span>Sessions</span></button>
-          <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
-            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board'));  setLaneId(null); }}>
-            <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
-          {!team && <span id="c-board-why" className="c-meta">No team yet</span>}
-          <span className="c-meter" data-tip="Spend today across subscriptions">{workspace.spendToday}</span>
-          <button type="button" className="c-ib" aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}><Bell size={15} aria-hidden="true" />{needs > 0 && <span className="c-needs-count">{needs}</span>}</button>
-          <button type="button" className="c-ib" aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
+        <Group gap={4} wrap="nowrap">
+          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}>Sessions</Button>
+          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
+            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
+            leftSection={<Kanban size={15} aria-hidden="true" />}>Board</Button>
+          {!team && <Text id="c-board-why" size="xs" c="dimmed">No team yet</Text>}
+          {workspace.spendToday && <Tooltip label="Spend today across subscriptions"><Text ff="monospace" size="xs" c="dimmed" px={6}>{workspace.spendToday}</Text></Tooltip>}
+          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}
+            w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
+            <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}
+          </ActionIcon>
+          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-          </button>
-          <button type="button" className="c-ib" aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></button>
-        </div>
+          </ActionIcon>
+          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></ActionIcon>
+        </Group>
       </header>
 
-      <div className="c-workspace">
-        <nav className="c-side" aria-label="Tasks">
-          <button type="button" className="c-newtask" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewTask()}><Plus size={15} aria-hidden="true" /><span>New task</span><Kbd>Ctrl N</Kbd></button>
-          {!hasProject && <span id="c-newtask-why" className="c-meta">Add a project first.</span>}
+      <div className={classes.workspace}>
+        <PanelGroup orientation="horizontal" className={classes.panes} defaultLayout={panes.defaultLayout} onLayoutChanged={panes.onLayoutChanged}>
+        <Panel id="side" defaultSize="268px" minSize="200px" maxSize="480px" groupResizeBehavior="preserve-pixel-size">
+        <nav className={classes.side} aria-label="Tasks">
+          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewTask()}
+            leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New task</Button>
+          {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
-          <div className="c-side-list">
+          <ScrollArea className={classes.sideList} type="auto">
             {groups.map((g) => (
-              <section key={g.label} className="c-group">
-                <h2 className="c-group-label"><span>{g.label}</span> <span className="c-count">{g.tasks.length}</span></h2>
+              <section key={g.label} className={classes.group}>
+                <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
                 {g.tasks.map((t) => (
-                  <button key={t.id} type="button" data-task={t.id} className="c-task" aria-current={t.id === current?.id ? 'true' : undefined}
+                  <UnstyledButton key={t.id} data-task={t.id} className={classes.task} aria-current={t.id === current?.id ? 'true' : undefined}
                     onClick={() => openTask(t.id)}>
-                    <span className="c-task-title"><StateSymbol state={t.state} />{t.title}</span>
-                    <span className="c-task-note">
+                    <span className={classes.taskTitle}><StateSymbol state={t.state} />{t.title}</span>
+                    <span className={classes.taskNote}>
                       <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
-                      <span className="c-task-note-text">{t.note}</span>
-                      {(t.added || t.removed) ? <span className="c-diffstat">+{t.added ?? 0} −{t.removed ?? 0}</span> : null}
+                      <span className={classes.taskNoteText}>{t.note}</span>
+                      {(t.added || t.removed) ? <Text span ff="monospace" size="xs">+{t.added ?? 0} −{t.removed ?? 0}</Text> : null}
                     </span>
-                  </button>
+                  </UnstyledButton>
                 ))}
               </section>
             ))}
-          </div>
+          </ScrollArea>
         </nav>
-
-        <main className="c-main">
-          {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
-            <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
-              dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
-              onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
-              pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
-              onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
-          ) : (<>
-          {!current && !empty && hasProject && view !== 'code' && (
-            <div className="c-main-body">
-              <div className="c-empty">
-                <h1 className="c-headline">No tasks yet</h1>
-                <p>Start a task for this project, or open the Board to set up a team.</p>
-                <button type="button" className="c-btn c-btn-primary" onClick={() => openNewTask()}>New task</button>
-                {projectId && <button type="button" className="c-btn" onClick={() => setView('code')}>Open project files</button>}
-              </div>
-            </div>
-          )}
-          {!current && empty && view !== 'code' && (
-            <div className="c-main-body">
-              <div className="c-empty">
-                <h1 className="c-headline">{empty.title}</h1>
-                {empty.detail && <p>{empty.detail}</p>}
-                {empty.onRetry && <button type="button" className="c-btn c-btn-primary" onClick={empty.onRetry}>Retry</button>}
-                {empty.addProject && projects && (
-                  <button type="button" className="c-btn c-btn-primary" onClick={() => setOverlay('addproject')}>Add project</button>
-                )}
-              </div>
-            </div>
-          )}
-          {current && (
-            <>
-              <div className="c-main-head">
-                <h1 className="c-headline">{current.title}</h1>
-                <div className="c-chips">
-                  <span className="c-chip"><StateSymbol state={current.state} />{STATE_WORD[current.state]}</span>
-                  {current.lane && <span className="c-chip">{current.lane}</span>}
-                  {current.branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{current.branch}</span>}
-                </div>
-                <div className="c-views" role="tablist" aria-label="Task views">
-                  <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
-                  <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}{currentComments.some((comment) => !comment.sent) && <span className="c-tab-count">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</button>
-                  {projectId && <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>}
+        </Panel>
+        <Separator className={classes.divider} aria-label="Resize the task list" />
+        <Panel id="main" minSize="360px">
+          <main className={classes.main}>
+            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
+              <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
+                dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
+                onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
+                pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
+                onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
+            ) : (<>
+            {!current && !empty && hasProject && view !== 'code' && (
+              <div className={classes.body}>
+                <div className={classes.empty}>
+                  <Title order={1} className={classes.headline}>No tasks yet</Title>
+                  <p>Start a task for this project, or open the Board to set up a team.</p>
+                  <Button onClick={() => openNewTask()}>New task</Button> {projectId && <Button variant="default" onClick={() => setView('code')}>Open project files</Button>}
                 </div>
               </div>
-              <div className="c-main-body" role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
-                {view === 'chat' && chats[current.id] ? (
-                  <ChatView conversation={chats[current.id]}
-                    draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
-                    modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
-                    onModeChange={(next) => {
-                      const policy = chats[current.id].policy;
-                      if (!policy) return;
-                      if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
-                      const task = current.id;
-                      setModeAsked((all) => ({ ...all, [task]: next }));
-                      setLocalNotice(null);
-                      // A refused change clears the pending label; the live source keeps the error in the status line.
-                      void Promise.resolve(routes.onTeamCommand(policy.teamId, { kind: 'edit_lane', laneId: policy.laneId, changes: { mode: next } }))
-                        .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
-                    }}
-                    onAnswer={(id, answer) => {
-                      const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
-                      // With an engine route the card shows the answer only once the engine accepted it.
-                      if (routes.onAnswer) void Promise.resolve(routes.onAnswer(current.id, id, answer)).then(mark, () => {});
-                      else mark();
-                    }}
-                    {...chatRoutes} />
-                ) : view === 'changes' ? (
+            )}
+            {!current && empty && view !== 'code' && (
+              <div className={classes.body}>
+                <div className={classes.empty}>
+                  <Title order={1} className={classes.headline}>{empty.title}</Title>
+                  {empty.detail && <p>{empty.detail}</p>}
+                  {empty.onRetry && <Button onClick={empty.onRetry}>Retry</Button>}
+                  {empty.addProject && projects && (
+                    <Button onClick={() => setOverlay('addproject')}>Add project</Button>
+                  )}
+                </div>
+              </div>
+            )}
+            {current && (
+              <>
+                <div className={classes.mainHead}>
+                  <Title order={1} className={classes.headline}>{current.title}</Title>
+                  <Group gap={6} mb={10}>
+                    <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
+                    {current.lane && <Badge {...CHIP}>{current.lane}</Badge>}
+                    {current.branch && <Badge {...CHIP} leftSection={<GitBranch size={13} aria-hidden="true" />}>{current.branch}</Badge>}
+                  </Group>
+                  <Tabs id="task-views" value={view} onChange={(v) => v && setView(v as View)} variant="default" classNames={{ list: classes.tabs, tab: classes.tab }}>
+                    <Tabs.List aria-label="Task views">
+                      <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
+                      <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
+                        rightSection={changed > 0 || currentComments.some((comment) => !comment.sent) ? <Group gap={4}>{changed > 0 && <Badge size="xs" variant="outline" color="gray">{changed}</Badge>}{currentComments.some((comment) => !comment.sent) && <Badge size="xs" variant="outline" color="gray">{currentComments.filter((comment) => !comment.sent).length} draft</Badge>}</Group> : undefined}>Changes</Tabs.Tab>
+                      {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
+                    </Tabs.List>
+                  </Tabs>
+                </div>
+                <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
+                  {view === 'chat' && chats[current.id] ? (
+                    <ChatView conversation={chats[current.id]}
+                      draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
+                      modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
+                      onModeChange={(next) => {
+                        const policy = chats[current.id].policy;
+                        if (!policy) return;
+                        if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
+                        const task = current.id;
+                        setModeAsked((all) => ({ ...all, [task]: next }));
+                        setLocalNotice(null);
+                        // A refused change clears the pending label; the live source keeps the error in the status line.
+                        void Promise.resolve(routes.onTeamCommand(policy.teamId, { kind: 'edit_lane', laneId: policy.laneId, changes: { mode: next } }))
+                          .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
+                      }}
+                      onAnswer={(id, answer) => {
+                        const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
+                        // With an engine route the card shows the answer only once the engine accepted it.
+                        if (routes.onAnswer) void Promise.resolve(routes.onAnswer(current.id, id, answer)).then(mark, () => {});
+                        else mark();
+                      }}
+                      {...chatRoutes} />
+                  ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}
                     initialPath={pickedPath} comments={currentComments} sendingComments={sendingComments}
                     onAddComment={(comment) => { const task = current.id; const id = `${Date.now()}-${++commentSerial.current}`; setReviewComments((all) => ({ ...all, [task]: [...(all[task] ?? []), { ...comment, id, sent: false }] })); }}
                     onDeleteComment={(id) => { const task = current.id; setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).filter((comment) => comment.id !== id || comment.sent) })); }}
                     onSendComments={routes.onSend ? sendReviewComments : undefined} />
-                ) : view === 'code' ? null : (
-                  <p className="c-empty">{current.note}</p>
-                )}
-              </div>
-            </>
-          )}
-          </>)}
-          {sessionVisited && <div className="c-main-body" hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
-          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
+                  ) : view === 'code' ? null : (
+                    <p className={classes.empty}>{current.note}</p>
+                  )}
+                </div>
+              </>
+            )}
+            </>)}
+          {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
+          {codeVisited && (projectId || lastCodeProject) && <div className={classes.body} role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
             {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
             <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
           </div>}
-          {desk !== 'developer' && !projectId && <div className="c-main-body"><p className="c-empty">Open a project to use this workspace.</p></div>}
-          {visitedDesks.map((item) => <div className="c-main-body" key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
+          {desk !== 'developer' && !projectId && <div className={classes.body}><p className={classes.empty}>Open a project to use this workspace.</p></div>}
+          {visitedDesks.map((item) => <div className={classes.body} key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
             {item.kind === 'student' ? <StudentDesk project={item.project} /> : <ResearchDesk project={item.project} />}
           </div>)}
-        </main>
-
-        <aside className="c-right" aria-label="Side panel">
-          {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
-            <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
-              onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
-          ) : panelShown && (
-          <div className="c-panel">
-            <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>
-            <div className="c-panel-body">
+          </main>
+        </Panel>
+        {sideOpen && <>
+        <Separator className={classes.divider} aria-label="Resize the side panel" />
+        <Panel id="right" defaultSize="364px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
+          <aside className={classes.right} aria-label="Side panel">
+              {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
+                <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
+                  onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
+              ) : (
+              <div className={classes.panel}>
+                <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title></div>
+                <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
               {panel === 'changes' && current && taskChanges.files.length > 0 ? (
                 <>
                   <ul className="c-palette-list" aria-label="Changed files in this task">
@@ -562,31 +593,27 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
                 : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
                 : <InteractiveTerminal key={projectId} project={projectId} />}
-            </div>
-          </div>
-          )}
-          <div className="c-strip" role="toolbar" aria-label="Panels" aria-orientation="vertical">
-            {PANELS.map((p, n) => (
-              <span key={p.key} className="c-strip-item">
-                <button type="button" aria-label={p.label} data-tip={p.label} aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
-                  <p.icon size={16} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-          </div>
-        </aside>
+                </div></ScrollArea>
+              </div>
+              )}
+            {rail}
+          </aside>
+        </Panel>
+        </>}
+        </PanelGroup>
+        {!sideOpen && <aside className={classes.right} aria-label="Side panel">{rail}</aside>}
       </div>
 
-      <footer className="c-status" role="contentinfo">
-        {workspace.sample && <span className="c-muted">Sample data</span>}
-        {(notice || localNotice) && <span className="c-status-needs" role="status">{notice ?? localNotice}</span>}
-        {current?.branch && <span><GitBranch size={12} aria-hidden="true" /> {current.branch}</span>}
-        {applied && <span>{applied}</span>}
-        <span className="c-status-right">
-          {needs > 0 && <span className="c-status-needs"><Bell size={12} aria-hidden="true" /> {needs} needs you</span>}
-          <span>{running} running</span>
-          {workspace.spendToday && <span>Today {workspace.spendToday}</span>}
-        </span>
+      <footer className={classes.status} role="contentinfo">
+        {workspace.sample && <Text span size="xs" c="dimmed">Sample data</Text>}
+        {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
+        {current?.branch && <Text span size="xs"><GitBranch size={12} aria-hidden="true" /> {current.branch}</Text>}
+        {applied && <Text span size="xs">{applied}</Text>}
+        <Group gap={14} ml="auto" wrap="nowrap">
+          {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
+          <Text span size="xs">{running} running</Text>
+          {workspace.spendToday && <Text span size="xs">Today {workspace.spendToday}</Text>}
+        </Group>
       </footer>
 
       {overlay === 'palette' && (
@@ -669,6 +696,6 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <CalmSettings theme={theme} onTheme={chooseTheme} initial={settingsSection} onClose={() => setOverlay(null)} />
         </Dialog>
       )}
-    </div>
+    </Box>
   );
 }

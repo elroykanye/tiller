@@ -1,6 +1,6 @@
 // The New team wizard and Team settings sheet (prototype: newTeam, saveTeam, authTable, deleteTeam).
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Command, Team, Template } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';

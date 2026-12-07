@@ -1,7 +1,7 @@
 // The frame's Changes tab and side panel read the task's verified edits; a task ready for review is accepted or
 // returned through routes.onReview with the checkpoint entry the review was shown for (review_task, request 2).
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { parseUnifiedDiff } from './conversation';

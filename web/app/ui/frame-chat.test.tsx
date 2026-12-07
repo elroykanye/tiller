@@ -1,7 +1,7 @@
 // The Conversation tab of the Calm frame shows the selected task's chat; a task without one keeps its note, and answers
 // stay with their task when you switch away and back.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';

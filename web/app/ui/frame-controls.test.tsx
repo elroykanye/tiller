@@ -2,7 +2,7 @@
 // what needs you; a control that cannot act yet says why in visible text, not only in a tooltip; Start task sends the
 // task to the team, or says what is missing.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -93,7 +93,7 @@ describe('Start task', () => {
     await user.click(screen.getAllByRole('button', { name: /New task/ })[0]);
     const sheet = screen.getByRole('dialog', { name: 'New task' });
     await user.type(within(sheet).getByLabelText('What should the agent do?'), 'Write the release notes');
-    expect(within(sheet).getByRole('radio', { name: 'On its own' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(sheet).getByRole('radio', { name: 'On its own' })).toBeChecked();
     await user.click(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` }));
     await user.click(within(sheet).getByRole('button', { name: 'Start task' }));
     expect(onTeamCommand).toHaveBeenCalledWith(teams.teams[0].id, { kind: 'add_task', title: 'Write the release notes', sourceRef: null });

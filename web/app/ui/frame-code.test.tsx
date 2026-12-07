@@ -1,7 +1,8 @@
 // Audit #11 (4a4824d): "Selecting Code falls into the branch that renders the current task's note. Ctrl-backslash reaches
 // the same state." Acceptance: "Open the referenced file or show a file chooser. Only offer the tab when it can do that."
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame, type ProjectChoice } from './frame';
 import { sampleWorkspace } from './sample';

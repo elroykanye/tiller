@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 afterEach(() => localStorage.removeItem('tiller.chat-drafts.v1'));
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';

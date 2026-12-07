@@ -2,7 +2,7 @@
 // and for Team settings. Board commands go to routes.onTeamCommand; without it (sample data) nothing is sent and the
 // frame says so.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -35,18 +35,19 @@ describe('the board in the frame', () => {
   });
 
   it('gives the board the side panel\'s width until you pick a lane or a panel, and the task view keeps it', async () => {
+    // The side panel opens in its own resizable pane, so it is read again after each change (plan 2a).
     const user = await openBoard();
-    const side = screen.getByRole('complementary', { name: 'Side panel' });
-    expect(within(side).queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument();
-    const changes = within(side).getByRole('button', { name: 'Changes' });
-    expect(changes).toHaveAttribute('aria-pressed', 'false');
-    await user.click(changes);
-    expect(within(side).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
-    expect(changes).toHaveAttribute('aria-pressed', 'true');
-    await user.click(changes);
-    expect(within(side).queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument();
+    const side = () => screen.getByRole('complementary', { name: 'Side panel' });
+    const changes = () => within(side()).getByRole('button', { name: 'Changes' });
+    expect(within(side()).queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument();
+    expect(changes()).toHaveAttribute('aria-pressed', 'false');
+    await user.click(changes());
+    expect(within(side()).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
+    expect(changes()).toHaveAttribute('aria-pressed', 'true');
+    await user.click(changes());
+    expect(within(side()).queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /^Board/ }));
-    expect(within(side).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
+    expect(within(side()).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
   });
 
   it('opens the wizard for a new team and for Team settings', async () => {

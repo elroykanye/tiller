@@ -2,7 +2,7 @@
 // prototype's keys (Enter send, Alt Enter queue, Shift Tab mode, Esc stop).
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { ChatView } from './chat';
 import { parseUnifiedDiff, type Conversation, type PermissionMode } from './conversation';
