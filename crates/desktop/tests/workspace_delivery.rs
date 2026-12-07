@@ -172,6 +172,11 @@ fn interrupted_team_lane_recovers_its_real_pi_history_after_restart() {
 }
 
 #[test]
+fn scheduled_job_wakes_its_real_pi_session_without_the_window() {
+    run_managed_chat_fixture("scheduled_job_wakes_its_real_pi_session_without_the_window",ManagedFixture::NativeSchedule);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -213,6 +218,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    NativeSchedule,
     TeamCrash,
     PaRecommendation,
     ManagerLink,
@@ -325,6 +331,13 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario==ManagedFixture::NativeSchedule {
+                    let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if latest.contains("Scheduled fixture wakes") {return fixture_completion(messages.len(),None,"Scheduled fixture completed.").into_response();}
+                    let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="cron_create");
+                    if !invoked {return fixture_completion(messages.len(),Some(("cron_create",json!({"cron":"@every 30s","prompt":"Scheduled fixture wakes","recurring":false,"timezone":"UTC"}))),"").into_response();}
+                    return fixture_completion(messages.len(),None,"Schedule created.").into_response();
+                }
                 if scenario==ManagedFixture::PaRecommendation {
                     let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
                     if latest.contains("Team recommendation was approved") {return fixture_completion(messages.len(),None,"PA noted the approved team.").into_response();}
@@ -654,6 +667,11 @@ export default pi => {{
     let router = runner.router();
     if scenario == ManagedFixture::TeamCrash {
         crash_recovery_fixture(&router,root,restart_pi).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::NativeSchedule {
+        native_schedule_fixture(&router,root).await;
         server.abort();
         return;
     }
@@ -1892,6 +1910,29 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
+}
+
+async fn native_schedule_fixture(router:&Router,root:&std::path::Path) {
+    let folder=root.join("scheduled-project");fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let pid=project["id"].as_str().unwrap();
+    let chat=request(router,"/api/chats",Some(json!({"project_id":pid,"model":"GPT"}))).await;
+    let id=chat["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Schedule the fixture once.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
+    let schedule_url=format!("/api/chats/{id}/schedules");let history_url=format!("/api/v1/projects/{pid}/sessions/{id}");
+    let schedule=tokio::time::timeout(Duration::from_secs(45),async {loop {
+        let data=request(router,&schedule_url,None).await;
+        if let Some(job)=data["jobs"].as_array().unwrap().first(){break job.clone();}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("Pi did not create its schedule");
+    tokio::time::timeout(Duration::from_secs(65),async {loop {
+        let history=request(router,&history_url,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["text"]=="Scheduled fixture completed.") {break;}
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }}).await.expect("The scheduled job did not wake its Pi session");
+    let registry=request(router,&schedule_url,None).await;
+    assert!(std::path::Path::new(registry["registry"].as_str().unwrap()).is_file());
+    assert!(schedule["id"].is_string());
 }
 
 async fn crash_recovery_fixture(router:&Router,root:&std::path::Path,pi:PiRuntime) {
