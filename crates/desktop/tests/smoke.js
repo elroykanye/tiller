@@ -320,17 +320,29 @@ async function calmSmoke() {
   trace('Script connector added through the engine: ' + JSON.stringify(listed));
   const keysSec = region('Keys');
   const fixtureValue = 'smoke-fixture-value-never-shown';
-  inputValue(field(keysSec, 'Key name'), 'TILLER_SMOKE_KEY');
-  inputValue(field(keysSec, 'Key value'), fixtureValue);
-  named(keysSec, 'button', 'Save key').scrollIntoView({ block: 'nearest' });
-  await pause(100);
-  await realClick(named(keysSec, 'button', 'Save key'), 'Save key');
-  const keyOutcome = await waitFor(() => keysSec.querySelector('ul[aria-label="Stored keys"]')?.textContent.includes('TILLER_SMOKE_KEY') ? 'stored'
-    : keysSec.querySelector('[role="alert"]')?.textContent, 'Save key got no answer from the engine', 150);
-  if (field(keysSec, 'Key value').value !== '' && keyOutcome === 'stored') throw Error('The key value stayed in the field after the engine stored it');
-  if (document.body.innerText.includes(fixtureValue) || JSON.stringify(await (await fetch('/api/keys')).json()).includes(fixtureValue))
-    throw Error('A stored key value is visible or returned by the engine');
-  trace(`Key TILLER_SMOKE_KEY: ${keyOutcome === 'stored' ? 'stored in the keyring, listed by name with its user, value not shown or returned' : 'refused by the engine with "' + keyOutcome + '" (the smoke runs on a private session bus); the value is not shown'}`);
+  // Every response the page reads from here to the end of the step is kept, so the check covers every route, not one.
+  const seen = [];
+  const pageFetch = window.fetch;
+  window.fetch = async (...args) => { const r = await pageFetch(...args); seen.push([String(args[0]), await r.clone().text()]); return r; };
+  try {
+    inputValue(field(keysSec, 'Key name'), 'TILLER_SMOKE_KEY');
+    inputValue(field(keysSec, 'Key value'), fixtureValue);
+    named(keysSec, 'button', 'Save key').scrollIntoView({ block: 'nearest' });
+    await pause(100);
+    await realClick(named(keysSec, 'button', 'Save key'), 'Save key');
+    const keyOutcome = await waitFor(() => keysSec.querySelector('ul[aria-label="Stored keys"]')?.textContent.includes('TILLER_SMOKE_KEY') ? 'stored'
+      : keysSec.querySelector('[role="alert"]')?.textContent, 'Save key got no answer from the engine', 150);
+    if (keyOutcome !== 'stored') throw Error('The engine did not store the key in the test keyring: ' + keyOutcome);
+    const put = seen.find(([url]) => url === '/api/keys/TILLER_SMOKE_KEY');
+    if (!put || JSON.stringify(JSON.parse(put[1])) !== JSON.stringify({ name: 'TILLER_SMOKE_KEY', stored: true })) throw Error('PUT /api/keys/TILLER_SMOKE_KEY answered ' + (put?.[1] ?? 'nothing'));
+    const listedKeys = (await (await fetch('/api/keys')).json()).keys;
+    if (!listedKeys.some(k => k.name === 'TILLER_SMOKE_KEY' && k.usedBy.includes('smoke-script'))) throw Error('GET /api/keys does not list the key with its script: ' + JSON.stringify(listedKeys));
+    if (field(keysSec, 'Key value').value !== '') throw Error('The key value stayed in the field after the engine stored it');
+    const leaks = [['the page text', document.body.innerText], ['the DOM', document.documentElement.outerHTML], ...seen.map(([url, body]) => ['the response of ' + url, body])]
+      .filter(([, text]) => text.includes(fixtureValue)).map(([where]) => where);
+    if (leaks.length) throw Error('The stored key value appears in ' + leaks.join(', '));
+    trace(`Key TILLER_SMOKE_KEY stored in the test keyring (PUT answered ${put[1]}); GET /api/keys lists ${JSON.stringify(listedKeys)}; the value is in none of the page text, the DOM or ${seen.length} route responses (${[...new Set(seen.map(([u]) => u))].join(', ')})`);
+  } finally { window.fetch = pageFetch; }
   const board = region('Ticket board');
   if (!board.textContent.includes('Jira is not connected, so there is no board to show.')) throw Error('Ticket board without Jira: ' + board.textContent);
   trace('Ticket board without Jira: ' + board.textContent);
