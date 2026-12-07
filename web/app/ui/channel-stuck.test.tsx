@@ -69,6 +69,18 @@ describe('your message to an agent that is not running', () => {
     await userEvent.click(within(line).getByRole('button', { name: 'Request a new plan' }));
     expect(dispatch).toHaveBeenCalledWith({ kind: 'retry_plan' });
   });
+  it('says the team is stopped when the engine stopped the team and has no Manager session (native walk, 7 Dec)', () => {
+    const t = withMine('idle'); t.state = 'stopped'; t.manager = null;
+    render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    expect(screen.getByText('The team is stopped, so nothing will pick this up.')).toBeInTheDocument();
+    expect(screen.queryByText(/waiting for/)).toBeNull();
+  });
+  it('never says it waits for a Manager whose team the engine stopped, whatever its session reads', () => {
+    const t = withMine('idle'); t.state = 'stopped';
+    render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    expect(screen.getByText('The team is stopped, so nothing will pick this up.')).toBeInTheDocument();
+    expect(screen.queryByText(/waiting for/)).toBeNull();
+  });
   it('still says it waits to be picked up when the Manager is idle, which the engine wakes on mail', () => {
     render(<TeamChannel team={withMine('idle')} dispatch={vi.fn()} />);
     expect(screen.getByText('Sent · waiting for Manager to pick it up')).toBeInTheDocument();

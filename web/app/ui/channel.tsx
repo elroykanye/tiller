@@ -171,7 +171,11 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                   ))}
                   {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
                     <span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> working on it</span></li>}
-                  {fresh && target && !thread?.working && !thread?.replies.length && (STOPPED.has(target.status) ? (
+                  {/* A team the engine stopped runs no session, with or without one for the target (native walk, 7 Dec:
+                      team stopped, manager null). There is no engine command to restart it, so the line is text only. */}
+                  {fresh && m.from === 'human' && team.state === 'stopped' && !thread?.working && !thread?.replies.length && (
+                    <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>The team is stopped, so nothing will pick this up.</span></li>)}
+                  {fresh && target && team.state !== 'stopped' && !thread?.working && !thread?.replies.length && (STOPPED.has(target.status) ? (
                     // Not running and not woken by a message: say so, never "waiting" (Elroy, 7 Dec: "0 running" beside it).
                     <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{target.name} is stopped, so nothing will pick this up.
                       {target.key === 'manager' && team.state === 'planning' && <> <button type="button" className="c-ghl" onClick={() => void Promise.resolve(dispatch({ kind: 'retry_plan' })).catch(() => {})}>Request a new plan</button></>}</span></li>

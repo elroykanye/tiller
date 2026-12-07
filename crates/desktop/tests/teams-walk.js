@@ -206,6 +206,26 @@ async function teamsWalk() {
   await frame('c9-team-stopped');
   trace(`C9 Stop every lane, after its confirmation: "${beforeStop}" became "${afterStop}"`);
 
+  // Elroy, 7 Dec (his team channel): a message nothing will pick up says so instead of "waiting for Manager to pick it up",
+  // and Enter twice sends it once (the double "E"). Here the engine has stopped the team (and holds no Manager session,
+  // since no model runs in this walk), so the line names the team. Both read back from the engine's own channel.
+  const box = document.querySelector('input[aria-label="Message the team"]');
+  walkSet(box, 'E');
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  const line = await walkWait(() => [...document.querySelectorAll('li')].find(li => /The team is stopped, so nothing will pick this up/.test(li.textContent)), 'A message to the stopped team did not say it is stopped')
+    .catch(async (e) => {
+      const t = (await teams()).teams.find(x => x.id === created.id);
+      const panel = document.querySelector('section[aria-label="Team channel"]') ?? document.body;
+      throw Error(e.message + '. Engine: team ' + t.state + ', manager ' + JSON.stringify(t.manager && { status: t.manager.status, name: t.manager.name }) + ', channel tail ' + JSON.stringify((t.channel ?? []).slice(-3).map(l => [l.from, l.to, l.text.slice(0, 60)])) + '; the box holds "' + box.value + '"; the channel shows: ' + panel.textContent.slice(-300));
+    });
+  await new Promise(r => setTimeout(r, 1500));
+  const mine = ((await teams()).teams.find(t => t.id === created.id).channel ?? []).filter(l => l.from === 'human' && l.text === 'E');
+  if (mine.length !== 1) throw Error('Enter twice reached the engine ' + mine.length + ' times');
+  if (/waiting for Manager to pick it up/.test(document.body.textContent)) throw Error('The channel still says it waits for the stopped Manager');
+  await frame('c9-message-to-stopped');
+  trace(`C9 a message to the stopped team reads "${line.textContent.trim().slice(0, 120)}"; Enter twice reached the engine once`);
+
   window.ipc.postMessage('PASS');
 }
 
