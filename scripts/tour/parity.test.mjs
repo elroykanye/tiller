@@ -3,7 +3,7 @@
 // button's text in an inner span) compares the control, the same element the prototype's own text sits in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { find } from './parity.mjs';
+import { compare, find } from './parity.mjs';
 
 const box = (x, y, w, h) => ({ x, y, w, h });
 
@@ -50,4 +50,11 @@ test('the title-bar search matcher finds the app\'s search button (dump of run 3
     { tag: 'span', text: 'Search files, tasks and commands', cls: 'Zli-oq_searchLabel', box: box(284.4, 11, 359.1, 19) },
   ];
   assert.equal(find(items, app, 'app'), items[1]);
+});
+
+test('an entry can leave out a measure that follows from content by design, and still compares the rest', () => {
+  const p = { box: { x: 416.8, y: 6.5, w: 460, h: 28 }, text: 'Search', style: { 'font-size': '13px' } };
+  const a = { box: { x: 447.6, y: 6.5, w: 460, h: 28 }, text: 'Search', style: { 'font-size': '14px' } };
+  assert.deepEqual(compare(p, a, (el) => el.style, { ignore: ['x'] }), ['font-size 14px vs 13px']);
+  assert.ok(compare(p, a, (el) => el.style).some((d) => d.startsWith('x ')));
 });

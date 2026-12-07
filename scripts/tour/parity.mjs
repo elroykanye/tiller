@@ -6,13 +6,18 @@
 export const PARITY = [
   ['titlebar', 'title bar', { root: true }, { root: true }],
   ['titlebar', 'app name', { text: 'Tiller' }, { text: 'Tiller' }],
-  ['titlebar', 'search', { text: /^Search files/ }, { text: /^Search files/ }],
-  ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }],
+  // The prototype centres the search between the title bar's two groups (.search { margin: 0 auto }). Tiller's groups differ
+  // by design: the project's own name on the left, and the spec's PA, Sessions and desk picker on the right, with the budget
+  // moved to the status bar (Manager, frame 120). So the search's and Board's x follow from content, not from a defect;
+  // every other measure (y, height, font, colours, padding) is still compared.
+  ['titlebar', 'search', { text: /^Search files/ }, { text: /^Search files/ }, { ignore: ['x'] }],
+  ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }, { ignore: ['x'] }],
   ['sidebar', 'task list', { root: true }, { root: true }],
   // The prototype's New task is Tiller's New chat (TILLER-SPEC-0.1.0 row 1: Tiller opens on the chats home).
   ['sidebar', 'New task', { text: 'New task', tag: 'button' }, { text: /^New chat/ }],
   ['sidebar', 'grouping', { text: 'Status' }, { text: 'Status' }],
-  ['sidebar', 'footer', { text: /running · \d+ tasks/ }, { label: 'Task totals' }],
+  // Text against text: the app side used to match the whole footer box (label Task totals) against the prototype's span.
+  ['sidebar', 'footer', { text: /running · \d+ tasks/ }, { text: /running · \d+ tasks/ }],
   ['main', 'main pane', { root: true }, { root: true }],
   ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }],
   ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }],
@@ -24,8 +29,11 @@ export const PARITY = [
   ['rail', 'Files button', { label: 'Files' }, { label: 'Files' }],
   ['rail', 'Context button', { label: 'Context' }, { label: 'Context' }],
   ['status', 'status bar', { root: true }, { root: true }],
-  ['status', 'branch', { text: /^task\// }, { label: /^Branch / }],
-  ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }],
+  // No branch entry: the tour's solo runs carry no branch from the engine, and the status bar shows one only when the
+  // engine reports it (frame-status.test.tsx), so "branch missing" was the fixture, not the app.
+  // The status bar's right group is right-aligned and its items differ by design (the team budget wording, no dev-server
+  // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
+  ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
   ['overlay', 'sheet', { path: '.sheet', tag: 'div' }, { role: 'dialog' }],
   ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
 ];
@@ -55,10 +63,10 @@ const controlOf = (items, i) => {
   return el;
 };
 export const family = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim();
-export const compare = (p, a, styleOf = (el) => el.style) => {
+export const compare = (p, a, styleOf = (el) => el.style, { ignore = [] } = {}) => {
   const out = [];
   const pb = p.box, ab = a.box;
-  for (const k of ['x', 'y', 'h']) if (Math.abs(pb[k] - ab[k]) > 2) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
+  for (const k of ['x', 'y', 'h']) if (!ignore.includes(k) && Math.abs(pb[k] - ab[k]) > 2) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
   if (!p.text && Math.abs(pb.w - ab.w) > 2) out.push(`w ${ab.w} vs ${pb.w}`);
   const ps = styleOf(p), as = styleOf(a);
   if (family(ps['font-family']) !== family(as['font-family'])) out.push(`font ${family(as['font-family'])} vs ${family(ps['font-family'])}`);

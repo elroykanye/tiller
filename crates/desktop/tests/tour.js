@@ -837,6 +837,13 @@ async function tourWalk() {
       await T.click(select);
       return T.click(T.byLabel(desk[0].toUpperCase() + desk.slice(1), document, '[role="option"]'));
     }, () => q('main'));
+    // A claim is typed before Add claim, so the click adds one and Export then has a notebook to export (frame 135).
+    if (desk === 'researcher') await T.step('desk researcher type a claim', async () => {
+      const box = [...(q('main')?.querySelectorAll('label') ?? [])].find(l => l.textContent.trim().startsWith('New claim'))?.querySelector('input');
+      if (!box) throw Error('the Research desk has no New claim field');
+      await T.click(box);
+      return T.type('Tour claim: the README names the demo garden');
+    }, () => q('main'));
     if (desk !== 'developer') for (const b of [...(q('main')?.querySelectorAll('button') ?? [])].filter(T.visible).slice(0, 4)) {
       await T.step(`desk ${desk} ${T.label(b)}`, () => T.click(b), () => q('main'), { mayNotChange: true });
       await closeDialogs();
