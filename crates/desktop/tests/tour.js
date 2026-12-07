@@ -292,7 +292,8 @@
       if (!drawerEl) squeezed.push('a side panel open as a column');
       if (gap > 3) squeezed.push(`main stops ${Math.round(gap)}px short of the rail`);
       // The pane under the drawer's edge is covered by the scrim, not cut through (Manager, run 6 frame 201).
-      if (drawerEl) {
+      // A modal dialog lies over everything with its own overlay, so the drawer edge is not checked under one (run 7: Stop now?).
+      if (drawerEl && ![...document.querySelectorAll('[role="dialog"]')].some(visible)) {
         const dr = drawerEl.getBoundingClientRect();
         const under = document.elementsFromPoint(Math.max(0, dr.left - 4), dr.top + dr.height / 2).find(e => !tourOwned(e));
         if (!under?.matches('[data-scrim="true"]')) squeezed.push(`the drawer edge meets ${under ? label(under) || under.tagName : 'nothing'}, not its scrim`);
@@ -313,8 +314,12 @@
     for (const bar of [...document.querySelectorAll('[role="toolbar"]')].filter(visible)) {
       // A vertical toolbar (the rail) wraps when its buttons spread across columns, a horizontal one across rows (run 6: the rail was misread).
       const axis = bar.getAttribute('aria-orientation') === 'vertical' ? 'left' : 'top';
-      const tops = [...bar.querySelectorAll('button')].filter(visible).map(b => b.getBoundingClientRect()[axis]);
-      if (tops.length && Math.max(...tops) - Math.min(...tops) > 10) out.push(`[geometry] the ${bar.getAttribute('aria-label') || 'unnamed'} toolbar wraps onto more than one ${axis === 'left' ? 'column' : 'row'}`);
+      // Two buttons whose ranges along the toolbar's own axis overlap sit side by side across it: the toolbar has wrapped.
+      // (Run 7: with names shown the rail's buttons differ in width, so their left edges differ without any wrap.)
+      const span = axis === 'left' ? ['top', 'bottom'] : ['left', 'right'];
+      const rs = [...bar.querySelectorAll('button')].filter(visible).map(b => b.getBoundingClientRect());
+      const wrapped = rs.some((a, i) => rs.some((b, j) => j > i && a[span[0]] < b[span[1]] - 2 && b[span[0]] < a[span[1]] - 2));
+      if (wrapped) out.push(`[geometry] the ${bar.getAttribute('aria-label') || 'unnamed'} toolbar wraps onto more than one ${axis === 'left' ? 'column' : 'row'}`);
     }
     // Changed file rows (prototype .rf): the status letter sits on the name's line, and every name has one weight (Manager, run 5 frame 045).
     const fileRows = [...document.querySelectorAll('.c-rf')].filter(visible);
@@ -433,7 +438,11 @@
       const ed = await T.waitFor(() => T.editor(path, words));
       if (!ed) throw Error(`${path} did not open in the Code view`);
       const after = T.sideState();
-      if (after.picked !== before.picked || !after.inside || !after.rail || Math.abs(after.width - before.width) > 1)
+      // Below 1000px the panel is a drawer over the task pane, and it closes once it opens the file (Manager, run 6, 913e771).
+      if (innerWidth < 1000) {
+        if (after.picked || !after.rail || document.querySelector('[data-drawer="true"]'))
+          throw Error(`opening ${path} left the narrow drawer open: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+      } else if (after.picked !== before.picked || !after.inside || !after.rail || Math.abs(after.width - before.width) > 1)
         throw Error(`opening ${path} changed the side panel: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
       return changed;
     },
