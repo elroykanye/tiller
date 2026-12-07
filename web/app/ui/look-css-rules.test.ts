@@ -20,6 +20,12 @@ describe('selected and clipped states', () => {
 
 describe('old rules never undo Mantine (plan 2a)', () => {
   // 8 Dec frames: the bare-button reset in look.css loaded after Mantine and wiped New task's teal fill.
+  it('a full-width Mantine button spans its column; only action buttons size to their label (tour frame: New chat had shrunk)', () => {
+    expect(ruleFor(css('look.css'), '.calm .mantine-Button-root[data-block]')).toMatch(/max-width:\s*none/);
+  });
+  it('the home choices stay on one line (tour frame: "Full auto" wrapped)', () => {
+    expect(ruleFor(css('look.css'), '.c-home .c-seg-opt')).toMatch(/white-space:\s*nowrap/);
+  });
   it('the bare-button reset skips Mantine controls', () => {
     const resets = css('look.css').split('\n').filter((l) => /:where\(button/.test(l));
     expect(resets.length).toBeGreaterThan(0);

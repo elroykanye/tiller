@@ -743,15 +743,23 @@ async function tourWalk() {
   await T.step('Board', () => T.click(T.startsWith('Board')), () => q('main'), { prototype: 'board' });
   const approve = T.startsWith('Approve', q('main'));
   if (approve) await T.step('approve the plan', () => T.click(approve), () => q('main'));
-  // A board lane is a section named "Lane <name>"; its name button opens the lane panel ("Lane <name> settings").
+  // The channel summary: manager↔lane traffic folds into one line that opens in place (spec row 2).
+  const fold = q('main .c-fold');
+  if (fold) await T.step('channel fold open', () => T.click(fold), () => q('main .c-chan'));
+  // A board lane is a section named "Lane <name>"; its sliders button ("<name> settings") opens the lane panel, and its
+  // name opens the lane's own chat in Sessions (spec row 2).
   const laneSel = 'main section[aria-label^="Lane "]';
   const lanes = [...document.querySelectorAll(laneSel)].map(l => l.getAttribute('aria-label').slice(5)).slice(0, 3);
   if (!lanes.length) await T.step('board lanes', null, () => q(laneSel));
   for (const lane of lanes) {
     const panel = () => q(`aside[aria-label="Lane ${CSS.escape(lane)} settings"]`);
-    await T.step(`lane ${lane}`, () => T.click(q(`main section[aria-label="Lane ${CSS.escape(lane)}"] button`)), panel, { prototype: 'lane-panel' });
+    await T.step(`lane ${lane}`, () => T.click(q(`main section[aria-label="Lane ${CSS.escape(lane)}"] button[aria-label="${CSS.escape(lane)} settings"]`)), panel, { prototype: 'lane-panel' });
     const stop = T.startsWith('Stop', panel() || side());
     if (stop) { await T.step(`lane ${lane} stop menu`, () => T.click(stop), () => q('[role="menu"]') || anyDialog() || side()); await closeDialogs(); }
+  }
+  if (lanes[0]) {
+    await T.step(`lane ${lanes[0]} chat`, () => T.click(q(`main section[aria-label="Lane ${CSS.escape(lanes[0])}"] .c-lname`)), () => q('main'));
+    if (!q('.c-lanes')) await T.click(T.startsWith('Board'));
   }
   for (const item of [...document.querySelectorAll('main [data-inbox] button, main [aria-label="Waiting on you"] button')].slice(0, 4)) {
     const name = item.textContent.trim() || item.getAttribute('aria-label');

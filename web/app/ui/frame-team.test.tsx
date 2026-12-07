@@ -40,7 +40,7 @@ describe('the board in the frame', () => {
 
   it('opens a lane panel in the side when you pick a lane, and closes it', async () => {
     const user = await openBoard();
-    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data settings' }));
     const panel = screen.getByRole('complementary', { name: 'Lane Data settings' });
     await user.click(within(panel).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('complementary', { name: 'Lane Data settings' })).not.toBeInTheDocument();
@@ -115,7 +115,7 @@ describe('the keyboard on the board', () => {
 
   it('closes the lane panel with Esc', async () => {
     const user = await openBoard();
-    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data settings' }));
     expect(screen.getByRole('complementary', { name: 'Lane Data settings' })).toBeInTheDocument();
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard('{Escape}');
@@ -137,7 +137,7 @@ describe('Message from the lane details (audit #12)', () => {
   // Message actions open the same composer, addressed to the selected lane."
   it('opens the team composer addressed to that lane, the same as the board menu does', async () => {
     const user = await openBoard();
-    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data settings' }));
     await user.click(within(screen.getByRole('complementary', { name: 'Lane Data settings' })).getByRole('button', { name: 'Message' }));
     const box = screen.getByRole('textbox', { name: 'Message the team' });
     expect(box).toHaveValue('@Data ');
@@ -152,12 +152,24 @@ describe('Message from the lane details (audit #12)', () => {
   it('a second Message to the same lane fills the composer again after it was cleared', async () => {
     const user = await openBoard();
     const ask = async () => {
-      await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+      await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data settings' }));
       await user.click(within(screen.getByRole('complementary', { name: 'Lane Data settings' })).getByRole('button', { name: 'Message' }));
     };
     await ask();
     await user.clear(screen.getByRole('textbox', { name: 'Message the team' }));
     await ask();
     expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveValue('@Data ');
+  });
+});
+
+describe('an agent\'s own chat from the board (spec row 2)', () => {
+  it('opens the lane\'s Pi session in Sessions from its name', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ sessions: [] }), { status: 200 })));
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand: vi.fn() }} />);
+    await user.click(screen.getByRole('button', { name: /^Board/ }));
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    expect(screen.getByRole('button', { name: 'Sessions' })).toHaveAttribute('aria-pressed', 'true');
+    vi.unstubAllGlobals();
   });
 });

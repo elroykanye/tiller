@@ -22,13 +22,13 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` });
 
 describe('TeamBoard header', () => {
-  it('names the team, its manager model, who decides, slots and the team budget from the snapshot', () => {
+  it('names the team, its manager model, who decides and the team budget, and no slot count (spec: all lanes run at once)', () => {
     setup();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Release sprint');
     expect(screen.getByText('· manager and 4 lanes')).toBeTruthy();
     expect(screen.getByText('Manager · claude-opus')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Who decides · 6 ask you/ })).toBeTruthy();
-    expect(screen.getByText('3 of 3 slots')).toBeTruthy();
+    expect(screen.queryByText(/slots/)).toBeNull();
     expect(screen.getByText('439k / 2M today')).toBeTruthy();
   });
   it('Pause all pauses the team; a paused team offers Resume all', async () => {
@@ -223,7 +223,7 @@ describe('manager column', () => {
     expect(within(mgr).getByText('Nothing needs you.')).toBeTruthy();
     expect(within(mgr).getAllByText('Answered: Allow once').length + within(mgr).getAllByText('Answered: Allow').length).toBe(2);
   });
-  it('an approved plan request shows the proposed tasks per lane and approves that plan revision', async () => {
+  it('a plan to approve is a card in the team channel with the proposed tasks per lane, and approves that plan revision', async () => {
     const t = team();
     t.state = 'awaiting_approval';
     t.plan = { revision: 3, text: 'Platform takes the docs.', approved: false,
@@ -231,11 +231,31 @@ describe('manager column', () => {
     const { props } = setup({ team: t });
     const mgr = screen.getByRole('region', { name: 'Manager' });
     expect(within(mgr).getByText('waiting on you')).toBeTruthy();
-    const plan = within(mgr).getByRole('article', { name: 'Approve the plan?' });
+    expect(within(mgr).queryByRole('article', { name: 'Approve the plan?' })).toBeNull();
+    expect(within(mgr).getByText('The plan to approve is in the team channel.')).toBeTruthy();
+    const plan = within(screen.getByRole('region', { name: 'Team channel' })).getByRole('article', { name: 'Approve the plan?' });
     expect(within(plan).getByText('Platform takes the docs.')).toBeTruthy();
     expect(within(plan).getByRole('listitem').textContent).toBe('Platform: Install guide for Fedora');
     await userEvent.click(within(plan).getByRole('button', { name: 'Approve plan' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'approve_plan', planRevision: 3 });
+  });
+  it('opens the manager\'s or a lane\'s own chat from its name (spec: click the manager or any lane to open its chat)', async () => {
+    const onOpenChat = vi.fn();
+    const t = team();
+    setup({ team: t, onOpenChat });
+    await userEvent.click(within(screen.getByRole('region', { name: 'Manager' })).getByRole('button', { name: 'Manager' }));
+    expect(onOpenChat).toHaveBeenLastCalledWith(t.manager!.id, `${t.name} · Manager`);
+    const withSession = t.lanes.find((l) => l.session)!;
+    await userEvent.click(within(col(withSession.name)).getByRole('button', { name: withSession.name }));
+    expect(onOpenChat).toHaveBeenLastCalledWith(withSession.session!.id, `${t.name} · ${withSession.name}`);
+  });
+  it('a lane with no session yet opens its settings from its name instead', async () => {
+    const t = team();
+    const lane = t.lanes[0];
+    lane.session = null;
+    const { props } = setup({ team: t, onOpenChat: vi.fn() });
+    await userEvent.click(within(col(lane.name)).getByRole('button', { name: lane.name }));
+    expect(props.onSelectLane).toHaveBeenLastCalledWith(lane.id);
   });
   it('backlog items are assigned from a menu listing the lanes, as in the prototype', async () => {
     const { props } = setup();

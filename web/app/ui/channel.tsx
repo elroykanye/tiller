@@ -2,9 +2,10 @@
 // team.channel; a message is a `message` command. Replies come from the manager and lanes through the engine, never
 // from this component.
 import { Fragment, useEffect, useRef, useState } from 'react';
-import type { NativeSessionInspection, Team } from '../../lib/teams-api';
+import type { Letter, NativeSessionInspection, Team } from '../../lib/teams-api';
 import { request } from '../../lib/runner';
 import { threadsFor, type Thread } from './channel-thread';
+import { channelRows } from './channel-fold';
 import { Icon } from './team-icons';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 import { Button } from '@mantine/core';
@@ -71,6 +72,9 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
   const [min, setMin] = useState(false);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
+  const rows = channelRows(team);
+  const plan = team.plan && !team.plan.approved ? team.plan : null;
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
@@ -90,7 +94,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
   useEffect(() => {
     const b = box.current;
     if (b && stick.current) b.scrollTop = b.scrollHeight;
-  }, [team.channel.length, replyCount]);
+  }, [team.channel.length, replyCount, !!plan]);
 
   const send = () => {
     if (!draft.trim()) return;
@@ -103,19 +107,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
       .then(() => setDraft(''), (err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   };
 
-  return (
-    <section className="c-chan" data-min={min} aria-label="Team channel">
-      <div className="c-chan-h">
-        Team channel <em>the manager, every lane, and you</em>
-        <button type="button" className="c-ib" onClick={() => setMin(!min)} aria-label={min ? 'Show the channel' : 'Hide the channel'}>
-          <Icon name={min ? 'send' : 'down'} />
-        </button>
-      </div>
-      {!min && (
-        <>
-          <ol className="c-msgs" ref={box} style={{ listStyle: 'none', margin: 0 }}
-            onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 8; }}>
-            {team.channel.map((m) => {
+  const letterRow = (m: Letter, folded: boolean) => {
               const who = letterAuthor(team, m.from);
               const to = letterTarget(team, m.to);
               const thread = threads.get(m.id);
@@ -123,7 +115,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
               const fresh = m.id === lastMine?.id;
               return (
                 <Fragment key={m.id}>
-                  <li className="c-msg">
+                  <li className="c-msg" data-folded={folded || undefined}>
                     <time dateTime={m.at}>{teamClock(m.at, team.limits.timezone)}</time>
                     <span className="c-msg-w" data-who={m.from === 'human' ? 'you' : undefined}>
                       {who}{to && <> <small>→ {to}</small></>}
@@ -147,7 +139,57 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
                   )}
                 </Fragment>
               );
+  };
+
+  return (
+    <section className="c-chan" data-min={min} aria-label="Team channel">
+      <div className="c-chan-h">
+        Team channel <em>the manager, every lane, and you</em>
+        <button type="button" className="c-ib" onClick={() => setMin(!min)} aria-label={min ? 'Show the channel' : 'Hide the channel'}>
+          <Icon name={min ? 'send' : 'down'} />
+        </button>
+      </div>
+      {!min && (
+        <>
+          <ol className="c-msgs" ref={box} style={{ listStyle: 'none', margin: 0 }}
+            onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 8; }}>
+            {rows.map((row) => {
+              if (row.kind === 'fold') {
+                const open = unfolded.has(row.id);
+                const lanes = [...new Set(row.letters.flatMap((l) => [l.from, l.to]).filter((id) => id !== 'team' && id !== 'service' && letterAuthor(team, id) !== 'Manager').map((id) => letterAuthor(team, id)))];
+                const n = row.letters.length;
+                return (
+                  <Fragment key={row.id}>
+                    <li className="c-msg c-msg-fold">
+                      <time dateTime={row.letters[0].at}>{teamClock(row.letters[0].at, team.limits.timezone)}</time>
+                      <span className="c-msg-w">Team</span>
+                      <button type="button" className="c-fold" aria-expanded={open}
+                        onClick={() => setUnfolded((s) => { const next = new Set(s); if (open) next.delete(row.id); else next.add(row.id); return next; })}>
+                        {n} {n === 1 ? 'message' : 'messages'} between the manager and {lanes.length ? lanes.join(', ') : 'the lanes'}
+                        <Icon name="down" size={12} />
+                      </button>
+                    </li>
+                    {open && row.letters.map((m) => letterRow(m, true))}
+                  </Fragment>
+                );
+              }
+              return letterRow(row.letter, false);
             })}
+            {plan && (
+              <li className="c-msg c-msg-card">
+                <time />
+                <span className="c-msg-w">Manager</span>
+                <article className="c-plan" aria-label="Approve the plan?">
+                  <b>Approve the plan?</b>
+                  {plan.text && <p>{plan.text}</p>}
+                  {!!plan.proposedTasks?.length && <ol className="c-plan-tasks">{plan.proposedTasks.map((t) => <li key={t.id}><b>{t.laneId ? team.lanes.find((l) => l.id === t.laneId)?.name ?? 'a removed lane' : 'Backlog'}</b>: {t.title}</li>)}</ol>}
+                  <div className="c-plan-acts">
+                    <Button variant="filled" type="button" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</Button>
+                    <Button variant="default" type="button" onClick={() => { setDraft('Change the plan: '); setError(null); input.current?.focus(); }}>Change it</Button>
+                  </div>
+                </article>
+              </li>
+            )}
             {!team.channel.length && <li className="c-lnote">No messages yet.</li>}
           </ol>
           <div>

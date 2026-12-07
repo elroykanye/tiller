@@ -11,7 +11,7 @@ import { Button } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
   envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions,
-  nextLaneSpec, slotsText, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
+  nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
 /** The answers an edit prompt takes, the same strings the chat card sends. */
@@ -29,6 +29,8 @@ export interface TeamBoardProps {
   selectedLaneId: string | null;
   onSelectLane: (laneId: string | null) => void;
   onOpenTask: (taskId: string) => void;
+  /** Opens an agent's own Pi session (the manager's or a lane's) as a chat. */
+  onOpenChat?: (sessionId: string, title: string) => void;
   onNewTeam: () => void;
   onTeamSettings: () => void;
   /** Opens the Who-decides table; defaults to Team settings. */
@@ -68,7 +70,7 @@ function LaneState({ state, label }: { state: LaneShown | ManagerShown; label: s
 }
 
 export function TeamBoard(props: TeamBoardProps) {
-  const { team, dispatch, selectedLaneId, onSelectLane, onOpenTask, onNewTeam, onTeamSettings, pendingEdits = [], onAnswerEdit } = props;
+  const { team, dispatch, selectedLaneId, onSelectLane, onOpenTask, onOpenChat, onNewTeam, onTeamSettings, pendingEdits = [], onAnswerEdit } = props;
   const now = props.now ?? Date.now();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [drop, setDrop] = useState<string | null>(null);
@@ -208,23 +210,6 @@ export function TeamBoard(props: TeamBoardProps) {
     );
   };
 
-  const planCard = () => {
-    const plan = team.plan!;
-    const tasks = plan.proposedTasks ?? [];
-    return (
-      <article className="c-inb" aria-label="Approve the plan?">
-        <div className="c-inb-who"><b>Manager</b> asks<span className="c-rule-tag">plan first</span></div>
-        <b>Approve the plan?</b>
-        {plan.text && <p>{plan.text}</p>}
-        {!!tasks.length && <ol>{tasks.map((t) => <li key={t.id}><b>{t.laneId ? laneNameOf(team, t.laneId) : 'Backlog'}</b>: {t.title}</li>)}</ol>}
-        <div className="c-inb-acts">
-          <Button variant="filled" type="button" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</Button>
-          <Button variant="default" type="button" onClick={() => setPrefill({ text: 'Change the plan: ', nonce: Date.now() })}>Change it</Button>
-        </div>
-      </article>
-    );
-  };
-
   const editCard = (e: EditPrompt) => {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     return (
@@ -291,7 +276,9 @@ export function TeamBoard(props: TeamBoardProps) {
         onDrop={(e) => { e.preventDefault(); setDrop(null); const id = e.dataTransfer.getData('text/plain'); const t = team.tasks.find((x) => x.id === id);
           if (t && t.laneId !== l.id) dispatch({ kind: 'move_task', taskId: id, laneId: l.id }); }}>
         <div className="c-lh">
-          <button type="button" className="c-lname" data-tip="Lane settings" onClick={() => onSelectLane(l.id)}>{l.name}</button>
+          {l.session && onOpenChat
+            ? <button type="button" className="c-lname" data-tip={`Open ${l.name}'s chat`} onClick={() => onOpenChat(l.session!.id, `${team.name} · ${l.name}`)}>{l.name}</button>
+            : <button type="button" className="c-lname" data-tip="Lane settings" onClick={() => onSelectLane(l.id)}>{l.name}</button>}
           <button type="button" className="c-dots" aria-label={`${held ? 'Resume' : 'Pause'} ${l.name}`} data-tip={held ? 'Resume' : 'Pause after this turn'}
             onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: l.id })}><Icon name={held ? 'play' : 'pause'} /></button>
           <button type="button" className="c-dots" aria-label={`${l.name} settings`} data-tip="Lane settings" aria-pressed={selectedLaneId === l.id}
@@ -307,7 +294,7 @@ export function TeamBoard(props: TeamBoardProps) {
         {ds === 'waiting' && waitingN > 0
           ? <div className="c-lnote">Waiting on you: {waitingN} item{waitingN === 1 ? '' : 's'} in Needs you</div>
           : ds === 'queued' && l.queueReason === 'slot_limit'
-            ? <div className="c-lnote">Waits for a free slot ({slotsText(team)} in use)</div>
+            ? <div className="c-lnote">Queued by the engine until it can start</div>
             : status ? <div className="c-lnote">{status}</div> : null}
         {live.map(card)}
         {!live.some((t) => t.state !== 'complete') && <div className="c-lnote">{empty}</div>}
@@ -331,7 +318,6 @@ export function TeamBoard(props: TeamBoardProps) {
           <div className="c-team-info"><div className="c-chips">
             <span className="c-chip"><Icon name="layers" />Manager · {team.managerModel.id}</span>
             <button type="button" className="c-chip" data-tip="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
-            <span className="c-chip">{slotsText(team)}</span>
             <span className="c-chip"><Budget b={team.budget} label="today" className="c-team-bud" /></span>
           </div></div>
           <div className="c-team-btns">
@@ -359,10 +345,12 @@ export function TeamBoard(props: TeamBoardProps) {
       <div className="c-board-body">
         <div className="c-lanes">
           <section className="c-lane c-lane-mgr" aria-label="Manager">
-            <div className="c-lh"><LaneState state={mst} label={MANAGER_LABEL[mst]} /><span className="c-lname">Manager</span></div>
+            <div className="c-lh"><LaneState state={mst} label={MANAGER_LABEL[mst]} />{team.manager && onOpenChat
+              ? <button type="button" className="c-lname" data-tip="Open the manager's chat" onClick={() => onOpenChat(team.manager!.id, `${team.name} · Manager`)}>Manager</button>
+              : <span className="c-lname">Manager</span>}</div>
             <div className="c-lmeta"><div className="c-lmeta-r">{team.managerModel.id} · {sourceLabel(team.source)}</div></div>
             <div className="c-sect"><span>Needs you</span><b>{needs}</b></div>
-            {planPending && planCard()}
+            {planPending && <div className="c-lnote">The plan to approve is in the team channel.</div>}
             {open.map(inboxCard)}
             {edits.map(editCard)}
             {needs === 0 && <div className="c-lnote">Nothing needs you.</div>}

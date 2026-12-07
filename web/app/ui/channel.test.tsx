@@ -12,9 +12,34 @@ vi.mock('../../lib/runner', () => ({ request: vi.fn(() => Promise.reject(new Err
 const team = (): Team => structuredClone(mockSnapshot.teams[0]);
 
 describe('TeamChannel', () => {
-  it('shows each letter with its time in the team time zone, its author and its addressee', () => {
+  it('folds the manager and lanes talking among themselves into one line that opens in place (spec: the channel shows a summary)', async () => {
     render(<TeamChannel team={team()} dispatch={vi.fn()} />);
-    const msgs = screen.getAllByRole('listitem');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    const fold = screen.getByRole('button', { name: /2 messages between the manager and Platform, Frontend/ });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    await userEvent.click(fold);
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('shows you and the manager in full, never folded', () => {
+    const t = team();
+    t.channel = [
+      { id: 'h', from: 'human', to: 'team', at: '2026-12-06T15:00:00+01:00', text: 'status please', taskId: null, entryId: null },
+      { id: 'm', from: 'manager', to: 'team', at: '2026-12-06T15:01:00+01:00', text: 'Platform is on the restore fix.', taskId: null, entryId: null },
+    ];
+    render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    expect(screen.getByText('status please')).toBeTruthy();
+    expect(screen.getByText('Platform is on the restore fix.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /between the manager and/ })).toBeNull();
+  });
+
+  it('shows each letter with its time in the team time zone, its author and its addressee', async () => {
+    render(<TeamChannel team={team()} dispatch={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: /between the manager and/ }));
+    const msgs = screen.getAllByRole('listitem').slice(1);
     expect(msgs).toHaveLength(2);
     // 15:00+01:00 is 15:00 in Africa/Lagos (UTC+1)
     expect(within(msgs[0]).getByText('15:00')).toBeTruthy();

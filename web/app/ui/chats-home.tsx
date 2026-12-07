@@ -47,8 +47,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
     <div className="c-home">
       <Title order={1} className="c-home-title">What do you want to do?</Title>
       <div className="c-cbox c-home-box">
-        <label className="c-sr" htmlFor="c-home-text">Start a chat</label>
-        <textarea id="c-home-text" ref={composer} value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
+        <textarea id="c-home-text" ref={composer} aria-label="Start a chat" value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
           disabled={!folder || busy} aria-describedby={folder ? undefined : 'c-home-folder-why'} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
         <div className="c-crow">
           <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>

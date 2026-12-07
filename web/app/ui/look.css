@@ -329,3 +329,14 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home-row .c-meta { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-seg[aria-disabled="true"] { opacity: 0.55; }
 .c-seg[aria-disabled="true"] .c-seg-opt { cursor: not-allowed; }
+.calm .mantine-Button-root[data-block] { /* fullWidth (the sidebar New chat) spans its column: max-content above is for action buttons only. */ max-width: none; }
+.c-fold { /* The folded manager↔lane traffic: one quiet line that opens in place (spec: the channel shows a summary). */ display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: inherit; text-align: left; cursor: pointer; }
+.c-fold:hover { color: var(--ink-2); }
+.c-fold:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 4px; }
+.c-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.c-msg[data-folded] > span:last-child { /* An opened fold: the team's own letters, marked off under their line. */ padding-left: 10px; border-left: 2px solid var(--line); }
+.c-plan { /* The manager's plan card, in the thread where it was proposed. */ display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-card); }
+.c-plan p { margin: 0; white-space: pre-wrap; }
+.c-plan-tasks { margin: 0; padding-left: 18px; }
+.c-plan-acts { display: flex; gap: 6px; margin-top: 2px; }
+.c-home .c-seg-opt { /* the home's choices read on one line each: Full auto, Edit auto */ flex: none; padding: 0 10px; white-space: nowrap; }
