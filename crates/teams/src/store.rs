@@ -320,7 +320,13 @@ impl Store {
             if input.team_id.is_some() || input.revision.is_some() {
                 return Err(Error::Invalid("Create requires a new team".into()));
             }
-            create(serde_json::from_value(cmd["spec"].clone())?, project, ms)?
+            let mut team = create(serde_json::from_value(cmd["spec"].clone())?, project, ms)?;
+            if let Some(session) = cmd.get("managerSession") {
+                let session = session.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .ok_or_else(|| Error::Invalid("Choose a valid Pi manager session".into()))?;
+                team["id"] = json!(session.to_string());
+            }
+            team
         } else {
             let key = input
                 .team_id

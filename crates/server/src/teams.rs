@@ -379,6 +379,38 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
+    if let Some(value) = request.command.get("managerSession") {
+        if request.command["kind"] != "create" {
+            return Err(error(StatusCode::BAD_REQUEST, "A manager session can only be selected when creating a team."));
+        }
+        let session = value.as_str().filter(|id| Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a valid Pi chat."))?;
+        let registry = app.engine.native_registry();
+        let native = registry.get(session).map_err(|_| error(StatusCode::NOT_FOUND, "Pi chat not found."))?;
+        let directory = registry.directory(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        if directory.join("team-binding.json").exists() {
+            return Err(error(StatusCode::CONFLICT, "This chat already belongs to a team."));
+        }
+        {
+            let data = app.data.lock().await;
+            let chat = data.chats.iter().find(|chat| chat.id == session && !chat.archived)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+            let open_project = data.projects.iter().find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Open this project first."))?;
+            if chat.project_id.as_deref() != Some(project.as_str()) || native.cwd != FsPath::new(&open_project.root)
+                || chat.role != tiller_core::SessionRole::Independent || chat.busy
+            {
+                return Err(error(StatusCode::CONFLICT, "Choose an idle independent chat in this project."));
+            }
+        }
+        if let Some(owner) = registry.owner(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))? {
+            if owner["surface"] != "desktop" || owner["busy"] != false {
+                return Err(error(StatusCode::CONFLICT, "Close or finish the other Pi writer before adopting this chat."));
+            }
+            request_model_reload(&registry, session, &owner)
+                .map_err(|e| error(StatusCode::CONFLICT, e))?;
+        }
+    }
     let target = if request.command["kind"] == "edit_lane" && request.command["changes"]["mode"].is_string() {
         request.team_id.clone().zip(request.command["laneId"].as_str().map(str::to_owned))
     } else { None };
@@ -611,6 +643,10 @@ async fn bind(
     let native = registry
         .ensure_session(id, &root)
         .map_err(|e| e.to_string())?;
+    let dir = registry.directory(id).map_err(|e| e.to_string())?;
+    let writer_guard = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(dir.join("writer.lock")).map_err(|e| e.to_string())?;
+    writer_guard.try_lock().map_err(|_| "Pi session is still owned by another writer")?;
     let separate = native.cwd != FsPath::new(&project.root);
     let pid = if separate { id } else { &project.id };
     registry.bind_project(id, pid).map_err(|e| e.to_string())?;
@@ -622,7 +658,6 @@ async fn bind(
     if let Some(tree) = checkout.as_mut() {
         tree.publish()
     }
-    let dir = registry.directory(id).map_err(|e| e.to_string())?;
     let binding = Binding {
         environment: Some(environment.into()),
         docker_image: docker_image.map(str::to_owned),
@@ -687,6 +722,7 @@ async fn bind(
         if !next.chats.iter().any(|c| c.id == id) {
             let mut chat = new_chat(id.into(), Some(pid.into()));
             chat.model = provider.into();
+            chat.model_id = Some(model.id.clone());
             chat.title = lane
                 .and_then(|v| v["name"].as_str())
                 .unwrap_or_else(|| team["name"].as_str().unwrap_or("Manager"))
@@ -700,6 +736,9 @@ async fn bind(
             next.chats.push(chat);
         } else if let Some(chat) = next.chats.iter_mut().find(|c| c.id == id) {
             chat.model = provider.into();
+            chat.model_id = Some(model.id.clone());
+            chat.role = if lane.is_some() { tiller_core::SessionRole::Lane } else { tiller_core::SessionRole::Manager };
+            chat.agent_parent = lane.map(|_| team_id.into());
         }
         {
             persist(app, &mut next).map_err(|e| e.to_string())?;
@@ -1076,6 +1115,16 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         return Ok(());
     }
     let changing_manager = !t["manager"].is_null() && desired_model(app, t, None).is_ok_and(|model| json!(model) != t["manager"]["model"]);
+    if t["manager"].is_null() {
+        let registry = app.engine.native_registry();
+        if registry.get(team).is_ok() && let Some(owner) = registry.owner(team).map_err(|e| e.to_string())? {
+            if !matches!(owner["surface"].as_str(), Some("desktop" | "headless")) {
+                return Err("Close the terminal Pi writer before attaching this manager.".into());
+            }
+            request_model_reload(&registry, team, &owner)?;
+            return Ok(());
+        }
+    }
     if t["source"]["kind"] == "conversation" && t["state"] == "active" && t["manager"].is_null() {
         bind(app, project, t, None).await?;
         return Ok(());

@@ -131,8 +131,14 @@ fn solo_chat_uses_the_exact_selected_pi_model() {
     run_managed_chat_fixture("solo_chat_uses_the_exact_selected_pi_model", ManagedFixture::ModelChoice);
 }
 
+#[test]
+fn existing_pi_chat_becomes_team_manager_without_losing_history() {
+    run_managed_chat_fixture("existing_pi_chat_becomes_team_manager_without_losing_history", ManagedFixture::TeamAdopt);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamAdopt,
     ModelChoice,
     TeamConcurrent,
     TeamModes,
@@ -229,12 +235,15 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario == ManagedFixture::TeamAdopt && latest.contains("Before joining the team") {
+                        return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
+                    }
                     if scenario == ManagedFixture::TeamConcurrent {
                         if assignment && !invoked("team_finish") {
                             let n = if latest.contains("Parallel one") { 0 } else { 1 };
@@ -260,7 +269,7 @@ export default pi => {{
                             return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
                         }
                     }
-                    if scenario == ManagedFixture::TeamChat && !assignment && latest.contains("Hello manager") {
+                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
                     let tool = if assignment && !invoked("write") {
@@ -408,6 +417,11 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::TeamAdopt {
+        adopt_manager_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::ModelChoice {
         let folder=root.join("model-choice-project");
         fs::create_dir(&folder).unwrap();
@@ -1290,6 +1304,64 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(tools.len(),2);
     assert!(tools.iter().all(|row|row["error"]==true),"{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
+    let folder=root.join("adopt-manager-project");
+    fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project=project["id"].as_str().unwrap();
+    let chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+    let chat=chat["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{chat}/messages"),Some(json!({
+        "text":"Before joining the team", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
+    }))).await;
+    let history_route=format!("/api/v1/projects/{project}/sessions/{chat}");
+    tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let history=request(router,&history_route,None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact.") {
+                let state=request(router,"/api/state",None).await;
+                if state["chats"].as_array().unwrap().iter().any(|row|row["id"]==chat && row["busy"]==false) {break;}
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let url=format!("/api/v1/projects/{project}/teams");
+    let commands=format!("{url}/commands");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"].clone();
+    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"]=json!({"kind":"conversation"});
+    let (missing,_) = call(router,&commands,Some(json!({"requestId":"adopt-missing","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":"00000000-0000-4000-8000-000000000000"}}))).await;
+    assert_eq!(missing,StatusCode::NOT_FOUND);
+    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty());
+    let created=request(router,&commands,Some(json!({"requestId":"adopt-manager","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":chat}}))).await;
+    assert_eq!(created["teamId"],chat);
+    let ready=tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let team=request(router,&url,None).await["teams"][0].clone();
+            if team["manager"]["id"]==chat {break team;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let (duplicate,_) = call(router,&commands,Some(json!({"requestId":"adopt-twice","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":chat}}))).await;
+    assert_eq!(duplicate,StatusCode::CONFLICT);
+    request(router,&commands,Some(json!({"requestId":"adopt-hello","teamId":chat,"revision":ready["revision"],
+        "command":{"kind":"message","to":"team","text":"Hello manager"}}))).await;
+    tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let team=request(router,&url,None).await["teams"][0].clone();
+            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager.") {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let history=request(router,&history_route,None).await;
+    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
+    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager."));
 }
 
 async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
