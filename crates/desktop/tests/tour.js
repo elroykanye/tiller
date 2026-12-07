@@ -130,6 +130,15 @@
     const out = [];
     const m = document.body.innerText.match(PLACEHOLDER);
     if (m) out.push(`[text] placeholder text: ${[...new Set(m)].join(', ')}`);
+    // The sidebar team block is the prototype teamSide(): "Team · <name>" with Open/Close board, then the lanes, then Add lane
+    // (Manager, run 5 frame 045, where the list was scrolled to its end by an earlier click and only Add lane showed).
+    const teamBlock = document.querySelector('nav[aria-label="Tasks"] section[aria-labelledby="c-side-team"]');
+    if (teamBlock) {
+      const h = teamBlock.querySelector('h2'), rows = teamBlock.querySelectorAll('[data-lane]');
+      const addLane = [...teamBlock.querySelectorAll('button')].some(b => /Add lane/.test(b.textContent));
+      if (addLane && !/^Team · \S/.test(h?.textContent.trim() || '')) out.push('[text] the team block has Add lane but no "Team · name" heading');
+      if (rows.length && !/^(Open|Close) board$/.test([...h.querySelectorAll('button')].map(b => b.textContent.trim()).join(''))) out.push('[text] the team heading has lanes but no Open board link');
+    }
     // The composer offering to ask about changes on a task with none (run 4 item 7, frame 047).
     const box = [...document.querySelectorAll('main textarea[aria-label="Message"]')].find(visible);
     const changesTab = [...document.querySelectorAll('main [role="tab"]')].find(t => /^Changes/.test(t.textContent.trim()));
