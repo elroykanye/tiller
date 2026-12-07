@@ -9,6 +9,7 @@ const ruleFor = (text: string, selector: string) => text.split('}').find((r) => 
 describe('selected and clipped states', () => {
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
     expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
+    expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']:hover")).toMatch(/background:\s*var\(--sunk\)/);
   });
   it('the lane permissions tag wraps inside the card, never cut short with an ellipsis (Manager, frames 127 to 136)', () => {
     const rule = ruleFor(css('look-team.css'), '.c-rule-tag');
