@@ -89,8 +89,8 @@ describe('the fields the engine added for HP (contract at 7e0e8a5)', () => {
   });
 
   it('carries applied-edit totals and the branch when the engine has them, and nothing when it does not', () => {
-    const w = ws((t) => { Object.assign(t.tasks.find((x) => x.id === 'icon')!, { changes: { added: 31, removed: 4, files: 2 }, branch: 'task/icon' }); });
-    expect(task(w, 'icon')).toMatchObject({ added: 31, removed: 4, files: 2, branch: 'task/icon' });
+    const w = ws((t) => { Object.assign(t.tasks.find((x) => x.id === 'icon')!, { changes: { added: 31, removed: 4, files: 2 }, branch: 'tiller/lane-review' }); });
+    expect(task(w, 'icon')).toMatchObject({ added: 31, removed: 4, files: 2, branch: 'tiller/lane-review' });
     const bare = task(w, 'docs');
     expect([bare.added, bare.removed, bare.files, bare.branch]).toEqual([undefined, undefined, undefined, null]);
   });

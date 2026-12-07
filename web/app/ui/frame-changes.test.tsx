@@ -9,7 +9,7 @@ import type { TaskChanges } from './changes';
 import type { CalmWorkspace } from './sample';
 
 const ws: CalmWorkspace = { sample: true, project: 'pi-workbench', spendToday: '', tasks: [
-  { id: 'icon', title: 'Desktop icon fallback', state: 'review', note: 'ready', project: 'pi-workbench', lane: 'Review', branch: 'task/icon', added: 3, removed: 1, files: 2, checkpointEntry: 'v9' },
+  { id: 'icon', title: 'Desktop icon fallback', state: 'review', note: 'ready', project: 'pi-workbench', lane: 'Review', branch: 'tiller/lane-review', added: 3, removed: 1, files: 2, checkpointEntry: 'v9' },
   { id: 'docs', title: 'Install guide for Fedora', state: 'backlog', note: 'TIL-20', project: 'pi-workbench', lane: null, branch: null },
 ] };
 const changes: Record<string, TaskChanges> = { icon: { files: [

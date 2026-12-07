@@ -144,3 +144,10 @@ test('every overlay pixel diff is cropped to the dialog, the palette included', 
   const sheet = [proto[0], { path: '#overlay > div.scrim > div.sheet', tag: 'div', box: {} }, { path: '#overlay > div.scrim > div.sheet > div.sheet-h', tag: 'div', box: {} }];
   assert.equal(find(sheet, sheetRow[2], 'proto'), sheet[1]);
 });
+
+test('the status branch row matches only the lane branch the engine mints, never a task/ name', () => {
+  const row = PARITY.find(([r, n]) => r === 'status' && n === 'branch');
+  const lane = { tag: 'button', label: 'Branch tiller/lane-ff983cc8-55a1-4769-b488-3c38b7b60d3e', box: {} };
+  assert.equal(find([lane], row[3], 'app'), lane);
+  assert.equal(find([{ tag: 'button', label: 'Branch task/fix-session-restore', box: {} }], row[3], 'app'), null);
+});

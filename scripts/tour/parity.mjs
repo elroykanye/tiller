@@ -40,7 +40,10 @@ export const PARITY = [
   // The branch is compared only on frames tagged with the 'branch' check: the tour's solo runs carry no branch from the
   // engine, and the status bar shows one only when the engine reports it. The tour's "lane task with its branch" step opens
   // a lane task whose evidence carries the engine's branch and is tagged (Manager, 7 Dec).
-  ['status', 'branch', { text: /^task\// }, { label: /^Branch / }, { only: 'branch' }],
+  // The engine names no task/ branch: a solo task runs in a detached worktree with no branch, and only a lane task gets one,
+  // tiller/lane-<uuid>, minted at start (crates/server/src/project.rs:60-70, Manager 7 Dec). So the app side matches only
+  // that name, and a task/ name in the app is never matched.
+  ['status', 'branch', { text: /^task\// }, { label: /^Branch tiller\/lane-/ }, { only: 'branch' }],
   // The status bar's right group is right-aligned and its items differ by design (the team budget wording, no dev-server
   // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
   ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
