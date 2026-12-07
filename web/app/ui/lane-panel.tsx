@@ -144,7 +144,7 @@ export function LanePanel({ team, laneId, dispatch, onClose, onMessage, models, 
             {held ? <><Icon name="play" /> Resume</> : 'Pause'}</button>
           <button type="button" className="c-btn" onClick={() => onMessage(lane.id)}>Message</button>
           <button type="button" className="c-btn" disabled={stopped} onClick={() => dispatch({ kind: 'handover_lane', laneId: lane.id })}>Hand over</button>
-          <button type="button" className="c-btn c-btn-danger" disabled={stopped} onClick={() => setConfirm(true)}>Stop now</button>
+          <button type="button" className="c-btn c-btn-danger c-lp-stop" disabled={stopped} onClick={() => setConfirm(true)}>Stop now</button>
           <button type="button" className="c-btn c-lp-danger" aria-disabled={canRemove ? undefined : 'true'}
             style={canRemove ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
             onClick={() => { if (canRemove) dispatch({ kind: 'remove_lane', laneId: lane.id }); }}>

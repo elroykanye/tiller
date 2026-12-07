@@ -739,6 +739,8 @@ async function tourWalk() {
   const openFromToast = toast() && T.byLabel('Open', toast()) || (toast() && [...toast().querySelectorAll('button')].find(b => b.textContent.trim() === 'Open'));
   if (openFromToast) await T.step('open the pending edit from the toast', () => T.click(openFromToast), () => q('main .c-card[data-asking="true"]') || q('main'), { prototype: 'task-chat' });
   else if (waitingRow()) await T.step('open the pending edit task', () => T.click(waitingRow()), () => q('main'), { prototype: 'task-chat' });
+  // The toast steps leave the board for the task, and New team lives on the board's toolbar.
+  if (!T.startsWith('New team')) await T.step('back to the board', () => T.click(T.startsWith('Board')), () => q('.c-lanes') || q('main'), { prototype: 'board' });
   await T.step('New team wizard', () => T.click(T.startsWith('New team')), () => dialog('New team') || anyDialog(), { prototype: 'wizard-0' });
   for (let i = 1; i <= 5 && anyDialog(); i++) {
     const next = T.byLabel('Next', anyDialog());

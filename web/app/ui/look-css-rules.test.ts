@@ -208,7 +208,8 @@ describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "
 describe('the board columns (run 4 frame 102: the overlay scrollbar covered the Manager column)', () => {
   it('gives the lanes scroller a classic scrollbar that takes its own room', () => {
     expect(ruleFor(css('look-team.css'), '.c-lanes::-webkit-scrollbar')).toMatch(/height:\s*\d+px/);
-    expect(ruleFor(css('look-team.css'), '.c-lanes::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--/);
+    expect(ruleFor(css('look-team.css'), '.c-lanes::-webkit-scrollbar-thumb')).toMatch(/background:\s*transparent/);
+    expect(ruleFor(css('look-team.css'), '.c-lanes:hover::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--/);
   });
 });
 
