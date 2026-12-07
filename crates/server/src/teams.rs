@@ -390,6 +390,24 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
+    let _acceptance_guard = if request.command["kind"] == "review_task" && request.command["accepted"] == true {
+        let guard=app.release_push.lock().await;
+        let retry=request.clone();
+        let pid=project.clone();
+        let Json(replayed)=read(&app,&project,move |store|store.replay(&pid,&retry).map(|receipt|json!({"receipt":receipt}))).await?;
+        if !replayed["receipt"].is_null() {return Ok(Json(replayed["receipt"].clone()));}
+        let team_id=request.team_id.clone().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a team."))?;
+        let task_id=request.command["taskId"].as_str().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a task."))?.to_owned();
+        let pid=project.clone();
+        let Json(team)=read(&app,&project,move |store|store.team(&pid,&team_id)).await?;
+        let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id)
+            .ok_or_else(||error(StatusCode::NOT_FOUND,"Task not found."))?;
+        if task["state"]!="ready_for_review" || request.command["entryId"]!=task["checkpoint"]["entryId"]
+            || !request.command["entryId"].is_string()
+        {return Err(error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."));}
+        team_pulls::verify_task_acceptance(&app,task).await?;
+        Some(guard)
+    } else {None};
     let project_choices: Vec<Value> = match request.command["kind"].as_str() {
         Some("create") => request.command["spec"]["lanes"].as_array().into_iter().flatten()
             .filter_map(|lane| lane.get("projectId").cloned()).collect(),

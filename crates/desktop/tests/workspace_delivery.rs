@@ -352,7 +352,7 @@ export default pi => {{
                         let task=fs::read_to_string(path).unwrap();
                         Some(("team_finish",json!({"taskId":task,"outcome":if scenario==ManagedFixture::TeamChat {"complete"} else {"ready_for_review"},"summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
-                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":null}]})))
+                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if scenario==ManagedFixture::TeamGit {json!("FIXTURE-1")} else {Value::Null}}]})))
                     } else {None};
                     if scenario == ManagedFixture::Team && tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
                         return delayed_team_reply(dossier.join("release-team-stream"));
@@ -1798,10 +1798,15 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         assert!(head.status.success() && contents.status.success(),"Pi did not commit its page");
         assert_eq!(contents.stdout,PAGE.as_bytes());
         assert_eq!(done["tasks"][0]["checkpoint"]["commit"],String::from_utf8(head.stdout).unwrap().trim());
-        return;
+        let (status,body)=call(router,&commands,Some(json!({"requestId":"accept-without-proof","teamId":team_id,"revision":done["revision"],"command":{
+            "kind":"review_task","taskId":done["tasks"][0]["id"],"entryId":done["tasks"][0]["checkpoint"]["entryId"],"accepted":true
+        }}))).await;
+        assert_eq!(status,StatusCode::CONFLICT,"Acceptance without independent proof must be blocked: {body}");
     }
-    for args in [vec!["init","-q"],vec!["add","hello-world.html"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]] {
-        assert!(Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+    if !git {
+        for args in [vec!["init","-q"],vec!["add","hello-world.html"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]] {
+            assert!(Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+        }
     }
     let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&folder).output().unwrap();
     assert!(head.status.success());
@@ -1818,6 +1823,18 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.expect("fresh Pi reviewer did not save a passing independent review");
+    if git {
+        let verdict=request(router,&format!("/api/projects/{}/verdict",project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
+        assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
+        let latest=request(router,&url,None).await["teams"][0].clone();
+        let acceptance=json!({"requestId":"accept-with-proof","teamId":team_id,"revision":latest["revision"],"command":{
+            "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
+        }});
+        let receipt=request(router,&commands,Some(acceptance.clone())).await;
+        assert_eq!(request(router,&commands,Some(acceptance)).await,receipt,"acceptance retry must replay the same receipt");
+        let accepted=wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete").await;
+        assert_eq!(accepted["tasks"][0]["reviews"][0]["accepted"],true);
+    }
 }
 
 async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
@@ -1913,13 +1930,12 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         ready["tasks"][0]["checkpoint"]["model"]["provider"],
         "claude-code-cli"
     );
-    // The final usage receipt can advance the board revision after settlement.
-    // A refresh may retry this review only while the displayed Pi entry is current.
+    // An operator cannot accept the page until a committed checkpoint and proof exist.
     let entry = ready["tasks"][0]["checkpoint"]["entryId"].clone();
-    send_current(router, &url, &commands, ready.clone(), json!({"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}), "review",
-        |latest| latest["tasks"][0]["checkpoint"]["entryId"] == entry).await;
-    let finished = wait_for(router, &url, |t| t["tasks"][0]["state"] == "complete").await;
-    assert_eq!(finished["tasks"][0]["reviews"][0]["accepted"], true);
+    let (status,_) = call(router,&commands,Some(json!({"requestId":"review","teamId":team,"revision":ready["revision"],"command":
+        {"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}}))).await;
+    assert_eq!(status,StatusCode::CONFLICT);
+    let finished = ready;
     let manager = finished["manager"]["id"].as_str().unwrap();
     let lane = finished["lanes"][0]["session"]["id"].as_str().unwrap();
     for session in [manager, lane] {

@@ -132,6 +132,36 @@ async fn passing_verdict(
     Ok(passed)
 }
 
+/// Check acceptance against the exact committed checkpoint and authoritative Pi review.
+/// The caller holds release_push so verdict and review evidence cannot change midway.
+pub(super) async fn verify_task_acceptance(app: &App, task: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+    let point=&task["checkpoint"];
+    let session=point["sessionId"].as_str().ok_or_else(||conflict("This task has no Pi checkpoint."))?;
+    let commit=point["commit"].as_str().ok_or_else(||conflict("Commit the task before accepting it."))?;
+    let registry=app.engine.native_registry();
+    let native=registry.get(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
+    let directory=registry.directory(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
+    let project=fs::read_to_string(directory.join("project-id")).map_err(|_|conflict("The task has no project binding."))?;
+    let root=active_working_folder(app,&project,"").await?;
+    if root!=native.cwd || root.to_str()!=point["cwd"].as_str() {return Err(conflict("The task working folder changed."));}
+    if project::revision(&root,"HEAD").await.map_err(conflict)?!=commit
+        || !project::clean_checkout(&root).await.map_err(conflict)?
+    {return Err(conflict("The task files or commit changed after the checkpoint. Verify the current work first."));}
+    let ticket=task["sourceRef"].as_str().filter(|s|!s.trim().is_empty()).or_else(||task["id"].as_str())
+        .ok_or_else(||conflict("The task has no ticket or ID."))?;
+    if !passing_verdict(app,&project,ticket,commit,&root).await? {
+        return Err(conflict("Run the project gate for this task and commit before accepting it."));
+    }
+    let rows=reviewer_receipts::list(app,&project,ticket,commit).map_err(conflict)?;
+    let provider=point["model"]["provider"].as_str().unwrap_or("");
+    let review=reviewer_signoff(&rows,session,provider,|reviewer,entry| {
+        registry.entries(reviewer).ok()?.into_iter().find(|row|row["id"]==entry && row["type"]=="message" && row["message"]["role"]=="assistant")?
+            ["message"]["provider"].as_str().map(str::to_owned)
+    });
+    if review.is_none() {return Err(conflict("A fresh reviewer on the other vendor must PASS this exact commit before acceptance."));}
+    Ok(())
+}
+
 pub(super) async fn handle(
     State(app): State<Arc<App>>,
     Path((pid, team_id, task_id)): Path<(String, String, String)>,
