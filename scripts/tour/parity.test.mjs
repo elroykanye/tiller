@@ -3,7 +3,7 @@
 // button's text in an inner span) compares the control, the same element the prototype's own text sits in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PARITY, applies, compare, find } from './parity.mjs';
+import { PARITY, applies, compare, find, pixelRule } from './parity.mjs';
 
 const box = (x, y, w, h) => ({ x, y, w, h });
 
@@ -82,5 +82,15 @@ test('a row kept to one check is compared only on frames tagged with it', () => 
   const branch = PARITY.find(([, n]) => n === 'branch')[4];
   assert.equal(applies(branch, { prototype: 'task-chat', checks: [] }), false);
   assert.equal(applies(branch, { prototype: 'task-chat', checks: ['branch'] }), true);
+});
+
+test('the wizard pixel diff skips the board behind it and keeps the wizard itself, cropped to its sheet', () => {
+  assert.equal(pixelRule('wizard-2', 'main')?.skip, true);
+  assert.equal(pixelRule('wizard-2', 'rail')?.skip, true);
+  assert.equal(pixelRule('wizard-2', 'overlay')?.skip, undefined);
+  assert.equal(pixelRule('wizard-2', 'overlay')?.cropTo, 'sheet');
+  assert.ok(PARITY.some(([r, n]) => r === 'overlay' && n === 'sheet'));
+  assert.equal(pixelRule('task-chat', 'main'), null);
+  assert.equal(pixelRule('settings-models', 'overlay'), null);
 });
 

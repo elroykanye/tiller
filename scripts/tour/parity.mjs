@@ -41,6 +41,17 @@ export const PARITY = [
   ['overlay', 'sheet', { path: '.sheet', tag: 'div' }, { role: 'dialog' }],
   ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
 ];
+// Whole-region pixel differences, per prototype screen. The New team wizard opens from the board, so its main and rail
+// regions are only the board behind it, not the wizard, and are not diffed (Manager, 7 Dec). Its overlay is the wizard
+// itself and stays live, diffed on the prototype sheet's own box, the same rectangle in both frames, so the page behind
+// it does not count.
+export const PIXEL_RULES = [
+  { screens: /^wizard-/, region: 'main', skip: true },
+  { screens: /^wizard-/, region: 'rail', skip: true },
+  { screens: /^wizard-/, region: 'overlay', cropTo: 'sheet' },
+];
+export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')) ?? null;
+
 /** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
  *  prototype screens it matches. */
 export const applies = (opts, frame) => (!opts?.only || (frame.checks ?? []).includes(opts.only)) && !(opts?.except && opts.except.test(frame.prototype ?? ''));

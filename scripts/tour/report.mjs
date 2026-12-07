@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, resolve, dirname, basename } from 'node:path';
 import { launch } from './cdp.mjs';
-import { PARITY, applies, find, compare } from './parity.mjs';
+import { PARITY, applies, find, compare, pixelRule } from './parity.mjs';
 
 const [specPath, protoFrames, ...runs] = process.argv.slice(2);
 if (!specPath || !protoFrames || !runs.length) { console.error('usage: report.mjs <spec.json> <prototype-frames-dir> <tour-run-dir> [<tour-run-dir> ...]'); process.exit(2); }
@@ -105,8 +105,12 @@ for (const run of runs) {
       }
       let pixels = null, heat = null;
       const appFrame = join(dir, 'frames', `${g.id}.png`), protoFrame = join(protoFrames, `${g.prototype}-${g.theme}.png`);
-      if (pItems && aItems && existsSync(appFrame) && existsSync(protoFrame)) {
-        const d = await diffRegion(appFrame, protoFrame, aItems[0].box, pItems[0].box);
+      const rule = pixelRule(g.prototype, region);
+      // A crop rule diffs one rectangle, the prototype element's own box, in both frames (see PIXEL_RULES).
+      const cropEntry = rule?.cropTo ? PARITY.find(([r, n]) => r === region && n === rule.cropTo) : null;
+      const cropBox = cropEntry && pItems ? find(pItems, cropEntry[2], 'proto')?.box ?? null : null;
+      if (!rule?.skip && pItems && aItems && existsSync(appFrame) && existsSync(protoFrame)) {
+        const d = await diffRegion(appFrame, protoFrame, cropBox ?? aItems[0].box, cropBox ?? pItems[0].box);
         pixels = d.percent;
         heat = join(out, 'parity', `${g.id}-${region}.png`);
         writeFileSync(heat, Buffer.from(d.png, 'base64'));
@@ -114,7 +118,7 @@ for (const run of runs) {
         // always differ by a few to about 15 percent (tour b58e7fe: sidebar 11.6-13.6, status 7.5-14.8). The element rows
         // above carry layout parity; a whole-region difference is a flag only past 20 percent, where the layout itself
         // differs (rail 98, overlay 67-96 in that run). The figure and its heatmap stay in the table (triage, 7 Dec).
-        if (pixels > 20) flags.push(`[parity] ${region}: ${pixels}% of pixels differ from the prototype`);
+        if (pixels > 20) flags.push(`[parity] ${region}${cropBox ? ` (${rule.cropTo} box)` : ''}: ${pixels}% of pixels differ from the prototype`);
       }
       regionCounts[region] = (regionCounts[region] || 0) + flags.length;
       open += flags.length;
