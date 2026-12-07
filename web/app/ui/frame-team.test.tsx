@@ -118,3 +118,33 @@ describe('the keyboard on the board', () => {
     expect(within(results).queryByText(/^Show the board/)).not.toBeInTheDocument();
   });
 });
+
+describe('Message from the lane details (audit #12)', () => {
+  // Audit #12 (4a4824d): "Lane details → Message only closes the details. The lane ID is discarded." Acceptance: "Both
+  // Message actions open the same composer, addressed to the selected lane."
+  it('opens the team composer addressed to that lane, the same as the board menu does', async () => {
+    const user = await openBoard();
+    await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+    await user.click(within(screen.getByRole('complementary', { name: 'Lane Data settings' })).getByRole('button', { name: 'Message' }));
+    const box = screen.getByRole('textbox', { name: 'Message the team' });
+    expect(box).toHaveValue('@Data ');
+    expect(box).toHaveFocus();
+
+    await user.clear(box);
+    await user.click(screen.getByRole('button', { name: 'Data menu' }));
+    await user.click(screen.getByRole('menuitem', { name: /Message Data/ }));
+    expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveValue('@Data ');
+  });
+
+  it('a second Message to the same lane fills the composer again after it was cleared', async () => {
+    const user = await openBoard();
+    const ask = async () => {
+      await user.click(within(screen.getByRole('region', { name: 'Lane Data' })).getByRole('button', { name: 'Data' }));
+      await user.click(within(screen.getByRole('complementary', { name: 'Lane Data settings' })).getByRole('button', { name: 'Message' }));
+    };
+    await ask();
+    await user.clear(screen.getByRole('textbox', { name: 'Message the team' }));
+    await ask();
+    expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveValue('@Data ');
+  });
+});

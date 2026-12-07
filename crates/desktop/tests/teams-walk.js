@@ -141,6 +141,19 @@ async function teamsWalk() {
   trace('C7 creating the team opens its board');
   await frame('c7-board-after-create');
 
+  // Audit #12: Message in a lane's details opens the board's composer addressed to that lane, by real pointer clicks.
+  const builderCard = document.querySelector('section[aria-label="Lane Builder"]');
+  await realClick([...builderCard.querySelectorAll('button')].find(b => b.textContent.trim() === 'Builder'), 'the Builder lane name');
+  const details = await walkWait(() => document.querySelector('aside[aria-label="Lane Builder settings"]'), 'Picking Builder did not open its lane details');
+  await realClick([...details.querySelectorAll('button')].find(b => b.textContent.trim() === 'Message'), 'Message in the Builder lane details');
+  const composer = await walkWait(() => {
+    const box = document.querySelector('input[aria-label="Message the team"]');
+    return box && box.value === '@Builder ' && document.activeElement === box && box;
+  }, 'Message in the lane details did not open the composer addressed to Builder: ' + document.querySelector('input[aria-label="Message the team"]')?.value);
+  await frame('c12-message-from-lane-details');
+  walkSet(composer, '');
+  trace('C12 Message in the Builder lane details opened the team composer with "@Builder " and focus');
+
   // C8: pause and resume a lane from the board.
   walkButton('Pause Builder').click();
   await walkWait(async () => (await teams()).teams.find(t => t.id === created.id).lanes.find(l => l.name === 'Builder').state.startsWith('paus'), 'Pause Builder did not reach the engine');
