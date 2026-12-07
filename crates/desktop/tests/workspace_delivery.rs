@@ -1950,6 +1950,10 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert_ne!(other["messages"], conversation["messages"]);
     assert_eq!(conversation["patch"], ready["patch"]);
     assert!(conversation["model"].is_string());
+    // Audit 4a4824d #13: the conversation names the model the run itself used, as the engine recorded it on the run.
+    let recorded = state["runs"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(conversation["runModel"], recorded["model"]);
+    assert_eq!(conversation["fallbackFrom"], recorded.get("fallback_from").cloned().unwrap_or(Value::Null));
     let patch = conversation["patch"].as_str().unwrap();
     for line in PAGE.lines() {
         assert!(patch.lines().any(|l| l == format!("+{line}")), "the applied file line {line:?} is not in the run's patch");

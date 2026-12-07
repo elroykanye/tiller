@@ -110,3 +110,17 @@ describe('command prompts from the team inbox', () => {
       choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] }]);
   });
 });
+
+describe('the model a session reports (audit #13)', () => {
+  // Audit #13 (4a4824d): "A Claude lane and a GPT lane each show the exact active model, including after a handoff."
+  it('names the model of the live context first, since that is the model running now', () => {
+    expect(conversationFromNative({ ...native, context: { source: 'live', tokens: 1, window: 2, percent: 50, model: 'claude-opus', at: 1 } }, []).model).toBe('claude-opus');
+  });
+  it('without a context, names the model of the newest assistant entry (after a handoff, the new model)', () => {
+    const handed = { ...native, entries: [...native.entries!, e({ entry: 'a9', role: 'assistant', model: 'claude-opus', text: 'Taking over.' })] };
+    expect(conversationFromNative(handed, []).model).toBe('claude-opus');
+  });
+  it('reports no model when the session names none, never a default', () => {
+    expect(conversationFromNative({ version: 1, session: 's', revision: 'r', entries: [e({ entry: 'u', role: 'user', text: 'hi' })] }, []).model).toBeNull();
+  });
+});
