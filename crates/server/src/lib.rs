@@ -1145,7 +1145,9 @@ async fn chat_action(
     origin(&app, &headers)?;
     let requested_mode = match &action { ChatAction::Mode { mode } => Some(*mode), _ => None };
     if requested_mode.is_some() && app.engine.native_registry().directory(&id).ok()
-        .is_some_and(|directory| directory.join("team-binding.json").exists())
+        .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
+        .and_then(|contents| serde_json::from_slice::<Value>(&contents).ok())
+        .is_some_and(|binding| binding["lane"].is_string())
     {
         return Err(error(StatusCode::CONFLICT, "Change a team lane's permission through its lane settings."));
     }
@@ -6971,6 +6973,23 @@ impl Runner {
 #[cfg(test)]
 mod chat_mode_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn team_manager_chat_can_change_its_own_permission() {
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let registry = runner.app.engine.native_registry();
+        let session = registry.create(folder.path()).unwrap();
+        fs::write(registry.directory(&session.id).unwrap().join("team-binding.json"),
+            json!({"project":"p","team":session.id,"lane":null}).to_string()).unwrap();
+        runner.app.data.lock().await.chats.push(new_chat(session.id.clone(), Some("p".into())));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(result) = chat_action(State(runner.app.clone()), Path(session.id), headers,
+            Json(ChatAction::Mode { mode:tiller_core::ChatMode::Plan })).await.unwrap();
+        assert_eq!(result["chat"]["mode"], "plan_first");
+    }
 
     #[tokio::test]
     async fn chat_mode_is_saved_and_survives_restart() {

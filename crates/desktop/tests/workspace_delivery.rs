@@ -1181,10 +1181,14 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path) {
         panic!("Could not submit the channel message");
     }
     let initial = wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
+    let manager = initial["manager"]["id"].as_str().unwrap();
+    let changed = request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":"plan_first"}))).await;
+    assert_eq!(changed["chat"]["mode"], "plan_first");
     assert!(initial["plan"].is_null());
     say(router,&url,&commands,team_id,"hello","Hello manager").await;
     let chatted = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager.")).await;
     assert!(chatted["tasks"].as_array().unwrap().is_empty());
+    request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":"allow_all"}))).await;
     say(router,&url,&commands,team_id,"build","Build a simple hello world page.").await;
     let planned = wait_team(router,&url,|team|!team["tasks"].as_array().unwrap().is_empty()).await;
     assert_eq!(planned["state"],"active");
