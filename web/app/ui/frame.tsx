@@ -175,6 +175,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [chatStoreReady, setChatStoreReady] = useState(false);
   const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
   const [commentStoreReady, setCommentStoreReady] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
@@ -191,6 +192,23 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tiller.chat-drafts.v1');
+      if (raw) {
+        const stored: unknown = JSON.parse(raw);
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored) || !Object.values(stored).every((value) => typeof value === 'string')) throw new Error('Invalid saved chat drafts');
+        setChatDrafts(stored as Record<string, string>);
+      }
+      setChatStoreReady(true);
+    } catch { setLocalNotice('Could not read saved chat drafts. They have not been overwritten.'); }
+  }, []);
+  useEffect(() => {
+    if (!chatStoreReady) return;
+    try { localStorage.setItem('tiller.chat-drafts.v1', JSON.stringify(Object.fromEntries(Object.entries(chatDrafts).filter(([, value]) => value)))); }
+    catch { setLocalNotice('Could not update saved chat drafts. Keep this window open; previously sent text may reappear after restart.'); }
+  }, [chatDrafts, chatStoreReady]);
+
   useEffect(() => {
     try {
       const raw = localStorage.getItem('tiller.review-comment-drafts.v1');
@@ -468,7 +486,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className="c-main-body" role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                 {view === 'chat' && chats[current.id] ? (
                   <ChatView conversation={chats[current.id]}
-                    draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })) }}
+                    draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
                     modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                     onModeChange={(next) => {
                       const policy = chats[current.id].policy;

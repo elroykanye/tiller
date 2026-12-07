@@ -120,7 +120,7 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
 export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer, draft }: {
   conversation: Conversation;
   /** Optional owner-managed draft survives navigation between workspaces. */
-  draft?: { text: string; setText: (text: string) => void };
+  draft?: { text: string; setText: (text: string) => void; clearIfUnchanged?: (text: string) => void };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
@@ -151,7 +151,9 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     setSending(true); setNotSent(null);
     try {
       await to(value);
-      setText('');
+      if (draft?.clearIfUnchanged) draft.clearIfUnchanged(text);
+      else if (!draft) setLocalText((current) => current === text ? '' : current);
+      else setText('');
     } catch (err) {
       setNotSent(err instanceof Error ? err.message : String(err));
     } finally { setSending(false); }
