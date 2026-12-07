@@ -273,6 +273,13 @@ export default pi => {{
                     if scenario == ManagedFixture::TeamAdopt && latest.contains("Before joining the team") {
                         return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
                     }
+                    if latest.contains("Fixture reviewer bootstrap") {
+                        if !invoked("review_record") {
+                            let head=fs::read_to_string(dossier.join("reviewer-head")).unwrap();
+                            return fixture_completion(messages.len(),Some(("review_record",json!({"ticket":"FIXTURE-1","head":head.trim(),"stage":"inventory","sources":"Fixture task","coverage":"Review hello world"}))),"").into_response();
+                        }
+                        return fixture_completion(messages.len(),None,"Reviewer bootstrapped.").into_response();
+                    }
                     if !assignment && latest.contains("Periodic team check") {
                         let answer=if scenario == ManagedFixture::TeamConcurrent {"Manager checked active lanes."} else {""};
                         return fixture_completion(messages.len(),None,answer).into_response();
@@ -1764,6 +1771,23 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
     assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(), PAGE);
     assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
+    for args in [vec!["init","-q"],vec!["add","hello-world.html"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]] {
+        assert!(Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+    }
+    let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&folder).output().unwrap();
+    assert!(head.status.success());
+    fs::write(root.join("reviewer-head"),head.stdout).unwrap();
+    let reviewer=request(router,&format!("/api/chats/{manager}/agents"),Some(json!({"name":"Fixture reviewer","kind":"reviewer","brief":"Fixture reviewer bootstrap","model":"GPT"}))).await;
+    let reviewer=reviewer["chat_id"].as_str().unwrap();
+    let allowed:Value=serde_json::from_slice(&fs::read(root.join("tiller-state/native-v1").join(reviewer).join("allowed-tools.json")).unwrap()).unwrap();
+    assert!(allowed.as_array().unwrap().iter().any(|tool|tool=="review_record"),"team reviewer cannot record its proof: {allowed}");
+    tokio::time::timeout(Duration::from_secs(60),async {
+        loop {
+            let history=request(router,&format!("/api/v1/projects/{}/sessions/{reviewer}",project["id"].as_str().unwrap()),None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="review_record" && entry["error"]==false && entry["text"].as_str().is_some_and(|text|text.contains("inventory"))) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("fresh Pi reviewer did not save its inventory");
 }
 
 async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {

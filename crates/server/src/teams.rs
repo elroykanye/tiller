@@ -739,7 +739,9 @@ async fn bind(
         "team_jira_options",
     ];
     if lane.is_none() {
-        tools.extend(["team_plan", "team_decide", "team_action", "team_pull"])
+        // Fresh reviewer children inherit this profile; review_record itself
+        // still checks that the caller is a reviewer with an exact commit.
+        tools.extend(["team_plan", "team_decide", "team_action", "team_pull", "review_record"])
     } else {
         tools.push("bash");
         tools.extend([
