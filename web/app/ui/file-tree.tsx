@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-react';
+import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import { request } from '../../lib/runner';
 
 type Entry = { path: string; kind: 'directory' | 'file' };
@@ -68,12 +68,13 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
   };
   const label = action === 'create_file' ? 'File path' : action === 'create_directory' ? 'Folder path' : action === 'delete' ? 'Confirm deletion' : 'New path';
   return <section className="c-file-tree" aria-label="File tree">
-    <div className="c-crow" style={{ flexWrap: 'wrap' }}>
-      <button className="c-btn" type="button" onClick={() => { setRound((value) => value + 1); onChanged?.(); }}>Refresh files</button>
-      {!readOnly && <><button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
-      <button className="c-btn" type="button" onClick={() => begin('create_directory')}>New folder</button>
-      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('rename')}>Rename</button>
-      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('delete')}>Delete</button></>}
+    {/* One row of named 28px icon buttons (run 5 frame 181: five worded buttons wrapped to two rows at 900px). */}
+    <div className="c-crow c-file-acts" role="toolbar" aria-label="File actions">
+      <button className="c-ib" type="button" aria-label="Refresh files" data-tip="Refresh files" onClick={() => { setRound((value) => value + 1); onChanged?.(); }}><RefreshCw size={14} aria-hidden="true" /></button>
+      {!readOnly && <><button className="c-ib" type="button" aria-label="New file" data-tip="New file" onClick={() => begin('create_file')}><FilePlus size={14} aria-hidden="true" /></button>
+      <button className="c-ib" type="button" aria-label="New folder" data-tip="New folder" onClick={() => begin('create_directory')}><FolderPlus size={14} aria-hidden="true" /></button>
+      <button className="c-ib" type="button" aria-label="Rename" data-tip="Rename" disabled={!selected} onClick={() => begin('rename')}><Pencil size={14} aria-hidden="true" /></button>
+      <button className="c-ib" type="button" aria-label="Delete" data-tip="Delete" disabled={!selected} onClick={() => begin('delete')}><Trash2 size={14} aria-hidden="true" /></button></>}
     </div>
     {selected && <p className="c-meta">Selected: {selected.path}</p>}
     {action && <div role="group" aria-label={label}>

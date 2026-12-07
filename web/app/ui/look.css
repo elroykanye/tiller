@@ -167,6 +167,8 @@ body { margin: 0; }
 .c-cbox textarea::placeholder { color: var(--ink-3); }
 .c-crow { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .c-crow-fill { flex: 1; }
+.c-file-acts { /* The Files panel actions: one row of icon buttons, never wrapped. */ flex-wrap: nowrap; gap: 2px; }
+.c-ib:disabled { opacity: .45; cursor: default; background: none; }
 .c-chip-mode { cursor: pointer; }
 .c-chip-mode:hover { background: var(--sunk); }
 .c-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }

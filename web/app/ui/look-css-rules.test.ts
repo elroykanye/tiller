@@ -90,6 +90,12 @@ describe('Settings fits the window (tour run 3: sections taller than the window,
   });
 });
 
+describe('the Files panel actions (Manager, run 5 frame 181)', () => {
+  it('keep one row of icon buttons and never wrap', () => {
+    expect(ruleFor(css('look.css'), '.c-file-acts')).toMatch(/flex-wrap:\s*nowrap/);
+  });
+});
+
 describe('a changed file row (prototype .rf, Manager run 5 frame 045)', () => {
   it('is one centred line in regular 12px mono, with a 12px bold status letter', () => {
     const rf = ruleFor(css('look.css'), '.c-rf');

@@ -73,3 +73,20 @@ it('loads and explains project working-tree indicators', async () => {
   expect(await screen.findByLabelText('Git status: modified')).toBeInTheDocument();
   expect(screen.getByText(/Git indicators show working-tree changes/)).toBeInTheDocument();
 });
+
+// Run 5 frame 181 (900px): five worded buttons wrapped onto two rows. They are one row of 28px icon buttons that keep their
+// names for assistive tech and show them as a tooltip, in a toolbar labelled File actions, and the row never wraps.
+it('puts the file actions on one row of named icon buttons', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue({ entries: [] });
+  render(<FileTree project="p" onOpen={() => {}} />);
+  const bar = await screen.findByRole('toolbar', { name: 'File actions' });
+  const buttons = [...bar.querySelectorAll('button')];
+  expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Refresh files', 'New file', 'New folder', 'Rename', 'Delete']);
+  for (const b of buttons) {
+    expect(b).toHaveClass('c-ib');
+    expect(b.textContent).toBe(''); // an icon, no worded label to wrap
+    expect(b.querySelector('svg')).not.toBeNull();
+    expect(b.getAttribute('data-tip')).toBe(b.getAttribute('aria-label'));
+  }
+  expect(bar.getAttribute('style') ?? '').not.toMatch(/wrap/);
+});
