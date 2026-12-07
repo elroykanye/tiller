@@ -17,7 +17,8 @@ function serve() {
   reads.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     reads.push(url);
-    const body = url === '/api/v1/command-center' ? { sessions: [] }
+    const body = url === '/api/v1/projects/p1/sessions/s1' ? { state: 'idle', context: { source: 'live', tokens: 25, window: 100, percent: 25, model: 'GPT' } }
+      : url === '/api/v1/command-center' ? { sessions: [] }
       : url === '/api/desktop/shell' ? { tabs: [] }
       : url === '/api/projects/p1/tree?path=' ? { entries: [{ path: 'README.md', kind: 'file' }, { path: 'src', kind: 'directory' }] }
       : url === '/api/projects/p1/tree-status' ? { entries: {} }
@@ -103,6 +104,15 @@ describe('the Code tab (audit #11)', () => {
     const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
     const view = EditorView.findFromDOM(editor);
     expect(view?.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
+  });
+
+  it('reads Context from the reported native session, never from a task ID', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' } } }} />);
+    await user.click(screen.getByRole('button', { name: 'Context' }));
+    expect(await screen.findByText('25 of 100 tokens')).toBeInTheDocument();
+    expect(reads).toContain('/api/v1/projects/p1/sessions/s1');
   });
 
   it('opens actual session usage and explains unavailable subscription spend', async () => {

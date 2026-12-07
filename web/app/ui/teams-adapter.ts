@@ -141,6 +141,7 @@ export function conversationsFromSnapshot(snapshot: Snapshot, natives: Record<st
     const session: NativeConversation = native ? taskSlice(team, task, native) : { version: 1, session: ref?.sessionId ?? '', revision: '', entries: [] };
     const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) : undefined;
     out[task.id] = { ...conversationFromNative(session, snapshot.pendingEdits ?? [], { commands }),
+      nativeSession: ref ? { projectId: ref.projectId, sessionId: ref.sessionId } : null,
       policy: lane ? { mode: lane.mode, lane: lane.name, laneId: lane.id, teamId: team.id } : null };
   }
   return out;

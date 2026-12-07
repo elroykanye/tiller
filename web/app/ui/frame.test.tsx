@@ -120,7 +120,7 @@ describe('the Calm frame', () => {
   it('has exactly the panels that read the engine, each opening in the side, and Settings sections that stay in the app', async () => {
     const { user } = setup();
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
-    expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Files', 'Search', 'Changes', 'Terminal', 'Usage', 'Integrations']);
+    expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Files', 'Search', 'Changes', 'Terminal', 'Context', 'Usage', 'Integrations']);
     const side = screen.getByRole('complementary', { name: 'Side panel' });
     for (const name of ['Files', 'Search', 'Terminal']) {
       await user.click(within(strip).getByRole('button', { name }));

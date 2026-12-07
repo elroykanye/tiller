@@ -189,6 +189,7 @@ describe('the permission a task runs under', () => {
     lane.mode = 'allow_edits';
     const conv = conversationsFromSnapshot(snap(t), { 's-platform': { version: 1, session: 's-platform', revision: 'r', entries: [] } });
     expect(conv.restore.policy).toEqual({ mode: 'allow_edits', lane: lane.name, laneId: 'ln-platform', teamId: t.id });
+    expect(conv.restore.nativeSession).toEqual({ projectId: t.projectId, sessionId: 's-platform' });
   });
 });
 

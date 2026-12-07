@@ -3,7 +3,7 @@
 // and a 26px status bar. Light and Dark share every shape; only the tokens in look.css change.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  BarChart3, Bell, Blocks, ChevronDown, Code2, FileStack, Folder, GitBranch, Kanban, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun,
+  BarChart3, Bell, Blocks, ChevronDown, CircleGauge, Code2, FileStack, Folder, GitBranch, Kanban, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun,
   SquareTerminal, X } from 'lucide-react';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
@@ -23,6 +23,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { UsagePanel } from './usage-panel';
+import { PiContextPanel } from './pi-context-panel';
 import type { Conversation, PermissionMode } from './conversation';
 const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 
@@ -41,6 +42,7 @@ export const PANELS = [
   { key: 'search', label: 'Search', icon: Search },
   { key: 'changes', label: 'Changes', icon: GitBranch },
   { key: 'term', label: 'Terminal', icon: SquareTerminal },
+  { key: 'context', label: 'Context', icon: CircleGauge },
   { key: 'usage', label: 'Usage', icon: BarChart3 },
   { key: 'integrations', label: 'Integrations', icon: Blocks },
 ] as const;
@@ -449,6 +451,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
                 : panel === 'integrations' ? <IntegrationsPanel />
                 : panel === 'usage' ? <UsagePanel />
+                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
                 : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
