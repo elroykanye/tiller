@@ -13,6 +13,7 @@ pub use outbound::{FileRequest, JiraCreate, Outbound, OutboundFile};
 mod keyring;
 pub mod named_keys;
 mod oauth;
+mod update;
 
 use futures_util::future::try_join_all;
 pub use github::Repository as GitHubRepository;

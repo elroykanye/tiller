@@ -240,6 +240,12 @@ async fn jira_board(State(app): State<Arc<App>>, Query(query): Query<JiraBoardQu
     Ok(Json(board))
 }
 
+async fn get_update(State(app): State<Arc<App>>) -> ResultJson {
+    let value=app.integrations.latest_tiller_release(env!("CARGO_PKG_VERSION")).await
+        .map_err(|reason|error(StatusCode::BAD_GATEWAY,reason))?;
+    Ok(Json(value))
+}
+
 async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
     let reference = app.engine.bundled_settings_reference();
     Json(json!({
@@ -7013,6 +7019,7 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/sessions/{id}/history", post(native_sessions::history))
                 .route("/api/chats/{id}/outbox", post(outbox::handle))
                 .route("/api/phone", post(phone::configure))
+                .route("/api/update", get(get_update))
                 .route("/api/chats/{id}/watchers", post(watchers::handle))
                 .route(
                     "/api/projects/{id}/compute",
