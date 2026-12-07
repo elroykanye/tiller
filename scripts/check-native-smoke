@@ -8,7 +8,6 @@ repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
 xvfb=${XVFB:-$(command -v Xvfb || true)}
 [ -x "$xvfb" ] || { echo "Set XVFB to an Xvfb binary." >&2; exit 2; }
-display=${SMOKE_DISPLAY:-:97}
 scratch=$(mktemp -d)
 cat > "$scratch/bus.conf" <<'CONF'
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -19,12 +18,24 @@ cat > "$scratch/bus.conf" <<'CONF'
   <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
 </busconfig>
 CONF
-"$xvfb" "$display" -screen 0 1920x1080x24 -nolisten tcp >"$scratch/xvfb.log" 2>&1 &
+# Xvfb picks a free display itself (-displayfd), so parallel runs never collide on one number; SMOKE_DISPLAY=:N pins it.
+if [ -n "${SMOKE_DISPLAY:-}" ]; then
+  "$xvfb" "$SMOKE_DISPLAY" -screen 0 1920x1080x24 -nolisten tcp >"$scratch/xvfb.log" 2>&1 &
+else
+  "$xvfb" -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
+fi
 xpid=$!
 trap 'kill "$xpid" 2>/dev/null || true; rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
+display=${SMOKE_DISPLAY:-}
+tries=0
+while [ -z "$display" ] && [ "$tries" -lt 50 ]; do
+  [ -s "$scratch/display" ] && display=:$(tr -d '[:space:]' < "$scratch/display")
+  tries=$((tries + 1)); sleep 0.1
+done
 sleep 1
-kill -0 "$xpid" || { cat "$scratch/xvfb.log" >&2; exit 1; }
+kill -0 "$xpid" && [ -n "$display" ] || { cat "$scratch/xvfb.log" >&2; exit 1; }
+echo "check-native-smoke: X display $display" >&2
 # The two walks share one init script; a parse error there would only show as a silent timeout.
 cat crates/desktop/tests/teams-walk.js crates/desktop/tests/smoke.js > "$scratch/init.js"
 node --check "$scratch/init.js"
