@@ -65,7 +65,7 @@ describe('the conversation feed', () => {
     const user = userEvent.setup();
     render(<Harness start={base()} />);
     const card = screen.getByRole('group', { name: /Edit crates/ });
-    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Reject', 'Allow, and let Platform edit without asking', 'Allow']);
+    expect(within(card).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Reject', 'Allow all edits', 'Allow']);
     await user.click(within(card).getByRole('button', { name: 'Allow' }));
     expect(card).toHaveAttribute('data-asking', 'false');
     expect(card).toHaveTextContent('Allowed');

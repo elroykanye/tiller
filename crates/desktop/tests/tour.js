@@ -731,6 +731,14 @@ async function tourWalk() {
     await T.step(`inbox ${name}`, () => T.click(item), () => q('main'));
     await closeDialogs();
   }
+  // The ask-before-edits lane's pending edit (Demo data): its needs-you toast, then Open from the toast to the task's
+  // conversation with the edit card (Reject / Allow all edits / Allow), compared with the prototype's task-chat.
+  const toast = () => q('[role="region"][aria-label="Notifications"]');
+  const waitingRow = () => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => /Apply edit to/.test(b.textContent));
+  await T.step('needs-you toast for a pending edit', () => T.waitFor(() => toast() || null, 300), toast, { mayNotChange: true });
+  const openFromToast = toast() && T.byLabel('Open', toast()) || (toast() && [...toast().querySelectorAll('button')].find(b => b.textContent.trim() === 'Open'));
+  if (openFromToast) await T.step('open the pending edit from the toast', () => T.click(openFromToast), () => q('main .c-card[data-asking="true"]') || q('main'), { prototype: 'task-chat' });
+  else if (waitingRow()) await T.step('open the pending edit task', () => T.click(waitingRow()), () => q('main'), { prototype: 'task-chat' });
   await T.step('New team wizard', () => T.click(T.startsWith('New team')), () => dialog('New team') || anyDialog(), { prototype: 'wizard-0' });
   for (let i = 1; i <= 5 && anyDialog(); i++) {
     const next = T.byLabel('Next', anyDialog());

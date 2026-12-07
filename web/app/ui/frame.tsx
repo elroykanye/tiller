@@ -316,6 +316,19 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
   const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  // The needs-you toast (prototype toast(title, note, id)): a task that starts waiting on you while another is open.
+  // Only a change counts: tasks already waiting when the window opened are in the bell and the sidebar, not toasted.
+  const [toasts, setToasts] = useState<{ id: string; title: string; note: string }[]>([]);
+  const waitingBefore = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const now = new Set(workspace.tasks.filter((t) => t.state === 'needs').map((t) => t.id));
+    const before = waitingBefore.current;
+    waitingBefore.current = now;
+    if (!before) return;
+    const fresh = workspace.tasks.filter((t) => t.state === 'needs' && !before.has(t.id) && t.id !== current?.id);
+    if (fresh.length) setToasts((list) => [...list.filter((x) => !fresh.some((f) => f.id === x.id)), ...fresh.map((t) => ({ id: t.id, title: t.title, note: t.note }))].slice(-3));
+  }, [workspace.tasks, current?.id]);
+  const dropToast = (id: string) => setToasts((list) => list.filter((x) => x.id !== id));
   // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
   // you which no decision already covers (sample data, a solo run).
   const decisions: Decision[] = useMemo(() => (team?.teams ?? []).flatMap((t) => teamDecisions(t, team?.pendingEdits ?? [])), [team]);
@@ -774,6 +787,24 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {modeLabel && <span className={classes.statusLow}>{modeLabel}</span>}
         </Group>
       </footer>
+      {toasts.length > 0 && (
+        <div className="c-toasts" role="region" aria-label="Notifications">
+          {toasts.map((x) => (
+            <div key={x.id} className="c-toast" role="status">
+              <span className="c-toast-icon" aria-hidden="true"><Bell size={15} /></span>
+              <div className="c-toast-body">
+                <b>{x.title} needs you</b>
+                {x.note && <p>{x.note}</p>}
+                <div className="c-toast-acts">
+                  <button type="button" className="c-btn c-btn-primary" onClick={() => { dropToast(x.id); openTask(x.id); }}>Open</button>
+                  <button type="button" className="c-btn" onClick={() => dropToast(x.id)}>Later</button>
+                </div>
+              </div>
+              <button type="button" className="c-ib c-toast-x" aria-label="Dismiss" onClick={() => dropToast(x.id)}><X size={14} aria-hidden="true" /></button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {overlay === 'palette' && (
         <Dialog label="Command menu" onClose={() => setOverlay(null)}>

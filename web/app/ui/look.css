@@ -237,3 +237,11 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-srow:last-child { border-bottom: 0; }
 .c-srow-l { flex: 1; min-width: 0; }
 .c-srow .c-field { width: auto; max-width: 180px; }
+.c-toasts { /* prototype .toasts: bottom right, above the status bar. */ position: fixed; right: 16px; bottom: 40px; z-index: 60; display: flex; flex-direction: column; gap: 8px; }
+.c-toast { /* prototype .toast: 340px, raised, 11px 13px. */ width: 340px; display: flex; gap: 10px; padding: 11px 13px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-float); font-size: 13px; }
+.c-toast-icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--orange-soft); color: var(--orange); }
+.c-toast-body { flex: 1; min-width: 0; }
+.c-toast-body b { display: block; font-weight: 600; }
+.c-toast-body p { margin: 1px 0 8px; color: var(--ink-2); font-size: 12.5px; }
+.c-toast-acts { display: flex; gap: 6px; }
+.c-toast-x { align-self: flex-start; margin-left: auto; color: var(--ink-3); }

@@ -7,11 +7,12 @@ import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, typ
 import { RingProgress } from '@mantine/core';
 import { Kbd } from './frame-parts';
 
-type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean };
+type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean; scope?: string };
 // Allowing every later edit changes the lane's permission, so it names the lane and appears only when the lane is known.
 const editAnswers = (policy: Policy | null | undefined): Answer[] => [
   { label: 'Reject', answer: 'Rejected', ghost: true },
-  ...(policy ? [{ label: `Allow, and let ${policy.lane} edit without asking`, answer: 'Allowed, and this lane edits without asking' }] : []),
+  // prototype wording "Allow all edits"; the button's name and tip still say the exact scope (audit: scope before approval).
+  ...(policy ? [{ label: 'Allow all edits', scope: `Allow, and let ${policy.lane} edit without asking`, answer: 'Allowed, and this lane edits without asking' }] : []),
   { label: 'Allow', answer: 'Allowed', primary: true },
 ];
 const COMMAND_ANSWERS: Answer[] = [
@@ -39,7 +40,8 @@ function CardFoot({ question, entry, onAnswer, policy }: { question: string; ent
     <div className="c-card-foot">
       <span className="c-card-q">{question}</span>
       {answersFor(entry, policy).map((a) => (
-        <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}${a.ghost ? ' c-btn-ghost' : ''}`} onClick={() => onAnswer(entry.id, a.answer)}>
+        <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}${a.ghost ? ' c-btn-ghost' : ''}`} aria-label={a.scope} data-tip={a.scope}
+          onClick={() => onAnswer(entry.id, a.answer)}>
           {a.label}
         </button>
       ))}
