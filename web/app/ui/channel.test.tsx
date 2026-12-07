@@ -174,3 +174,22 @@ describe('a reply still arriving', () => {
     expect(document.querySelector('.c-typing')).toBeNull();
   });
 });
+
+describe('the channel height (Manager, frame 258: the channel is the main conversation)', () => {
+  it('is resized from its top edge with the keyboard, and keeps the height you chose', async () => {
+    localStorage.removeItem('tiller.channelHeight');
+    const { unmount } = render(<TeamChannel team={team()} dispatch={vi.fn()} />);
+    const edge = screen.getByRole('separator', { name: 'Resize the team channel' });
+    const chan = screen.getByRole('region', { name: 'Team channel' });
+    expect(chan.style.getPropertyValue('--chan-h')).toBe('');
+    edge.focus();
+    await userEvent.keyboard('{ArrowUp}');
+    const grown = Number(edge.getAttribute('aria-valuenow'));
+    expect(chan.style.getPropertyValue('--chan-h')).toBe(`${grown}px`);
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    expect(Number(edge.getAttribute('aria-valuenow'))).toBe(grown - 48);
+    unmount();
+    render(<TeamChannel team={team()} dispatch={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Team channel' }).style.getPropertyValue('--chan-h')).toBe(`${grown - 48}px`);
+  });
+});

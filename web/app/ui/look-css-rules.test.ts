@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const css = (f: string) => readFileSync(join(__dirname, f), 'utf8');
-const ruleFor = (text: string, selector: string) => text.split('}').find((r) => r.split('{')[0].split(',').map((s) => s.trim()).includes(selector)) ?? '';
+const ruleFor = (text: string, selector: string) => text.split('}').find((r) => r.split('{')[0].replace(/\/\*[\s\S]*?\*\//g, '').split(',').map((s) => s.trim()).includes(selector)) ?? '';
 
 describe('selected and clipped states', () => {
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
@@ -15,6 +15,18 @@ describe('selected and clipped states', () => {
     expect(rule).toMatch(/text-overflow:\s*ellipsis/);
     expect(rule).toMatch(/overflow:\s*hidden/);
     expect(rule).toMatch(/min-width:\s*0/);
+  });
+});
+
+describe('the board at 900 and 1360 (frame 258)', () => {
+  it('the team channel has real height, not a four-row strip, and can be resized', () => {
+    const rule = ruleFor(css('look-team.css'), '.c-chan');
+    expect(rule).not.toMatch(/height:\s*196px/);
+    expect(rule).toMatch(/height:\s*var\(--chan-h,\s*clamp\(/);
+  });
+  it('on a narrow board the long header buttons drop their labels so Stop stays on the first row', () => {
+    expect(css('look-team.css')).toMatch(/@container board \(max-width: \d+px\)\s*\{\s*\.c-team-btns \.c-tbtn-label\s*\{[^}]*display:\s*none/);
+    expect(ruleFor(css('look-team.css'), '.c-board')).toMatch(/container:\s*board \/ inline-size/);
   });
 });
 

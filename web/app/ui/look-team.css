@@ -6,7 +6,10 @@
    Buttons, chips, segments, fields, labels, sheets, panels, state symbols and key caps come from look.css. */
 
 /* board frame (proto .throw 340/621, .tinfo 341/622, .tbtns 342, .lhint 351-354/635-636, .tb 362) */
-.c-board { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.c-board { /* A size container, so the header can shorten its buttons on a narrow board. */ display: flex; flex-direction: column; min-height: 0; height: 100%; container: board / inline-size; }
+@container board (max-width: 640px) {
+  .c-team-btns .c-tbtn-label { /* Team settings and New team keep their icon and aria-label; Stop stays on the first row. */ display: none; }
+}
 .c-team-row { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; row-gap: 4px; }
 .c-team-info { flex: 1 1 auto; min-width: 0; }
 .c-team-btns { /* prototype .tbtns; a narrow pane wraps whole buttons rather than cutting Stop off (run 6, 900). */ display: flex; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; min-width: 0; margin-bottom: 10px; }
@@ -99,7 +102,9 @@ button.c-lname:hover { color: var(--teal); }
 .c-rule-tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--ink-3); margin-left: auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* team channel (proto .chan 412-425/550/601-603/707-709) */
-.c-chan { border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: 196px; min-height: 0; }
+.c-chan { /* The main conversation (Manager, frame 258): a viewport-sized default, resizable from .c-chan-edge into --chan-h. */ position: relative; border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: var(--chan-h, clamp(240px, 42vh, 460px)); min-height: 0; }
+.c-chan-edge { /* The resize grip on the channel's top border. */ position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; z-index: 2; }
+.c-chan-edge:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
 .c-chan[data-min='true'] { height: 36px; }
 .c-chan-h { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; font-weight: 600; font-size: 12.5px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .c-chan-h em { font-weight: 400; color: var(--ink-3); font-style: normal; font-size: 12px; }

@@ -29,7 +29,7 @@ describe('TeamBoard header', () => {
     expect(screen.getByText('Manager · claude-opus')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Who decides · 6 ask you/ })).toBeTruthy();
     expect(screen.queryByText(/slots/)).toBeNull();
-    expect(screen.getByText('439k / 2M today')).toBeTruthy();
+    expect(screen.getByText('439k / 2M team budget today')).toBeTruthy();
   });
   it('Pause all pauses the team; a paused team offers Resume all', async () => {
     const { props, rerender } = setup();

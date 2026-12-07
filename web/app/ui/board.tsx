@@ -318,15 +318,15 @@ export function TeamBoard(props: TeamBoardProps) {
           <div className="c-team-info"><div className="c-chips">
             <span className="c-chip"><Icon name="layers" />Manager · {team.managerModel.id}</span>
             <button type="button" className="c-chip" data-tip="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
-            <span className="c-chip"><Budget b={team.budget} label="today" className="c-team-bud" /></span>
+            <span className="c-chip"><Budget b={team.budget} label="team budget today" className="c-team-bud" /></span>
           </div></div>
           <div className="c-team-btns">
             <Button variant="default" type="button" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
               {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</Button>
             <Button variant="default" type="button" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</Button>
             <Button variant="filled" type="button" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</Button>
-            <Button variant="default" type="button" data-tip="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</Button>
-            <Button variant="default" type="button" data-tip="New team" onClick={onNewTeam}><Icon name="board" /> New team</Button>
+            <Button variant="default" type="button" data-tip="Team settings: lanes, who decides, limits" aria-label="Team settings" onClick={onTeamSettings}><Icon name="sliders" /> <span className="c-tbtn-label">Team settings</span></Button>
+            <Button variant="default" type="button" data-tip="New team" aria-label="New team" onClick={onNewTeam}><Icon name="board" /> <span className="c-tbtn-label">New team</span></Button>
             <Button variant="default" type="button" className="c-team-stop" onClick={(e) => stopMenu(e.currentTarget)}>Stop <Icon name="down" /></Button>
           </div>
         </div>

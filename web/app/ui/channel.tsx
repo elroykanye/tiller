@@ -1,7 +1,7 @@
 // The team channel (prototype.html: the .chan strip under the board; drawChan and chanSend). Letters are the engine's
 // team.channel; a message is a `message` command. Replies come from the manager and lanes through the engine, never
 // from this component.
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Letter, NativeSessionInspection, Team } from '../../lib/teams-api';
 import { request } from '../../lib/runner';
 import { threadsFor, type Thread } from './channel-thread';
@@ -9,6 +9,12 @@ import { channelRows } from './channel-fold';
 import { Icon } from './team-icons';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 import { Button } from '@mantine/core';
+
+const CHAN_KEY = 'tiller.channelHeight';
+const CHAN_MIN = 120;
+const CHAN_MAX = 900;
+const CHAN_STEP = 24;
+const CHAN_DEFAULT = 320;
 
 /** HH:MM of an ISO time in the team's configured time zone; invariant digits. */
 export function teamClock(iso: string, timeZone: string): string {
@@ -72,6 +78,19 @@ function useThreads(team: Team): Map<string, Thread & { target: Target }> {
 
 export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChannelProps) {
   const [min, setMin] = useState(false);
+  // The channel is the main conversation (spec: a real chat): a viewport-sized default, resizable from its top edge,
+  // and the height you choose is kept for the next board.
+  const chanRef = useRef<HTMLElement>(null);
+  const [height, setHeight] = useState<number | null>(() => {
+    const kept = Number(typeof localStorage === 'undefined' ? NaN : localStorage.getItem(CHAN_KEY));
+    return Number.isFinite(kept) && kept >= CHAN_MIN ? kept : null;
+  });
+  const currentHeight = () => height ?? (Math.round(chanRef.current?.getBoundingClientRect().height ?? 0) || CHAN_DEFAULT);
+  const resize = (h: number) => {
+    const next = Math.max(CHAN_MIN, Math.min(CHAN_MAX, Math.round(h)));
+    setHeight(next);
+    try { localStorage.setItem(CHAN_KEY, String(next)); } catch { /* storage off: the height lasts this view */ }
+  };
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
@@ -146,7 +165,23 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
   };
 
   return (
-    <section className="c-chan" data-min={min} aria-label="Team channel">
+    <section className="c-chan" data-min={min} aria-label="Team channel" ref={chanRef}
+      style={height !== null && !min ? ({ '--chan-h': `${height}px` } as CSSProperties) : undefined}>
+      {!min && (
+        <div className="c-chan-edge" role="separator" aria-orientation="horizontal" aria-label="Resize the team channel" tabIndex={0}
+          aria-valuemin={CHAN_MIN} aria-valuemax={CHAN_MAX} aria-valuenow={height ?? undefined}
+          onKeyDown={(e) => {
+            const step = e.key === 'ArrowUp' ? CHAN_STEP : e.key === 'ArrowDown' ? -CHAN_STEP : 0;
+            if (!step) return;
+            e.preventDefault(); resize(currentHeight() + step);
+          }}
+          onPointerDown={(e) => {
+            const y0 = e.clientY; const h0 = currentHeight();
+            const move = (ev: PointerEvent) => resize(h0 + (y0 - ev.clientY));
+            const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+            window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+          }} />
+      )}
       <div className="c-chan-h">
         Team channel <em>the manager, every lane, and you</em>
         <button type="button" className="c-ib" onClick={() => setMin(!min)} aria-label={min ? 'Show the channel' : 'Hide the channel'}>
