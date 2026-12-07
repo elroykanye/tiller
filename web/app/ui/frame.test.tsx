@@ -145,7 +145,7 @@ describe('the Calm frame', () => {
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
     expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(SETTINGS_GROUPS.flatMap((g) => g.sections));
-    expect(SETTINGS_GROUPS.flatMap((g) => g.sections)).toHaveLength(19);
+    expect(SETTINGS_GROUPS.flatMap((g) => g.sections)).toHaveLength(20);
   });
 
   it('jumps to the nth task with Ctrl and a digit', async () => {

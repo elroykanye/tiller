@@ -8,6 +8,7 @@ import { Kbd, Segmented } from './frame-parts';
 import { SectionList } from './layout-parts';
 import { ConnectorsSection } from './connectors';
 import { PhoneAccess } from './phone-access';
+import { GamingMode, Updates } from './gaming-updates';
 import { PiRuntimeSettings } from './pi-runtime-settings';
 import { McpSettings } from './mcp-settings';
 import { PiModelProfiles } from './pi-model-profiles';
@@ -25,20 +26,20 @@ import { Button } from '@mantine/core';
 
 export const SETTINGS_GROUPS = [
   { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
-  { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
+  { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides', 'Diagnostics'] },
   { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
   { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
-  { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Workspace backup', 'Diagnostics'] },
+  { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Gaming mode', 'Workspace backup'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
-  Models: 'model gpt claude chat build review thinking', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
+  Models: 'model gpt claude chat build review thinking', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
   'Project overrides': 'project compaction retry transport', 'Project resources': 'rules skills extensions prompts tools cache inventory',
-  Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export',
+  Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export update install upgrade',
   'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
   Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
   Schedules: 'cron recurring loop', Appearance: 'theme dark light', 'Workspace backup': 'export import restore', Keyboard: 'shortcuts',
@@ -163,12 +164,14 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Project overrides' && <PiProjectOptions />}
         {section === 'Project resources' && <PiResources />}
         {section === 'Packages' && <PiPackages />}
-        {section === 'Diagnostics' && <PiDiagnostics />}
+        {section === 'Diagnostics' && <><PiDiagnostics /><Updates /></>}
         {section === 'MCP servers' && <McpSettings />}
         {/* Moved from the rail (plan 3.7); row 6 makes it Connectors: every account, your scripts, keys and the ticket board. */}
         {section === 'Connectors' && <ConnectorsSection />}
         {/* Row 7: the phone page over your tailnet, turned on and paired from here. */}
         {section === 'Phone access' && <PhoneAccess />}
+        {/* Row 8: gaming mode and the update prompt, disabled with the reason until the engine throttles and checks. */}
+        {section === 'Gaming mode' && <GamingMode />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
         {section === 'Appearance' && (

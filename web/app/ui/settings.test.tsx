@@ -27,10 +27,10 @@ describe('Settings sections', () => {
   it('groups the sections under five short headings, as the prototype groups its nav', () => {
     expect(SETTINGS_GROUPS).toEqual([
       { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
-      { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
+      { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides', 'Diagnostics'] },
       { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
       { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
-      { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Workspace backup', 'Diagnostics'] },
+      { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Gaming mode', 'Workspace backup'] },
     ]);
     expect(SETTINGS_GROUPS.every((g) => g.sections.length <= 4)).toBe(true);
     serve();

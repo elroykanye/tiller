@@ -368,3 +368,9 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-connectors section { display: grid; gap: 8px; align-content: start; }
 .c-conn-list { list-style: none; margin: 0; padding: 0; }
 .c-phone-code { /* The one-time pairing code, read off the screen and typed on the phone. */ font: 500 15px var(--mono); letter-spacing: .04em; padding: 2px 6px; border-radius: 6px; background: var(--sunk); }
+.c-desk { /* The Student and Researcher desks (row 8, frames 132 and 135): one column of labelled fields, buttons on their own rows. */ display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.c-desk .c-desk-row { /* A label beside its field, the label kept on one line. */ display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: center; gap: 12px; flex: 1; min-width: 0; }
+.c-desk .c-desk-row > span { white-space: nowrap; color: var(--ink-2); font-size: 13px; }
+.c-desk .c-desk-row > textarea { align-self: start; }
+.c-desk .c-crow { align-items: center; }
+.c-desk .c-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

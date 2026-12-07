@@ -275,3 +275,10 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
     expect(ruleFor(look(), "input[type='search'].c-field")).toMatch(/appearance:\s*none/);
   });
 });
+
+describe('the desks (frames 132 and 135)', () => {
+  it('keeps each desk label on one line beside its field', () => {
+    expect(ruleFor(css('look.css'), '.c-desk .c-desk-row')).toMatch(/grid-template-columns:\s*\d+px/);
+    expect(ruleFor(css('look.css'), '.c-desk .c-desk-row > span')).toMatch(/white-space:\s*nowrap/);
+  });
+});
