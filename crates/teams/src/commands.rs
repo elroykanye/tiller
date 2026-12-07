@@ -246,7 +246,6 @@ pub(crate) fn apply(
     let kind = field(c, "kind", 64)?;
     if kind == "resume_team"
         && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
-        && team["limits"]["exhaustion"] == "pause"
     {
         return Err(conflict("Raise the daily budget before resuming the team"));
     }

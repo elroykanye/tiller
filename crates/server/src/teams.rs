@@ -542,7 +542,7 @@ fn desired_model(
     lane: Option<&Value>,
 ) -> Result<tiller_teams::Model, String> {
     let requested = lane.map(|l| &l["model"]).unwrap_or(&team["managerModel"]);
-    let mut model: tiller_teams::Model = if requested["strategy"] == "opposite_vendor" {
+    let model: tiller_teams::Model = if requested["strategy"] == "opposite_vendor" {
         let task = team["tasks"].as_array().into_iter().flatten().find(|t| {
             lane.is_some_and(|l| t["laneId"] == l["id"])
                 && matches!(t["state"].as_str(), Some("queued" | "backlog"))
@@ -605,12 +605,6 @@ fn desired_model(
         })).ok_or("Pi has no available model for this team provider. Refresh the catalog or connect the provider.")?;
         tiller_teams::Model { provider: requested.provider, id: selected }
     };
-    if lane.is_some()
-        && team["limits"]["exhaustion"] == "smaller"
-        && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
-    {
-        model=serde_json::from_value(team["limits"]["smallerModels"][&model.provider].clone()).map_err(|_|"Team budget reached. Configure a smaller model for this provider or raise the limit")?;
-    }
     Ok(model)
 }
 
@@ -2109,45 +2103,7 @@ pub(super) async fn native(
                 .iter()
                 .find(|l| l["id"] == id)
                 .ok_or("Lane removed")?;
-            let model = &lane["session"]["model"];
-            let fallback = team["limits"]["exhaustion"] == "smaller"
-                && model["provider"]
-                    .as_str()
-                    .is_some_and(|p| team["limits"]["smallerModels"][p] == *model);
-            if (full && !fallback)
-                || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
-            {
-                let claim = active_delivery
-                    .and_then(|d| d["details"]["key"].as_str())
-                    .and_then(|k| k.strip_prefix("peer:"));
-                if full
-                    && !fallback
-                    && team["limits"]["exhaustion"] == "smaller"
-                    && let Some(claim) = claim
-                    && model["provider"]
-                        .as_str()
-                        .is_some_and(|p| team["limits"]["smallerModels"][p].is_object())
-                {
-                    match store.record(
-                        &binding.project,
-                        &binding.team,
-                        &format!("fallback-{claim}"),
-                        tiller_teams::RuntimeEvent::FallbackRequested {
-                            lane_id: id.into(),
-                            session_id: session.into(),
-                            claim: claim.into(),
-                        },
-                        evidence_now() as i64,
-                    ) {
-                        Ok(_) => {
-                            return Ok(
-                                json!({"allowed":false,"reason":"Budget reached. The assigned lane will continue from its checkpoint with the configured smaller model."}),
-                            );
-                        }
-                        Err(Error::Conflict(_)) => {}
-                        Err(e) => return Err(format!("{e:?}")),
-                    }
-                }
+            if full || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64() {
                 return Ok(json!({"allowed":false,"reason":"The daily token budget was reached"}));
             }
             let key = active_delivery.and_then(|d| d["details"]["key"].as_str());

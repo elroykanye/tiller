@@ -250,22 +250,13 @@ pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
         && lane["taskId"].is_null()
         && lane["mailSlot"].is_null()
         && !consumed(&lane["budget"])
-        && (!consumed(&team["budget"])
-            || (team["limits"]["exhaustion"] == "smaller"
-                && lane["session"]["model"].is_object()
-                && lane["session"]["model"]["provider"]
-                    .as_str()
-                    .is_some_and(|p| {
-                        lane["session"]["model"] == team["limits"]["smallerModels"][p]
-                    })))
+        && !consumed(&team["budget"])
 }
 fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
 }
 pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
-    let pause_team = team["state"] == "active"
-        && team["limits"]["exhaustion"] == "pause"
-        && consumed(&team["budget"]);
+    let pause_team = team["state"] == "active" && consumed(&team["budget"]);
     for lane in team["lanes"].as_array_mut().unwrap() {
         if !matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
             continue;
@@ -676,8 +667,6 @@ pub(crate) fn apply(
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
             let full = consumed(&team["budget"]);
-            let fallback = team["limits"]["smallerModels"].clone();
-            let smaller = team["limits"]["exhaustion"] == "smaller";
             let task = find(team, "tasks", &task_id)?;
             if !matches!(task["state"].as_str(), Some("backlog" | "queued"))
                 || !task["laneId"].is_null() && task["laneId"] != lane_id
@@ -697,17 +686,7 @@ pub(crate) fn apply(
             {
                 return Err(conflict("Lane cannot dispatch"));
             }
-            if full {
-                let provider = l["session"]["model"]["provider"].as_str().unwrap_or("");
-                if !smaller
-                    || fallback[provider].is_null()
-                    || l["session"]["model"] != fallback[provider]
-                {
-                    return Err(conflict(
-                        "Team budget exhausted; pause or switch to configured smaller model",
-                    ));
-                }
-            }
+            if full { return Err(conflict("Team budget exhausted; raise the budget before starting more work")); }
             l["taskId"] = json!(task_id);
             l["state"] = json!("running");
             l["session"]["status"] = json!("starting");
@@ -1134,6 +1113,19 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn switching_to_a_smaller_model_cannot_bypass_the_team_budget() {
+        let small=json!({"provider":"test","id":"small"});
+        let mut team=json!({"id":"team","state":"active","source":{"kind":"conversation"},"limits":{"exhaustion":"smaller","smallerModels":{"test":small}},
+            "budget":{"used":100,"limit":100},"channel":[],"lanes":[{"id":"lane","state":"idle","taskId":null,"mailSlot":null,
+            "budget":{"used":0,"limit":100},"session":{"id":"pi","model":small}}]});
+        assert!(!mail_slot_available(&team,&team["lanes"][0]));
+        enforce_limits(&mut team,"now");
+        assert_eq!(team["state"],"paused");
+        assert_eq!(team["lanes"][0]["state"],"paused");
+        assert!(crate::commands::apply(&mut team,&json!({"kind":"resume_team"}),0,"now").is_err());
+    }
 
     #[test]
     fn lane_cannot_declare_its_own_work_complete_without_review() {
