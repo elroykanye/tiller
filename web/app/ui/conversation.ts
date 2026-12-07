@@ -33,6 +33,8 @@ export interface Conversation {
   contextPercent: number | null;
   /** The native Pi session and owning project, when the engine reports both. */
   nativeSession?: { projectId: string; sessionId: string } | null;
+  /** Chat ID for chat-owned history/compaction routes, when explicitly reported. */
+  historyChatId?: string | null;
   entries: ChatEntry[];
   /** The model this session reports (audit #13); null or absent when it names none: never a default. */
   model?: string | null;

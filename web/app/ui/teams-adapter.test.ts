@@ -245,6 +245,13 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
   });
   const snapshot = (...s: SoloTask[]) => ({ cursor: 1, teams: [], templates: [], soloTasks: s }) as Snapshot;
 
+  it('does not attach a different chat to a solo task', () => {
+    const wrong = read('a', 'other conversation', 'a.txt');
+    wrong.chatId = 'wrong-chat';
+    expect(soloConversations(snapshot(solo('a')), { a: wrong }).a).toBeUndefined();
+    expect(soloChanges(snapshot(solo('a')), { a: wrong }).a).toBeUndefined();
+  });
+
   it('uses only a native session identity supplied by the engine for a solo task', () => {
     const result = read('a', 'did a', 'a.txt');
     result.nativeSession = { projectId: 'p1', sessionId: 'native-a' };

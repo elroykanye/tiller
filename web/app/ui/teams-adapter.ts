@@ -49,12 +49,12 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
   const out: Record<string, Conversation> = {};
   for (const solo of snapshot.soloTasks ?? []) {
     const read = reads[solo.id];
-    if (!read || read.runId !== solo.id) continue;
+    if (!read || read.runId !== solo.id || read.chatId !== solo.chatId) continue;
     const entries: ChatEntry[] = read.messages.map((m, i) => m.speaker === 'You'
       ? { kind: 'you', id: `${solo.id}:${i}`, text: m.text }
       : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text });
     const model = read.runModel ? (read.fallbackFrom ? `${read.runModel}, handed over from ${read.fallbackFrom}` : read.runModel) : null;
-    out[solo.id] = { running: SOLO[read.status] === 'running', policy: null, contextPercent: null, entries, model, nativeSession: read.nativeSession ?? null };
+    out[solo.id] = { running: SOLO[read.status] === 'running', policy: null, contextPercent: null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
   }
   return out;
 }
@@ -64,7 +64,7 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
   const out: Record<string, TaskChanges> = {};
   for (const solo of snapshot.soloTasks ?? []) {
     const read = reads[solo.id];
-    if (!read || read.runId !== solo.id) continue;
+    if (!read || read.runId !== solo.id || read.chatId !== solo.chatId) continue;
     out[solo.id] = { files: parseUnifiedDiff(read.patch).map((d) => ({ path: d.path, status: d.status, added: d.added, removed: d.removed, edits: [d], uncaptured: 0 })) };
   }
   return out;

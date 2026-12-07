@@ -451,7 +451,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
                 : panel === 'integrations' ? <IntegrationsPanel />
                 : panel === 'usage' ? <UsagePanel />
-                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
+                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
                 : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
