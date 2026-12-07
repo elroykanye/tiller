@@ -31,7 +31,7 @@ export function HarnessSettings() {
     finally { setBusy(false); }
   };
   if (!data) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading harness settings…'}</p>;
-  return <section aria-label="Harness settings">
+  return <section className="c-controls" aria-label="Harness settings">
     <p className="c-meta">These settings apply to Tiller-managed workflows. Pi sessions discover their project instructions through Pi.</p>
     <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0 }}>
       <label className="c-field-row">Routing mode <select className="c-field" value={String(data.settings.routing_mode ?? 'conversation')} onChange={(event) => change('routing_mode', event.target.value)}>
