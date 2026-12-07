@@ -1797,8 +1797,17 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     let wait_for_answer = |answer: &'static str| {
         let session = &session;
         async move {
-        tokio::time::timeout(Duration::from_secs(35),async {
+        let mut approved = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(90),async {
             loop {
+                let history=request(router,session,None).await;
+                for item in history["approvals"].as_array().unwrap() {
+                    let key=item["id"].as_str().unwrap();
+                    if approved.insert(key.to_owned()) {
+                        assert!(matches!(item["tool"].as_str(),Some("edit"|"prepare_npm_dependencies")),"unexpected approval: {item}");
+                        request(router,&format!("{session}/edits/{key}"),Some(json!({"approved":true,"epoch":item["epoch"]}))).await;
+                    }
+                }
                 let state = request(router,"/api/state",None).await;
                 let row = state["chats"].as_array().unwrap().iter().find(|row|row["id"]==chat).unwrap();
                 if row["busy"]==false {
@@ -5704,7 +5713,8 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
         }
     }).await.expect("The retried command did not finish");
     let before_takeover = registry.entries(id).unwrap();
-    let installed = tiller_desktop::install_pi(&state).unwrap();
+    let mut installed = tiller_desktop::install_pi(&state).unwrap();
+    installed.claude_bridge = root.join("fixture-provider.mjs");
     let engine = tiller_providers::Engine::new(
         state,tiller_server::claude_executable(),installed.claude_bridge.clone()
     ).unwrap().with_pi(installed);
