@@ -50,6 +50,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
     # your own keyring: gnome-keyring creates a login keyring in the scratch HOME, unlocked with a fixed test password,
     # and is killed when the walk ends; the scratch folder is removed on exit.
     scratch=$1; shift
+    mkdir -p -m 700 "$XDG_CACHE_HOME" "$XDG_DATA_HOME/keyrings"
     printf %s tiller-smoke-keyring | gnome-keyring-daemon --unlock --foreground --components=secrets >"$scratch/keyring.log" 2>&1 &
     keyring=$!
     tries=0
