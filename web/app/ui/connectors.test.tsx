@@ -1,17 +1,23 @@
-// Connectors (TILLER-SPEC-0.1.0 section 6, row 6). The accounts the engine connects (GET /api/integrations, tokens kept in
-// the system keyring) are live; your own script connectors, the keys they take and the ticket board wait for engine
-// routes, so they are shown disabled with the reason and never take a key or a query Tiller could not keep or run.
+// Connectors (TILLER-SPEC-0.1.0 section 6, row 6). Every shape below is the engine's own:
+// - accounts: GET /api/integrations, tokens kept in the system keyring;
+// - script connectors: GET/POST /api/connectors/scripts -> {scripts:[{name,command,keys}]}, DELETE …/{name} -> {name,deleted}
+//   (crates/server/src/script_connectors.rs:13-38; Script is {name,command,keys}, crates/connectors/src/scripts.rs:13-17);
+// - keys: GET /api/keys -> {keys:[{name,usedBy}]}, PUT /api/keys/{name} {value} -> {name,stored}, DELETE -> {name,deleted}
+//   (script_connectors.rs:39-81): write-only, so no value ever comes back and none is ever shown;
+// - the ticket board: GET /api/integrations/jira/board?jql=&next= -> {issues:[{key,title,status,statusCategory,priority,
+//   assignee,url}],next} (crates/integrations/src/jira_board.rs:44,127), or 400 {error} with the reason (lib.rs:237-240).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { ConnectorsSection } from './connectors';
 
 const calls: { url: string; method: string; body?: unknown }[] = [];
-function serve(handler: (url: string) => unknown) {
+function serve(handler: (url: string, method: string, body?: unknown) => unknown) {
   calls.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    calls.push({ url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    const body = handler(url);
+    const sent = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method: init?.method ?? 'GET', body: sent });
+    const body = handler(url, init?.method ?? 'GET', sent);
     return body instanceof Error ? new Response(JSON.stringify({ error: body.message }), { status: 400 }) : new Response(JSON.stringify(body ?? {}), { status: body === undefined ? 404 : 200 });
   }));
 }
@@ -54,45 +60,135 @@ describe('accounts', () => {
   it('shows the engine’s reason when the accounts cannot be read', async () => {
     serve(() => new Error('Keyring locked'));
     render(<ConnectorsSection />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Keyring locked');
+    // Every section now reads the engine, so each shows its own reason; this one is the accounts'.
+    expect(await within(screen.getByRole('region', { name: 'Accounts' })).findByRole('alert')).toHaveTextContent('Keyring locked');
   });
 });
 
 describe('your own connectors and keys', () => {
-  it('shows the script connector form disabled with the reason, so no script is taken that could not run', async () => {
-    serve((url) => (url === '/api/integrations' ? all : undefined));
+  it('lists the engine’s script connectors, adds one, and removes one', async () => {
+    let scripts = [{ name: 'jira', command: '/usr/bin/jira-cli', keys: ['JIRA_TOKEN'] }];
+    serve((url, method, body) => {
+      if (url === '/api/integrations') return all;
+      if (url === '/api/keys') return { keys: [] };
+      if (url === '/api/connectors/scripts' && method === 'POST') { scripts = [...scripts, body as typeof scripts[0]]; return { scripts }; }
+      if (url === '/api/connectors/scripts') return { scripts };
+      if (url === '/api/connectors/scripts/jira' && method === 'DELETE') { scripts = scripts.filter((x) => x.name !== 'jira'); return { name: 'jira', deleted: true }; }
+      return undefined;
+    });
+    const user = userEvent.setup();
     render(<ConnectorsSection />);
     const section = await screen.findByRole('region', { name: 'Your script connectors' });
-    for (const box of within(section).getAllByRole('textbox')) expect(box).toBeDisabled();
-    expect(within(section).getByRole('button', { name: 'Add connector' })).toBeDisabled();
-    expect(within(section).getByRole('textbox', { name: 'Command' })).toHaveAccessibleDescription(/engine cannot run your own connector scripts yet/);
+    const list = await within(section).findByRole('list', { name: 'Script connectors' });
+    expect(within(list).getByRole('listitem')).toHaveTextContent('jira/usr/bin/jira-cliKeys: JIRA_TOKEN');
+    await user.type(within(section).getByRole('textbox', { name: 'Name' }), 'slack');
+    await user.type(within(section).getByRole('textbox', { name: 'Command' }), '/usr/bin/slack-cli');
+    await user.type(within(section).getByRole('textbox', { name: 'Keys it needs' }), 'SLACK_TOKEN, SLACK_TEAM');
+    await user.click(within(section).getByRole('button', { name: 'Add connector' }));
+    expect(calls.find((c) => c.method === 'POST' && c.url === '/api/connectors/scripts')?.body)
+      .toEqual({ name: 'slack', command: '/usr/bin/slack-cli', keys: ['SLACK_TOKEN', 'SLACK_TEAM'] });
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(2));
+    expect(within(section).getByRole('textbox', { name: 'Name' })).toHaveValue('');
+    await user.click(within(list).getByRole('button', { name: 'Remove jira' }));
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/connectors/scripts/jira')).toBe(true);
+    await waitFor(() => expect(within(list).getAllByRole('listitem').map((r) => r.textContent)).toEqual([expect.stringContaining('slack')]));
   });
 
-  it('never takes a key it could not keep: the key field is disabled and says why', async () => {
-    serve((url) => (url === '/api/integrations' ? all : undefined));
+  it('shows the engine’s reason when a script is refused, and keeps what was typed', async () => {
+    serve((url, method) => (url === '/api/integrations' ? all : url === '/api/keys' ? { keys: [] }
+      : url === '/api/connectors/scripts' && method === 'POST' ? new Error('Key PATH is reserved.') : url === '/api/connectors/scripts' ? { scripts: [] } : undefined));
+    const user = userEvent.setup();
+    render(<ConnectorsSection />);
+    const section = await screen.findByRole('region', { name: 'Your script connectors' });
+    await user.type(within(section).getByRole('textbox', { name: 'Name' }), 'bad');
+    await user.type(within(section).getByRole('textbox', { name: 'Command' }), '/usr/bin/true');
+    await user.type(within(section).getByRole('textbox', { name: 'Keys it needs' }), 'PATH');
+    await user.click(within(section).getByRole('button', { name: 'Add connector' }));
+    expect(await within(section).findByRole('alert')).toHaveTextContent('Key PATH is reserved.');
+    expect(within(section).getByRole('textbox', { name: 'Name' })).toHaveValue('bad');
+  });
+
+  it('keeps a key write-only: saves it, clears the field, lists only names and who uses them', async () => {
+    let keys: { name: string; usedBy: string[] }[] = [];
+    serve((url, method) => {
+      if (url === '/api/integrations') return all;
+      if (url === '/api/connectors/scripts') return { scripts: [] };
+      if (url === '/api/keys') return { keys };
+      if (url === '/api/keys/JIRA_TOKEN' && method === 'PUT') { keys = [{ name: 'JIRA_TOKEN', usedBy: ['jira'] }]; return { name: 'JIRA_TOKEN', stored: true }; }
+      if (url === '/api/keys/JIRA_TOKEN' && method === 'DELETE') { keys = []; return { name: 'JIRA_TOKEN', deleted: true }; }
+      return undefined;
+    });
+    const user = userEvent.setup();
     render(<ConnectorsSection />);
     const section = await screen.findByRole('region', { name: 'Keys' });
     const value = within(section).getByLabelText('Key value');
-    expect(value).toBeDisabled();
     expect(value).toHaveAttribute('type', 'password');
-    expect(value).toHaveAccessibleDescription(/engine cannot store a custom key in the system keyring yet/);
+    await user.type(within(section).getByRole('textbox', { name: 'Key name' }), 'JIRA_TOKEN');
+    await user.type(value, 'secret-fixture-value');
+    await user.click(within(section).getByRole('button', { name: 'Save key' }));
+    expect(calls.find((c) => c.method === 'PUT')).toEqual({ url: '/api/keys/JIRA_TOKEN', method: 'PUT', body: { value: 'secret-fixture-value' } });
+    const list = await within(section).findByRole('list', { name: 'Stored keys' });
+    expect(within(list).getByRole('listitem')).toHaveTextContent('JIRA_TOKENUsed by jira');
+    expect(value).toHaveValue('');
+    expect(document.body.textContent).not.toContain('secret-fixture-value');
+    await user.click(within(list).getByRole('button', { name: 'Remove JIRA_TOKEN' }));
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/keys/JIRA_TOKEN')).toBe(true);
+    await waitFor(() => expect(within(section).queryByRole('list', { name: 'Stored keys' })).toBeNull());
+  });
+
+  it('says why keys cannot be listed when the keyring is unavailable', async () => {
+    serve((url) => (url === '/api/integrations' ? all : url === '/api/connectors/scripts' ? { scripts: [] } : url === '/api/keys' ? new Error('The system keyring is locked.') : undefined));
+    render(<ConnectorsSection />);
+    const section = await screen.findByRole('region', { name: 'Keys' });
+    expect(await within(section).findByRole('alert')).toHaveTextContent('The system keyring is locked.');
   });
 });
 
+const issue = (key: string, statusCategory: string, status: string) =>
+  ({ key, title: `Fix ${key}`, status, statusCategory, priority: 'High', assignee: 'Elroy', url: `https://x.atlassian.net/browse/${key}` });
+
 describe('the ticket board', () => {
-  it('asks for Jira first while Jira is not connected', async () => {
-    serve((url) => (url === '/api/integrations' ? all : undefined));
+  it('asks for Jira first while Jira is not connected, and reads no board', async () => {
+    serve((url) => (url === '/api/integrations' ? all : url === '/api/connectors/scripts' ? { scripts: [] } : url === '/api/keys' ? { keys: [] } : undefined));
     render(<ConnectorsSection />);
     const section = await screen.findByRole('region', { name: 'Ticket board' });
-    expect(section).toHaveTextContent('Connect Jira above to see your sprint or ticket board here.');
+    expect(section).toHaveTextContent('Jira is not connected, so there is no board to show. Connect Jira above to see your sprint or ticket board here.');
+    expect(calls.some((c) => c.url.startsWith('/api/integrations/jira/board'))).toBe(false);
   });
 
-  it('with Jira connected, shows the board query disabled with the reason until the engine can read it', async () => {
-    serve((url) => (url === '/api/integrations' ? { ...all, jira: { ...off, connected: true } } : undefined));
+  it('with Jira connected, reads the board for the query, grouped by status category, and pages with next', async () => {
+    serve((url) => {
+      if (url === '/api/integrations') return { ...all, jira: { ...off, connected: true } };
+      if (url === '/api/connectors/scripts') return { scripts: [] };
+      if (url === '/api/keys') return { keys: [] };
+      if (url === '/api/integrations/jira/board?jql=project%20%3D%20SD') return { issues: [issue('SD-1', 'new', 'To Do'), issue('SD-2', 'indeterminate', 'In Progress')], next: 'c2' };
+      if (url === '/api/integrations/jira/board?jql=project%20%3D%20SD&next=c2') return { issues: [issue('SD-3', 'done', 'Done')], next: null };
+      return undefined;
+    });
+    const user = userEvent.setup();
     render(<ConnectorsSection />);
     const section = await screen.findByRole('region', { name: 'Ticket board' });
     const jql = within(section).getByRole('textbox', { name: 'Board query (JQL)' });
-    expect(jql).toBeDisabled();
-    expect(jql).toHaveAccessibleDescription(/engine reads Jira only to plan a team so far/);
+    await user.clear(jql);
+    await user.type(jql, 'project = SD');
+    await user.click(within(section).getByRole('button', { name: 'Show board' }));
+    const todo = await within(section).findByRole('list', { name: 'To do' });
+    expect(within(todo).getByRole('link', { name: /SD-1/ })).toHaveAttribute('href', 'https://x.atlassian.net/browse/SD-1');
+    expect(within(section).getByRole('list', { name: 'In progress' })).toHaveTextContent('SD-2');
+    expect(within(section).queryByRole('list', { name: 'Done' })).toBeNull();
+    await user.click(within(section).getByRole('button', { name: 'More tickets' }));
+    expect(await within(section).findByRole('list', { name: 'Done' })).toHaveTextContent('SD-3');
+    expect(within(section).getByRole('list', { name: 'To do' })).toHaveTextContent('SD-1');
+    expect(within(section).queryByRole('button', { name: 'More tickets' })).toBeNull();
+  });
+
+  it('shows the engine’s reason when the board cannot be read', async () => {
+    serve((url) => (url === '/api/integrations' ? { ...all, jira: { ...off, connected: true } } : url === '/api/connectors/scripts' ? { scripts: [] } : url === '/api/keys' ? { keys: [] }
+      : url.startsWith('/api/integrations/jira/board') ? new Error('No Jira site grants read:jira-work to this connection.') : undefined));
+    const user = userEvent.setup();
+    render(<ConnectorsSection />);
+    const section = await screen.findByRole('region', { name: 'Ticket board' });
+    await user.click(within(section).getByRole('button', { name: 'Show board' }));
+    expect(await within(section).findByRole('alert')).toHaveTextContent('No Jira site grants read:jira-work to this connection.');
   });
 });

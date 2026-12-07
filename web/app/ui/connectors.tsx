@@ -2,12 +2,14 @@
 // Connectors (TILLER-SPEC-0.1.0 section 6, row 6). Shown in Settings, in place of the old four-account Integrations list.
 // - Accounts: every account the engine connects (GET /api/integrations, in the engine's own order), with Connect,
 //   Cancel and Disconnect; the engine keeps each token in the system keyring.
-// - Your script connectors and Keys: connectors built from your own scripts, each with keys injected only into the
-//   script's process. The engine has no connector runner and no keyring write route yet, so both forms are shown disabled
-//   with that reason: Tiller never takes a script it cannot run or a key it cannot keep.
-// - Ticket board: the sprint or ticket board of a connected Jira. The engine reads Jira only to plan a team so far, so the
-//   board's query is shown disabled with that reason until a read route exists.
-import { useCallback, useEffect, useState } from 'react';
+// - Your script connectors: GET/POST /api/connectors/scripts {name,command,keys} and DELETE …/{name}
+//   (crates/server/src/script_connectors.rs:13-38). Each key is injected only into its script's process.
+// - Keys: GET /api/keys lists names and the scripts that use them; PUT /api/keys/{name} {value} stores a value in the
+//   system keyring and DELETE removes it (script_connectors.rs:39-81). Write-only: the value field is cleared once the
+//   engine has it, and no stored value is ever read back or shown.
+// - Ticket board: GET /api/integrations/jira/board?jql=&next= (lib.rs:237-240), grouped by Jira's status category and
+//   paged with the engine's next cursor. Without a Jira connection the board is an empty state that says so.
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@mantine/core';
 import { request } from '../../lib/runner';
 
@@ -19,6 +21,19 @@ const NAMES: [string, string][] = [
   ['linear', 'Linear'], ['figma', 'Figma'], ['confluence', 'Confluence'], ['bitbucket', 'Bitbucket'],
 ];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+type Script = { name: string; command: string; keys: string[] };
+type StoredKey = { name: string; usedBy: string[] };
+type Issue = { key: string; title: string | null; status: string | null; statusCategory: string | null; priority: string | null; assignee: string | null; url: string };
+/** A route that is not a plain GET or POST (DELETE, PUT), with the engine's own error on a refusal. */
+async function send<T>(method: 'PUT' | 'DELETE', path: string, body?: object): Promise<T> {
+  const response = await fetch('/api/' + path, { method, cache: 'no-store', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `Local runner returned HTTP ${response.status}.`);
+  return result as T;
+}
+/** Jira's status categories (statusCategory.key) in board order, with the names Jira shows; any other key keeps its own. */
+const CATEGORIES: [string, string][] = [['new', 'To do'], ['indeterminate', 'In progress'], ['done', 'Done']];
+const DEFAULT_JQL = 'sprint in openSprints() AND assignee = currentUser()';
 
 export function ConnectorsSection() {
   const [status, setStatus] = useState<Statuses | null>(null);
@@ -75,36 +90,150 @@ export function ConnectorsSection() {
         {problem && <p className="c-meta" role="alert">{problem}</p>}
       </section>
 
-      <section aria-labelledby="c-conn-scripts-h">
-        <h3 id="c-conn-scripts-h" className="c-home-h">Your script connectors</h3>
-        <p id="c-conn-scripts-why" className="c-meta">Your own scripts for Jira, Bitbucket, Slack and others, given to lanes as tools. The engine cannot run your own connector scripts yet, so a connector cannot be added here.</p>
-        <div className="c-field-row"><label htmlFor="c-conn-name">Name</label>
-          <input id="c-conn-name" className="c-field" type="text" disabled aria-describedby="c-conn-scripts-why" placeholder="jira" /></div>
-        <div className="c-field-row"><label htmlFor="c-conn-cmd">Command</label>
-          <input id="c-conn-cmd" className="c-field" type="text" disabled aria-describedby="c-conn-scripts-why" placeholder="python3 tools/jira.py" /></div>
-        <div className="c-field-row"><label htmlFor="c-conn-keys">Keys it needs</label>
-          <input id="c-conn-keys" className="c-field" type="text" disabled aria-describedby="c-conn-scripts-why" placeholder="JIRA_TOKEN" /></div>
-        <Button variant="default" type="button" disabled aria-describedby="c-conn-scripts-why">Add connector</Button>
-      </section>
-
-      <section aria-labelledby="c-conn-keys-h">
-        <h3 id="c-conn-keys-h" className="c-home-h">Keys</h3>
-        <p id="c-conn-keys-why" className="c-meta">A key is kept in your system keyring and given only to the script that needs it, never to a chat. The engine cannot store a custom key in the system keyring yet, so nothing typed here could be kept.</p>
-        <div className="c-field-row"><label htmlFor="c-key-name">Key name</label>
-          <input id="c-key-name" className="c-field" type="text" disabled aria-describedby="c-conn-keys-why" placeholder="JIRA_TOKEN" /></div>
-        <div className="c-field-row"><label htmlFor="c-key-value">Key value</label>
-          <input id="c-key-value" className="c-field" type="password" autoComplete="off" disabled aria-describedby="c-conn-keys-why" /></div>
-        <Button variant="default" type="button" disabled aria-describedby="c-conn-keys-why">Save key</Button>
-      </section>
-
-      <section aria-labelledby="c-conn-board-h">
-        <h3 id="c-conn-board-h" className="c-home-h">Ticket board</h3>
-        {!jira?.connected ? <p className="c-meta">Connect Jira above to see your sprint or ticket board here.</p> : (<>
-          <p id="c-conn-board-why" className="c-meta">The engine reads Jira only to plan a team so far, so the board cannot be shown yet.</p>
-          <div className="c-field-row"><label htmlFor="c-conn-jql">Board query (JQL)</label>
-            <input id="c-conn-jql" className="c-field" type="text" disabled aria-describedby="c-conn-board-why" placeholder="sprint in openSprints() AND assignee = currentUser()" /></div>
-        </>)}
-      </section>
+      <ScriptConnectors />
+      <Keys />
+      <TicketBoard connected={!!jira?.connected} />
     </div>
+  );
+}
+
+function ScriptConnectors() {
+  const [scripts, setScripts] = useState<Script[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [draft, setDraft] = useState({ name: '', command: '', keys: '' });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { request<{ scripts: Script[] }>('connectors/scripts').then((r) => setScripts(r.scripts), (e: unknown) => setProblem(message(e))); }, []);
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const keys = draft.keys.split(/[\s,]+/).filter(Boolean);
+      const r = await request<{ scripts: Script[] }>('connectors/scripts', { name: draft.name.trim(), command: draft.command.trim(), keys });
+      setScripts(r.scripts); setDraft({ name: '', command: '', keys: '' }); setProblem(null);
+    } catch (err) { setProblem(message(err)); } finally { setBusy(false); }
+  };
+  const remove = async (name: string) => {
+    try { await send('DELETE', `connectors/scripts/${encodeURIComponent(name)}`); setScripts((l) => (l ?? []).filter((x) => x.name !== name)); setProblem(null); }
+    catch (err) { setProblem(message(err)); }
+  };
+  return (
+    <section aria-labelledby="c-conn-scripts-h">
+      <h3 id="c-conn-scripts-h" className="c-home-h">Your script connectors</h3>
+      <p className="c-meta">Your own scripts for Jira, Bitbucket, Slack and others, given to lanes as tools. Each gets only the keys it names, and a run asks you first in Needs you.</p>
+      {scripts && scripts.length > 0 && (
+        <ul className="c-conn-list" aria-label="Script connectors">
+          {scripts.map((x) => (
+            <li key={x.name} className="c-palette-item">
+              <span><b>{x.name}</b><code className="c-meta">{x.command}</code>{x.keys.length > 0 && <span className="c-meta">Keys: {x.keys.join(', ')}</span>}</span>
+              <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${x.name}`} onClick={() => void remove(x.name)}>Remove</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {scripts && scripts.length === 0 && <p className="c-meta">No script connectors yet.</p>}
+      <form onSubmit={(e) => void add(e)}>
+        <div className="c-field-row"><label htmlFor="c-conn-name">Name</label>
+          <input id="c-conn-name" className="c-field" type="text" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="jira" /></div>
+        <div className="c-field-row"><label htmlFor="c-conn-cmd">Command</label>
+          <input id="c-conn-cmd" className="c-field" type="text" value={draft.command} onChange={(e) => setDraft({ ...draft, command: e.target.value })} placeholder="/usr/local/bin/jira-tool" /></div>
+        <div className="c-field-row"><label htmlFor="c-conn-keys">Keys it needs</label>
+          <input id="c-conn-keys" className="c-field" type="text" value={draft.keys} onChange={(e) => setDraft({ ...draft, keys: e.target.value })} placeholder="JIRA_TOKEN" /></div>
+        <Button variant="default" type="submit" disabled={busy || !draft.name.trim() || !draft.command.trim()}>Add connector</Button>
+      </form>
+      {problem && <p className="c-meta" role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+function Keys() {
+  const [keys, setKeys] = useState<StoredKey[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const read = useCallback(() => request<{ keys: StoredKey[] }>('keys').then((r) => { setKeys(r.keys); }, (e: unknown) => setProblem(message(e))), []);
+  useEffect(() => { void read(); }, [read]);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try { await send('PUT', `keys/${encodeURIComponent(name.trim())}`, { value }); setValue(''); setName(''); setProblem(null); await read(); }
+    catch (err) { setProblem(message(err)); } finally { setBusy(false); }
+  };
+  const remove = async (key: string) => {
+    try { await send('DELETE', `keys/${encodeURIComponent(key)}`); setProblem(null); await read(); }
+    catch (err) { setProblem(message(err)); }
+  };
+  return (
+    <section aria-labelledby="c-conn-keys-h">
+      <h3 id="c-conn-keys-h" className="c-home-h">Keys</h3>
+      <p className="c-meta">A key is kept in your system keyring and given only to the script that needs it, never to a chat. Tiller never shows a stored value.</p>
+      {keys && keys.length > 0 && (
+        <ul className="c-conn-list" aria-label="Stored keys">
+          {keys.map((k) => (
+            <li key={k.name} className="c-palette-item">
+              <span><b>{k.name}</b><span className="c-meta">{k.usedBy.length ? `Used by ${k.usedBy.join(', ')}` : 'Not used by any script'}</span></span>
+              <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${k.name}`} onClick={() => void remove(k.name)}>Remove</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={(e) => void save(e)}>
+        <div className="c-field-row"><label htmlFor="c-key-name">Key name</label>
+          <input id="c-key-name" className="c-field" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="JIRA_TOKEN" /></div>
+        <div className="c-field-row"><label htmlFor="c-key-value">Key value</label>
+          <input id="c-key-value" className="c-field" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        <Button variant="default" type="submit" disabled={busy || !name.trim() || !value}>Save key</Button>
+      </form>
+      {problem && <p className="c-meta" role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+function TicketBoard({ connected }: { connected: boolean }) {
+  const [jql, setJql] = useState(DEFAULT_JQL);
+  const [board, setBoard] = useState<{ query: string; issues: Issue[]; next: string | null } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = async (query: string, next: string | null) => {
+    setBusy(true);
+    try {
+      const page = await request<{ issues: Issue[]; next: string | null }>(`integrations/jira/board?jql=${encodeURIComponent(query)}${next ? `&next=${encodeURIComponent(next)}` : ''}`);
+      setBoard((b) => ({ query, issues: [...(next && b?.query === query ? b.issues : []), ...page.issues], next: page.next }));
+      setProblem(null);
+    } catch (err) { setProblem(message(err)); } finally { setBusy(false); }
+  };
+  if (!connected) return (
+    <section aria-labelledby="c-conn-board-h">
+      <h3 id="c-conn-board-h" className="c-home-h">Ticket board</h3>
+      <p className="c-meta">Jira is not connected, so there is no board to show. Connect Jira above to see your sprint or ticket board here.</p>
+    </section>
+  );
+  const groups = board ? [...CATEGORIES, ...[...new Set(board.issues.map((i) => i.statusCategory ?? 'none'))].filter((k) => !CATEGORIES.some(([c]) => c === k)).map((k) => [k, k === 'none' ? 'No status category' : k] as [string, string])]
+    .map(([key, label]) => ({ label, issues: board.issues.filter((i) => (i.statusCategory ?? 'none') === key) })).filter((g) => g.issues.length > 0) : [];
+  return (
+    <section aria-labelledby="c-conn-board-h">
+      <h3 id="c-conn-board-h" className="c-home-h">Ticket board</h3>
+      <form onSubmit={(e) => { e.preventDefault(); void load(jql, null); }}>
+        <div className="c-field-row"><label htmlFor="c-conn-jql">Board query (JQL)</label>
+          <input id="c-conn-jql" className="c-field" type="text" value={jql} onChange={(e) => setJql(e.target.value)} /></div>
+        <Button variant="default" type="submit" disabled={busy || !jql.trim()}>Show board</Button>
+      </form>
+      {board && board.issues.length === 0 && <p className="c-meta">No tickets match this query.</p>}
+      {groups.map((g) => (
+        <div key={g.label} className="c-conn-board-col">
+          <h4 className="c-home-h">{g.label}</h4>
+          <ul className="c-conn-list" aria-label={g.label}>
+            {g.issues.map((i) => (
+              <li key={i.key} className="c-palette-item">
+                <a href={i.url} target="_blank" rel="noreferrer"><b>{i.key}</b> {i.title ?? ''}</a>
+                <span className="c-meta">{[i.status, i.priority, i.assignee].filter(Boolean).join(' · ')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {board?.next && <Button variant="default" type="button" disabled={busy} onClick={() => void load(board.query, board.next)}>More tickets</Button>}
+      {problem && <p className="c-meta" role="alert">{problem}</p>}
+    </section>
   );
 }
