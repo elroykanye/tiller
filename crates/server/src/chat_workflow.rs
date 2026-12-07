@@ -644,6 +644,8 @@ async fn start(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AgentBrief {
+    #[serde(skip)]
+    stable_id: Option<uuid::Uuid>,
     #[serde(default)]
     isolated: bool,
     profile: Option<String>,
@@ -654,6 +656,50 @@ pub(super) struct AgentBrief {
     fork: bool,
     model: Option<String>,
 }
+
+fn reviewer_goal(brief: &str) -> String {
+    format!("Independently derive the contract from the original sources before reading the implementation narrative. Use review_record to freeze the original sources and coverage inventory for the assigned ticket and exact HEAD before proceeding. Use review_record again to save findings and evidence. Record the exact revision, reproduce the evidence, and probe changed behavior with reversible mutations. Default to FAIL when evidence is missing. Respect the user’s testing schedule.\n\n{brief}")
+}
+
+/// A team checkpoint gets a deterministic fresh reviewer and delivery. A retry
+/// after a crash can recreate a missing delivery without creating another chat.
+pub(super) async fn spawn_team_reviewer(
+    app:&Arc<App>, manager:&str, project:&str, task:&str, checkpoint:&str, head:&str, ticket:&str, provider:&str, origin_entry:&str,
+) -> Result<Value,String> {
+    use sha2::{Digest,Sha256};
+    let digest=Sha256::digest(format!("{manager}\0{project}\0{task}\0{checkpoint}\0{head}").as_bytes());
+    let mut bytes=[0u8;16]; bytes.copy_from_slice(&digest[..16]);
+    let stable=uuid::Uuid::from_bytes(bytes);
+    let reviewer=stable.to_string();
+    let registry=app.engine.native_registry();
+    let directory=registry.directory(manager).map_err(|e|e.to_string())?;
+    let lock=std::fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(directory.join(format!("review-{reviewer}.lock"))).map_err(|e|e.to_string())?;
+    lock.try_lock().map_err(|_|"This review is already starting. Try again.".to_owned())?;
+    let brief=format!("Review team task {task}, ticket {ticket}, at exact commit {head}. Independently run the configured checks, investigate the changes, and use review_record to save inventory, a mutation probe, and a PASS or FAIL. Report concrete findings and the revision.");
+    let existing={
+        let data=app.data.lock().await;
+        data.chats.iter().find(|chat|chat.id==reviewer).cloned()
+    };
+    if let Some(existing)=existing {
+        if existing.agent_parent.as_deref()!=Some(manager) || existing.agent_kind.as_deref()!=Some("reviewer") || existing.project_id.as_deref()!=Some(project) || existing.archived {
+            return Err("The saved review session no longer matches this task.".into());
+        }
+        let key=format!("peer:{stable}");
+        let mail=registry.directory(&reviewer).map_err(|e|e.to_string())?.join("mail");
+        if !mail.join(format!("{key}.json")).exists() && !mail.join(format!("{key}.received")).exists() {
+            registry.enqueue_with(&reviewer,&key,manager,Some(origin_entry),&reviewer_goal(&brief),json!({
+                "assignment":true,"allow_review_edits":false,"role":"reviewer","notify_when_idle":true,
+                "sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000
+            }),false).map_err(|e|e.to_string())?;
+        }
+        super::native_sessions::wake_addressed(app,&reviewer).await;
+        return Ok(json!({"chat_id":reviewer,"delivery":key,"type":"reviewer","reused":true}));
+    }
+    spawn_agent(app,manager,AgentBrief{stable_id:Some(stable),isolated:false,profile:None,
+        name:format!("Review {}",&reviewer[..8]),kind:"reviewer".into(),brief,fork:false,model:Some(provider.into())},None).await
+}
+
 async fn spawn_agent(
     app: &Arc<App>,
     source: &str,
@@ -772,6 +818,8 @@ async fn spawn_agent(
                 .as_str()
                 .ok_or("Pi did not return its fork identity")?
                 .to_owned()
+        } else if let Some(stable)=brief.stable_id {
+            registry.ensure_session(&stable.to_string(),worktree.unwrap_or(&native.cwd)).map_err(|e|e.to_string())?.id
         } else {
             registry.create(worktree.unwrap_or(&native.cwd)).map_err(|e| e.to_string())?.id
         };
@@ -836,10 +884,7 @@ async fn spawn_agent(
         reference_context: None,
     };
     let goal = if kind == "reviewer" {
-        format!(
-            "Independently derive the contract from the original sources before reading the implementation narrative. Use review_record to freeze the original sources and coverage inventory for the assigned ticket and exact HEAD before proceeding. Use review_record again to save findings and evidence. Record the exact revision, reproduce the evidence, and probe changed behavior with reversible mutations. Default to FAIL when evidence is missing. Respect the user’s testing schedule.\n\n{}",
-            brief.brief
-        )
+        reviewer_goal(&brief.brief)
     } else {
         brief.brief
     };
@@ -855,7 +900,7 @@ async fn spawn_agent(
     let lane = next.chats.len();
     next.chats.push(child);
     if managed.is_some() {
-        let key = format!("peer:{}", uuid::Uuid::new_v4());
+        let key = format!("peer:{}", brief.stable_id.unwrap_or_else(uuid::Uuid::new_v4));
         let history = registry.entries(source).map_err(|e| e.to_string())?;
         let entry = history.last().and_then(|e| e["id"].as_str());
         persist(app, &mut next).map_err(|_| "Could not save the new lane")?;

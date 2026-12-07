@@ -504,6 +504,8 @@ const SESSION_PROJECT_TOOLS: &[&str] = &[
     "watch_start",
     "watch_stop",
     "team_jira_options",
+    "team_request_review",
+    "team_verify",
     "team_pull",
     "team_draft_outbound",
     "draft_outbound",

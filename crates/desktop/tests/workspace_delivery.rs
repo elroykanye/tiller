@@ -291,7 +291,7 @@ export default pi => {{
                     if scenario == ManagedFixture::TeamAdopt && latest.contains("Before joining the team") {
                         return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
                     }
-                    if latest.contains("Fixture reviewer bootstrap") {
+                    if latest.contains("Fixture reviewer bootstrap") || latest.contains("Independently derive the contract from the original sources") {
                         let count=messages.iter().flat_map(|message|message["tool_calls"].as_array().into_iter().flatten())
                             .filter(|call|call["function"]["name"]=="review_record").count();
                         let head=fs::read_to_string(dossier.join("reviewer-head")).unwrap();
@@ -304,7 +304,27 @@ export default pi => {{
                         if let Some(args)=args {return fixture_completion(messages.len(),Some(("review_record",args)),"").into_response();}
                         return fixture_completion(messages.len(),None,"Reviewer bootstrapped.").into_response();
                     }
+                    if scenario == ManagedFixture::TeamAutoReview && !assignment && latest.contains("Fixture start review") {
+                        if !invoked("team_request_review") {
+                            let task=fs::read_to_string(dossier.join("auto-review-task")).unwrap();
+                            return fixture_completion(messages.len(),Some(("team_request_review",json!({"taskId":task}))),"").into_response();
+                        }
+                        return fixture_completion(messages.len(),None,"Independent review started.").into_response();
+                    }
+                    if scenario == ManagedFixture::TeamAutoReview && !assignment && latest.contains("Fixture retry review") {
+                        let count=messages.iter().flat_map(|message|message["tool_calls"].as_array().into_iter().flatten())
+                            .filter(|call|call["function"]["name"]=="team_request_review").count();
+                        if count<2 {
+                            let task=fs::read_to_string(dossier.join("auto-review-task")).unwrap();
+                            return fixture_completion(messages.len(),Some(("team_request_review",json!({"taskId":task}))),"").into_response();
+                        }
+                        return fixture_completion(messages.len(),None,"Review request recovered.").into_response();
+                    }
                     if scenario == ManagedFixture::TeamAutoReview && !assignment && latest.contains("Fixture accept reviewed work") {
+                        if !invoked("team_verify") {
+                            let task=fs::read_to_string(dossier.join("auto-review-task")).unwrap();
+                            return fixture_completion(messages.len(),Some(("team_verify",json!({"taskId":task}))),"").into_response();
+                        }
                         if !invoked("team_review") {
                             let task=fs::read_to_string(dossier.join("auto-review-task")).unwrap();
                             let checkpoint=fs::read_to_string(dossier.join("auto-review-entry")).unwrap();
@@ -1840,10 +1860,39 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&folder).output().unwrap();
     assert!(head.status.success());
     fs::write(root.join("reviewer-head"),head.stdout).unwrap();
-    let reviewer=request(router,&format!("/api/chats/{manager}/agents"),Some(json!({"name":"Fixture reviewer","kind":"reviewer","brief":"Fixture reviewer bootstrap","model":"GPT"}))).await;
-    let reviewer=reviewer["chat_id"].as_str().unwrap();
-    let allowed:Value=serde_json::from_slice(&fs::read(root.join("tiller-state/native-v1").join(reviewer).join("allowed-tools.json")).unwrap()).unwrap();
+    let reviewer=if automatic {
+        fs::write(root.join("auto-review-task"),done["tasks"][0]["id"].as_str().unwrap()).unwrap();
+        say(router,&url,&commands,team_id,"automatic-request-review","Fixture start review").await;
+        tokio::time::timeout(Duration::from_secs(30),async {
+            loop {
+                let state=request(router,"/api/state",None).await;
+                if let Some(chat)=state["chats"].as_array().unwrap().iter().find(|chat|chat["agent_parent"]==manager && chat["agent_kind"]=="reviewer") {
+                    return chat["id"].as_str().unwrap().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("manager did not start a fresh reviewer")
+    } else {
+        request(router,&format!("/api/chats/{manager}/agents"),Some(json!({"name":"Fixture reviewer","kind":"reviewer","brief":"Fixture reviewer bootstrap","model":"GPT"}))).await["chat_id"].as_str().unwrap().to_owned()
+    };
+    let allowed:Value=serde_json::from_slice(&fs::read(root.join("tiller-state/native-v1").join(&reviewer).join("allowed-tools.json")).unwrap()).unwrap();
     assert!(allowed.as_array().unwrap().iter().any(|tool|tool=="review_record"),"team reviewer cannot record its proof: {allowed}");
+    if automatic {
+        say(router,&url,&commands,team_id,"retry-automatic-review","Fixture retry review").await;
+        tokio::time::timeout(Duration::from_secs(35),async {
+            loop {
+                let history=request(router,&format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap()),None).await;
+                let results:Vec<_>=history["entries"].as_array().unwrap().iter().filter(|item|item["tool"]=="team_request_review").collect();
+                if results.len()>=2 {
+                    assert!(results.iter().all(|item|item["error"]==false),"review retry failed: {history}");
+                    let ids:Vec<_>=results.iter().map(|item|serde_json::from_str::<Value>(item["text"].as_str().unwrap()).unwrap()["chat_id"].clone()).collect();
+                    assert!(ids.iter().all(|id|id==&reviewer),"review retry created a different chat: {ids:?}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("manager did not retry the review request");
+    }
     tokio::time::timeout(Duration::from_secs(60),async {
         loop {
             let history=request(router,&format!("/api/v1/projects/{}/sessions/{reviewer}",project["id"].as_str().unwrap()),None).await;
@@ -1853,8 +1902,10 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         }
     }).await.expect("fresh Pi reviewer did not save a passing independent review");
     if git {
-        let verdict=request(router,&format!("/api/projects/{}/verdict",project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
-        assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
+        if !automatic {
+            let verdict=request(router,&format!("/api/projects/{}/verdict",project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
+            assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
+        }
         let latest=request(router,&url,None).await["teams"][0].clone();
         if automatic {
             fs::write(root.join("auto-review-task"),latest["tasks"][0]["id"].as_str().unwrap()).unwrap();

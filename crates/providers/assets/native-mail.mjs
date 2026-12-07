@@ -14,7 +14,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
     signal?.addEventListener('abort',cancel,{once:true});
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
-    socket.setTimeout(['review_record','verdict_run','prepare_npm_dependencies'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
+    socket.setTimeout(['review_record','verdict_run','team_verify','prepare_npm_dependencies'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
     socket.on('error',reject);
     socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{
@@ -60,6 +60,8 @@ export function installMail(pi,lease){
   register("team_message","Post to the internal team channel. Address a session ID or team.",{to:txt,text:txt},["to","text"]);
   register("team_action","Assign a backlog task, move a task, or pause a lane under the operator’s rules.",{operation:{type:"string",enum:["assign","move","pause"]},laneId:txt,taskId:txt,tried:txt,recommendation:txt},["operation","laneId"]);
   register("team_review","Accept a task after the independent other-vendor review and project gate have passed. Available only in full auto. Use team_status to inspect the exact task checkpoint first.",{taskId:txt,entryId:txt,note:txt},["taskId","entryId","note"]);
+  register("team_request_review","Start or resume a fresh independent reviewer on the other vendor for this task's exact committed checkpoint.",{taskId:txt},["taskId"]);
+  register("team_verify","Run the configured project gate for this task's exact committed checkpoint.",{taskId:txt},["taskId"]);
   register("team_finish","Record your actual outcome for this assigned task. Include evidence and remaining work.",{taskId:txt,outcome:{type:"string",enum:["complete","ready_for_review","blocked","interrupted","handover"]},summary:txt},["taskId","outcome","summary"]);
   register("team_decide","Request an operator decision under an Ask me team rule. To approve a lane command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
   register("team_handover","Inspect verified edits from the previous lane on your current task. List edits, then request a patch by entryId. Use nextOffset for the next page.",{taskId:txt,entryId:txt,offset:{type:"integer",minimum:0}},["taskId"]);
@@ -326,7 +328,7 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['team_status','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    if(external && !['team_status','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);

@@ -780,7 +780,7 @@ async fn bind(
     if lane.is_none() {
         // Fresh reviewer children inherit this profile; review_record itself
         // still checks that the caller is a reviewer with an exact commit.
-        tools.extend(["team_plan", "team_decide", "team_action", "team_review", "team_pull", "review_record"])
+        tools.extend(["team_plan", "team_decide", "team_action", "team_review", "team_request_review", "team_verify", "team_pull", "review_record"])
     } else {
         tools.push("bash");
         tools.extend([
@@ -1967,6 +1967,47 @@ pub(super) async fn native(
             });
             if result.is_ok() && let Some(id) = stream { app.team_streams.finish(session, id); }
             result
+        }
+        "team_request_review" | "team_verify" if binding.lane.is_none() => {
+            let task_id=args["taskId"].as_str().filter(|id|!id.is_empty()).ok_or("Choose a task")?;
+            let latest=store.team(&binding.project,&binding.team).map_err(|e|format!("{e:?}"))?;
+            let task=latest["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id && task["state"]=="ready_for_review")
+                .ok_or("Choose a task awaiting review")?;
+            let point=&task["checkpoint"];
+            let checkpoint=point["entryId"].as_str().ok_or("The task has no Pi checkpoint")?;
+            let head=point["commit"].as_str().ok_or("Commit the task before review")?;
+            let author=point["sessionId"].as_str().ok_or("The task has no author session")?;
+            let ticket=task["sourceRef"].as_str().filter(|ticket|!ticket.is_empty()).unwrap_or(task_id);
+            let author_session=reg.get(author).map_err(|_|"The author session is unavailable")?;
+            let author_dir=reg.directory(author).map_err(|e|e.to_string())?;
+            let author_project=fs::read_to_string(author_dir.join("project-id")).map_err(|_|"The task has no project binding")?;
+            let manager_session=reg.get(session).map_err(|_|"The manager session is unavailable")?;
+            if author_project!=binding.project || author_session.cwd!=manager_session.cwd || point["cwd"].as_str()!=author_session.cwd.to_str() {
+                return Err("This task is in another project or worktree. Start its reviewer in that folder.".into());
+            }
+            if project::revision(&author_session.cwd,"HEAD").await?!=head || !project::clean_checkout(&author_session.cwd).await? {
+                return Err("The task files or commit changed after its checkpoint.".into());
+            }
+            if app.data.lock().await.chats.iter().find(|chat|chat.id==session).is_none_or(|chat|chat.mode==tiller_core::ChatMode::Plan) {
+                return Err("Plan mode cannot start review work or run project checks.".into());
+            }
+            if operation=="team_verify" {
+                let mut headers=HeaderMap::new();
+                headers.insert(header::ORIGIN,app.ui_origin.parse().map_err(|_|"Invalid service origin")?);
+                let input=serde_json::from_value(json!({"ticket":ticket,"source":{"session":session,"entry":entry}})).map_err(|_|"Invalid ticket")?;
+                return release_verdict::run(State(app.clone()),Path(binding.project.clone()),headers,Json(input)).await
+                    .map(|Json(value)|value).map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("Gate failed").to_owned());
+            }
+            let author_model:tiller_teams::Model=serde_json::from_value(point["model"].clone()).map_err(|_|"The author model is unavailable")?;
+            let provider=if platform(&author_model)?=="GPT" {"Claude"} else {"GPT"};
+            let reviewer=chat_workflow::spawn_team_reviewer(app,session,&binding.project,task_id,checkpoint,head,ticket,provider,entry).await?;
+            let review_id=reviewer["chat_id"].as_str().ok_or("The reviewer did not start")?;
+            let key=format!("review-start-{:x}",Sha256::digest(format!("{task_id}/{checkpoint}/{entry}").as_bytes()));
+            record(app,&binding.project,&binding.team,&key,tiller_teams::RuntimeEvent::Letter {
+                session_id:session.into(),entry_id:entry.into(),to:"team".into(),reply:false,
+                text:format!("Started independent {provider} review for task {task_id} in session {review_id}."),
+            })?;
+            Ok(reviewer)
         }
         "team_review" if binding.lane.is_none() => {
             let task_id=args["taskId"].as_str().filter(|id|!id.is_empty()).ok_or("Choose a task")?;
