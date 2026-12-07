@@ -147,6 +147,11 @@ fn team_outside_edits_require_exact_human_approval() {
 }
 
 #[test]
+fn projectless_personal_assistant_uses_real_pi_team_status() {
+    run_managed_chat_fixture("projectless_personal_assistant_uses_real_pi_team_status",ManagedFixture::PaStatus);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -188,6 +193,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    PaStatus,
     TeamOutside,
     TeamPackagesDeny,
     TeamPackages,
@@ -295,6 +301,11 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario==ManagedFixture::PaStatus {
+                    let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="pa_status");
+                    if !invoked {return fixture_completion(messages.len(),Some(("pa_status",json!({}))),"").into_response();}
+                    return fixture_completion(messages.len(),None,"PA status checked.").into_response();
+                }
                 if matches!(scenario, ManagedFixture::TeamOutside | ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
@@ -662,6 +673,35 @@ export default pi => {{
     }
     if scenario == ManagedFixture::TeamOutside {
         outside_lane_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::PaStatus {
+        let folder=root.join("pa-status-project");
+        fs::create_dir(&folder).unwrap();
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let pid=project["id"].as_str().unwrap();
+        let team_url=format!("/api/v1/projects/{pid}/teams");
+        let board=request(&router,&team_url,None).await;
+        let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+        spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
+        spec["source"]=json!({"kind":"conversation"});
+        spec["jobs"]=json!([]);
+        let created=request(&router,&format!("{team_url}/commands"),Some(json!({"requestId":"pa-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+        let team=created["teamId"].as_str().unwrap();
+        let chat=request(&router,"/api/chats",Some(json!({"model":"GPT"}))).await;
+        let id=chat["id"].as_str().unwrap();
+        let (status,_)=call(&router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[{"projectId":"missing","teamId":"missing","canMessage":true}]}))).await;
+        assert_eq!(status,StatusCode::BAD_REQUEST);
+        request(&router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[{"projectId":pid,"teamId":team,"canMessage":false}]}))).await;
+        let saved=request(&router,"/api/v1/personal-assistant",None).await;
+        assert_eq!(saved["configuration"]["sessionId"],id);
+        request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Check my teams.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
+        tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let history=request(&router,&format!("/api/v1/projects/no-project/sessions/{id}"),None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="pa_status" && entry["error"]==false && entry["text"].as_str().is_some_and(|text|text.contains(team) && text.contains("canMessage"))) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Projectless Pi did not invoke PA status");
         server.abort();
         return;
     }

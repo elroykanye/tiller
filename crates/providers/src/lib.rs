@@ -446,6 +446,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
+    "pa_status",
     "team_status", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
@@ -1435,6 +1436,9 @@ impl Engine {
             if matches!(access, ToolAccess::Project) {
                 tools.extend_from_slice(SESSION_PROJECT_TOOLS);
             }
+        }
+        if matches!(access,ToolAccess::None) && managed.as_ref().is_some_and(|dir|dir.join("pa-enabled").exists()) {
+            tools.push("pa_status");
         }
         if has_mcp || native_mcp {
             tools.push("mcp__*");

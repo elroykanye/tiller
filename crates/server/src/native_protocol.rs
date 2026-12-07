@@ -667,6 +667,10 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     let mut human_turn = human_entry.is_some();
     let source = &call.session;
+    if call.operation=="pa_status" || (call.operation=="check_effect" && call.args["tool"]=="pa_status") {
+        let status=personal_assistant::status(app,source).await?;
+        return if call.operation=="pa_status" {Ok(status)} else {Ok(json!({"allowed":true}))};
+    }
     let project = {
         let mut data = app.data.lock().await;
         let p = data
