@@ -671,6 +671,18 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         let status=personal_assistant::status(app,source).await?;
         return if call.operation=="pa_status" {Ok(status)} else {Ok(json!({"allowed":true}))};
     }
+    if call.operation=="pa_message" || (call.operation=="check_effect" && call.args["tool"]=="pa_message") {
+        personal_assistant::status(app,source).await?;
+        if !human_turn || turn_denied {return Err("PA delegation requires a current human request with no denied tool calls".into());}
+        return if call.operation=="pa_message" {personal_assistant::send(app,source,&call.entry,&call.request,&call.args).await} else {Ok(json!({"allowed":true}))};
+    }
+    if call.operation=="delivery_gate" && session.cwd==app.runtime.join("no-project") {
+        personal_assistant::status(app,source).await?;
+        if let Some(reason)=operations::held(app) {return Ok(json!({"allowed":false,"reason":reason}));}
+        let key=call.args["key"].as_str().ok_or("Missing delivery ID")?;
+        if !personal_assistant::reply_allowed(app,source,key) {return Err("This message has no current PA grant".into());}
+        return Ok(json!({"allowed":true}));
+    }
     let project = {
         let mut data = app.data.lock().await;
         let p = data
@@ -932,6 +944,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
+            if mail["delivery"]["paScope"].is_object() && !personal_assistant::valid_mail(app,source,mail["source"].as_str().unwrap_or(""),key,&mail) {
+                return Err("This PA message no longer has a valid team grant".into());
+            }
             if mail["delivery"]["teamId"].is_string() {
                 let gate=super::teams::assignment_gate(app,source,key)?;
                 if gate["allowed"]!=true{return Ok(gate);}
@@ -1125,7 +1140,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let target=original["source"].as_str().ok_or("Missing sending session")?;
             if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)
                 && !super::teams::cross_project_assignment_reply(app,source,target,key,&original)
-                && !super::teams::cross_project_review_reply(app,source,target,key)) {return Err("Invalid reply destination".into());}
+                && !super::teams::cross_project_review_reply(app,source,target,key)
+                && !personal_assistant::valid_mail(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
             let body=text("reply")?;
             let completed = !turn_denied && args["aborted"] == false
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")

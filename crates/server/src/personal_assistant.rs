@@ -157,3 +157,168 @@ pub(super) async fn status(app: &App, session: &str) -> Result<Value, String> {
     }
     Ok(json!({"teams":teams}))
 }
+
+/// A PA grant is a messaging relationship, never a filesystem grant.
+pub(super) fn valid_mail(app: &App, manager: &str, pa: &str, key: &str, mail: &Value) -> bool {
+    let Some(scope) = mail["delivery"]["paScope"].as_object() else {
+        return false;
+    };
+    let (Some(project), Some(team)) = (
+        scope.get("projectId").and_then(Value::as_str),
+        scope.get("teamId").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let Ok(Some(config)) = load(app) else {
+        return false;
+    };
+    if config.session_id != pa
+        || !config
+            .teams
+            .iter()
+            .any(|grant| grant.project_id == project && grant.team_id == team && grant.can_message)
+        || mail["source"] != pa
+        || mail["target"] != manager
+        || mail["key"] != key
+        || mail["delivery"]["expires_at"]
+            .as_u64()
+            .is_none_or(|until| until <= evidence_now())
+    {
+        return false;
+    }
+    let Ok(board) = tiller_teams::Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(project, team))
+    else {
+        return false;
+    };
+    if board["state"] != "active" || board["manager"]["id"] != manager {
+        return false;
+    }
+    let Some(origin) = mail["origin_entry"].as_str() else {
+        return false;
+    };
+    app.engine
+        .native_registry()
+        .entries(pa)
+        .is_ok_and(|entries| entries.iter().any(|entry| entry["id"] == origin))
+}
+
+pub(super) async fn send(
+    app: &Arc<App>,
+    pa: &str,
+    entry: &str,
+    request: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let _serial = app.decision_update.lock().await;
+    if let Some(reason) = operations::held(app) {
+        return Err(reason);
+    }
+    let config = load(app)?
+        .filter(|c| c.session_id == pa)
+        .ok_or("This chat is not the configured PA")?;
+    let project = args["projectId"].as_str().ok_or("Choose a project")?;
+    let team = args["teamId"].as_str().ok_or("Choose a team")?;
+    let message = args["message"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 8000 && !tiller_channel::private(s))
+        .ok_or("Enter a message without protected content")?;
+    if chat_workflow::permission_relay(message) {
+        return Err("A refused operation needs a new human decision before delegation".into());
+    }
+    if !config
+        .teams
+        .iter()
+        .any(|g| g.project_id == project && g.team_id == team && g.can_message)
+    {
+        return Err("Messaging this team is not granted to the PA".into());
+    }
+    let data = app.data.lock().await;
+    if !data.chats.iter().any(|c| c.id == pa && !c.archived)
+        || !data
+            .projects
+            .iter()
+            .any(|p| p.id == project && !p.archived && p.backup_folder.is_none())
+    {
+        return Err("The PA chat or team project is unavailable".into());
+    }
+    let board = tiller_teams::Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(project, team))
+        .map_err(|_| "Team is unavailable")?;
+    let manager = board["manager"]["id"]
+        .as_str()
+        .filter(|id| {
+            board["state"] == "active"
+                && data
+                    .chats
+                    .iter()
+                    .any(|c| c.id == *id && !c.archived && c.project_id.as_deref() == Some(project))
+        })
+        .ok_or("The team manager is unavailable")?
+        .to_owned();
+    drop(data);
+    let hash = Sha256::digest(format!("{pa}/{request}").as_bytes());
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&hash[..16]);
+    let key = format!("peer:{}", Uuid::from_bytes(uuid));
+    let registry = app.engine.native_registry();
+    let file = registry
+        .directory(&manager)
+        .map_err(|e| e.to_string())?
+        .join("mail")
+        .join(format!("{key}.json"));
+    if let Ok(bytes) = fs::read(&file) {
+        let existing: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "The existing PA message is invalid")?;
+        if existing["source"] != pa
+            || existing["origin_entry"] != entry
+            || existing["text"] != message
+            || existing["delivery"]["paScope"]["teamId"] != team
+            || existing["delivery"]["paScope"]["projectId"] != project
+        {
+            return Err("This request ID was already used for a different message".into());
+        }
+    } else {
+        registry.enqueue_with(&manager,&key,pa,Some(entry),message,json!({"paScope":{"projectId":project,"teamId":team},"permission":"review","mode":"review","expires_at":evidence_now()+86_400_000}),false).map_err(|e|e.to_string())?;
+        ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"session_mail","action":"PA message","id":key,"chat":pa,"entry":entry,"target":manager,"project":project,"team":team})]).map_err(|e|e.to_string())?;
+    }
+    drop(_serial);
+    native_sessions::wake_addressed(app, &manager).await;
+    Ok(json!({"status":"queued","delivery":key,"to":manager,"teamId":team,"projectId":project}))
+}
+
+pub(super) fn reply_allowed(app: &App, pa: &str, key: &str) -> bool {
+    let Some(original) = key
+        .strip_prefix("reply:peer:")
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .map(|id| format!("peer:{id}"))
+    else {
+        return false;
+    };
+    let registry = app.engine.native_registry();
+    let Ok(pa_dir) = registry.directory(pa) else {
+        return false;
+    };
+    let Ok(received) = fs::read(pa_dir.join("mail").join(format!("{key}.json"))) else {
+        return false;
+    };
+    let Ok(reply) = serde_json::from_slice::<Value>(&received) else {
+        return false;
+    };
+    let Some(manager) = reply["source"].as_str() else {
+        return false;
+    };
+    if reply["target"] != pa || reply["key"] != key {
+        return false;
+    }
+    let Ok(manager_dir) = registry.directory(manager) else {
+        return false;
+    };
+    let Ok(bytes) = fs::read(manager_dir.join("mail").join(format!("{original}.json"))) else {
+        return false;
+    };
+    let Ok(mail) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    valid_mail(app, manager, pa, &original, &mail)
+}

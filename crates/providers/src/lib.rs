@@ -446,7 +446,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
-    "pa_status",
+    "pa_status", "pa_message",
     "team_status", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
@@ -949,12 +949,14 @@ impl Engine {
         if !harness.system_prompt.is_empty() {
             command.args(["--append-system-prompt", &harness.system_prompt]);
         }
+        let projectless_pa=directory.join("pa-enabled").exists() && cwd==self.assets.parent().expect("profile").join("no-project");
         let mut tools = ["read", "write", "edit", "ls"]
             .into_iter()
             .chain(SESSION_READ_TOOLS.iter().copied())
             .chain(SESSION_PROJECT_TOOLS.iter().copied())
             .collect::<Vec<_>>()
             .join(",");
+        if projectless_pa {tools="pa_status,pa_message".into();}
         if let Some(mcp) = connectors {
             self.mcp_environment(&mut command, mcp);
             command
@@ -977,7 +979,7 @@ impl Engine {
                 "--extension",
             ])
             .arg(self.assets.join("guard.ts"))
-            .env("TILLER_TOOL_ACCESS", "project")
+            .env("TILLER_TOOL_ACCESS", if projectless_pa {"unscoped"} else {"project"})
             .env(
                 "TILLER_NATIVE_EDIT_MODE",
                 if allow_edits { "direct" } else { "review" },
@@ -1438,7 +1440,7 @@ impl Engine {
             }
         }
         if matches!(access,ToolAccess::None) && managed.as_ref().is_some_and(|dir|dir.join("pa-enabled").exists()) {
-            tools.push("pa_status");
+            tools.extend(["pa_status","pa_message"]);
         }
         if has_mcp || native_mcp {
             tools.push("mcp__*");

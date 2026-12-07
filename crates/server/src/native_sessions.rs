@@ -541,7 +541,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     if addressed.is_empty() {
         return None;
     }
-    let (provider, mode) = {
+    let (provider, mode, projectless_pa) = {
         let data = app.data.lock().await;
         let chat = data
             .chats
@@ -550,10 +550,12 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         let open = data.projects.iter().any(|p| {
             Some(&p.id) == chat.project_id.as_ref() && !p.archived && p.backup_folder.is_none()
         });
-        if !open {
+        let projectless_pa=chat.project_id.is_none() && session.cwd==app.runtime.join("no-project")
+            && personal_assistant::load(app).ok().flatten().is_some_and(|config|config.session_id==id);
+        if !open && !projectless_pa {
             return None;
         }
-        (chat.model.clone(), chat.mode)
+        (chat.model.clone(), chat.mode, projectless_pa)
     };
     let (ready,team_edits)=super::teams::headless_access(app,id).ok()?;
     if !ready{return None;}
@@ -566,7 +568,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
-        .env("TILLER_TOOL_ACCESS", "project")
+        .env("TILLER_TOOL_ACCESS", if projectless_pa {"unscoped"} else {"project"})
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -58,6 +58,7 @@ export function installMail(pi,lease){
       }});
   }
   register('pa_status','Inspect the teams explicitly granted to this personal assistant, including their manager, activity and budget.',{});
+  register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);
   register("team_message","Post to the internal team channel. Address a session ID or team.",{to:txt,text:txt},["to","text"]);
   register("team_action","Assign a backlog task, move a task, or pause a lane under the operator’s rules.",{operation:{type:"string",enum:["assign","move","pause"]},laneId:txt,taskId:txt,tried:txt,recommendation:txt},["operation","laneId"]);
   register("team_review","Accept a task after the independent other-vendor review and project gate have passed. Available only in full auto. Use team_status to inspect the exact task checkpoint first.",{taskId:txt,entryId:txt,note:txt},["taskId","entryId","note"]);

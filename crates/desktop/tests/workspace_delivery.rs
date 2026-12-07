@@ -152,6 +152,11 @@ fn projectless_personal_assistant_uses_real_pi_team_status() {
 }
 
 #[test]
+fn projectless_pa_asks_granted_manager_and_receives_real_pi_reply() {
+    run_managed_chat_fixture("projectless_pa_asks_granted_manager_and_receives_real_pi_reply",ManagedFixture::PaMessage);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -193,6 +198,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    PaMessage,
     PaStatus,
     TeamOutside,
     TeamPackagesDeny,
@@ -301,6 +307,20 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario==ManagedFixture::PaMessage {
+                    let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap_or(0);
+                    let latest=messages[last_user]["content"].to_string();
+                    if latest.contains("PA asks fixture status") {return fixture_completion(messages.len(),None,"Manager confirms the fixture is ready.").into_response();}
+                    if latest.contains("Manager confirms the fixture is ready") {return fixture_completion(messages.len(),None,"PA brought the manager reply.").into_response();}
+                    if latest.contains("Periodic team check") {return fixture_completion(messages.len(),None,"").into_response();}
+                    let invoked=messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="pa_message");
+                    if !invoked {
+                        let project=fs::read_to_string(dossier.join("pa-project")).unwrap();
+                        let team=fs::read_to_string(dossier.join("pa-team")).unwrap();
+                        return fixture_completion(messages.len(),Some(("pa_message",json!({"projectId":project,"teamId":team,"message":"PA asks fixture status"}))),"").into_response();
+                    }
+                    return fixture_completion(messages.len(),None,"PA asked the manager.").into_response();
+                }
                 if scenario==ManagedFixture::PaStatus {
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="pa_status");
                     if !invoked {return fixture_completion(messages.len(),Some(("pa_status",json!({}))),"").into_response();}
@@ -702,6 +722,11 @@ export default pi => {{
             if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="pa_status" && entry["error"]==false && entry["text"].as_str().is_some_and(|text|text.contains(team) && text.contains("canMessage"))) {break;}
             tokio::time::sleep(Duration::from_millis(100)).await;
         }}).await.expect("Projectless Pi did not invoke PA status");
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::PaMessage {
+        pa_message_fixture(&router,root).await;
         server.abort();
         return;
     }
@@ -1790,6 +1815,50 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
+}
+
+async fn pa_message_fixture(router:&Router,root:&std::path::Path) {
+    let folder=root.join("pa-message-project");fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let pid=project["id"].as_str().unwrap();
+    let url=format!("/api/v1/projects/{pid}/teams");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
+    let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":"pa-message-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team=created["teamId"].as_str().unwrap();
+    fs::write(root.join("pa-project"),pid).unwrap();fs::write(root.join("pa-team"),team).unwrap();
+    let manager=tokio::time::timeout(Duration::from_secs(45),async {loop {
+        let state=request(router,&url,None).await;
+        let row=&state["teams"][0];
+        if row["state"]=="active" && row["manager"]["id"].is_string() {break row["manager"]["id"].as_str().unwrap().to_owned();}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.unwrap();
+    let chat=request(router,"/api/chats",Some(json!({"model":"GPT"}))).await;
+    let pa=chat["id"].as_str().unwrap();
+    let config=|allow|json!({"sessionId":pa,"teams":[{"projectId":pid,"teamId":team,"canMessage":allow}]});
+    request(router,"/api/v1/personal-assistant",Some(config(false))).await;
+    let prompt=|text|json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
+    request(router,&format!("/api/chats/{pa}/messages"),Some(prompt("Ask the team without a messaging grant."))).await;
+    let route=format!("/api/v1/projects/no-project/sessions/{pa}");
+    tokio::time::timeout(Duration::from_secs(45),async {loop {
+        let state=request(router,"/api/state",None).await;
+        let history=request(router,&route,None).await;
+        if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==pa && c["busy"]==false)
+            && history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="pa_message" && entry["error"]==true) {break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("PA did not reject the ungranted message");
+    request(router,"/api/v1/personal-assistant",Some(config(true))).await;
+    request(router,&format!("/api/chats/{pa}/messages"),Some(prompt("Ask the team for its status."))).await;
+    tokio::time::timeout(Duration::from_secs(90),async {loop {
+        let history=request(router,&route,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|entry|entry["origin"]==manager && entry["text"].as_str().is_some_and(|text|text.contains("Manager confirms the fixture is ready")))
+            && history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["text"]=="PA brought the manager reply.") {break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("PA did not receive and process its manager's reply");
+    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(!registry.worktree_peers(pa,&manager),"PA messaging must not grant filesystem access");
 }
 
 async fn outside_lane_fixture(router: &Router, root: &std::path::Path) {
