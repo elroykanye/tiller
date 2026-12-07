@@ -34,15 +34,17 @@ export interface TeamChannelProps {
   prefill?: { text: string; nonce: number } | null;
   /** Opens where a failed agent's model is chosen: a lane's settings, or Team settings for the manager. */
   onChangeModel?: (laneId: string | null) => void;
+  /** Opens the Manager's own conversation (the board's onOpenChat for the manager session). */
+  onOpenManager?: () => void;
 }
 
-type Target = { key: string; laneId: string | null; name: string; session: string; projectId: string };
+type Target = { key: string; laneId: string | null; name: string; session: string; projectId: string; /** The engine's session status. */ status: Team['lanes'][number]['state'] | string };
 /** Who a message you sent went to: the manager for the team, or the @-named lane; null once that agent has no session. */
 function targetOf(team: Team, to: string): Target | null {
   // A session lives in its own project (a lane's worktree project), not always the team's: read it there (tour frame 116).
-  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id, projectId: team.manager.projectId ?? team.projectId } : null;
+  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id, projectId: team.manager.projectId ?? team.projectId, status: team.manager.status } : null;
   const lane = team.lanes.find((l) => l.id === to);
-  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id, projectId: lane.session.projectId ?? team.projectId } : null;
+  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id, projectId: lane.session.projectId ?? team.projectId, status: lane.session.status } : null;
 }
 
 /** Reads, from Pi, the sessions your messages went to, so each answer shows under the message it answers. While one
@@ -76,7 +78,14 @@ function useThreads(team: Team): Map<string, Thread & { target: Target }> {
   return out;
 }
 
-export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChannelProps) {
+/** The engine's failure when the Manager took the plan request and ended without a plan (crates/server/src/teams.rs:1456-1459).
+ *  It is written again for each plan key, so it is read as one state for the team, never shown as a row per repeat. */
+const PLAN_STOPPED = /^Manager received \S+ and exited without proposing a plan\b/;
+const isPlanStop = (l: Letter) => l.from === 'service' && PLAN_STOPPED.test(l.text);
+/** A session the engine reports as not running and not woken by a message (Session status). */
+const STOPPED = new Set(['stopped', 'interrupted']);
+
+export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenManager }: TeamChannelProps) {
   const [min, setMin] = useState(false);
   // The channel is the main conversation (spec: a real chat): a viewport-sized default, resizable from its top edge,
   // and the height you choose is kept for the next board.
@@ -94,8 +103,10 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
-  const rows = channelRows(team);
+  const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l)) });
   const plan = team.plan && !team.plan.approved ? team.plan : null;
+  const planStopped = team.state === 'planning' && !team.plan && team.channel.some(isPlanStop);
+  const sending = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
@@ -118,14 +129,17 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
   }, [team.channel.length, replyCount, !!plan]);
 
   const send = () => {
-    if (!draft.trim()) return;
+    // One message per intent: Enter again while the engine still has it does not send it a second time.
+    if (!draft.trim() || sending.current) return;
     const parsed = parseMention(team, draft);
     if ('error' in parsed) { setError(parsed.error); return; }
     if (!parsed.text) { setError('Write a message after the name.'); return; }
     // The draft stays until the engine took the message; a rejection keeps it and says why (audit #9).
     setError(null);
+    sending.current = true;
     void Promise.resolve(dispatch({ kind: 'message', to: parsed.to, text: parsed.text }))
-      .then(() => setDraft(''), (err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      .then(() => setDraft(''), (err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => { sending.current = false; });
   };
 
   const letterRow = (m: Letter, folded: boolean) => {
@@ -147,7 +161,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
                   </li>
                   {thread?.replies.map((r) => (
                     <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
-                      <time />
+                      {r.at ? <time dateTime={r.at}>{teamClock(r.at, team.limits.timezone)}</time> : <time />}
                       <span className="c-msg-w">{thread.target.name}</span>
                       {r.failed
                         ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
@@ -157,9 +171,13 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
                   ))}
                   {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
                     <span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> working on it</span></li>}
-                  {fresh && target && !thread?.working && !thread?.replies.length && (
+                  {fresh && target && !thread?.working && !thread?.replies.length && (STOPPED.has(target.status) ? (
+                    // Not running and not woken by a message: say so, never "waiting" (Elroy, 7 Dec: "0 running" beside it).
+                    <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{target.name} is stopped, so nothing will pick this up.
+                      {target.key === 'manager' && team.state === 'planning' && <> <button type="button" className="c-ghl" onClick={() => void Promise.resolve(dispatch({ kind: 'retry_plan' })).catch(() => {})}>Request a new plan</button></>}</span></li>
+                  ) : (
                     <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{thread?.delivered ? `Delivered to ${target.name} · waiting for a reply` : `Sent · waiting for ${target.name} to pick it up`}</span></li>
-                  )}
+                  ))}
                 </Fragment>
               );
   };
@@ -188,6 +206,13 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
           <Icon name={min ? 'send' : 'down'} />
         </button>
       </div>
+      {!min && planStopped && (
+        <div className="c-chan-stuck" role="alert" aria-label="Planning stopped">
+          <p>The Manager stopped before proposing a plan.</p>
+          <Button variant="filled" size="compact-sm" type="button" onClick={() => void Promise.resolve(dispatch({ kind: 'retry_plan' })).catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>Request a new plan</Button>
+          {onOpenManager && <Button variant="default" size="compact-sm" type="button" onClick={onOpenManager}>Open Manager conversation</Button>}
+        </div>
+      )}
       {!min && (
         <>
           <ol className="c-msgs" ref={box} style={{ listStyle: 'none', margin: 0 }}
@@ -236,7 +261,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
               <input ref={input} className="c-field" aria-label="Message the team" autoComplete="off" value={draft}
                 placeholder={team.lanes[0] ? `Message the manager, or start with @${team.lanes[0].name} to message a lane directly` : 'Message the manager'}
                 onChange={(e) => { setDraft(e.target.value); setError(null); }}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } }} />
               <Button variant="filled" type="button" onClick={send}><Icon name="send" /> Send</Button>
             </div>
             {error && <div className="c-chan-err" role="alert">{error}</div>}

@@ -71,6 +71,8 @@ export interface Letter {
   text: string; taskId: Id | null; entryId: Id | null;
   /** A Pi reply still arriving (GET teams): replaced by the final entry when it settles. */
   streaming?: boolean; sessionId?: Id; sequence?: number;
+  /** 'error' marks a service letter the engine wrote for a problem (crates/teams/src/runtime.rs:1205-1212). */
+  kind?: 'error';
 }
 export interface Team {
   id: Id; projectId: Id; revision: number; name: string;
@@ -135,6 +137,8 @@ export interface NativeEntry {
   provider?: string | null; inherited_from?: Id | null; origin?: Id | null;
   origin_entry?: Id | null; delivery_key?: string | null; toolCallId?: Id | null;
   tool: string | null; error: boolean | null; calls: { call?: Id | null; name: string; path: string | null }[];
+  /** When Pi wrote the entry; absent until the engine reports it (native_sessions.rs entry rows). */
+  at?: string | null;
   verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
 }
 export interface NativeContext {

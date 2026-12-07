@@ -15,7 +15,7 @@ export function deliveredText(entry: NativeEntry): string | null {
   } catch { return null; }
 }
 
-export type Reply = { entry: string; text: string; failed?: boolean };
+export type Reply = { entry: string; text: string; failed?: boolean; /** When Pi wrote it, as the engine reports. */ at?: string | null };
 /** What follows one of your messages in the session it went to. */
 export type Thread = {
   replies: Reply[];
@@ -46,8 +46,8 @@ export function threadsFor(letters: Letter[], session: NativeSessionInspection, 
       continue;
     }
     if (!current) continue;
-    if (entry.error && entry.text.trim()) { current.replies.push({ entry: entry.entry, text: firstLine(entry.text), failed: true }); continue; }
-    if (entry.role === 'assistant' && entry.text.trim() && !sentTexts.has(entry.text.trim())) current.replies.push({ entry: entry.entry, text: entry.text.trim() });
+    if (entry.error && entry.text.trim()) { current.replies.push({ entry: entry.entry, text: firstLine(entry.text), failed: true, at: entry.at ?? null }); continue; }
+    if (entry.role === 'assistant' && entry.text.trim() && !sentTexts.has(entry.text.trim())) current.replies.push({ entry: entry.entry, text: entry.text.trim(), at: entry.at ?? null });
   }
   // The newest delivered message is the one the session is working on.
   if (running && current) current.working = true;

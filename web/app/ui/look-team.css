@@ -192,3 +192,5 @@ button.c-lname:hover { color: var(--teal); }
 @keyframes c-typing { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .c-typing i { animation: none; opacity: .6; } }
 .c-lp-ctl > .mantine-Button-root { /* the lane panel's controls fill their grid cells, as in the prototype */ max-width: none; }
+.c-chan-stuck { /* The team-level planning failure (channel.tsx): one banner above the letters, with its two ways out. */ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 16px 8px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); font-size: 13px; }
+.c-chan-stuck p { /* The banner sentence takes the free width. */ margin: 0; flex: 1 1 auto; }
