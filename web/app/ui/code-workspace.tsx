@@ -84,11 +84,18 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
   const beforeRename = (source: string) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null;
   const name = (path: string) => path.split('/').pop() || path;
 
+  // The open file's tab is scrolled into the strip, so the file you are reading is never a tab out of sight (frame 162-900).
+  const tabStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!active) return;
+    [...(tabStrip.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])].find((t) => t.getAttribute('aria-label') === active)
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active, tabs.length]);
   return <section aria-label="Code workspace" className="c-code">
     {/* prototype .etabs: one row of open files on the surface, the active one raised; finding a file sits at its end. */}
     <div className="c-etabs">
       {onBack && <div className="c-etabs-back"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} onClick={onBack}>Back</Button></div>}
-      <div role="tablist" aria-label="Open files" className="c-etabs-list">
+      <div ref={tabStrip} role="tablist" aria-label="Open files" className="c-etabs-list">
         {tabs.map((tab) => <span key={tab.path} className="c-etab" data-active={active === tab.path ? 'true' : 'false'}>
           <button type="button" role="tab" aria-selected={active === tab.path} aria-label={tab.path} data-tip={tab.path} onClick={() => setActive(tab.path)}>
             {name(tab.path)}{tab.dirty && <span className="c-etab-dot" aria-hidden="true" />}

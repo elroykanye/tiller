@@ -20,6 +20,14 @@ describe('project editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('projects/project-id/editor', { path: 'hello.txt', version: 'v1', text: 'changed' }));
   });
+
+  it('gives the fold markers no native title tooltip (tour: "native title tooltip on › | ⌄" on every Code frame)', async () => {
+    vi.mocked(request).mockResolvedValueOnce({ text: 'a', version: 'v1', line_ending: 'lf' });
+    render(<CodeEditor project="p" path="fold.txt" />);
+    const view = EditorView.findFromDOM(await screen.findByRole('textbox', { name: 'Editing fold.txt' }));
+    expect(view!.state.phrase('Fold line')).toBe('');
+    expect(view!.state.phrase('Unfold line')).toBe('');
+  });
 });
 
 import { CodeWorkspace } from './code-workspace';

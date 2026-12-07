@@ -123,7 +123,9 @@
     return out;
   };
 
-  const PLACEHOLDER = /Coming in this build|not reported|\b[A-Z][a-z]+: unknown\b|lorem ipsum|\bNaN\b|\bundefined\b|\[object Object\]|\bnull\b/gi;
+  // "not reported" is left out: it is Tiller's own wording for a figure the engine did not report ("Model not reported",
+  // "Token usage ... is not reported"), which the data rules require in place of an invented value (triage, 7 Dec).
+  const PLACEHOLDER = /Coming in this build|\b[A-Z][a-z]+: unknown\b|lorem ipsum|\bNaN\b|\bundefined\b|\[object Object\]|\bnull\b/gi;
   const canvas = document.createElement('canvas').getContext('2d');
   const textWidth = (text, s) => { canvas.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; return canvas.measureText(text).width; };
   const textFlags = () => {
@@ -145,6 +147,10 @@
       .map(b => [b.textContent.trim(), b.lastElementChild?.textContent.trim() || '']).filter(([, n]) => n && !/ · /.test(n) && n.split(/\s+/).length >= 4); // summaries, not "Docs · Queued" states
     const seen = new Map(), shared = new Set();
     for (const [, n] of notes) { if (seen.has(n)) shared.add(n); seen.set(n, true); }
+    // Two tasks with the same goal can honestly finish with the same summary (the fixture's "Demo backlog: check the
+    // README links" and "Check the README links"); the defect this guards (run 6 frame 201) was every task reading one line,
+    // so it flags a summary shared by three or more tasks (triage, 7 Dec).
+    for (const n of [...shared]) if (notes.filter(([, m]) => m === n).length < 3) shared.delete(n);
     if (shared.size) out.push(`[text] lane tasks share a subtitle: ${[...shared].slice(0, 2).map(n => `"${n.slice(0, 40)}"`).join(', ')}`);
     // The composer offering to ask about changes on a task with none (run 4 item 7, frame 047).
     const box = [...document.querySelectorAll('main textarea[aria-label="Message"]')].find(visible);
@@ -170,7 +176,11 @@
       if (r.bottom < 0 || r.top > innerHeight) continue;
       const s = getComputedStyle(el);
       const text = `"${el.textContent.trim().slice(0, 40)}" in ${where(el)}`;
-      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && /(hidden|clip)/.test(s.overflowX)) (s.textOverflow === 'ellipsis' ? soft : hard).push(text);
+      // The prototype truncates task subtitles and titles, lane names, channel authors and the search label with an ellipsis
+      // by design (.task .t1/.t2, .lrow .t1, .lh .nm, .msg .w, .search .sl), and the status bar's branch gives way first at 900
+      // (frame 152); those are not flagged (triage, 7 Dec).
+      const designed = el.closest('nav[aria-label="Tasks"] button, .c-lname, .c-msg-w, footer [aria-label^="Branch "]') || /search/i.test(el.className || '');
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && /(hidden|clip)/.test(s.overflowX)) { if (s.textOverflow !== 'ellipsis') hard.push(text); else if (!designed) soft.push(text); }
       else if (!scrollable(el) && (r.right > innerWidth + 1 || r.left < -1)) hard.push(text + ' (outside the window)');
       else if (!scrollable(el)) { const c = clipRect(el); if (r.right > c.right + 2 || r.left < c.left - 2) hard.push(text + ' (cut off by its container)'); }
     }
@@ -199,6 +209,9 @@
       const s = getComputedStyle(box);
       const kids = [...box.children].filter(k => visible(k) && !tourOwned(k));
       if (kids.length < 2) continue;
+      // The board's lanes are a row of columns, not a row of controls: a column holding one button (the Manager name) is
+      // not a control to line up with the Add lane column (triage, 7 Dec).
+      if (box.matches('.c-lanes')) continue;
       // Rows of controls: a flex row whose children are controls, or wrap exactly one control.
       if (/flex/.test(s.display) && !/column/.test(s.flexDirection)) {
         const controls = kids.map(k => k.matches(CONTROL) ? k : (k.querySelectorAll(CONTROL).length === 1 ? k.querySelector(CONTROL) : null))
@@ -306,7 +319,7 @@
     const mainBox = document.querySelector('main');
     if (mainBox && visible(mainBox)) {
       const edge = mainBox.getBoundingClientRect().right;
-      const past = [...mainBox.querySelectorAll('button, [role="button"]')].filter(visible).filter(b => !b.closest('[data-drawer="true"], .c-lanes, .c-diff'))
+      const past = [...mainBox.querySelectorAll('button, [role="button"]')].filter(visible).filter(b => !b.closest('[data-drawer="true"], .c-lanes, .c-diff, [role="tablist"][aria-label="Open files"]')) // the open-files strip scrolls, and the open tab is scrolled into it (triage, 7 Dec)
         .filter(b => b.getBoundingClientRect().right > edge + 1).map(b => label(b) || b.textContent.trim().slice(0, 20));
       if (past.length) out.push(`[geometry] ${past.length} button(s) past the task pane's right edge: ${past.slice(0, 4).join(', ')}`);
     }
@@ -317,7 +330,8 @@
     for (const b of document.querySelectorAll('button, summary, [role="button"]')) {
       if (!visible(b) || tourOwned(b) || b.matches('[role="tab"], [role="option"], [role="menuitem"], [role="radio"], [role="switch"], [role="checkbox"], [role="treeitem"], details > summary')) continue;
       // Rows by design: lists of tasks, files and steps; the lane panel's control grid fills its cells (prototype .lp).
-      if (b.closest('nav, ul, ol, [role="listbox"], [role="menu"], [role="tablist"], [role="tree"], .c-rf, .c-bc, .c-bl, .c-diff, .c-lp-ctl, [data-lane]')) continue;
+      // A lane's name fills its header by design (prototype .lh .nm flex:1), so the Manager name is a wide button (triage, 7 Dec).
+      if (b.closest('nav, ul, ol, [role="listbox"], [role="menu"], [role="tablist"], [role="tree"], .c-rf, .c-bc, .c-bl, .c-diff, .c-lp-ctl, [data-lane]') || b.matches('.c-lname')) continue;
       const text = b.textContent.trim();
       if (!text) continue;
       const r = b.getBoundingClientRect(), s = getComputedStyle(b), parent = b.parentElement;
@@ -782,7 +796,10 @@ async function tourWalk() {
   // conversation with the edit card (Reject / Allow all edits / Allow), compared with the prototype's task-chat.
   const toast = () => q('[role="region"][aria-label="Notifications"]');
   const waitingRow = () => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => /Apply edit to/.test(b.textContent));
-  await T.step('needs-you toast for a pending edit', () => T.waitFor(() => toast() || null, 300), toast, { mayNotChange: true });
+  // A toast appears only when a task starts waiting while you look elsewhere; in the 900 pass the edit has been waiting
+  // since the 1360 pass, so there is no new toast and the waiting task is opened from the list instead (triage, 7 Dec).
+  await T.waitFor(() => toast() || null, 300).catch(() => null);
+  if (toast()) await T.step('needs-you toast for a pending edit', null, toast, { mayNotChange: true });
   const openFromToast = toast() && T.byLabel('Open', toast()) || (toast() && [...toast().querySelectorAll('button')].find(b => b.textContent.trim() === 'Open'));
   if (openFromToast) await T.step('open the pending edit from the toast', () => T.click(openFromToast), () => q('main .c-card[data-asking="true"]') || q('main'), { prototype: 'task-chat' });
   else if (waitingRow()) await T.step('open the pending edit task', () => T.click(waitingRow()), () => q('main'), { prototype: 'task-chat' });

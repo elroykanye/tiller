@@ -69,3 +69,18 @@ it('disables sending and decisions when the session can no longer be refreshed',
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   } finally { vi.useRealTimers(); }
 });
+it('reads as a chat: the task an agent was given, its replies and one line per tool, never a raw payload (frame 118)', async () => {
+  const payload = JSON.stringify({ from: 'm', message: `Work on the approved team task.\n${JSON.stringify({ checkpoint: null, task: 'Write the notes', taskId: 't' })}` });
+  vi.mocked(request).mockReset().mockImplementation(async () => ({ ...session, entries: [
+    { entry: 'a', type: 'custom_message', role: 'user', text: `Assigned project task. ${payload}`, model: null, tool: null, error: false, calls: [] },
+    { entry: 'b', type: 'message', role: 'assistant', text: 'On it.', model: 'GPT', tool: null, error: false, calls: [{ call: 'c', name: 'read', path: 'README.md' }] },
+    { entry: 'c', type: 'message', role: 'toolResult', text: '# Demo garden', model: null, tool: 'read', error: false, calls: [] },
+  ] }) as never);
+  render(<NativeSessionView project="p" session="s" title="Docs" onBack={() => {}} />);
+  const task = await screen.findByRole('article', { name: 'Task given: Write the notes' });
+  expect(task).toHaveTextContent('Work on the approved team task.');
+  expect(screen.getByRole('article', { name: 'Reply' })).toHaveTextContent('On it.');
+  expect(screen.getByRole('article', { name: 'Tool read' })).toHaveTextContent('README.md');
+  const log = screen.getByRole('log', { name: 'Session' });
+  expect(log).not.toHaveTextContent(/null|custom_message|checkpoint|Demo garden/);
+});

@@ -44,3 +44,10 @@ it('has no Back when a task is open', () => {
   render(<CodeWorkspace project="p" />);
   expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
 });
+it('scrolls the open file’s tab into view (frame 162-900: HELPERS.md was open with its tab scrolled out of the strip)', () => {
+  const seen: string[] = [];
+  const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { seen.push(this.getAttribute('aria-label') ?? ''); });
+  render(<CodeWorkspace project="p" initialPath="HELPERS.md" />);
+  expect(seen).toContain('HELPERS.md');
+  spy.mockRestore();
+});

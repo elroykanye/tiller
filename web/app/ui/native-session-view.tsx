@@ -6,6 +6,7 @@ import { Button } from '@mantine/core';
 import { ArrowLeft } from 'lucide-react';
 import type { NativeSessionInspection } from '../../lib/teams-api';
 import { MessageMarkdown } from './message-markdown';
+import { sessionRows } from './native-session-rows';
 
 type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean };
 type Attempt = { text: string; action: 'send' | 'steer' | 'follow_up'; id: string };
@@ -105,10 +106,14 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
-    <div className="c-col">{data?.entries?.map((entry) => <article className={entry.role === 'user' ? 'c-you' : entry.role === 'assistant' ? 'c-say' : 'c-tool'} key={entry.entry} aria-label={entry.role === 'user' ? 'Your message' : entry.role === 'assistant' ? 'Assistant message' : 'Session event'}>
-      <b>{entry.role === 'user' ? 'You' : entry.role === 'assistant' ? entry.model ?? 'Assistant' : entry.tool ?? entry.type}</b>
-      {entry.text && <MessageMarkdown text={entry.text} project={project === 'no-project' ? undefined : project} />}
-    </article>)}</div>
+    <div className="c-col" role="log" aria-label="Session">{sessionRows(data?.entries ?? []).map((row) => {
+      const md = (text: string) => <MessageMarkdown text={text} project={project === 'no-project' ? undefined : project} />;
+      if (row.kind === 'assigned') return <article className="c-you" key={row.id} aria-label={`Task given: ${row.task}`}><b>Task given</b><p><strong>{row.task}</strong></p>{row.text && <p className="c-meta">{row.text}</p>}</article>;
+      if (row.kind === 'you' || row.kind === 'delivered') return <article className="c-you" key={row.id} aria-label={row.kind === 'you' ? 'Your message' : 'Message delivered'}><b>{row.kind === 'you' ? 'You' : 'Delivered'}</b>{md(row.text)}</article>;
+      if (row.kind === 'reply') return <article className="c-say" key={row.id} aria-label="Reply"><b>{row.model ?? 'Reply'}</b>{md(row.text)}</article>;
+      if (row.kind !== 'tool') return null;
+      return <article className="c-tool c-meta" key={row.id} aria-label={`Tool ${row.tool}`} data-failed={row.failed || undefined}><span>{row.failed ? `${row.tool} failed` : row.tool}</span>{row.text && <> · <code>{row.text}</code></>}</article>;
+    })}</div>
     {data?.held?.map((held) => <article key={held.key}><b>Message from another session</b><MessageMarkdown text={held.text} project={project === 'no-project' ? undefined : project} /></article>)}
     {data?.approvals?.map((approval) => <article key={approval.id} aria-label={`Edit approval ${approval.path}`}><h2>Review edit: {approval.path}</h2>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>

@@ -18,6 +18,22 @@ describe('selected and clipped states', () => {
   });
 });
 
+describe('Needs you rows (frame 119: "CHANGELOG.mdWrite the demo…" ran together)', () => {
+  it('span the sheet with a gap between the decision and its task', () => {
+    const rule = ruleFor(css('look.css'), '.c-palette-item');
+    expect(rule).toMatch(/width:\s*100%/);
+    expect(rule).toMatch(/gap:\s*12px/);
+  });
+});
+
+describe('the status bar at 900 (frame 152)', () => {
+  it('keeps every item whole and lets the long branch name give way with an ellipsis', () => {
+    expect(ruleFor(css('frame.module.css'), '.status > *')).toMatch(/flex-shrink:\s*0/);
+    expect(ruleFor(css('frame.module.css'), '.status > .statusBranch')).toMatch(/flex-shrink:\s*1/);
+    expect(ruleFor(css('frame.module.css'), '.branchName')).toMatch(/text-overflow:\s*ellipsis/);
+  });
+});
+
 describe('the board at 900 and 1360 (frame 258)', () => {
   it('the team channel has real height, not a four-row strip, and can be resized', () => {
     const rule = ruleFor(css('look-team.css'), '.c-chan');
@@ -34,6 +50,9 @@ describe('old rules never undo Mantine (plan 2a)', () => {
   // 8 Dec frames: the bare-button reset in look.css loaded after Mantine and wiped New task's teal fill.
   it('a full-width Mantine button spans its column; only action buttons size to their label (tour frame: New chat had shrunk)', () => {
     expect(ruleFor(css('look.css'), '.calm .mantine-Button-root[data-block]')).toMatch(/max-width:\s*none/);
+  });
+  it('the home composer row wraps at 900 so Start chat stays inside the pane (tour: Start chat past the right edge)', () => {
+    expect(ruleFor(css('look.css'), '.c-home .c-cbox > .c-crow')).toMatch(/flex-wrap:\s*wrap/);
   });
   it('the home choices stay on one line (tour frame: "Full auto" wrapped)', () => {
     expect(ruleFor(css('look.css'), '.c-home .c-seg-opt')).toMatch(/white-space:\s*nowrap/);

@@ -77,6 +77,8 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
           parent: host.current,
           state: EditorState.create({ doc: file.text, extensions: [
             basicSetup,
+            // The fold markers' native title tooltips are off; the prototype has no native tooltips (tour text flag).
+            EditorState.phrases.of({ 'Fold line': '', 'Unfold line': '' }),
             EditorState.lineSeparator.of(file.line_ending === '\r\n' ? '\r\n' : '\n'),
             EditorView.contentAttributes.of({ 'aria-label': `Editing ${path}` }),
             EditorView.updateListener.of((update) => {

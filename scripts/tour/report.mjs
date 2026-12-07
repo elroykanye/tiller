@@ -110,7 +110,11 @@ for (const run of runs) {
         pixels = d.percent;
         heat = join(out, 'parity', `${g.id}-${region}.png`);
         writeFileSync(heat, Buffer.from(d.png, 'base64'));
-        if (pixels > 5) flags.push(`[parity] ${region}: ${pixels}% of pixels differ from the prototype`);
+        // The app shows the fixture's own tasks and team where the prototype shows its sample ones, so a region's pixels
+        // always differ by a few to about 15 percent (tour b58e7fe: sidebar 11.6-13.6, status 7.5-14.8). The element rows
+        // above carry layout parity; a whole-region difference is a flag only past 20 percent, where the layout itself
+        // differs (rail 98, overlay 67-96 in that run). The figure and its heatmap stay in the table (triage, 7 Dec).
+        if (pixels > 20) flags.push(`[parity] ${region}: ${pixels}% of pixels differ from the prototype`);
       }
       regionCounts[region] = (regionCounts[region] || 0) + flags.length;
       open += flags.length;
@@ -135,6 +139,9 @@ const md = [];
 md.push('# Tiller native tour report', '');
 const geomCount = parityRows.length ? new Set(parityRows.map((p) => `${p.id}:${p.theme}`)).size : 0;
 const stepFlags = rows.reduce((n, r) => n + r.flags.length, 0);
+// One defect repeats on every step that shows it; the headline counts each distinct flag once (a parity flag per screen).
+const distinct = new Set([...rows.flatMap((r) => r.flags), ...parityRows.flatMap((p) => p.flags.map((f) => `${p.screen}|${f}`))]).size;
+md.push(`Distinct open flags: **${distinct}**, seen ${open} times.`, '');
 md.push(`Open flags: **${open}** = ${stepFlags} from the step checks + ${open - stepFlags} from prototype parity. Steps: ${rows.filter((r) => r.id !== 'end').length}. Runs: ${runs.map((r) => basename(r)).join(', ')}.`, '');
 md.push(`Each steps.jsonl holds one "step" line per step, one "geom" line per step tagged with a prototype screen at full width (${geomCount} here, the element geometry the parity table is built from), "tooltip" lines when a native tooltip window was open, and one "end" line.`, '');
 md.push('Every figure below was measured by this run from the DOM of the real desktop window (steps) or from the frames it saved (pixel parity). The prototype numbers come from spec/prototype-geometry.json.', '');
@@ -150,5 +157,5 @@ for (const r of rows) {
 md.push('', '## Parity, side by side', '', '| Screen | Theme | Region | Prototype | App | Heat map | Pixels differing | Flags |', '|---|---|---|---|---|---|---|---|');
 for (const p of parityRows) md.push(`| ${p.screen} | ${p.theme} | ${p.region} | ${link(p.protoFrame, 'prototype')} | ${link(p.appFrame, 'app')} | ${link(p.heat, 'heat')} | ${p.pixels ?? 'not measured'}${p.pixels != null ? '%' : ''} | ${p.flags.length ? esc(p.flags.join('<br>')) : 'none'} |`);
 writeFileSync(join(out, 'REPORT.md'), md.join('\n') + '\n');
-console.error(`report: ${join(out, 'REPORT.md')}, ${open} open flag(s)`);
+console.error(`report: ${join(out, 'REPORT.md')}, ${distinct} distinct open flag(s), seen ${open} times`);
 process.exit(open ? 1 : 0);
