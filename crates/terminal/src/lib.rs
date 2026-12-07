@@ -49,6 +49,7 @@ impl Geometry {
 pub struct Frame {
     pub id: String,
     pub cwd: PathBuf,
+    pub current_cwd: Option<PathBuf>,
     pub from: u64,
     pub next: u64,
     pub bytes: Vec<u8>,
@@ -80,6 +81,7 @@ struct Work {
 struct Session {
     id: String,
     cwd: PathBuf,
+    process_id: Arc<Mutex<Option<u32>>>,
     work: SyncSender<Work>,
     stop: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
@@ -101,6 +103,13 @@ impl Session {
         self.active.load(Ordering::Acquire)
     }
 
+    fn current_cwd(&self) -> Option<PathBuf> {
+        // The worker clears this under the same lock before reaping the child. This
+        // prevents reading an unrelated process after PID reuse.
+        let pid = self.process_id.lock().unwrap_or_else(|error| error.into_inner());
+        fs::read_link(format!("/proc/{}/cwd", (*pid)?)).ok()
+    }
+
     fn frame(&self, cursor: u64) -> Frame {
         let active = self.is_active();
         let transcript = self.transcript.lock().unwrap_or_else(|e| e.into_inner());
@@ -117,6 +126,7 @@ impl Session {
         Frame {
             id: self.id.clone(),
             cwd: self.cwd.clone(),
+            current_cwd: self.current_cwd(),
             from,
             next,
             bytes,
@@ -131,6 +141,7 @@ impl Session {
 pub struct Tab {
     pub id: String,
     pub cwd: PathBuf,
+    pub current_cwd: Option<PathBuf>,
     pub number: Option<u64>,
     pub active: bool,
     pub stopping: bool,
@@ -196,6 +207,7 @@ impl Sessions {
                 Tab {
                     id: entry.session.id.clone(),
                     cwd: entry.session.cwd.clone(),
+                    current_cwd: entry.session.current_cwd(),
                     number: entry.number,
                     active,
                     stopping: active && entry.session.stop.load(Ordering::Acquire),
@@ -430,12 +442,14 @@ fn launch(cwd: PathBuf, history: PathBuf, size: Geometry) -> io::Result<Session>
     let mut session = Session {
         id: Uuid::new_v4().to_string(),
         cwd: cwd.clone(),
+        process_id: Arc::new(Mutex::new(None)),
         work,
         stop: Arc::new(AtomicBool::new(false)),
         active: Arc::new(AtomicBool::new(true)),
         transcript: Arc::new(Mutex::new(Transcript::default())),
         worker: None,
     };
+    let process_id = session.process_id.clone();
     let stop = session.stop.clone();
     let active = session.active.clone();
     let transcript = session.transcript.clone();
@@ -492,6 +506,7 @@ fn launch(cwd: PathBuf, history: PathBuf, size: Geometry) -> io::Result<Session>
                             return Err(problem);
                         }
                     };
+                    *process_id.lock().unwrap_or_else(|error| error.into_inner()) = child.process_id();
                     let _ = ready.send(Ok(()));
                     drive(
                         &receive,
@@ -511,6 +526,8 @@ fn launch(cwd: PathBuf, history: PathBuf, size: Geometry) -> io::Result<Session>
                         thread::sleep(Duration::from_millis(10));
                     }
                     terminate_jobs(session_id);
+                    // Keep the child unreaped until all /proc cwd reads have finished.
+                    *process_id.lock().unwrap_or_else(|error| error.into_inner()) = None;
                     let _ = child.wait();
                     Ok(())
                 };
@@ -615,6 +632,26 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(!sessions.is_active(target));
+    }
+
+    #[test]
+    fn shell_reports_live_working_directory_after_cd() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let child = project.path().join("nested");
+        fs::create_dir(&child).unwrap();
+        let sessions = Sessions::new(runtime.path().join("history"));
+        let mut shell = sessions.start("project-test", project.path(), Geometry { cols: 80, rows: 24 }).unwrap();
+        collect_until(&sessions, &mut shell, "$ ");
+        assert_eq!(shell.current_cwd.as_deref(), Some(project.path()));
+        shell = sessions.exchange(&shell.id, shell.next, "cd nested\r".into(), None).unwrap();
+        collect_until(&sessions, &mut shell, "$ ");
+        assert_eq!(shell.cwd, project.path());
+        assert_eq!(shell.current_cwd.as_deref(), Some(child.as_path()));
+        assert_eq!(sessions.tabs("project-test")[0].current_cwd.as_deref(), Some(child.as_path()));
+        sessions.end(&shell.id).unwrap();
+        wait_for_exit(&sessions, "project-test");
+        assert!(sessions.attach("project-test").unwrap().current_cwd.is_none());
     }
 
     #[test]

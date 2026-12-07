@@ -1,0 +1,109 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { request } from '../../lib/runner';
+import { CodeEditor } from './code-editor';
+import { ProjectFileTree } from './file-tree';
+
+type Tab = { path: string; dirty: boolean };
+
+/** Holds open editors in the DOM so switching files preserves unsaved text. */
+type Props = { project: string; initialPath?: string | null; initialLine?: number | null; navigationKey?: number; onOpenFilesChange?: (project: string, paths: string[]) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void };
+export function CodeWorkspace(props: Props) {
+  const [projects, setProjects] = useState([props.project]);
+  useEffect(() => setProjects((current) => current.includes(props.project) ? current : [...current, props.project]), [props.project]);
+  return <>{projects.map((project) => <div key={project} hidden={project !== props.project}>
+    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} initialLine={project === props.project ? props.initialLine : null} navigationKey={props.navigationKey} onOpenFilesChange={props.onOpenFilesChange} onSelection={props.onSelection} activeProject={project === props.project} />
+  </div>)}</>;
+}
+
+function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey, onOpenFilesChange, onSelection, activeProject }: Props & { activeProject: boolean }) {
+  const quickOpen = useRef<HTMLInputElement>(null);
+  const [paths, setPaths] = useState<string[]>([]);
+  const [filter, setFilter] = useState('');
+  const [limited, setLimited] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const openFilesChange = useRef(onOpenFilesChange);
+  openFilesChange.current = onOpenFilesChange;
+  useEffect(() => { if (activeProject) openFilesChange.current?.(project, tabs.map((tab) => tab.path)); }, [project, tabs, activeProject]);
+  const [active, setActive] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && quickOpen.current && !quickOpen.current.closest('[hidden]')) {
+        event.preventDefault();
+        quickOpen.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeProject]);
+
+  useEffect(() => {
+    const query = filter.trim();
+    setPaths([]); setLimited(false); setIncomplete(false); setError(null);
+    if (!query) { setSearching(false); return; }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void request<{ paths: string[]; limited: boolean; incomplete?: boolean }>(`projects/${encodeURIComponent(project)}/find-files?${new URLSearchParams({ query })}`, undefined, undefined, controller.signal)
+        .then((result) => { if (!controller.signal.aborted) { setPaths(result.paths); setLimited(result.limited); setIncomplete(Boolean(result.incomplete)); } })
+        .catch((problem: unknown) => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem)); })
+        .finally(() => { if (!controller.signal.aborted) setSearching(false); });
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [project, filter]);
+
+  useEffect(() => {
+    if (!initialPath) return;
+    setTabs((current) => current.some((tab) => tab.path === initialPath) ? current : [...current, { path: initialPath, dirty: false }]);
+    setActive(initialPath);
+  }, [project, initialPath, navigationKey]);
+
+  const open = (path: string) => {
+    setTabs((current) => current.some((tab) => tab.path === path) ? current : [...current, { path, dirty: false }]);
+    setActive(path);
+  };
+  const close = (path: string) => {
+    const remaining = tabs.filter((tab) => tab.path !== path);
+    setTabs(remaining);
+    if (active === path) setActive(remaining.at(-1)?.path ?? null);
+    setClosing(null);
+  };
+
+  return <section aria-label="Code workspace">
+    <div className="c-crow">
+      <input ref={quickOpen} className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
+    </div>
+    {error && <p role="alert" className="c-meta">{error}</p>}
+    {searching && <p className="c-meta">Searching file names…</p>}
+    {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
+    {filter && incomplete && <p className="c-meta">Some folders could not be searched. Browse the tree to inspect them.</p>}
+    <details><summary>Browse folders</summary><ProjectFileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} /></details>
+    {filter && <ul className="c-palette-list" aria-label="Matching files">
+      {paths.map((path) => <li key={path}>
+        <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>
+      </li>)}
+    </ul>}
+    <div role="tablist" aria-label="Open files" className="c-views">
+      {tabs.map((tab) => <span key={tab.path}>
+        <button type="button" role="tab" aria-selected={active === tab.path} onClick={() => setActive(tab.path)}>{tab.path}{tab.dirty ? ' •' : ''}</button>
+        <button type="button" aria-label={`Close ${tab.path}`} onClick={() => tab.dirty ? setClosing(tab.path) : close(tab.path)}>×</button>
+      </span>)}
+    </div>
+    {tabs.length === 0 && <p className="c-empty">Find a file to open in the editor.</p>}
+    {tabs.map((tab) => <div key={tab.path} hidden={active !== tab.path}>
+      <CodeEditor project={project} path={tab.path} initialLine={initialPath === tab.path ? initialLine : null} navigationKey={initialPath === tab.path ? navigationKey : undefined} onSelection={onSelection} onDirtyChange={(dirty) => setTabs((current) => current.map((item) => item.path === tab.path ? { ...item, dirty } : item))} />
+    </div>)}
+    {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
+      <p>Discard unsaved changes to {closing}?</p>
+      <button type="button" className="c-btn" onClick={() => setClosing(null)}>Keep editing</button>
+      <button type="button" className="c-btn" onClick={() => close(closing)}>Discard changes</button>
+    </div>}
+  </section>;
+}

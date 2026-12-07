@@ -1,0 +1,127 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { request } from '../../lib/runner';
+import type { NativeSessionInspection } from '../../lib/teams-api';
+import { MessageMarkdown } from './message-markdown';
+
+type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean };
+type Attempt = { text: string; action: 'send' | 'steer' | 'follow_up'; id: string };
+const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+const reason = (problem: unknown) => problem instanceof Error ? problem.message : String(problem);
+
+/** A Pi-owned session; all input and decisions go through its native owner. */
+export function NativeSessionView({ project, session, title, onBack, active = true }: Props) {
+  const [data, setData] = useState<NativeSessionInspection | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [confirmBack, setConfirmBack] = useState(false);
+  const [draftKeyReady, setDraftKeyReady] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, boolean>>({});
+  const attempt = useRef<Attempt | null>(null);
+  const endpoint = `v1/projects/${encodeURIComponent(project)}/sessions/${encodeURIComponent(session)}`;
+  const storageKey = `tiller.native-draft.v1:${encodeURIComponent(project)}:${encodeURIComponent(session)}`;
+  const persist = (value: string, pending: Attempt | null) => {
+    try {
+      if (value) localStorage.setItem(storageKey, JSON.stringify({ text: value, attempt: pending }));
+      else localStorage.removeItem(storageKey);
+      setDraftError(null);
+    } catch { setDraftError('Could not save this draft locally. Keep this window open; a previously sent message may reappear after restart.'); }
+  };
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const saved: unknown = raw ? JSON.parse(raw) : null;
+      if (saved !== null) {
+        if (typeof saved !== 'object' || Array.isArray(saved) || typeof (saved as { text?: unknown }).text !== 'string') throw new Error('Invalid draft');
+        const data = saved as { text: string; attempt?: Attempt | null };
+        const pending = data.attempt;
+        if (pending && (typeof pending.id !== 'string' || !/^[0-9a-f]{32}$/.test(pending.id) || typeof pending.text !== 'string' || !['send', 'steer', 'follow_up'].includes(pending.action))) throw new Error('Invalid draft request');
+        setText(data.text); attempt.current = pending?.text === data.text.trim() ? pending : null;
+      } else { setText(''); attempt.current = null; }
+      setDraftKeyReady(storageKey); setDraftError(null);
+    } catch { setDraftKeyReady(null); setDraftError('Could not read this session draft. Its saved contents have not been overwritten.'); }
+  }, [storageKey]);
+  useEffect(() => { if (draftKeyReady === storageKey) persist(text, attempt.current); }, [text, draftKeyReady, storageKey]);
+
+  useEffect(() => {
+    if (!active) return;
+    let alive = true; let polling = false;
+    setRefreshing(true);
+    const read = async () => {
+      if (polling) return;
+      polling = true;
+      try { const snapshot = await request<NativeSessionInspection>(endpoint); if (snapshot.session !== session) throw new Error('The engine returned a different session.'); if (alive) { setData(snapshot); setReadError(null); setRefreshing(false); } }
+      catch (problem) { if (alive) { setReadError(reason(problem)); setRefreshing(false); } }
+      finally { polling = false; }
+    };
+    void read(); const timer = setInterval(() => void read(), 2000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [endpoint, round, active, session]);
+  const send = async (queue: boolean) => {
+    const value = text.trim(); if (!data || !value || busy || readError || refreshing) return;
+    const running = data.state === 'working' || data.state === 'starting';
+    const action = running ? (queue ? 'follow_up' : 'steer') : 'send';
+    if (queue && !running) return;
+    if (!attempt.current || attempt.current.text !== value) attempt.current = { text: value, action, id: id() };
+    const sent = attempt.current;
+    if (draftKeyReady === storageKey) persist(text, sent);
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const result = await request<{ accepted?: boolean; status?: string }>(`${endpoint}/input`, { action: sent.action, request_id: sent.id, text: value });
+      if (!result.accepted) throw new Error('The session did not accept the message.');
+      attempt.current = null; setText(''); setNotice(result.status ? `Message ${result.status}.` : 'Message accepted.'); setRound((value) => value + 1);
+    } catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
+  const stop = async () => {
+    if (!data?.owner?.epoch || busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try { const result = await request<{ requested?: boolean }>(`${endpoint}/stop`, { epoch: data.owner.epoch }); if (!result.requested) throw new Error('The stop request was not recorded.'); setNotice('Stop requested.'); setRound((value) => value + 1); }
+    catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
+  const answer = async (approval: NonNullable<NativeSessionInspection['approvals']>[number], approved: boolean) => {
+    if (busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try { const result = await request<{ recorded?: boolean }>(`${endpoint}/edits/${encodeURIComponent(approval.id)}`, { epoch: approval.epoch, approved }); if (!result.recorded) throw new Error('The edit decision was not recorded.'); setDecisions((current) => ({ ...current, [approval.id]: approved })); setNotice(approved ? 'Approval recorded. Waiting for Pi.' : 'Rejection recorded. Waiting for Pi.'); setRound((value) => value + 1); }
+    catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
+  const running = data?.state === 'working' || data?.state === 'starting';
+  return <section aria-label="Pi session" className="c-controls">
+    <div className="c-crow"><button className="c-btn" type="button" disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</button><h1>{title}</h1></div>
+    {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
+      <button className="c-btn" type="button" onClick={() => setConfirmBack(false)}>Keep editing</button>
+      <button className="c-btn" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</button></div>}
+    {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
+    {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
+    {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
+    <div className="c-col">{data?.entries?.map((entry) => <article className={entry.role === 'user' ? 'c-you' : entry.role === 'assistant' ? 'c-say' : 'c-tool'} key={entry.entry} aria-label={entry.role === 'user' ? 'Your message' : entry.role === 'assistant' ? 'Assistant message' : 'Session event'}>
+      <b>{entry.role === 'user' ? 'You' : entry.role === 'assistant' ? entry.model ?? 'Assistant' : entry.tool ?? entry.type}</b>
+      {entry.text && <MessageMarkdown text={entry.text} project={project === 'no-project' ? undefined : project} />}
+    </article>)}</div>
+    {data?.held?.map((held) => <article key={held.key}><b>Message from another session</b><MessageMarkdown text={held.text} project={project === 'no-project' ? undefined : project} /></article>)}
+    {data?.approvals?.map((approval) => <article key={approval.id} aria-label={`Edit approval ${approval.path}`}><h2>Review edit: {approval.path}</h2>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>
+      {approval.id in decisions ? <p className="c-meta">{decisions[approval.id] ? 'Allowed' : 'Rejected'} · Waiting for Pi to consume the decision.</p> : <>
+      <button className="c-btn" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>Reject edit</button>
+      <button className="c-btn" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>Allow edit</button></>}
+    </article>)}
+    {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
+    {draftError && <p className="c-meta" role="status">{draftError}</p>}
+    {notice && <p className="c-meta" role="status">{notice}</p>}{error && <p className="c-meta" role="alert">{error}</p>}
+    <label>Message <textarea className="c-field" value={text} disabled={!data || busy} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
+      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(event.altKey); }
+    }} /></label>
+    <div className="c-crow"><button className="c-btn" type="button" disabled={!data || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(false)}>{running ? 'Steer' : 'Send'}</button>
+      <button className="c-btn" type="button" disabled={!running || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(true)}>Queue follow-up</button>
+      <button className="c-btn" type="button" disabled={!running || !data?.owner?.epoch || busy || !!readError || refreshing} onClick={() => void stop()}>Stop</button></div>
+  </section>;
+}

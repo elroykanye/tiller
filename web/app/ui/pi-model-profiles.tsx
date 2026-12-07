@@ -1,0 +1,63 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { request } from '../../lib/runner';
+
+type Profile = { gpt_model?: string | null; claude_model?: string | null; thinking: string };
+type PiSettings = Record<string, unknown> & { profiles: Record<'chat' | 'build' | 'review', Profile> };
+type Models = { gpt: string[]; claude: string[] };
+const roles = ['chat', 'build', 'review'] as const;
+
+export function PiModelProfiles() {
+  const [settings, setSettings] = useState<PiSettings | null>(null);
+  const [models, setModels] = useState<Models | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void Promise.all([request<{ settings: PiSettings }>('settings/pi'), request<Models>('settings/pi/models')])
+      .then(([data, catalog]) => { if (active) { setSettings(data.settings); setModels(catalog); } })
+      .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { active = false; };
+  }, []);
+  const change = (role: typeof roles[number], field: keyof Profile, value: string) => {
+    setSaved(false);
+    setSettings((current) => current && { ...current, profiles: { ...current.profiles, [role]: { ...current.profiles[role], [field]: value || null } } });
+  };
+  const save = async () => {
+    if (!settings || busy) return;
+    setBusy(true); setError(null); setSaved(false);
+    try { await request('settings/pi', settings); setSaved(true); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { setBusy(false); }
+  };
+  if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
+  return <section className="c-controls" aria-label="Model profiles">
+    <h2 className="c-group-label">Models by kind of work</h2>
+    <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
+      {roles.map((role) => {
+        const title = role[0].toUpperCase() + role.slice(1);
+        const profile = settings.profiles[role];
+        return <div key={role}>
+          <h3>{title}</h3>
+          {(['gpt', 'claude'] as const).map((provider) => {
+            const label = provider === 'gpt' ? 'GPT' : 'Claude';
+            const field = provider === 'gpt' ? 'gpt_model' : 'claude_model';
+            const selected = profile[field] ?? '';
+            return <label className="c-field-row" key={provider}>{label} <select className="c-field" aria-label={`${title} ${label} model`} value={selected} onChange={(event) => change(role, field, event.target.value)}>
+              <option value="">Pi default</option>
+              {selected && !models[provider].includes(selected) && <option value={selected}>{selected} (not in current catalog)</option>}
+              {models[provider].map((model) => <option key={model} value={model}>{model}</option>)}
+            </select></label>;
+          })}
+          <label className="c-field-row">Thinking <select className="c-field" aria-label={`${title} thinking`} value={profile.thinking} onChange={(event) => change(role, 'thinking', event.target.value)}>
+            {['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => <option key={level} value={level}>{level === 'inherit' ? 'Pi default' : level}</option>)}
+          </select></label>
+        </div>;
+      })}
+    </fieldset>
+    {error && <p className="c-meta" role="alert">{error}</p>}{saved && <p className="c-meta" role="status">Model profiles saved.</p>}
+    <button className="c-btn" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save model profiles'}</button>
+  </section>;
+}

@@ -707,13 +707,24 @@ async fn project_run_conversation(
         .iter()
         .map(|m| json!({"speaker": m.speaker, "text": m.text, "runId": m.run_id}))
         .collect();
+    // A chat ID is not necessarily a Pi session ID. Only expose the mapping
+    // when the native registry confirms both the session and its project root.
+    let session_id = chat.reply_session.as_deref().unwrap_or(&chat.id);
+    let native_session = data.projects.iter().find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
+        .and_then(|item| {
+            let root = std::path::PathBuf::from(&item.root);
+            if !root.canonicalize().is_ok_and(|resolved| resolved == root) { return None; }
+            app.engine.native_registry().get(session_id).ok()
+                .filter(|session| session.cwd == root)
+                .map(|_| json!({"projectId":project,"sessionId":session_id}))
+        });
     let review = run
         .review_receipt
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
     Ok(Json(json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
-        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages,
+        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
     })))
 }
 
@@ -5298,6 +5309,97 @@ async fn browse(
 }
 
 #[derive(Deserialize)]
+struct FileNameSearch { query: String }
+
+async fn find_project_files(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(input): Query<FileNameSearch>,
+) -> ResultJson {
+    let query = input.query.trim().to_owned();
+    if query.is_empty() || query.len() > 256 {
+        return Err(error(StatusCode::BAD_REQUEST, "Enter a file name up to 256 bytes."));
+    }
+    let root = active_working_folder(&app, &id, "").await?;
+    tokio::task::spawn_blocking(move || project::find_files(&root, &query))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not search project files."))?
+        .map(Json)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
+async fn project_tree_status(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ResultJson {
+    let root = active_working_folder(&app, &id, "").await?;
+    project::tree_status(&root).await.map(Json)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
+async fn browse_tree(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<Browse>,
+) -> ResultJson {
+    let root = project_folder(&app, &id, query.run_id.as_deref()).await?;
+    let folder = query.path.unwrap_or_default();
+    let entries = tokio::task::spawn_blocking(move || project::tree(&root, &folder))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read the project folder."))?
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    Ok(Json(json!({"entries":entries})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum TreeAction {
+    CreateFile { path: String },
+    CreateDirectory { path: String },
+    Delete { path: String },
+    Rename { source: String, destination: String },
+}
+
+async fn mutate_tree(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<TreeAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.applying.lock().await;
+    let path = match &action {
+        TreeAction::CreateFile { path } | TreeAction::CreateDirectory { path } | TreeAction::Delete { path } => path,
+        TreeAction::Rename {
+            source,
+            destination,
+        } => {
+            active_working_folder(&app, &id, destination).await?;
+            source
+        }
+    };
+    let root = active_working_folder(&app, &id, path).await?;
+    tokio::task::spawn_blocking(move || match action {
+        TreeAction::CreateFile { path } => project::tree_create(&root, &path, false),
+        TreeAction::CreateDirectory { path } => project::tree_create(&root, &path, true),
+        TreeAction::Delete { path } => project::tree_delete(&root, &path),
+        TreeAction::Rename {
+            source,
+            destination,
+        } => project::tree_rename(&root, &source, &destination),
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not change the project folder.",
+        )
+    })?
+    .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditorInput {
     path: String,
@@ -6436,6 +6538,7 @@ impl Runner {
                     "/api/v1/projects/{pid}/sessions/{id}/release",
                     post(native_sessions::release),
                 )
+                .route("/api/v1/projects/{pid}/sessions/{id}/history", post(native_sessions::history))
                 .route("/api/chats/{id}/outbox", post(outbox::handle))
                 .route("/api/phone", post(phone::configure))
                 .route("/api/chats/{id}/watchers", post(watchers::handle))
@@ -6535,6 +6638,9 @@ impl Runner {
                 get(get_harness_settings).post(set_harness_settings),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
+            .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
+            .route("/api/projects/{id}/find-files", get(find_project_files))
+            .route("/api/projects/{id}/tree-status", get(project_tree_status))
             .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
@@ -6855,5 +6961,198 @@ mod evidence_export_tests {
         assert_eq!(artifact["verification"]["command"], "node --test");
         assert_eq!(artifact["changes"]["patch"], "+example");
         assert!(!artifact.to_string().contains("private model context"));
+    }
+}
+
+#[cfg(test)]
+mod file_tree_route_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn tree_mutations_use_origin_and_do_not_replace_files() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let workspace = Workbench { projects: vec![Project {
+            id: "tree-project".into(), name: "Tree fixture".into(),
+            root: project.path().to_string_lossy().into(), extra_roots: Vec::new(),
+            version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+            verification_setup: String::new(), verification_runtimes: Default::default(),
+            routing: Default::default(), archived: false, run_limit: 1,
+        }], ..Workbench::default() };
+        store(&runtime.path().join("state.json"), &workspace).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        async fn post(address: std::net::SocketAddr, origin: &str, body: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = format!("POST /api/projects/tree-project/tree HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            String::from_utf8(response).unwrap()
+        }
+        let create = r#"{"action":"create_file","path":"new.txt"}"#;
+        assert!(post(address, "http://evil.example", create).await.starts_with("HTTP/1.1 403"));
+        assert!(!project.path().join("new.txt").exists());
+        assert!(post(address, "http://127.0.0.1", create).await.starts_with("HTTP/1.1 200"));
+        fs::write(project.path().join("existing.txt"), "keep").unwrap();
+        let rename = r#"{"action":"rename","source":"new.txt","destination":"existing.txt"}"#;
+        assert!(post(address, "http://127.0.0.1", rename).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(fs::read_to_string(project.path().join("existing.txt")).unwrap(), "keep");
+        assert!(project.path().join("new.txt").exists());
+        let delete = r#"{"action":"delete","path":"new.txt"}"#;
+        assert!(post(address, "http://127.0.0.1", delete).await.starts_with("HTTP/1.1 200"));
+        assert!(!project.path().join("new.txt").exists());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn tree_route_lists_the_requested_project_folder() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+        assert!(init.success());
+        fs::create_dir(project.path().join("src")).unwrap();
+        fs::write(project.path().join("src/main.txt"), "hello").unwrap();
+        let workspace = Workbench {
+            projects: vec![Project {
+                id: "tree-project".into(),
+                name: "Tree fixture".into(),
+                root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(),
+                version_reservations: Vec::new(),
+                check: String::new(),
+                backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
+                routing: Default::default(),
+                archived: false,
+                run_limit: 1,
+            }],
+            ..Workbench::default()
+        };
+        store(&runtime.path().join("state.json"), &workspace).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /api/projects/tree-project/tree?path=src HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let mut search = tokio::net::TcpStream::connect(address).await.unwrap();
+        search.write_all(b"GET /api/projects/tree-project/find-files?query=main HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut search_response = Vec::new();
+        search.read_to_end(&mut search_response).await.unwrap();
+        let mut status = tokio::net::TcpStream::connect(address).await.unwrap();
+        status.write_all(b"GET /api/projects/tree-project/tree-status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut status_response = Vec::new();
+        status.read_to_end(&mut status_response).await.unwrap();
+        server.abort();
+        let status_response = String::from_utf8(status_response).unwrap();
+        let (status_headers, status_body) = status_response.split_once("\r\n\r\n").unwrap();
+        assert!(status_headers.starts_with("HTTP/1.1 200"), "{status_headers}");
+        let status_value: serde_json::Value = serde_json::from_str(status_body).unwrap();
+        assert_eq!(status_value["entries"]["src/main.txt"], "untracked");
+        let search_response = String::from_utf8(search_response).unwrap();
+        let (search_headers, search_body) = search_response.split_once("\r\n\r\n").unwrap();
+        assert!(search_headers.starts_with("HTTP/1.1 200"), "{search_headers}");
+        let search_value: serde_json::Value = serde_json::from_str(search_body).unwrap();
+        assert_eq!(search_value["paths"], serde_json::json!(["src/main.txt"]));
+        let response = String::from_utf8(response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["entries"][0]["path"], "src/main.txt");
+        assert_eq!(value["entries"][0]["kind"], "file");
+    }
+}
+
+#[cfg(test)]
+mod research_desk_route_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[tokio::test]
+    async fn research_notes_and_saved_searches_round_trip() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        store(&runtime.path().join("state.json"), &Workbench {
+            projects: vec![Project { id: "study".into(), name: "Study".into(), root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
+            ..Workbench::default()
+        }).unwrap();
+        let fake_pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        async fn post(address: std::net::SocketAddr, value: Value) -> Value {
+            let body = value.to_string();
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let wire = format!("POST /api/projects/study/notebook HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(wire.as_bytes()).await.unwrap();
+            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200"), "{headers}: {body}");
+            serde_json::from_str(body).unwrap()
+        }
+        let book = post(address, json!({"action":"claim","title":"A claim"})).await;
+        let claim = &book["claims"][0];
+        let id = claim["id"].as_str().unwrap();
+        let revision = claim["revision"].as_str().unwrap();
+        let book = post(address, json!({"action":"import_library","id":id,"revision":revision,"records":[{"title":"Paper","author":"Author","year":"2024","doi":"10.1/example"}]})).await;
+        let claim = &book["claims"][0];
+        let source = &claim["sources"][0];
+        let book = post(address, json!({"action":"annotate","id":id,"revision":claim["revision"],"document":source["documentId"],"version":source["version"],"span":source["locator"]["span"],"note":"Check method","tags":["review"]})).await;
+        assert_eq!(book["claims"][0]["sources"][0]["annotation"], "Check method");
+        let book = post(address, json!({"action":"save_search","query":"climate","remove":false})).await;
+        assert_eq!(book["searches"], json!(["climate"]));
+        let book = post(address, json!({"action":"list"})).await;
+        assert_eq!(book["claims"][0]["sources"][0]["tags"], json!(["review"]));
+        assert_eq!(book["searches"], json!(["climate"]));
+        fs::write(project.path().join("notes.txt"), "A cloud forms from condensed water.\n").unwrap();
+        let book = post(address, json!({"action":"practice","path":"notes.txt","first":1,"last":1,"quiz":true})).await;
+        let card = &book["deck"]["cards"][0];
+        let book = post(address, json!({"action":"grade","attempt":book["attempt"],"card":card["id"],"assessment":"got-it","answer":"incorrect-answer"})).await;
+        assert_eq!(book["grades"][0]["assessment"], "review");
+        assert_eq!(book["practice_history"][0]["answer"], "incorrect-answer");
+        assert_eq!(book["practice_history"][0]["source"]["file"], "notes.txt");
+        server.abort();
+    }
+}
+
+#[cfg(test)]
+mod solo_native_mapping_tests {
+    use super::*;
+    #[tokio::test]
+    async fn exposes_only_a_registry_verified_session_for_the_project() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let native = registry.create(project.path()).unwrap();
+        let foreign = registry.create(other.path()).unwrap();
+        let mut chat = new_chat("chat-one".into(), Some("p".into()));
+        chat.reply_session = Some(native.id.clone());
+        let mut other_chat = new_chat("chat-two".into(), Some("p".into()));
+        other_chat.reply_session = Some(foreign.id);
+        let data = Workbench {
+            projects: vec![Project { id: "p".into(), name: "P".into(), root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
+            chats: vec![chat, other_chat],
+            runs: vec![Run { id: "r1".into(), project_id: Some("p".into()), chat_id: "chat-one".into(), status: "Completed".into(), ..Run::default() },
+                Run { id: "r2".into(), project_id: Some("p".into()), chat_id: "chat-two".into(), status: "Completed".into(), ..Run::default() }],
+        };
+        store(&runtime.path().join("state.json"), &data).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
+        let Json(found) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r1".into())), headers.clone()).await.unwrap();
+        assert_eq!(found["nativeSession"], json!({"projectId":"p","sessionId":native.id}));
+        let Json(unrelated) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r2".into())), headers).await.unwrap();
+        assert!(unrelated["nativeSession"].is_null());
     }
 }

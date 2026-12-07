@@ -289,7 +289,7 @@ pub(super) async fn handle(
                 if !book.grades.iter().any(|g|g["cardId"]==card){let days=if assessment=="review"{1}else{7};let due=chrono::DateTime::from_timestamp_millis(evidence_now() as i64).ok_or("Invalid review date.")?.date_naive()+chrono::Duration::days(days);
                     let question = graded_card["question"].clone();
                     book.review_cards.insert(card.clone(), json!({"due":due.to_string(),"card":graded_card}));
-                    book.practice_history.push(json!({"time":evidence_now(),"question":question,"explanation":graded_card["explanation"],"cardId":card,"assessment":assessment,"answer":answer,"reviewDate":due.to_string()}));
+                    book.practice_history.push(json!({"time":evidence_now(),"question":question,"explanation":graded_card["explanation"],"source":{"documentId":graded_card["source"]["documentId"],"file":graded_card["source"]["file"],"version":graded_card["source"]["version"],"locator":graded_card["source"]["locator"]},"cardId":card,"assessment":assessment,"answer":answer,"reviewDate":due.to_string()}));
                     book.grades.push(json!({"attemptId":attempt,"cardId":card,"assessment":assessment,"answer":answer,"reviewDate":due.to_string()}));}
             }
             Action::ReviewDue{attempt}=>{

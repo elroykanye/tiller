@@ -144,7 +144,7 @@ describe('the Calm frame', () => {
     }
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
-    expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Permissions', 'Accounts', 'Integrations', 'Appearance', 'Keyboard']);
+    expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Integrations', 'Accounts', 'Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard']);
   });
 
   it('jumps to the nth task with Ctrl and a digit', async () => {

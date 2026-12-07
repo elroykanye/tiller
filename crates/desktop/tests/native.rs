@@ -47,7 +47,17 @@ fn smoke(folder: &std::path::Path) {
     gtk::init().unwrap();
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.join("state");
+    let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
     let pi = install_pi(&state_dir).unwrap();
+    let test_native_session = if verify_code {
+        let registry = tiller_native_sessions::Registry::at(&state_dir);
+        let session = registry.create(&project).unwrap();
+        let directory = registry.directory(&session.id).unwrap();
+        let header = serde_json::json!({"type":"session","version":3,"id":session.id,"timestamp":"2026-01-01T00:00:00.000Z","cwd":session.cwd});
+        let entry = serde_json::json!({"type":"message","id":"abc123","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"History fixture"}],"timestamp":1767225601000u64}});
+        fs::write(directory.join(format!("fixture_{}.jsonl", session.id)), format!("{header}\n{entry}\n")).unwrap();
+        Some(session.id)
+    } else { None };
     // The bundled Pi runs with a cleared environment: no PATH, no system Node.
     let version = Command::new(&pi.node).env_clear().arg(&pi.cli).arg("--version").output().unwrap();
     assert!(version.status.success(), "{}", String::from_utf8_lossy(&version.stderr));
@@ -76,13 +86,14 @@ fn smoke(folder: &std::path::Path) {
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
+        serde_json::to_string(&test_native_session).unwrap(),
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     let view = webview(&mut context, &runtime, runner.router())
-        .with_initialization_script(setup + include_str!("teams-walk.js") + include_str!("smoke.js"))
+        .with_initialization_script(if verify_code { setup + include_str!("code-walk.js") } else { setup + include_str!("teams-walk.js") + include_str!("smoke.js") })
         .with_ipc_handler(move |request| {
             let body = request.body();
             if body.starts_with("TRACE ") {
@@ -109,6 +120,11 @@ fn smoke(folder: &std::path::Path) {
                 if !shown.is_empty() {
                     tooltip_failures.borrow_mut().push(label.to_owned());
                 }
+                return;
+            }
+            if let Some(keys) = body.strip_prefix("TYPE ") {
+                let keys = keys.to_owned();
+                std::thread::spawn(move || real_type(&keys));
                 return;
             }
             // DRAG x1 y1 x2 y2: press at the first point, move to the second in steps, release (a real pointer drag).
@@ -173,6 +189,10 @@ fn smoke(folder: &std::path::Path) {
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
     assert!(tooltips_seen.borrow().is_empty(), "a native tooltip window showed over the page after: {:?}", tooltips_seen.borrow());
+    if verify_code {
+        assert_eq!(fs::read_to_string(project.join("README.md")).unwrap(), "# Native GUI proof\n");
+        return;
+    }
     if verify_teams {
         if verify_teams_live {
             // C11: an edit allowed from the board card lands as a file, in the project or a lane's worktree.
@@ -204,6 +224,29 @@ fn real_move(x: i32, y: i32) {
         assert!(!display.is_null(), "real pointer input needs an X11 display");
         (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
         (xlib.XFlush)(display);
+        (xlib.XCloseDisplay)(display);
+    }
+}
+
+/// Type simple ASCII and Enter through XTest on the private test display.
+fn real_type(text: &str) {
+    use std::ffi::CString;
+    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
+    let xlib = Xlib::open().expect("libX11 for real keyboard input");
+    let xtst = Xf86vmode::open().expect("libXtst for real keyboard input");
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        assert!(!display.is_null(), "real keyboard input needs an X11 display");
+        for ch in text.chars().chain(std::iter::once('\n')) {
+            let name = match ch { '\n' => "Return".to_owned(), ' ' => "space".to_owned(), c if c.is_ascii_lowercase() => c.to_string(), _ => panic!("unsupported test key") };
+            let keysym = (xlib.XStringToKeysym)(CString::new(name).unwrap().as_ptr());
+            let keycode = (xlib.XKeysymToKeycode)(display, keysym);
+            assert_ne!(keycode, 0, "test key is unavailable");
+            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 1, 0);
+            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 0, 0);
+            (xlib.XFlush)(display);
+            std::thread::sleep(Duration::from_millis(15));
+        }
         (xlib.XCloseDisplay)(display);
     }
 }

@@ -1,0 +1,42 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from './test-render';
+import userEvent from '@testing-library/user-event';
+import { CalmFrame } from './frame';
+import { sampleWorkspace } from './sample';
+import { sampleConversations } from './sample-chat';
+vi.mock('./student-desk', () => ({ StudentDesk: ({ project }: { project: string }) => <section aria-label="Study workspace">Study for {project}<input aria-label="Study draft" /></section> }));
+vi.mock('./research-desk', () => ({ ResearchDesk: ({ project }: { project: string }) => <section aria-label="Research workspace">Research for {project}</section> }));
+afterEach(() => localStorage.removeItem('tiller.workspace'));
+const projects = { list: [{ id: 'p', name: 'Project' }], current: 'p', pick: vi.fn(), added: vi.fn() };
+it('switches desks in the title bar and keeps the task and desk drafts', async () => {
+  localStorage.removeItem('tiller.workspace');
+  const user = userEvent.setup();
+  render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} projects={projects} />);
+  await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Fix session restore/ }));
+  await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Task draft');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'student' } });
+  await user.type(await screen.findByRole('textbox', { name: 'Study draft' }), 'Study draft');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'developer' } });
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Task draft');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'student' } });
+  expect(screen.getByRole('textbox', { name: 'Study draft' })).toHaveValue('Study draft');
+  expect(localStorage.getItem('tiller.workspace')).toBe('student');
+});
+it('can switch to the researcher desk from the command menu', async () => {
+  localStorage.removeItem('tiller.workspace');
+  const user = userEvent.setup();
+  render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+  await user.keyboard('{Control>}k{/Control}');
+  await user.click(screen.getByRole('option', { name: /Researcher workspace/ }));
+  expect(await screen.findByRole('region', { name: 'Research workspace' })).toHaveTextContent('Research for p');
+});
+it('opens the selected task in Developer when leaving another desk', async () => {
+  localStorage.removeItem('tiller.workspace');
+  const user = userEvent.setup();
+  render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} projects={projects} />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'student' } });
+  await screen.findByRole('region', { name: 'Study workspace' });
+  await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Fix session restore/ }));
+  expect(screen.getByRole('combobox', { name: 'Workspace' })).toHaveValue('developer');
+  expect(screen.getByRole('log', { name: 'Conversation' })).toBeVisible();
+});

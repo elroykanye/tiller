@@ -5,14 +5,40 @@ import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type Re
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
 import { IntegrationsPanel } from './panels';
+import { PiRuntimeSettings } from './pi-runtime-settings';
+import { McpSettings } from './mcp-settings';
+import { PiModelProfiles } from './pi-model-profiles';
+import { BackupSettings } from './backup-settings';
+import { HarnessSettings } from './harness-settings';
+import { PiResources } from './pi-resources';
+import { PiDiagnostics } from './pi-diagnostics';
+import { PiPackages } from './pi-packages';
+import { SchedulesSettings } from './schedules-settings';
+import { PiProjectOptions } from './pi-project-options';
+import { BackgroundSettings } from './background-settings';
+import { PiLaunchSettings } from './pi-launch-settings';
+import { WorkspaceOperations } from './workspace-operations';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts', 'Integrations'] },
-  { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Integrations', 'Accounts'] },
+  { label: 'Tiller', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
+const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
+  Models: 'model gpt claude chat build review thinking', Permissions: 'team permissions',
+  'Pi launch': 'skills extensions instructions tools prompts mcp themes',
+  'Compaction and retries': 'compact retry cache warming tokens delay',
+  'Project overrides': 'project compaction retry transport', 'Project resources': 'rules skills extensions prompts tools cache inventory',
+  Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export',
+  'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
+  Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
+  Schedules: 'cron recurring loop', Appearance: 'theme dark light', 'Workspace backup': 'export import restore', Keyboard: 'shortcuts',
+};
+function matchesSettings(section: SettingsSection, query: string) {
+  return `${section} ${SETTINGS_KEYWORDS[section] ?? ''}`.toLowerCase().includes(query.trim().toLowerCase());
+}
 
 export const KEYS: [string, string][] = [
   ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New task'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
@@ -54,8 +80,8 @@ function ModelsSection() {
           <Row label="Claude" hint={`${value.claude.length} models`}><code>{value.default_claude}</code></Row>
         </>
       )}
-      <Lives>A model for each kind of work (chat, plan, build, review, explore, quick jobs) has no engine route yet. Each team lane
-        chooses its own model in Team settings.</Lives>
+      {value && <PiModelProfiles />}
+      <Lives>Each team lane chooses its own model in Team settings.</Lives>
     </>
   );
 }
@@ -112,30 +138,42 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
   theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; onClose?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initial);
+  const [search, setSearch] = useState('');
+  const visible = ALL.filter((item) => matchesSettings(item, search));
   const step = (e: KeyboardEvent<HTMLDivElement>) => {
     const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
     if (!d) return;
     e.preventDefault();
-    const next = ALL[(ALL.indexOf(section) + d + ALL.length) % ALL.length];
+    if (visible.length === 0) return;
+    const next = visible[(visible.indexOf(section) + d + visible.length) % visible.length];
     setSection(next);
     (e.currentTarget.querySelector(`[data-section="${next}"]`) as HTMLElement | null)?.focus();
   };
   return (
     <div className="c-settings">
+      <div><input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => matchesSettings(item, value)); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
       <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={step}>
-        {SETTINGS_GROUPS.map((g) => (
+        {SETTINGS_GROUPS.filter((g) => g.sections.some((item) => visible.includes(item))).map((g) => (
           <Fragment key={g.label}>
             <h2 className="c-group-label" role="presentation">{g.label}</h2>
-            {g.sections.map((s) => (
+            {g.sections.filter((item) => visible.includes(item)).map((s) => (
               <button key={s} type="button" role="tab" data-section={s} aria-selected={section === s} tabIndex={section === s ? 0 : -1}
                 onClick={() => setSection(s)}>{s}</button>
             ))}
           </Fragment>
         ))}
       </div>
+      {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}</div>
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
+        {section === 'Pi launch' && <PiLaunchSettings />}
+        {section === 'Compaction and retries' && <PiRuntimeSettings />}
+        {section === 'Project overrides' && <PiProjectOptions />}
+        {section === 'Project resources' && <PiResources />}
+        {section === 'Packages' && <PiPackages />}
+        {section === 'Diagnostics' && <PiDiagnostics />}
+        {section === 'MCP servers' && <McpSettings />}
         {/* Moved from the rail (plan 3.7): the prototype keeps integrations under Settings. */}
         {section === 'Integrations' && <IntegrationsPanel />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
@@ -146,6 +184,11 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
             <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
           </div>
         )}
+        {section === 'Operations' && <WorkspaceOperations />}
+        {section === 'Background tasks' && <BackgroundSettings />}
+        {section === 'Schedules' && <SchedulesSettings />}
+        {section === 'Harness' && <HarnessSettings />}
+        {section === 'Workspace backup' && <BackupSettings />}
         {section === 'Keyboard' && KEYS.map(([k, what]) => <Row key={k} label={what}><Kbd>{k}</Kbd></Row>)}
       </div>
     </div>

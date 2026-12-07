@@ -116,6 +116,7 @@ export interface SoloConversation {
   patch: string; model: string;
   /** The model recorded on the run, and the one it was handed over from, if any (audit #13). */
   runModel?: string | null; fallbackFrom?: string | null;
+  nativeSession?: { projectId: string; sessionId: string } | null;
   messages: { speaker: string; text: string; runId: Id | null }[];
 }
 export interface ArchivedTask { teamId: Id; teamName: string; task: Task }

@@ -30,13 +30,25 @@ describe('the rail', () => {
     expect(within(rail()).queryByRole('button', { name: 'Integrations' })).toBeNull();
   });
 
-  it.each(['Comments', 'History', 'Context', 'Usage', 'Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
+  it.each(['Comments', 'Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name }));
     expect(within(rail()).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
     expect(within(side()).getByRole('heading', { name })).toBeInTheDocument();
     expect(within(side()).getByText('Coming in this build.')).toBeInTheDocument();
+  });
+});
+
+// Manager, 7 Dec: a slot that real content fills loses "Coming in this build." for good, and a panel never repeats its
+// own title under the panel heading.
+describe('filled panels', () => {
+  it.each(['Files', 'Search', 'Changes', 'History', 'Terminal', 'Context', 'Usage'])('%s shows its content, never the slot text, with its title once', async (name) => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} projects={{ list: [{ id: 'p', name: 'p' }], current: 'p', pick: () => {}, added: () => {} }} />);
+    await user.click(within(rail()).getByRole('button', { name }));
+    expect(within(side()).queryByText('Coming in this build.')).toBeNull();
+    expect(within(side()).getAllByRole('heading', { name })).toHaveLength(1);
   });
 });
 

@@ -20,11 +20,23 @@ import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
 import { AddProjectForm } from './add-project';
-import { FilesPanel, SearchPanel, TerminalPanel } from './panels';
+import { SearchPanel } from './panels';
+import dynamic from 'next/dynamic';
+import { ProjectFileTree } from './file-tree';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
-import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
+import { ChangesView, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
+import { CodeWorkspace } from './code-workspace';
+import { UsagePanel } from './usage-panel';
+import { PiContextPanel } from './pi-context-panel';
+import { PiHistory } from './pi-history';
+import { SessionNavigator } from './session-navigator';
+import { WorkspaceSwitcher, useWorkspacePreference, type WorkspaceKind } from './workspace-switcher';
+import { StudentDesk } from './student-desk';
+import { ResearchDesk } from './research-desk';
 import { PERMISSION_MODES, type Conversation, type PermissionMode } from './conversation';
+const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
+
 export { Kbd, StateSymbol, TillerMark };
 
 export type Theme = 'light' | 'dark';
@@ -46,7 +58,7 @@ export const PANELS = [
   { key: 'preview', label: 'Preview', icon: Globe },
 ] as const;
 /** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
-const COMING: ReadonlySet<string> = new Set(['comments', 'history', 'context', 'usage', 'preview']);
+const COMING: ReadonlySet<string> = new Set(['comments', 'preview']);
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
@@ -149,10 +161,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [grouping, setGrouping] = useState<Grouping>('status');
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
   const [view, setView] = useState<View>('chat');
+  const [codeVisited, setCodeVisited] = useState(false);
+  const [lastCodeProject, setLastCodeProject] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelKey>('changes');
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
-  const [openPath, setOpenPath] = useState<string | null>(null);
+  const [editorRequest, setEditorRequest] = useState<{ path: string; line: number | null; nonce: number } | null>(null);
+  const [openEditorFiles, setOpenEditorFiles] = useState<Record<string, string[]>>({});
   const [messageRequest, setMessageRequest] = useState<{ laneId: string; nonce: number } | null>(null);
   const projectId = projects?.current ?? null;
   const hasProject = workspace.project !== '';
@@ -165,10 +180,68 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
-  const [mainMode, setMainMode] = useState<'task' | 'board'>('task');
+  const [mainMode, setMainMode] = useState<'task' | 'board' | 'sessions'>('task');
+  const [sessionVisited, setSessionVisited] = useState(false);
+  const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
+  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [chatStoreReady, setChatStoreReady] = useState(false);
+  const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
+  const [commentStoreReady, setCommentStoreReady] = useState(false);
+  const [sendingComments, setSendingComments] = useState(false);
+  const commentsInFlight = useRef(false);
+  const commentSerial = useRef(0);
+  const [selectionSending, setSelectionSending] = useState(false);
+  const selectionInFlight = useRef(false);
+  const [desk, chooseDesk] = useWorkspacePreference();
+  const [visitedDesks, setVisitedDesks] = useState<{ project: string; kind: WorkspaceKind }[]>([]);
+  useEffect(() => {
+    if (!projectId || desk === 'developer') return;
+    setVisitedDesks((items) => items.some((item) => item.project === projectId && item.kind === desk) ? items : [...items, { project: projectId, kind: desk }]);
+  }, [projectId, desk]);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tiller.chat-drafts.v1');
+      if (raw) {
+        const stored: unknown = JSON.parse(raw);
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored) || !Object.values(stored).every((value) => typeof value === 'string')) throw new Error('Invalid saved chat drafts');
+        setChatDrafts(stored as Record<string, string>);
+      }
+      setChatStoreReady(true);
+    } catch { setLocalNotice('Could not read saved chat drafts. They have not been overwritten.'); }
+  }, []);
+  useEffect(() => {
+    if (!chatStoreReady) return;
+    try { localStorage.setItem('tiller.chat-drafts.v1', JSON.stringify(Object.fromEntries(Object.entries(chatDrafts).filter(([, value]) => value)))); }
+    catch { setLocalNotice('Could not update saved chat drafts. Keep this window open; previously sent text may reappear after restart.'); }
+  }, [chatDrafts, chatStoreReady]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tiller.review-comment-drafts.v1');
+      if (raw) {
+        const stored: unknown = JSON.parse(raw);
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Invalid saved review drafts');
+        const result: Record<string, ReviewComment[]> = {};
+        for (const [task, rows] of Object.entries(stored)) {
+          if (!Array.isArray(rows) || !rows.every((row) => row && typeof row.id === 'string' && typeof row.path === 'string' && typeof row.text === 'string' && typeof row.lineText === 'string' && (row.oldLine === null || Number.isInteger(row.oldLine)) && (row.newLine === null || Number.isInteger(row.newLine)))) throw new Error('Invalid saved review drafts');
+          result[task] = rows.map((row) => ({ ...row, sent: false }));
+        }
+        setReviewComments(result);
+      }
+      setCommentStoreReady(true);
+    } catch { setLocalNotice('Could not read saved review drafts. They have not been overwritten.'); }
+  }, []);
+  useEffect(() => {
+    if (!commentStoreReady) return;
+    try {
+      const drafts = Object.fromEntries(Object.entries(reviewComments).map(([task, comments]) => [task, comments.filter((comment) => !comment.sent)]).filter(([, comments]) => comments.length));
+      localStorage.setItem('tiller.review-comment-drafts.v1', JSON.stringify(drafts));
+    } catch { setLocalNotice('Could not update saved review drafts. Keep this window open; previously sent comments may reappear after restart.'); }
+  }, [reviewComments, commentStoreReady]);
+
   const [taskText, setTaskText] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
@@ -201,7 +274,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       setTaskError(err instanceof Error ? err.message : String(err));
     } finally { setTaskBusy(false); }
   };
-  const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
+  const openTask = (id: string) => { chooseDesk('developer'); setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
@@ -218,6 +291,34 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  const sendSelection = (action: string, path: string, text: string, fromLine: number, toLine: number) => {
+    if (!current || !routes.onSend || selectionInFlight.current) return;
+    const task = current.id;
+    const lines = fromLine === toLine ? `line ${fromLine}` : `lines ${fromLine}–${toLine}`;
+    const prompt = `${action === 'Add to task' ? 'Context' : action} · ${path}, ${lines} (editor selection):\n\n${text}`;
+    const preserve = () => setChatDrafts((drafts) => ({ ...drafts, [task]: [drafts[task], prompt].filter(Boolean).join('\n\n') }));
+    setMainMode('task'); setView('chat');
+    if (action === 'Add to task') { preserve(); return; }
+    selectionInFlight.current = true; setSelectionSending(true); setLocalNotice('Sending selection to the task…');
+    void Promise.resolve().then(() => routes.onSend!(task, prompt)).then(() => setLocalNotice(null)).catch((problem: unknown) => {
+      preserve(); setLocalNotice(`Selection was not sent: ${problem instanceof Error ? problem.message : String(problem)}. It was added to the task draft.`);
+    }).finally(() => { selectionInFlight.current = false; setSelectionSending(false); });
+  };
+  const currentComments = current ? reviewComments[current.id] ?? [] : [];
+  const sendReviewComments = () => {
+    if (!current || !routes.onSend || commentsInFlight.current) return;
+    const task = current.id;
+    const drafts = (reviewComments[task] ?? []).filter((comment) => !comment.sent);
+    if (!drafts.length) return;
+    const ids = new Set(drafts.map((comment) => comment.id));
+    const message = `Please address these review comments:\n\n${drafts.map((comment, index) => `${index + 1}. ${comment.path} · ${comment.newLine != null ? `new line ${comment.newLine}` : `old line ${comment.oldLine}`}\nCode: ${comment.lineText}\nComment: ${comment.text}`).join('\n\n')}`;
+    commentsInFlight.current = true; setSendingComments(true); setLocalNotice('Sending review comments…');
+    void Promise.resolve().then(() => routes.onSend!(task, message)).then(() => {
+      setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).map((comment) => ids.has(comment.id) ? { ...comment, sent: true } : comment) }));
+      setLocalNotice(null);
+    }).catch((problem: unknown) => setLocalNotice(`Review comments were not sent: ${problem instanceof Error ? problem.message : String(problem)}. Drafts are still available.`))
+      .finally(() => { commentsInFlight.current = false; setSendingComments(false); });
+  };
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
   // The tab counts the files the body lists, from the same read; blank until the session is read, 0 once it is.
   // The prototype's draft count needs review comments, which do not exist yet, so it is omitted rather than shown as 0.
@@ -228,6 +329,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const laneModel = current ? [current.lane, chatNow?.model].filter(Boolean).join(' · ') : '';
   const lineCounts = current && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : null;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
+  const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
+  useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
   const chatRoutes = current ? {
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
@@ -246,6 +349,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
   // If the project closes while Code is showing, go back to the conversation rather than show a tab that is gone.
   useEffect(() => { if (!projectId) setView((v) => (v === 'code' ? 'chat' : v)); }, [projectId]);
+  useEffect(() => { if (view === 'code' && projectId) { setCodeVisited(true); setLastCodeProject(projectId); } }, [view, projectId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -258,7 +362,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       else if (mod && e.key === '\\') { e.preventDefault(); if (projectId) setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
         const t = workspace.tasks[Number(e.key) - 1];
-        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
+        if (t) { e.preventDefault(); chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
       } else if (e.key === 'Escape') { if (overlayRef.current) setOverlay(null); else setLaneId(null); }
     };
     document.addEventListener('keydown', onKey);
@@ -266,20 +370,21 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   }, [workspace.tasks, hasProject, projectId]);
 
   const commands = useMemo(() => [
-    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
+    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => openNewTask() }] : []),
     ...(team ? [
-      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
-      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
+      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
+      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
     ] : []),
+    ...(['developer', 'student', 'researcher'] as const).map((kind) => ({ id: `desk:${kind}`, label: `${kind[0].toUpperCase()}${kind.slice(1)} workspace`, hint: 'Workspace', run: () => chooseDesk(kind) })),
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
-    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => showPanel(p.key) })),
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { chooseDesk('developer'); showPanel(p.key); } })),
     ...(projects ? [
       { id: 'addproject', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') },
       ...projects.list.filter((p) => p.id !== projects.current).map((p) => ({ id: `project:${p.id}`, label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
     ] : []),
-  ], [workspace.tasks, theme, chooseTheme, team, projects, hasProject]);
+  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
@@ -287,6 +392,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const onBoard = mainMode === 'board' && team !== null;
   const panelShown = !onBoard || boardPanel;
   const pickPanel = (key: PanelKey) => {
+    chooseDesk('developer');
     if (!onBoard) { setPanel(key); return; }
     if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
@@ -336,9 +442,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <UnstyledButton className={classes.search} onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </UnstyledButton>
+        <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
+          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}>Sessions</Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
-            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
+            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
             leftSection={<Kanban size={15} aria-hidden="true" />}>Board</Button>
           {!team && <Text id="c-board-why" size="xs" c="dimmed">No team yet</Text>}
           {workspace.spendToday && <Tooltip label="Spend today across subscriptions"><Text ff="monospace" size="xs" c="dimmed" px={6}>{workspace.spendToday}</Text></Tooltip>}
@@ -389,23 +497,23 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <Separator className={classes.divider} aria-label="Resize the task list" />
         <Panel id="main" minSize="360px">
           <main className={classes.main}>
-            {mainMode === 'board' && team ? (
+            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
               <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
                 onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
                 pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
                 onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
             ) : (<>
-            {!current && !empty && hasProject && (
+            {!current && !empty && hasProject && view !== 'code' && (
               <div className={classes.body}>
                 <div className={classes.empty}>
                   <Title order={1} className={classes.headline}>No tasks yet</Title>
                   <p>Start a task for this project, or open the Board to set up a team.</p>
-                  <Button onClick={() => openNewTask()}>New task</Button>
+                  <Button onClick={() => openNewTask()}>New task</Button> {projectId && <Button variant="default" onClick={() => setView('code')}>Open project files</Button>}
                 </div>
               </div>
             )}
-            {!current && empty && (
+            {!current && empty && view !== 'code' && (
               <div className={classes.body}>
                 <div className={classes.empty}>
                   <Title order={1} className={classes.headline}>{empty.title}</Title>
@@ -432,14 +540,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     <Tabs.List aria-label="Task views">
                       <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
                       <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
-                        rightSection={changesRead ? <Badge size="xs" variant="outline" color="gray">{changed}</Badge> : undefined}>Changes</Tabs.Tab>
+                        rightSection={changesRead || currentComments.some((comment) => !comment.sent) ? <Group gap={4}>{changesRead && <Badge size="xs" variant="outline" color="gray">{changed}</Badge>}{currentComments.some((comment) => !comment.sent) && <Badge size="xs" variant="outline" color="gray">{currentComments.filter((comment) => !comment.sent).length} draft</Badge>}</Group> : undefined}>Changes</Tabs.Tab>
                       {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
                     </Tabs.List>
                   </Tabs>
                 </div>
-                <div className={classes.body} role="tabpanel" id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
+                <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView conversation={chats[current.id]}
+                      draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                       onModeChange={(next) => {
                         const policy = chats[current.id].policy;
@@ -460,20 +569,28 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                       }}
                       {...chatRoutes} />
                   ) : view === 'changes' ? (
-                    <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
-                      reviewing={current.state === 'review'} onReview={onReview}
-                      initialPath={pickedPath} />
-                  ) : view === 'code' && projectId ? (
-                    // The first file the task changed (and that still exists), read from the project; Back to files is the chooser.
-                    <FilesPanel key={`${projectId}:${current.id}`} project={projectId}
-                      open={taskChanges.files.find((f) => f.status !== 'deleted')?.path ?? null} />
-                  ) : (
+                  <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
+                    reviewing={current.state === 'review'} onReview={onReview}
+                    initialPath={pickedPath} comments={currentComments} sendingComments={sendingComments}
+                    onAddComment={(comment) => { const task = current.id; const id = `${Date.now()}-${++commentSerial.current}`; setReviewComments((all) => ({ ...all, [task]: [...(all[task] ?? []), { ...comment, id, sent: false }] })); }}
+                    onDeleteComment={(id) => { const task = current.id; setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).filter((comment) => comment.id !== id || comment.sent) })); }}
+                    onSendComments={routes.onSend ? sendReviewComments : undefined} />
+                  ) : view === 'code' ? null : (
                     <p className={classes.empty}>{current.note}</p>
                   )}
                 </div>
               </>
             )}
             </>)}
+          {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
+          {codeVisited && (projectId || lastCodeProject) && <div className={classes.body} role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
+            {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
+            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
+          </div>}
+          {desk !== 'developer' && !projectId && <div className={classes.body}><p className={classes.empty}>Open a project to use this workspace.</p></div>}
+          {visitedDesks.map((item) => <div className={classes.body} key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
+            {item.kind === 'student' ? <StudentDesk project={item.project} /> : <ResearchDesk project={item.project} />}
+          </div>)}
           </main>
         </Panel>
         {sideOpen && <>
@@ -487,26 +604,29 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.panel}>
                 <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title></div>
                 <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
-                  {panel === 'changes' && current && taskChanges.files.length > 0 ? (
-                    <>
-                      <ul className="c-palette-list" aria-label="Changed files in this task">
-                        {taskChanges.files.map((f) => (
-                          <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
-                            <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
-                            <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
-                          </button></li>
-                        ))}
-                      </ul>
-                      {applied && <p className="c-meta">{applied}</p>}
-                    </>
-                  ) : panel === 'changes' && current && applied
-                    ? <p className="c-meta">{applied}</p>
-                    : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
-                    : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
-                    : !projectId ? <p className="c-meta">Add a project first.</p>
-                    : panel === 'files' ? <FilesPanel key={projectId} project={projectId} open={openPath} />
-                    : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path) => { setOpenPath(path); setPanel('files'); }} />
-                    : <TerminalPanel key={projectId} project={projectId} />}
+              {panel === 'changes' && current && taskChanges.files.length > 0 ? (
+                <>
+                  <ul className="c-palette-list" aria-label="Changed files in this task">
+                    {taskChanges.files.map((f) => (
+                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
+                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
+                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
+                      </button></li>
+                    ))}
+                  </ul>
+                  {applied && <p className="c-meta">{applied}</p>}
+                </>
+              ) : panel === 'changes' && current && applied
+                ? <p className="c-meta">{applied}</p>
+                : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
+                : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
+                : panel === 'usage' ? <UsagePanel />
+                : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
+                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
+                : !projectId ? <p className="c-meta">Add a project first.</p>
+                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
+                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
+                : <InteractiveTerminal key={projectId} project={projectId} />}
                 </div></ScrollArea>
               </div>
               )}

@@ -1,20 +1,33 @@
 // Audit #11 (4a4824d): "Selecting Code falls into the branch that renders the current task's note. Ctrl-backslash reaches
 // the same state." Acceptance: "Open the referenced file or show a file chooser. Only offer the tab when it can do that."
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from '@testing-library/react';
 import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame, type ProjectChoice } from './frame';
 import { sampleWorkspace } from './sample';
 import type { TaskChanges } from './changes';
+import { EditorView } from '@codemirror/view';
 
+vi.mock('@xterm/xterm', () => ({ Terminal: class {} }));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {} }));
+
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 const reads: string[] = [];
 function serve() {
   reads.length = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     reads.push(url);
-    const body = url === '/api/projects/p1/files' ? { paths: ['README.md', 'src/app.ts'] }
-      : url === '/api/projects/p1/files?path=src%2Fapp.ts' ? { text: 'export const app = 1;\n' }
-        : url === '/api/projects/p1/files?path=README.md' ? { text: '# Readme\n' } : undefined;
+    const fork = url === '/api/chats/chat1/context/history' && typeof init?.body === 'string' && JSON.parse(init.body).action === 'fork';
+    const body = fork ? { chat: { id: 'fork1', reply_session: 'fork1' } } : url === '/api/v1/projects/p1/sessions/fork1' ? { version: 1, session: 'fork1', state: 'idle', entries: [], approvals: [], held: [], owner: null } : url === '/api/chats/chat1/context/history' ? { rows: [{ id: 'e1', kind: 'message', role: 'user', text: 'Hello' }], count: 1, truncated: false }
+      : url === '/api/v1/projects/p1/sessions/s1' ? { state: 'idle', context: { source: 'live', tokens: 25, window: 100, percent: 25, model: 'GPT' } }
+      : url === '/api/v1/command-center' ? { sessions: [] }
+      : url === '/api/desktop/shell' ? { tabs: [] }
+      : url === '/api/projects/p1/tree?path=' ? { entries: [{ path: 'README.md', kind: 'file' }, { path: 'src', kind: 'directory' }] }
+      : url === '/api/projects/p1/tree-status' ? { entries: {} }
+      : url === '/api/projects/p1/search?query=needle&path=' ? { hits: [{ path: 'src/app.ts', line: 2, excerpt: 'needle' }], limited: false }
+      : url === '/api/projects/p1/editor?path=src%2Fapp.ts' ? { text: 'export const app = 1;\nneedle\n', version: 'v1', line_ending: '\n' }
+      : url === '/api/projects/p1/editor?path=README.md' ? { text: '# Readme\n', version: 'v1', line_ending: '\n' } : undefined;
     return new Response(JSON.stringify(body ?? {}), { status: body === undefined ? 404 : 200 });
   }));
 }
@@ -31,10 +44,18 @@ describe('the Code tab (audit #11)', () => {
     render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [{ ...edited('gone.ts').files[0], status: 'deleted' }, ...edited('src/app.ts').files] } }} />);
     await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
     const panel = screen.getByRole('tabpanel', { name: 'Code' });
-    expect(await within(panel).findByText('export const app = 1;', { exact: false })).toBeInTheDocument();
-    expect(reads).toContain('/api/projects/p1/files?path=src%2Fapp.ts');
-    expect(reads).not.toContain('/api/projects/p1/files?path=gone.ts'); // a file the task deleted cannot be opened
+    expect(await within(panel).findByRole('textbox', { name: 'Editing src/app.ts' })).toHaveTextContent('export const app = 1;');
+    expect(reads).toContain('/api/projects/p1/editor?path=src%2Fapp.ts');
+    expect(reads).not.toContain('/api/projects/p1/editor?path=gone.ts'); // a file the task deleted cannot be opened
     if (task.note) expect(panel).not.toHaveTextContent(task.note);
+    const editor = within(panel).getByRole('textbox', { name: 'Editing src/app.ts' });
+    const editorView = EditorView.findFromDOM(editor);
+    if (!editorView) throw new Error('Editor did not mount');
+    act(() => editorView.dispatch({ changes: { from: 0, insert: '// draft\n' } }));
+    await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Conversation/ }));
+    await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+    expect(within(screen.getByRole('tabpanel', { name: 'Code' })).getByRole('textbox', { name: 'Editing src/app.ts' })).toHaveTextContent('// draft');
+
   });
 
   it('with no changed file it shows the project file chooser, and a pick opens that file', async () => {
@@ -43,8 +64,99 @@ describe('the Code tab (audit #11)', () => {
     render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [] } }} />);
     await user.keyboard('{Control>}\\{/Control}');
     const panel = screen.getByRole('tabpanel', { name: 'Code' });
+    await user.click(within(panel).getByText('Browse folders'));
     await user.click(await within(panel).findByRole('button', { name: 'README.md' }));
-    expect(await within(panel).findByText('# Readme', { exact: false })).toBeInTheDocument();
+    expect(await within(panel).findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
+  });
+
+  it('keeps the selected file when returning from conversation', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
+    const views = screen.getByRole('tablist', { name: 'Task views' });
+    await user.click(within(views).getByRole('tab', { name: /Code/ }));
+    await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+    await user.click(screen.getByText('Browse folders'));
+    await user.click(await screen.findByRole('button', { name: 'README.md' }));
+    expect(await screen.findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
+    await user.click(within(views).getByRole('tab', { name: /Conversation/ }));
+    await user.click(within(views).getByRole('tab', { name: /Code/ }));
+    expect(screen.getByRole('tab', { name: 'README.md' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('opens a sidebar file and a content search result in the editor at its line', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    await user.click(screen.getByRole('button', { name: 'Files' }));
+    await user.click(await screen.findByRole('button', { name: 'README.md' }));
+    expect(await screen.findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
+    const side = screen.getByRole('complementary', { name: 'Side panel' });
+    await user.click(within(side).getByRole('button', { name: 'Rename' }));
+    const destination = within(side).getByRole('textbox', { name: 'New path' });
+    await user.clear(destination);
+    await user.type(destination, 'renamed.md');
+    await user.click(within(side).getByRole('button', { name: 'Rename item' }));
+    expect(within(side).getByRole('alert')).toHaveTextContent('Close open files');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.type(screen.getByRole('searchbox', { name: 'Search file contents' }), 'needle');
+    const searchForm = screen.getByRole('searchbox', { name: 'Search file contents' }).closest('form');
+    if (!searchForm) throw new Error('Search form missing');
+    await user.click(within(searchForm).getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: /src\/app\.ts:2/ }));
+    const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+    const view = EditorView.findFromDOM(editor);
+    expect(view?.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
+  });
+
+  it('opens a verified fork from solo-chat history in Sessions', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' }, historyChatId: 'chat1' } }} />);
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    expect(await screen.findByText('1 entry')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Fork from this entry' }));
+    expect(await screen.findByRole('heading', { name: 'Forked session' })).toBeInTheDocument();
+    expect(reads).toContain('/api/v1/projects/p1/sessions/fork1');
+    expect(reads).toContain('/api/chats/chat1/context/history');
+  });
+
+  it('reads Context from the reported native session, never from a task ID', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' } } }} />);
+    await user.click(screen.getByRole('button', { name: 'Context' }));
+    expect(await screen.findByText('25 of 100 tokens')).toBeInTheDocument();
+    expect(reads).toContain('/api/v1/projects/p1/sessions/s1');
+  });
+
+  it('opens actual session usage and explains unavailable subscription spend', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    await user.click(screen.getByRole('button', { name: 'Usage' }));
+    expect(await screen.findByText('No Pi sessions reported.')).toBeInTheDocument();
+    expect(screen.getByText(/Subscription spend is not reported by Pi/)).toBeInTheDocument();
+  });
+
+  it('offers an interactive terminal in the selected project', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    await user.click(screen.getByRole('button', { name: 'Terminal' }));
+    expect(await screen.findByRole('button', { name: 'New terminal' })).toBeInTheDocument();
+    expect(screen.getByText('Open a terminal in the project folder.')).toBeInTheDocument();
+    expect(reads).toContain('/api/desktop/shell');
+  });
+
+  it('opens project files even before a task exists', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={{ ...sampleWorkspace, tasks: [] }} projects={projects} />);
+    await user.click(screen.getByRole('button', { name: 'Open project files' }));
+    expect(await screen.findByRole('tabpanel', { name: 'Code' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('heading', { name: 'No tasks yet' })).toBeInTheDocument();
   });
 
   it('is not offered, and Ctrl \\ does nothing, when no project is open to read files from', async () => {
@@ -55,4 +167,36 @@ describe('the Code tab (audit #11)', () => {
     await user.keyboard('{Control>}\\{/Control}');
     expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
   });
+});
+
+it('sends a selected code passage to the current task and keeps the existing chat draft', async () => {
+  serve();
+  const user = userEvent.setup();
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Existing draft');
+  await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+  const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ selection: { anchor: 0, head: 21 } }));
+  await user.click(screen.getByRole('button', { name: 'Explain' }));
+  expect(onSend).toHaveBeenCalledWith(task.id, expect.stringContaining('src/app.ts'));
+  expect(onSend).toHaveBeenCalledWith(task.id, expect.stringContaining('export const app = 1;'));
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('Existing draft');
+});
+
+it('keeps a rejected code selection in the originating task draft', async () => {
+  serve();
+  const user = userEvent.setup();
+  const onSend = vi.fn().mockRejectedValue(new Error('Session offline'));
+  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+  const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ selection: { anchor: 0, head: 21 } }));
+  await user.click(screen.getByRole('button', { name: 'Fix' }));
+  expect(await screen.findByText(/Selection was not sent: Session offline/)).toBeInTheDocument();
+  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toContain('export const app = 1;');
 });

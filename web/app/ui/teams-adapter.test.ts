@@ -189,6 +189,7 @@ describe('the permission a task runs under', () => {
     lane.mode = 'allow_edits';
     const conv = conversationsFromSnapshot(snap(t), { 's-platform': { version: 1, session: 's-platform', revision: 'r', entries: [] } });
     expect(conv.restore.policy).toEqual({ mode: 'allow_edits', lane: lane.name, laneId: 'ln-platform', teamId: t.id });
+    expect(conv.restore.nativeSession).toEqual({ projectId: t.projectId, sessionId: 's-platform' });
   });
 });
 
@@ -244,11 +245,26 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
   });
   const snapshot = (...s: SoloTask[]) => ({ cursor: 1, teams: [], templates: [], soloTasks: s }) as Snapshot;
 
+  it('does not attach a different chat to a solo task', () => {
+    const wrong = read('a', 'other conversation', 'a.txt');
+    wrong.chatId = 'wrong-chat';
+    expect(soloConversations(snapshot(solo('a')), { a: wrong }).a).toBeUndefined();
+    expect(soloChanges(snapshot(solo('a')), { a: wrong }).a).toBeUndefined();
+  });
+
+  it('uses only a native session identity supplied by the engine for a solo task', () => {
+    const result = read('a', 'did a', 'a.txt');
+    result.nativeSession = { projectId: 'p1', sessionId: 'native-a' };
+    const conv = soloConversations(snapshot(solo('a')), { a: result });
+    expect(conv.a.nativeSession).toEqual({ projectId: 'p1', sessionId: 'native-a' });
+  });
+
   it('shows each solo run only its own messages', () => {
     const conv = soloConversations(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(conv.a.entries.map((e) => [e.kind, (e as { text: string }).text])).toEqual([['you', 'Do a'], ['say', 'did a']]);
     expect(conv.b.entries.map((e) => (e as { text: string }).text)).toEqual(['Do b', 'did b']);
     expect(conv.a.running).toBe(true);
+    expect(conv.a.nativeSession).toBeNull();
   });
 
   it('names the model the engine recorded on the run, and the model it was handed over from (audit #13)', () => {

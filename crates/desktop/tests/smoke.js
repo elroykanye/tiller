@@ -109,7 +109,18 @@ async function realInput() {
   await waitFor(() => panelButton('Search').getAttribute('aria-pressed') === 'true', 'Search did not open after resting on Files');
   await realClick(settingsButton(), 'Settings');
   dialog = await waitFor(() => sheet('Settings'), 'Settings did not open on a real click');
-  await realClick(named(dialog, 'button', 'Close'), 'Close on Settings');
+  for (const section of ['Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Harness', 'Operations', 'Background tasks', 'Schedules', 'Workspace backup']) {
+    const tab = named(dialog, '[role="tab"]', section);
+    if (!tab) throw Error('Missing Settings section: ' + section);
+    tab.scrollIntoView({ block: 'nearest' });
+    await pause(100);
+    await realClick(tab, 'Settings ' + section);
+    await waitFor(() => dialog.querySelector(`[role="tabpanel"][aria-label="${section}"]`), section + ' did not open');
+    await shot('settings-' + section.toLowerCase().replace(/[^a-z0-9]+/g, '-')); 
+  }
+  const closeSettings = named(dialog, 'button', 'Close');
+  closeSettings.scrollIntoView({ block: 'nearest' });
+  await realClick(closeSettings, 'Close on Settings');
   await waitFor(() => !sheet('Settings'), 'Close did not close Settings');
   trace('Real pointer input: New task, its Close, the bell (centre and edge), the theme toggle (edge and centre), the chip and an outside dismiss, the Files rail button and Settings all reacted');
 }

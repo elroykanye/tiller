@@ -1076,12 +1076,38 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    // A team command carries the board revision it was read at. Runtime events (a session's usage receipt) can advance
+    // the revision without changing what the command acts on, so, as the UI client does, a 409 re-reads the board and
+    // resends against the latest revision, but only while the target is still the one that was shown.
+    async fn send_current(
+        router: &Router,
+        url: &str,
+        commands: &str,
+        mut team: Value,
+        command: Value,
+        request_id: &str,
+        still_current: impl Fn(&Value) -> bool,
+    ) {
+        for _ in 0..5 {
+            let (status, body) = call(router, commands, Some(json!({"requestId":request_id,"teamId":team["id"],"revision":team["revision"],"command":command}))).await;
+            if status.is_success() {
+                return;
+            }
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            team = request(router, url, None).await["teams"][0].clone();
+            assert!(still_current(&team), "the command's target changed while it was resent: {team}");
+        }
+        panic!("{request_id} was refused five times against the latest revision");
+    }
     let plan = wait_for(router, &url, |t| t["state"] == "awaiting_approval").await;
+    assert_eq!(plan["id"], team, "the board shows the team this test created");
     assert!(plan["lanes"][0]["session"].is_null());
     assert!(!folder.join("hello-world.html").exists());
     let task = plan["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
     fs::write(root.join("approved-task"), task).unwrap();
-    request(router,&commands,Some(json!({"requestId":"approve","teamId":team,"revision":plan["revision"],"command":{"kind":"approve_plan","planRevision":plan["plan"]["revision"]}}))).await;
+    let plan_revision = plan["plan"]["revision"].clone();
+    send_current(router, &url, &commands, plan.clone(), json!({"kind":"approve_plan","planRevision":plan_revision}), "approve",
+        |latest| latest["plan"]["revision"] == plan_revision && latest["state"] == "awaiting_approval").await;
     let ready = wait_for(router, &url, |t| {
         t["tasks"][0]["state"] == "ready_for_review"
     })
@@ -1101,21 +1127,9 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     );
     // The final usage receipt can advance the board revision after settlement.
     // A refresh may retry this review only while the displayed Pi entry is current.
-    let entry = &ready["tasks"][0]["checkpoint"]["entryId"];
-    let mut revision = ready["revision"].clone();
-    for _ in 0..5 {
-        let (status, body) = call(router,&commands,Some(json!({"requestId":"review","teamId":team,"revision":revision,"command":{"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}}))).await;
-        if status.is_success() {
-            break;
-        }
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        let latest = request(router, &url, None).await;
-        assert_eq!(
-            &latest["teams"][0]["tasks"][0]["checkpoint"]["entryId"],
-            entry
-        );
-        revision = latest["teams"][0]["revision"].clone();
-    }
+    let entry = ready["tasks"][0]["checkpoint"]["entryId"].clone();
+    send_current(router, &url, &commands, ready.clone(), json!({"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}), "review",
+        |latest| latest["tasks"][0]["checkpoint"]["entryId"] == entry).await;
     let finished = wait_for(router, &url, |t| t["tasks"][0]["state"] == "complete").await;
     assert_eq!(finished["tasks"][0]["reviews"][0]["accepted"], true);
 }

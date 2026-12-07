@@ -371,7 +371,7 @@ pub(super) fn safe_name(path: &Path) -> bool {
         })
 }
 
-async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
+async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String> {
     if !git(dir, &["rev-parse", "--show-toplevel"])
         .await
         .is_ok_and(|root| Path::new(root.trim_end()) == dir)
@@ -381,35 +381,37 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
             let mut files = Vec::new();
             let mut folders = vec![PathBuf::new()];
             let mut seen = 0;
+            let mut incomplete = false;
             while let Some(folder) = folders.pop() {
                 let entries = match fs::read_dir(dir.join(&folder)) {
                     Ok(entries) => entries,
-                    Err(_) if !folder.as_os_str().is_empty() => continue,
+                    Err(_) if !folder.as_os_str().is_empty() => { incomplete = true; continue; },
                     Err(_) => return Err("The project folder could not be read.".into()),
                 };
-                for entry in entries.flatten() {
+                for entry in entries {
+                    let entry = match entry { Ok(entry) => entry, Err(_) => { incomplete = true; continue; } };
                     if seen >= 20_000 || files.len() >= 4_000 {
                         files.sort_unstable();
-                        return Ok(files);
+                        return Ok((files, true));
                     }
                     seen += 1;
                     let path = folder.join(entry.file_name());
                     if !safe_name(&path) {
                         continue;
                     }
-                    if let Ok(kind) = entry.file_type() {
-                        if kind.is_dir() {
-                            folders.push(path);
-                        } else if kind.is_file()
-                            && let Some(path) = path.to_str()
-                        {
-                            files.push(path.to_owned());
-                        }
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => folders.push(path),
+                        Ok(kind) if kind.is_file() => match path.to_str() {
+                            Some(path) => files.push(path.to_owned()),
+                            None => incomplete = true,
+                        },
+                        Ok(_) => {},
+                        Err(_) => incomplete = true,
                     }
                 }
             }
             files.sort_unstable();
-            Ok(files)
+            Ok((files, incomplete))
         })
         .await
         .map_err(|_| "The project folder could not be read.".to_owned())?;
@@ -425,7 +427,11 @@ async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
         ],
     )
     .await?;
-    Ok(normalize_paths(&paths))
+    Ok((normalize_paths(&paths), false))
+}
+
+async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
+    all_files_with_status(dir).await.map(|(files, _)| files)
 }
 
 pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, String> {
@@ -497,6 +503,221 @@ pub async fn files(dir: &Path) -> Result<Vec<String>, String> {
     let mut paths = all_files(dir).await?;
     paths.truncate(4_000);
     Ok(paths)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct TreeEntry {
+    pub path: String,
+    pub kind: &'static str,
+}
+
+pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, openat2, statat};
+
+    let unavailable = || "This project folder could not be read.".to_owned();
+    if !folder.is_empty() && !safe_name(Path::new(folder)) {
+        return Err(unavailable());
+    }
+    let root = open_project_root(dir).map_err(|_| unavailable())?;
+    let directory = if folder.is_empty() {
+        root
+    } else {
+        openat2(
+            &root,
+            folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(|_| unavailable())?
+    };
+    let mut entries = Vec::new();
+    let iterator = Dir::read_from(&directory).map_err(|_| unavailable())?;
+    for entry in iterator {
+        let entry = entry.map_err(|_| unavailable())?;
+        let name = entry.file_name().to_str().map_err(|_| {
+            "This folder contains a filename that cannot be displayed as UTF-8.".to_owned()
+        })?;
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        let path = Path::new(folder).join(name);
+        if !safe_name(&path) {
+            continue;
+        }
+        let metadata = match statat(&directory, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(metadata) => metadata,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(_) => return Err(unavailable()),
+        };
+        let kind = match FileType::from_raw_mode(metadata.st_mode) {
+            FileType::Directory => "directory",
+            FileType::RegularFile => "file",
+            _ => continue,
+        };
+        if let Some(path) = path.to_str() {
+            entries.push(TreeEntry { path: path.to_owned(), kind });
+        }
+    }
+    entries.sort_by(|left, right| {
+        (left.kind != "directory")
+            .cmp(&(right.kind != "directory"))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    Ok(entries)
+}
+
+/// Returns Git working-tree status for display; this is not a per-agent attribution.
+pub async fn tree_status(dir: &Path) -> Result<serde_json::Value, String> {
+    let output = git(dir, &["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    let mut records = output.split('\0');
+    let mut entries = BTreeMap::new();
+    while let Some(record) = records.next() {
+        let bytes = record.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' { continue; }
+        let status = &record[..2];
+        let path = &record[3..];
+        if status.contains('R') || status.contains('C') { records.next(); }
+        if !safe_name(Path::new(path)) { continue; }
+        let label = if status == "??" { "untracked" }
+            else if status.contains('U') || status == "AA" || status == "DD" { "conflict" }
+            else if status.contains('D') { "deleted" }
+            else if status.contains('A') { "added" }
+            else { "modified" };
+        entries.insert(path.to_owned(), label);
+    }
+    Ok(serde_json::json!({"entries": entries}))
+}
+
+/// Search file names without relying on the legacy 4,000-file quick-open index.
+pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> {
+    let needle = query.to_lowercase();
+    let mut folders = std::collections::VecDeque::from([String::new()]);
+    let mut paths = Vec::new();
+    let mut visited = 0usize;
+    let mut limited = false;
+    let mut incomplete = false;
+    while let Some(folder) = folders.pop_front() {
+        let entries = match tree(dir, &folder) {
+            Ok(entries) => entries,
+            Err(error) if folder.is_empty() => return Err(error),
+            Err(_) => { incomplete = true; continue; }
+        };
+        for entry in entries {
+            visited += 1;
+            if visited > 100_000 { limited = true; break; }
+            if entry.kind == "directory" { folders.push_back(entry.path); }
+            else if entry.path.to_lowercase().contains(&needle) {
+                if paths.len() == 200 { limited = true; break; }
+                paths.push(entry.path);
+            }
+        }
+        if limited { break; }
+    }
+    paths.sort();
+    Ok(serde_json::json!({"paths": paths, "limited": limited, "incomplete": incomplete}))
+}
+
+fn tree_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), String> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("Choose a path inside the working project.".into());
+    }
+    let root = open_project_root(dir).map_err(|_| "The working project could not be opened.")?;
+    let folder = path
+        .parent()
+        .filter(|part| !part.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = openat2(
+        &root,
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+    )
+    .map_err(|_| "The parent folder could not be opened.")?;
+    Ok((
+        parent,
+        path.file_name().ok_or("Choose a file or folder name.")?,
+    ))
+}
+
+pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String> {
+    use rustix::fs::{Mode, OFlags, fsync, mkdirat, openat};
+    let (parent, name) = tree_parent(dir, path)?;
+    if directory {
+        mkdirat(&parent, name, Mode::from_raw_mode(0o777))
+            .map_err(|_| "Could not create the folder. It may already exist or be read-only.")?;
+    } else {
+        let file = openat(
+            &parent,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )
+        .map_err(|_| "Could not create the file. It may already exist or be read-only.")?;
+        fsync(&file).map_err(|_| "The file was created, but its contents could not be synced.")?;
+    }
+    fsync(&parent).map_err(|_| "The item was created, but the folder could not be synced.")?;
+    Ok(())
+}
+
+pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, FileType, RenameFlags, fsync, renameat_with, statat};
+    let (from, name) = tree_parent(dir, source)?;
+    let (to, target) = tree_parent(dir, destination)?;
+    let metadata = statat(&from, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|_| "The selected item is unavailable.")?;
+    if !matches!(
+        FileType::from_raw_mode(metadata.st_mode),
+        FileType::RegularFile | FileType::Directory
+    ) {
+        return Err("Choose a regular file or folder.".into());
+    }
+    renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE)
+        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+    fsync(&from)
+        .and_then(|_| fsync(&to))
+        .map_err(|_| "The item was renamed, but its folders could not be synced.")?;
+    Ok(())
+}
+
+/// Delete a project item without following symlinks. Errors may leave a partial deletion.
+pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, Dir, FileType, OFlags, Mode, ResolveFlags, fsync, openat2, statat, unlinkat};
+    fn remove(parent: &rustix::fd::OwnedFd, name: &std::ffi::OsStr, depth: usize, count: &mut usize) -> Result<(), String> {
+        *count += 1;
+        if depth > 128 || *count > 100_000 { return Err("Deletion stopped at the safety limit; some items may already have been removed.".into()); }
+        let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The item could not be read; some items may already have been removed.")?;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            let folder = openat2(parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)
+                .map_err(|_| "The folder could not be opened; some items may already have been removed.")?;
+            let iterator = Dir::read_from(&folder).map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+            for entry in iterator {
+                let entry = entry.map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+                let bytes = entry.file_name().to_bytes();
+                if bytes == b"." || bytes == b".." { continue; }
+                use std::os::unix::ffi::OsStrExt;
+                remove(&folder, std::ffi::OsStr::from_bytes(bytes), depth + 1, count)?;
+            }
+            unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|_| "The folder could not be removed; some items may already have been removed.")?;
+        } else {
+            unlinkat(parent, name, AtFlags::empty()).map_err(|_| "The item could not be removed; some items may already have been removed.")?;
+        }
+        Ok(())
+    }
+    let (parent, name) = tree_parent(dir, path)?;
+    // Only regular files and folders can be chosen in the tree.
+    let kind = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The selected item is unavailable.")?;
+    if !matches!(FileType::from_raw_mode(kind.st_mode), FileType::RegularFile | FileType::Directory) {
+        return Err("Choose a regular file or folder.".into());
+    }
+    remove(&parent, name, 0, &mut 0)?;
+    fsync(&parent).map_err(|_| "The item was deleted, but the folder could not be synced.".to_owned())
 }
 
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
@@ -705,7 +926,7 @@ pub async fn search(
     query: String,
     filter: String,
 ) -> Result<serde_json::Value, String> {
-    let paths = all_files(dir).await?;
+    let (paths, incomplete) = all_files_with_status(dir).await?;
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut hits = Vec::new();
@@ -744,13 +965,13 @@ pub async fn search(
                         line[start..].chars().take(220).collect()
                     };
                     if hits.len() == 200 {
-                        return serde_json::json!({"hits":hits,"limited":true});
+                        return serde_json::json!({"hits":hits,"limited":true,"incomplete":incomplete});
                     }
                     hits.push(serde_json::json!({"path":path,"line":index+1,"excerpt":excerpt}));
                 }
             }
         }
-        serde_json::json!({"hits":hits,"limited":false})
+        serde_json::json!({"hits":hits,"limited":false,"incomplete":incomplete})
     })
     .await
     .map_err(|_| "Could not search project files.".into())
@@ -1455,6 +1676,120 @@ mod tests {
         apply_patch, change_paths, file_patch, git, output_state, prepare, revision, safe_name,
     };
     use std::{fs, path::Path};
+
+    #[tokio::test]
+    async fn content_search_reports_an_incomplete_non_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "nothing relevant").unwrap(); }
+        let result = super::search(root.path(), "needle".into(), String::new()).await.unwrap();
+        assert_eq!(result["hits"], serde_json::json!([]));
+        assert_eq!(result["limited"], false);
+        assert_eq!(result["incomplete"], true);
+    }
+
+    #[tokio::test]
+    async fn tree_status_reports_real_working_tree_changes() {
+        let root = tempfile::tempdir().unwrap();
+        super::git(root.path(), &["init", "-q"]).await.unwrap();
+        fs::write(root.path().join("tracked.txt"), "original").unwrap();
+        super::git(root.path(), &["add", "tracked.txt"]).await.unwrap();
+        super::git(root.path(), &["-c", "user.name=Tiller", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]).await.unwrap();
+        fs::write(root.path().join("tracked.txt"), "changed").unwrap();
+        fs::write(root.path().join("new.txt"), "new").unwrap();
+        let monitor = root.path().join("monitor.sh");
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+        super::git(root.path(), &["config", "core.fsmonitor", monitor.to_str().unwrap()]).await.unwrap();
+        let status = super::tree_status(root.path()).await.unwrap();
+        assert!(!root.path().join("monitor-ran").exists());
+        assert_eq!(status["entries"]["tracked.txt"], "modified");
+        assert_eq!(status["entries"]["new.txt"], "untracked");
+    }
+
+    #[test]
+    fn tree_delete_removes_nested_items_without_following_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("keep"), "safe").unwrap();
+        fs::create_dir_all(root.path().join("folder/nested")).unwrap();
+        fs::write(root.path().join("folder/nested/file"), "x").unwrap();
+        symlink(other.path(), root.path().join("folder/link")).unwrap();
+        super::tree_delete(root.path(), "folder").unwrap();
+        assert!(!root.path().join("folder").exists());
+        assert_eq!(fs::read_to_string(other.path().join("keep")).unwrap(), "safe");
+        assert!(super::tree_delete(root.path(), "../keep").is_err());
+    }
+
+    #[test]
+    fn tree_creates_and_renames_without_overwriting_or_escaping() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        super::tree_create(root.path(), "folder", true).unwrap();
+        super::tree_create(root.path(), "folder/new.txt", false).unwrap();
+        fs::write(root.path().join("folder/new.txt"), "keep").unwrap();
+        fs::write(root.path().join("folder/existing.txt"), "other").unwrap();
+        assert!(super::tree_create(root.path(), "folder/new.txt", false).is_err());
+        assert!(super::tree_rename(root.path(), "folder/new.txt", "folder/existing.txt").is_err());
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/new.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/existing.txt")).unwrap(),
+            "other"
+        );
+        super::tree_rename(root.path(), "folder/new.txt", "folder/renamed.txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("folder/renamed.txt")).unwrap(),
+            "keep"
+        );
+        symlink(outside.path(), root.path().join("link")).unwrap();
+        assert!(super::tree_create(root.path(), "link/escape.txt", false).is_err());
+        assert!(super::tree_rename(root.path(), "folder/renamed.txt", "../escape.txt").is_err());
+        assert!(!outside.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn tree_lists_large_directories_and_refuses_escape() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("nested/inside.txt"), "ok").unwrap();
+        fs::write(root.path().join(".env"), "private").unwrap();
+        symlink(external.path(), root.path().join("outside")).unwrap();
+        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "x").unwrap(); }
+        let entries = super::tree(root.path(), "").unwrap();
+        assert_eq!(entries.iter().filter(|entry| entry.kind == "file").count(), 4107);
+        assert!(entries.iter().any(|entry| entry.path == "nested" && entry.kind == "directory"));
+        assert!(!entries.iter().any(|entry| entry.path == ".env" || entry.path == "outside"));
+        assert_eq!(super::tree(root.path(), "nested").unwrap()[0].path, "nested/inside.txt");
+        let result = super::find_files(root.path(), "file-4106").unwrap();
+        assert_eq!(result["paths"], serde_json::json!(["file-4106.txt"]));
+        assert_eq!(result["limited"], false);
+        assert_eq!(result["incomplete"], false);
+        fs::create_dir(root.path().join("broken")).unwrap();
+        use std::os::unix::ffi::OsStringExt;
+        fs::write(root.path().join("broken").join(std::ffi::OsString::from_vec(vec![0xff])), "x").unwrap();
+        let partial = super::find_files(root.path(), "file-4106").unwrap();
+        assert_eq!(partial["paths"], serde_json::json!(["file-4106.txt"]));
+        assert_eq!(partial["incomplete"], true);
+        assert!(super::tree(root.path(), "../outside").is_err());
+        assert!(super::tree(root.path(), "outside").is_err());
+    }
+
+    #[test]
+    fn tree_reports_names_that_are_not_valid_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = tempfile::tempdir().unwrap();
+        let name = std::ffi::OsString::from_vec(vec![0xff]);
+        fs::write(root.path().join(name), "x").unwrap();
+        let error = super::tree(root.path(), "").unwrap_err();
+        assert!(error.contains("UTF-8"));
+    }
 
     #[tokio::test]
     async fn optional_agent_worktree_uses_committed_head_and_removes_unpublished_checkouts(){
