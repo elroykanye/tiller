@@ -92,3 +92,17 @@ describe('a rejected send through the frame (audit #9)', () => {
     expect(box).toHaveValue('keep me');
   });
 });
+
+describe('each task shows its own session model (audit #13)', () => {
+  it('a Claude task and a GPT task each show their own model, and no frame-wide default', async () => {
+    const user = userEvent.setup();
+    const [a, b] = sampleWorkspace.tasks;
+    const conv = (model: string) => ({ running: false, contextPercent: null, entries: [], model });
+    render(<CalmFrame workspace={sampleWorkspace} conversations={{ [a.id]: conv('claude-opus'), [b.id]: conv('gpt-5-codex') }} />);
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button', { name: new RegExp(a.title) })[0]);
+    expect(screen.getByText('claude-opus')).toBeInTheDocument();
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button', { name: new RegExp(b.title) })[0]);
+    expect(screen.getByText('gpt-5-codex')).toBeInTheDocument();
+    expect(screen.queryByText('claude-opus')).toBeNull();
+  });
+});

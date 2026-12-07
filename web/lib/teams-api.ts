@@ -113,7 +113,10 @@ export interface ChatMessage { text: string; chat_model: string; run_model: stri
 /** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
 export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
-  patch: string; model: string; messages: { speaker: string; text: string; runId: Id | null }[];
+  patch: string; model: string;
+  /** The model recorded on the run, and the one it was handed over from, if any (audit #13). */
+  runModel?: string | null; fallbackFrom?: string | null;
+  messages: { speaker: string; text: string; runId: Id | null }[];
 }
 export interface ArchivedTask { teamId: Id; teamName: string; task: Task }
 export interface EditPrompt {

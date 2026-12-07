@@ -124,8 +124,8 @@ const NO_ROUTES: ChatRoutes = {};
 /** The projects the chip switches between, and what to do when one is picked or added. */
 export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, model = 'GPT-5 Codex', routes = NO_ROUTES, notice = null, empty = null, team = null, projects }: {
-  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; model?: string; routes?: ChatRoutes;
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects }: {
+  workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
   /** What the main pane says when there is no task to show, e.g. the engine could not be read, with an optional retry. */
@@ -387,7 +387,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               </div>
               <div className="c-main-body" role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                 {view === 'chat' && chats[current.id] ? (
-                  <ChatView conversation={chats[current.id]} model={model}
+                  <ChatView conversation={chats[current.id]}
                     modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                     onModeChange={(next) => {
                       const policy = chats[current.id].policy;

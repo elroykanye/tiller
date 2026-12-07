@@ -32,6 +32,8 @@ export interface Conversation {
   /** Share of the context window in use, or null when the run reported no usage: never estimated. */
   contextPercent: number | null;
   entries: ChatEntry[];
+  /** The model this session reports (audit #13); null or absent when it names none: never a default. */
+  model?: string | null;
   /** Set when the last read of this task's session failed; the entries are then the last read that worked. */
   readError?: string | null;
 }
@@ -114,7 +116,7 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   const usage = latest?.context_usage?.at(-1);
   const contextPercent = usage && usage.context_window && usage.context_tokens != null
     ? Math.round((usage.context_tokens / usage.context_window) * 100) : null;
-  return { running: !!latest && ACTIVE.includes(latest.status), contextPercent, entries };
+  return { running: !!latest && ACTIVE.includes(latest.status), contextPercent, entries, model: latest?.model ?? null };
 }
 
 /**
@@ -164,5 +166,7 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     if (li.status === 'queued') entries.push({ kind: 'you', id: li.id, text: li.text, tag: li.action === 'steer' ? 'steering' : 'queued' });
   }
   const percent = native.context?.percent;
-  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries };
+  // The live context names the model running now; otherwise the newest assistant entry, which follows a handoff.
+  const model = native.context?.model ?? [...(native.entries ?? [])].reverse().find((n) => n.role === 'assistant' && n.model)?.model ?? null;
+  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries, model };
 }

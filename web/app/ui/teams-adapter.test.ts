@@ -251,6 +251,15 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(conv.a.running).toBe(true);
   });
 
+  it('names the model the engine recorded on the run, and the model it was handed over from (audit #13)', () => {
+    const conv = soloConversations(snapshot(solo('a'), solo('b')), {
+      a: { ...read('a', 'did a', 'a.txt'), runModel: 'Claude', fallbackFrom: null },
+      b: { ...read('b', 'did b', 'b.txt'), runModel: 'Claude', fallbackFrom: 'GPT' },
+    });
+    expect(conv.a.model).toBe('Claude');
+    expect(conv.b.model).toBe('Claude, handed over from GPT');
+  });
+
   it('shows each solo run only the files in its own patch', () => {
     const changes = soloChanges(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(changes.a.files.map((f) => [f.path, f.added, f.removed])).toEqual([['a.txt', 1, 1]]);

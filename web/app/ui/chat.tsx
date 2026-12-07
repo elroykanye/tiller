@@ -117,8 +117,8 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
  * onSend (also steers while the agent runs), onQueue and onStop are given only when the engine has a route for them.
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
-export function ChatView({ conversation, model, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer }: {
-  conversation: Conversation; model: string;
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer }: {
+  conversation: Conversation;
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
@@ -178,7 +178,7 @@ export function ChatView({ conversation, model, modePending = null, onModeChange
                 <span className={`c-dot c-dot-${modePending ?? policy.mode}`} aria-hidden="true" />{modePending ? `Changing to ${label(modePending)}…` : label(policy.mode)}
               </button>
             ) : <span className="c-chip c-chip-mode">{policy ? label(policy.mode) : 'Permission not reported'}</span>}
-            <span className="c-chip">{model}</span>
+            <span className="c-chip">{conversation.model ?? 'Model not reported'}</span>
             <span className="c-crow-fill" />
             <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>

@@ -262,6 +262,13 @@ async function soloTask() {
   const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');
   await waitFor(() => log.textContent.includes(title), 'The solo conversation does not show the task you started: ' + log.textContent.slice(0, 200));
   await shot('solo-conversation');
+  // Audit #13: the model chip names the model the engine recorded on this run, never a frame-wide default.
+  const runId = row.getAttribute('data-task');
+  const recorded = (await (await fetch('/api/state')).json()).runs.find(r => r.id === runId)?.model;
+  if (!recorded) throw Error('The engine state has no run ' + runId);
+  await waitFor(() => [...main.querySelectorAll('.c-crow .c-chip')].some(c => c.textContent === recorded || c.textContent.startsWith(recorded + ', handed over from')),
+    `The solo conversation does not name the run's model ${recorded}: ${[...main.querySelectorAll('.c-crow .c-chip')].map(c => c.textContent).join(' | ')}`);
+  trace(`Solo conversation names the run's own model "${recorded}"`);
   const box = main.querySelector('textarea[aria-label="Message"]');
   inputValue(box, 'Also add a title line.');
   await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');

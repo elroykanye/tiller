@@ -37,7 +37,7 @@ function Harness({ start, onSend, onQueue, onStop, onModeChange, pending = null 
 }) {
   const [c, setC] = useState(start);
   return (
-    <ChatView conversation={c} model="GPT-5 Codex" modePending={pending} onModeChange={onModeChange} onSend={onSend} onQueue={onQueue} onStop={onStop}
+    <ChatView conversation={c} modePending={pending} onModeChange={onModeChange} onSend={onSend} onQueue={onQueue} onStop={onStop}
       onAnswer={(id, answer) => setC((x) => ({ ...x, entries: x.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }))} />
   );
 }
@@ -159,9 +159,9 @@ describe('the composer', () => {
   });
 
   it('says a change is pending until the engine reports the new permission', () => {
-    const { rerender } = render(<ChatView conversation={base()} model="m" modePending="allow_edits" onModeChange={vi.fn()} onAnswer={vi.fn()} />);
+    const { rerender } = render(<ChatView conversation={base()} modePending="allow_edits" onModeChange={vi.fn()} onAnswer={vi.fn()} />);
     expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Allow edits…');
-    rerender(<ChatView conversation={base({ policy: { ...policy, mode: 'allow_edits' } })} model="m" modePending={null} onModeChange={vi.fn()} onAnswer={vi.fn()} />);
+    rerender(<ChatView conversation={base({ policy: { ...policy, mode: 'allow_edits' } })} modePending={null} onModeChange={vi.fn()} onAnswer={vi.fn()} />);
     expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
   });
 
@@ -276,5 +276,18 @@ describe('a message is kept until it is sent (audit #9)', () => {
   it('says when this task could not be read and that it shows the last read', () => {
     render(<Harness start={{ ...idle, readError: 'session gone' }} />);
     expect(screen.getByRole('status', { name: 'Session read' })).toHaveTextContent(/could not be read just now: session gone.*last read/i);
+  });
+});
+
+describe('the model chip (audit #13)', () => {
+  const conv = (over: Partial<Conversation> = {}): Conversation => ({ running: false, contextPercent: null, entries: [], ...over });
+  it('shows the model the conversation reports', () => {
+    render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);
+    expect(screen.getByText('claude-opus')).toBeInTheDocument();
+  });
+  it('says the model is not reported rather than naming a default', () => {
+    render(<ChatView conversation={conv()} onAnswer={vi.fn()} />);
+    expect(screen.getByText('Model not reported')).toBeInTheDocument();
+    expect(screen.queryByText(/GPT-5 Codex/)).toBeNull();
   });
 });

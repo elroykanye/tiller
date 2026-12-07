@@ -713,7 +713,7 @@ async fn project_run_conversation(
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
     Ok(Json(json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
-        "review": review, "patch": run.patch, "model": chat.model, "messages": messages,
+        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages,
     })))
 }
 
