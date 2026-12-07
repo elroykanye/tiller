@@ -55,3 +55,34 @@ describe('what needs you from PA and connectors', () => {
     await waitFor(() => expect(result.current.map((a) => a.key)).toEqual(['pa:r1']));
   });
 });
+
+// A script run waits on a session approval, not on the connector queue: Pi's owner writes {id, session, entry, epoch, tool,
+// call, path:'.', input:{name, arguments}, approval_context:{pin:{executable, sha256, keys}}, patch, requested_ms}
+// (crates/providers/assets/native-owner.mjs:189-197), GET /api/v1/projects/{p}/sessions/{s} lists it under `approvals`
+// (crates/server/src/native_sessions.rs:208-231, pending :297-324), and POST …/edits/{id} {epoch, approved} answers it.
+// Team lanes' approvals already reach Needs you through the snapshot's pendingEdits (teams.rs:244-255); these are the
+// solo project chats', read only while a chat is working, since an approval holds its chat busy.
+describe('script runs waiting for you', () => {
+  const chat = (over = {}) => ({ id: 's1', project_id: 'p1', title: 'Sync tickets', model: 'GPT', busy: true, role: 'Independent', messages: [], ...over });
+  const run = { id: 'a1', session: 's1', entry: 'e1', epoch: 'ep1', call: 'c1', tool: 'script_run', path: '.', patch: 'Approve script_run:…', requested_ms: 1,
+    input: { name: 'jira', arguments: ['--sprint'] }, approval_context: { pin: { executable: '/usr/bin/jira-cli', sha256: 'ab', keys: ['JIRA_TOKEN'] } } };
+  const scripted = (chats: unknown[], approvals: unknown[]) => ({
+    chats: vi.fn(async () => ({ chats, runs: [] })),
+    session: vi.fn(async () => ({ approvals })),
+    answerEdit: vi.fn(async () => ({})),
+  } as unknown as TeamsClient);
+
+  it('shows a working project chat’s script run as Allow or Deny, answered with the approval’s epoch', async () => {
+    const c = scripted([chat(), chat({ id: 's2', busy: false }), chat({ id: 's3', project_id: null }), chat({ id: 's4', role: 'Lane' })], [run, { ...run, id: 'a2', tool: 'write' }]);
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current.map((a) => a.key)).toEqual(['script:a1']));
+    expect((c.session as ReturnType<typeof vi.fn>).mock.calls).toEqual([['p1', 's1']]);
+    const a = result.current[0];
+    expect(a).toMatchObject({ who: 'Sync tickets', teamName: 'tiller', item: { title: 'Run script jira?', choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] } });
+    expect(a.item.proposed).toBe('Arguments: ["--sprint"] · Runs /usr/bin/jira-cli with keys JIRA_TOKEN');
+    await a.answer('deny');
+    expect(c.answerEdit).toHaveBeenCalledWith('p1', 's1', 'a1', { epoch: 'ep1', approved: false });
+    await a.answer('allow');
+    expect(c.answerEdit).toHaveBeenLastCalledWith('p1', 's1', 'a1', { epoch: 'ep1', approved: true });
+  });
+});

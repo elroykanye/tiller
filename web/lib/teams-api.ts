@@ -149,6 +149,8 @@ export interface NativeOwner {
 export interface NativeEditApproval {
   id: Id; session: Id; entry: Id; epoch: Id; call: Id; tool: string;
   path: string; patch: string; requested_ms: number; input: Record<string, unknown>;
+  /** A script run's pinned executable and the keys it gets (native-owner.mjs:193-196). */
+  approval_context?: { pin?: { executable: string; sha256: string; keys: string[] } } | null;
 }
 export interface HeldMessage {
   key: Id; source: Id; target: Id; text: string; origin_entry?: Id | null;

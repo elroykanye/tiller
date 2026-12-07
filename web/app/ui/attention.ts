@@ -1,9 +1,10 @@
 'use client';
 // What needs you beyond the teams' own questions (rows 4 and 6), read from the engine every five seconds while Tiller is
-// live: PA's team recommendations (a team is created only on your pick) and requests to run a connector tool. Each is a
-// card with the engine's own choices; it pops up once and stays in Needs you until it is answered.
+// live: PA's team recommendations (a team is created only on your pick), requests to run a connector tool, and script
+// runs a solo project chat waits on (its session approvals, native-owner.mjs:189-197; team lanes' arrive through the
+// snapshot's pendingEdits instead). Each is a card with its choices; it pops up once and stays in Needs you until answered.
 import { useCallback, useEffect, useState } from 'react';
-import type { InboxItem } from '../../lib/teams-api';
+import type { InboxItem, NativeEditApproval } from '../../lib/teams-api';
 import type { ConnectorApproval, PaInboxItem, TeamsClient } from './teams-client';
 
 export type AttentionItem = Pick<InboxItem, 'id' | 'title' | 'proposed' | 'tried' | 'recommendation' | 'choices'>;
@@ -22,12 +23,24 @@ const inputText = (input: unknown) => {
 export function useAttention(client: TeamsClient | undefined, active: boolean, names: AttentionNames): Attention[] {
   const [pa, setPa] = useState<PaInboxItem[]>([]);
   const [approvals, setApprovals] = useState<ConnectorApproval[]>([]);
-  const supported = !!client && (!!client.paInbox || !!client.approvals);
+  const [scripts, setScripts] = useState<{ projectId: string; chat: string; approval: NativeEditApproval }[]>([]);
+  // Test doubles of the client may leave out session and answerEdit, so their presence is checked at run time.
+  const sessions = !!client?.chats && typeof client.session === 'function' && typeof client.answerEdit === 'function';
+  const supported = !!client && (!!client.paInbox || !!client.approvals || sessions);
   const read = useCallback(() => {
     if (!client) return;
     if (client.paInbox) void client.paInbox().then(setPa, () => {});
     if (client.approvals) void client.approvals().then(setApprovals, () => {});
-  }, [client]);
+    if (client.chats && sessions) {
+      void client.chats().then(async ({ chats }) => {
+        // An approval holds its chat busy; a lane's or manager's comes through the team snapshot instead.
+        const waiting = chats.filter((c) => c.busy && c.project_id && !c.archived && c.role !== 'Lane' && c.role !== 'Manager');
+        const read = await Promise.allSettled(waiting.map(async (c) => ((await client.session(c.project_id!, c.id)).approvals ?? [])
+          .filter((a) => a.tool === 'script_run').map((approval) => ({ projectId: c.project_id!, chat: c.title, approval }))));
+        setScripts(read.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])));
+      }, () => {});
+    }
+  }, [client, sessions]);
   useEffect(() => {
     if (!active || !supported) return;
     read();
@@ -48,5 +61,16 @@ export function useAttention(client: TeamsClient | undefined, active: boolean, n
         choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] },
       answer: (choiceId) => after(client.decideApproval!(a.id, a.request.nonce!, choiceId === 'allow')),
     })) : []),
+    ...(sessions ? scripts.map(({ projectId, chat, approval: a }): Attention => {
+      const pin = a.approval_context?.pin;
+      const args = Array.isArray(a.input.arguments) ? `Arguments: ${JSON.stringify(a.input.arguments)}` : '';
+      const runs = pin ? `Runs ${pin.executable}${pin.keys.length ? ` with keys ${pin.keys.join(', ')}` : ' with no keys'}` : '';
+      return {
+        key: `script:${a.id}`, who: chat, teamName: names.project(projectId) ?? projectId,
+        item: { id: a.id, title: `Run script ${typeof a.input.name === 'string' ? a.input.name : ''}?`.replace(' ?', '?'), proposed: [args, runs].filter(Boolean).join(' · '), tried: '', recommendation: '',
+          choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] },
+        answer: (choiceId) => after(client.answerEdit!(projectId, a.session, a.id, { epoch: a.epoch, approved: choiceId === 'allow' })),
+      };
+    }) : []),
   ];
 }
