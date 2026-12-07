@@ -39,6 +39,7 @@ mod routing;
 mod run_inputs;
 mod run_queue;
 mod session_schedules;
+mod script_connectors;
 mod teams;
 mod team_links;
 mod team_streams;
@@ -7205,6 +7206,10 @@ impl Runner {
             )
             .route("/api/projects/{id}/image", get(image))
             .route("/api/integrations", get(integration_status))
+            .route("/api/connectors/scripts",get(script_connectors::scripts).post(script_connectors::save_script))
+            .route("/api/connectors/scripts/{name}",axum::routing::delete(script_connectors::delete_script))
+            .route("/api/keys",get(script_connectors::keys))
+            .route("/api/keys/{name}",axum::routing::put(script_connectors::save_key).delete(script_connectors::delete_key))
             .route("/api/integrations/{tool}", post(integration_action))
             .route("/api/connections", get(connections))
             .route("/api/readiness", get(readiness))
