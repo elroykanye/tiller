@@ -22,6 +22,8 @@ mod xinput;
 use xinput::{real_click, real_drag, real_key, real_move, real_type};
 
 fn main() {
+    // The fixture's own logic is checked first, with no display needed, so `cargo test --test native-tour` proves it.
+    fixture_self_check();
     if std::env::var_os("TILLER_TOUR").is_none() {
         println!("Run scripts/check-native-tour; it sets TILLER_TOUR and a private display.");
         return;
@@ -88,11 +90,13 @@ fn tour_reply(messages: &[Value]) -> (Option<(&'static str, Value)>, Option<&'st
     let all = users.join("\n");
     let start = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
     let steps = messages[start..].iter().filter(|m| m["role"] == "tool").count();
+    // Only this turn counts: a lane keeps one session across tasks, so an earlier task's calls must not stand in for this one's.
     let invoked = |name: &str| {
-        messages.iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten()).any(|c| c["function"]["name"] == name)
+        messages[start..].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten()).any(|c| c["function"]["name"] == name)
     };
-    if all.contains("Work on the approved team task") {
-        let task = all.split("\"taskId\"").nth(1).and_then(|rest| rest.split('"').nth(1)).unwrap_or_default().to_owned();
+    let latest = users.iter().rev().find(|u| u.contains("Work on the approved team task")).cloned().unwrap_or_default();
+    if !latest.is_empty() {
+        let task = latest.split("\"taskId\"").nth(1).and_then(|rest| rest.split('"').nth(1)).unwrap_or_default().to_owned();
         return match steps {
             0 => (Some(("read", json!({"path":"README.md"}))), None, String::new()),
             1 => (Some(("write", json!({"path":"CHANGELOG.md","content":"# Changelog\n\n- Demo entry written by a lane.\n"}))), None, String::new()),
@@ -370,4 +374,21 @@ fn tour(folder: &Path, out: &Path) {
     append(&steps_at_end, &json!({"kind":"end","result":ended.clone().unwrap_or_else(|| format!("timed out after {limit}s"))}).to_string());
     drop(runner);
     assert_eq!(ended.as_deref(), Some("PASS"), "the tour did not finish; see {}", steps_at_end.display());
+}
+
+/// A lane keeps one session across tasks. Its second assignment must finish the second task, by that task's id: the 3 Dec
+/// tour showed both demo backlog tasks "blocked" because the fixture saw the first task's team_finish and skipped its own.
+fn fixture_self_check() {
+    let assign = |id: &str| json!({"role":"user","content":format!("Work on the approved team task. {{\"taskId\":\"{id}\"}}")});
+    let call = |name: &str| json!({"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":name,"arguments":"{}"}}]});
+    let tool = || json!({"role":"tool","tool_call_id":"c","content":"ok"});
+    let mut messages = vec![assign("task-a"), call("read"), tool(), call("write"), tool(), call("team_finish"), tool(),
+        json!({"role":"assistant","content":"Finished the demo lane task."}), assign("task-b"), call("read"), tool(), call("write"), tool()];
+    let (next, _, _) = tour_reply(&messages);
+    let (name, args) = next.expect("the second assignment calls a tool after read and write");
+    assert_eq!(name, "team_finish", "the second task must be finished, not left blocked");
+    assert_eq!(args["taskId"], "task-b", "team_finish must name the second task");
+    messages.extend([call("team_finish"), tool()]);
+    assert!(tour_reply(&messages).0.is_none(), "after its own team_finish the lane only answers");
+    println!("fixture self-check: a lane's second assignment finishes task-b");
 }
