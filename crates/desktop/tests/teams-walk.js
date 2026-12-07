@@ -236,6 +236,10 @@ async function teamsLive(teams) {
   await walkClick('Next', wizard);
   await walkClick('Next', wizard);
   (await walkWait(() => [...wizard.querySelectorAll('[aria-label="Lanes running at once"] [role="radio"]')].find(r => r.textContent.trim() === '1'), 'No running-at-once choice')).click();
+  // A team has no budget until one is chosen (no invented default): the walk chooses 2M, as a person would.
+  const budget = await walkWait(() => wizard.querySelector('select[aria-label="Daily token budget"]'), 'No budget choice on Limits');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(budget, '2000000');
+  budget.dispatchEvent(new Event('change', { bubbles: true }));
   await walkClick('Create team', wizard);
   const made = await walkWait(async () => {
     const found = (await teams()).teams.find(t => t.name === 'Live team');

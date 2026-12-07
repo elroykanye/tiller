@@ -47,9 +47,9 @@ describe('workspaceFromSnapshot', () => {
   it('shows the team budget in raw tokens, flagging an estimate, never as money', () => {
     const t = team();
     t.budget = { day: '2026-12-06', used: 439_000, limit: 2_000_000, estimated: false };
-    expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('439k / 2M tokens');
+    expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('439k of 2M team budget');
     t.budget.estimated = true;
-    expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('~439k / 2M tokens');
+    expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('~439k of 2M team budget');
   });
 
   it('carries the measured budget numbers for the title-bar meter, and none without a team', () => {

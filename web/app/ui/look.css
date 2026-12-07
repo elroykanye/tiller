@@ -340,3 +340,14 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-plan-tasks { margin: 0; padding-left: 18px; }
 .c-plan-acts { display: flex; gap: 6px; margin-top: 2px; }
 .c-home .c-seg-opt { /* the home's choices read on one line each: Full auto, Edit auto */ flex: none; padding: 0 10px; white-space: nowrap; }
+.c-decision { /* A decision for you (spec section 4): who asks, what, and 2 to 4 choices with the recommended one marked. */ display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.c-decision p { margin: 0; }
+.c-decision-who { font-size: 12px; color: var(--ink-3); }
+.c-decision-who b { color: var(--ink); font-weight: 600; }
+.c-decision-title { margin: 0; font: 600 14px/1.4 var(--sans); color: var(--ink); }
+.c-decision-rec { color: var(--ink); }
+.c-decision-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.c-decision-choice { display: inline-flex; align-items: center; gap: 6px; }
+.c-decision-tag { /* The recommended choice's label, beside its button. */ padding: 1px 6px; border-radius: 6px; background: var(--teal-soft); color: var(--teal); font-size: 11px; font-weight: 600; }
+.c-popup { /* The decision popup: a card at the top right under the title bar, clear of the toasts and the composer. */ position: fixed; right: 20px; top: 52px; z-index: 300; width: 400px; max-width: calc(100vw - 40px); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-float); }
+.c-needs-card { /* A decision inside Needs you: the same card, separated like rows. */ padding: 10px 4px; border-bottom: 1px solid var(--line); }

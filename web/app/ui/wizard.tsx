@@ -63,7 +63,8 @@ function initial(p: TeamWizardProps): WState {
   const base: WState = {
     step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'jira',
     query: 'sprint in openSprints() AND assignee = currentUser()', goal: '', picked: [], jobs: ['hourly', 'idle', 'handover'],
-    rules: { ...AUTH_DEFAULT }, lanes: [], slots: 3, dailyTokens: 2_000_000, exhaustion: 'pause', smallerModels: {},
+    // No budget until you choose one (MGR 7 Dec: a budget nobody set is an invented number); 0 means not chosen.
+    rules: { ...AUTH_DEFAULT }, lanes: [], slots: 3, dailyTokens: 0, exhaustion: 'pause', smallerModels: {},
     timezone: p.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   if (p.mode === 'edit' && p.team) {
@@ -106,6 +107,7 @@ export function TeamWizard(props: TeamWizardProps) {
       setError(dup ? `Lane names must be unique: “${dup}” is used twice, or is reserved.` : 'Lane names must be unique: one lane has no name.');
       up({ step: 2 }); return false;
     }
+    if (!w.dailyTokens) { setError('Choose a daily token budget for the team.'); up({ step: 4 }); return false; }
     if (w.exhaustion === 'smaller') {
       const missing = providersInUse.filter((p) => !w.smallerModels[p]);
       if (missing.length) { setError(`Pick the smaller model for ${missing.join(', ')}.`); up({ step: 4 }); return false; }
@@ -200,7 +202,7 @@ export function TeamWizard(props: TeamWizardProps) {
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
-              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), tpl: t.id })); }}>
+              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: x.dailyTokens, tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
               <span role="button" tabIndex={0} className="c-wz-start"
@@ -267,7 +269,8 @@ export function TeamWizard(props: TeamWizardProps) {
           </div></div>
         <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
           <select id="wz-budget" className="c-field" aria-label="Daily token budget" value={w.dailyTokens} onChange={(e) => up({ dailyTokens: Number(e.target.value) })}>
-            {(BUDGETS.includes(w.dailyTokens) ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => <option key={c} value={c}>{tokens(c)} tokens</option>)}
+            {!w.dailyTokens && <option value={0} disabled>Choose a budget</option>}
+            {(BUDGETS.includes(w.dailyTokens) || !w.dailyTokens ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => <option key={c} value={c}>{tokens(c)} tokens</option>)}
           </select></div>
         <div className="c-fld"><div className="c-label">When the budget runs out</div>
           <div className="c-opts" role="radiogroup" aria-label="When the budget runs out">

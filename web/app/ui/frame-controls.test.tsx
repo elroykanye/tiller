@@ -78,17 +78,19 @@ describe('the chats home (spec row 1)', () => {
     expect(box()).toBeEnabled();
     expect(screen.queryByRole('tablist', { name: 'Task views' })).toBeNull();
     const recent = screen.getByRole('region', { name: 'Recent chats' });
-    const solo = sampleWorkspace.tasks.filter((t) => t.lane === null).map((t) => t.title);
+    const solo = sampleWorkspace.tasks.filter((t) => t.lane === null && !t.team).map((t) => t.title);
     expect(solo.length).toBeGreaterThan(0);
     expect(within(recent).getAllByRole('button').map((b) => b.textContent)).toEqual(solo.map((t) => expect.stringContaining(t)));
-    const teamTask = sampleWorkspace.tasks.find((t) => t.lane !== null)!;
-    expect(within(recent).queryByRole('button', { name: new RegExp(teamTask.title) })).toBeNull();
+    // A team's lane tasks and its unassigned backlog stay off the home (MGR on frame 078: the list repeated the sidebar).
+    for (const teamTask of sampleWorkspace.tasks.filter((t) => t.lane !== null || t.team))
+      expect(within(recent).queryByRole('button', { name: new RegExp(teamTask.title) })).toBeNull();
+    expect(sampleWorkspace.tasks.some((t) => t.lane === null && t.team)).toBe(true);
   });
 
   it('opens a recent chat', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} />);
-    const solo = sampleWorkspace.tasks.find((t) => t.lane === null)!;
+    const solo = sampleWorkspace.tasks.find((t) => t.lane === null && !t.team)!;
     await user.click(within(screen.getByRole('region', { name: 'Recent chats' })).getByRole('button', { name: new RegExp(solo.title) }));
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(solo.title);
   });
@@ -258,8 +260,10 @@ describe('the bell and the board read the same decisions (audit #10)', () => {
     render(<CalmFrame workspace={quiet} team={teamOnly()} routes={{ onTeamCommand: vi.fn() }} />);
     await user.click(screen.getByRole('button', { name: '1 need you' }));
     const list = screen.getByRole('dialog', { name: 'Needs you' });
-    await user.click(within(list).getByRole('button', { name: /Raise the token budget to 600k\?/ }));
-    expect(screen.getByRole('article', { name: 'Raise the token budget to 600k?' })).toBeInTheDocument();
+    const card = within(list).getByRole('article', { name: 'Raise the token budget to 600k?' });
+    expect(within(card).getByRole('button', { name: 'Raise' })).toHaveAccessibleDescription('Recommended');
+    await user.click(within(card).getByRole('button', { name: 'Open Raise the token budget to 600k?' }));
+    expect(within(screen.getByRole('main')).getByRole('article', { name: 'Raise the token budget to 600k?' })).toBeInTheDocument();
   });
 
   it('shows the same count as the board Needs you section, edits included', async () => {
@@ -282,7 +286,67 @@ describe('the bell and the board read the same decisions (audit #10)', () => {
     render(<CalmFrame workspace={ws} team={{ teams: [t], templates: [], models: [], pendingEdits: [] }} routes={{ onTeamCommand: vi.fn() }} />);
     expect(document.querySelector('[data-task="cal"]')).not.toHaveAttribute('aria-current', 'true');
     await user.click(screen.getByRole('button', { name: '1 need you' }));
-    await user.click(within(screen.getByRole('dialog', { name: 'Needs you' })).getByRole('button', { name: /Allow npm install ics\?/ }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Needs you' })).getByRole('button', { name: 'Open Allow npm install ics?' }));
     expect(document.querySelector('[data-task="cal"]')).toHaveAttribute('aria-current', 'true');
+  });
+});
+
+describe('decision popups, the badge and alerts (spec section 4, row 3)', () => {
+  const ask = (over: Record<string, unknown> = {}) => ({ id: 'ib-merge', laneId: null, taskId: null, kind: 'budget' as const, title: 'Merge the release branch?',
+    proposed: 'Merge release/0.1 into main', tried: 'All checks passed', recommendation: 'Merge now', choices: [{ id: 'merge', label: 'Merge now' }, { id: 'wait', label: 'Wait for review' }],
+    status: 'pending' as const, answer: null, ...over });
+  const teamWith = (items: ReturnType<typeof ask>[]) => {
+    const t = structuredClone(mockSnapshot.teams[0]);
+    t.inbox = items;
+    return { teams: [t], templates: [], models: [], pendingEdits: [] };
+  };
+
+  it('pops a question up as a card with its choices, the recommended one marked, and answers it through the team', async () => {
+    const user = userEvent.setup();
+    const onTeamCommand = vi.fn();
+    const data = teamWith([ask()]);
+    render(<CalmFrame workspace={sampleWorkspace} team={data} routes={{ onTeamCommand }} />);
+    const popup = screen.getByRole('dialog', { name: 'A decision for you' });
+    const card = within(popup).getByRole('article', { name: 'Merge the release branch?' });
+    expect(within(card).getByRole('button', { name: 'Merge now' })).toHaveAccessibleDescription('Recommended');
+    expect(within(card).getByRole('button', { name: 'Wait for review' })).not.toHaveAccessibleDescription('Recommended');
+    await user.click(within(card).getByRole('button', { name: 'Wait for review' }));
+    expect(onTeamCommand).toHaveBeenCalledWith(data.teams[0].id, { kind: 'answer', itemId: 'ib-merge', choiceId: 'wait' });
+  });
+
+  it('marks nothing recommended when the recommendation names no choice, rather than guessing', () => {
+    render(<CalmFrame workspace={sampleWorkspace} team={teamWith([ask({ recommendation: 'Ask Pawan first' })])} routes={{ onTeamCommand: vi.fn() }} />);
+    expect(screen.queryByText('Recommended')).toBeNull();
+  });
+
+  it('Later closes the card, keeps the question in Needs you, and shows the next one', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teamWith([ask(), ask({ id: 'ib-2', title: 'Install left-pad?' })])} routes={{ onTeamCommand: vi.fn() }} />);
+    const popup = screen.getByRole('dialog', { name: 'A decision for you' });
+    expect(popup).toHaveTextContent('1 of 2');
+    await user.click(within(popup).getByRole('button', { name: 'Later' }));
+    expect(within(screen.getByRole('dialog', { name: 'A decision for you' })).getByRole('article', { name: 'Install left-pad?' })).toBeInTheDocument();
+    await user.click(within(screen.getByRole('dialog', { name: 'A decision for you' })).getByRole('button', { name: 'Later' }));
+    expect(screen.queryByRole('dialog', { name: 'A decision for you' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /need you$/ }));
+    expect(within(screen.getByRole('dialog', { name: 'Needs you' })).getByRole('article', { name: 'Merge the release branch?' })).toBeInTheDocument();
+  });
+
+  it('puts the count of what needs you in the window title (the badge)', () => {
+    const { rerender } = render(<CalmFrame workspace={{ ...sampleWorkspace, tasks: [] }} team={teamWith([ask()])} routes={{ onTeamCommand: vi.fn() }} />);
+    expect(document.title).toBe('(1) Tiller');
+    rerender(<CalmFrame workspace={{ ...sampleWorkspace, tasks: [] }} team={teamWith([])} routes={{ onTeamCommand: vi.fn() }} />);
+    expect(document.title).toBe('Tiller');
+  });
+
+  it('sends a desktop notification for a question that arrives while Tiller is open, only once', () => {
+    const shown: string[] = [];
+    class FakeNotification { static permission = 'granted'; static requestPermission = vi.fn(); constructor(title: string) { shown.push(title); } }
+    vi.stubGlobal('Notification', FakeNotification);
+    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} team={teamWith([])} routes={{ onTeamCommand: vi.fn() }} />);
+    rerender(<CalmFrame workspace={sampleWorkspace} team={teamWith([ask()])} routes={{ onTeamCommand: vi.fn() }} />);
+    rerender(<CalmFrame workspace={sampleWorkspace} team={teamWith([ask()])} routes={{ onTeamCommand: vi.fn() }} />);
+    expect(shown).toEqual(['Manager asks: Merge the release branch?']);
+    vi.unstubAllGlobals();
   });
 });

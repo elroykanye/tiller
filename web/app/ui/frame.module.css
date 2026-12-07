@@ -34,7 +34,7 @@
 .side { /* prototype .side: no padding; the head, list and footer carry their own. */ height: 100%; display: flex; flex-direction: column; background: var(--surface); }
 .sideHead { /* prototype .side-h: 12px 12px 6px, 8px apart. */ display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 6px; }
 .newTask { height: 32px; padding: 0 10px; font-weight: 600; font-size: 13px; line-height: 1.55; color: #fff; }
-.newTask [data-position='right'] { margin-left: auto; }
+.newTask [data-position='right'] { margin-left: auto; margin-right: 2px; padding-left: 12px; }
 .newTask kbd { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 45%, transparent); }
 .sideList { /* prototype .tasks: 4px 8px 12px. */ flex: 1; min-height: 0; padding: 4px 8px 12px; }
 .group { display: block; /* prototype .tasks: spacing comes from the .gh margins */ }

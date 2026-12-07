@@ -16,7 +16,9 @@ import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
-import { nextLaneSpec, teamDecisions, type Decision } from './team-model';
+import { inboxWho, nextLaneSpec, teamDecisions, type Decision } from './team-model';
+import { DecisionCard } from './decision-card';
+import type { InboxItem } from '../../lib/teams-api';
 import { SideTeam } from './side-team';
 import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
@@ -371,6 +373,32 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const decisions: Decision[] = useMemo(() => (team?.teams ?? []).flatMap((t) => teamDecisions(t, team?.pendingEdits ?? [])), [team]);
   const waitingTasks = workspace.tasks.filter((t) => t.state === 'needs' && !decisions.some((d) => d.taskId === t.id));
   const needs = decisions.length + waitingTasks.length;
+  // Questions with choices, from every team (spec section 4): each pops up once as a card and stays in Needs you.
+  // The plan has its own card in the channel; edits have theirs on the board and in the task.
+  const questions = useMemo(() => (team?.teams ?? []).flatMap((t) => t.inbox
+    .filter((i) => i.status === 'pending' && i.kind !== 'plan' && i.choices.length > 0)
+    .map((item) => ({ item, teamId: t.id, teamName: t.name, who: inboxWho(t, item) }))), [team]);
+  const [later, setLater] = useState<Set<string>>(() => new Set());
+  const popups = questions.filter((q) => !later.has(q.item.id));
+  const answerQuestion = (teamId: string, item: InboxItem, choiceId: string) =>
+    sendTeam(teamId)({ kind: 'answer', itemId: item.id, choiceId });
+  // The badge (spec section 4): the count of what needs you rides in the window title, which the title bar and the
+  // taskbar show while Tiller is in the background.
+  useEffect(() => { document.title = needs > 0 ? `(${needs}) Tiller` : 'Tiller'; }, [needs]);
+  // A desktop notification for each question that arrives while Tiller is open, when the system lets Tiller notify.
+  const asked = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const ids = new Set(questions.map((q) => q.item.id));
+    const before = asked.current;
+    asked.current = ids;
+    if (!before || typeof Notification === 'undefined') return;
+    for (const q of questions) {
+      if (before.has(q.item.id)) continue;
+      const show = () => { try { new Notification(`${q.who} asks: ${q.item.title}`, { body: q.item.recommendation ? `Recommends: ${q.item.recommendation}` : q.teamName, tag: q.item.id }); } catch { /* the bell and the card still show it */ } };
+      if (Notification.permission === 'granted') show();
+      else if (Notification.permission === 'default') void Notification.requestPermission().then((p) => { if (p === 'granted') show(); }, () => {});
+    }
+  }, [questions]);
   const openDecision = (d: Decision) => {
     setOverlay(null);
     if (d.taskId && workspace.tasks.some((t) => t.id === d.taskId)) openTask(d.taskId);
@@ -716,7 +744,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
                   model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
-                  onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null)} onOpen={openTask}
+                  onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
             )}
@@ -832,6 +860,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {modeLabel && <span className={classes.statusLow}>{modeLabel}</span>}
         </span>
       </footer>
+      {popups.length > 0 && overlay !== 'needs' && (
+        <div className="c-popup" role="dialog" aria-modal="false" aria-label="A decision for you">
+          <DecisionCard key={popups[0].item.id} item={popups[0].item} who={popups[0].who} team={popups[0].teamName} headingLevel={2}
+            position={popups.length > 1 ? `1 of ${popups.length}` : undefined}
+            onAnswer={(choiceId) => answerQuestion(popups[0].teamId, popups[0].item, choiceId)}
+            onLater={() => setLater((s) => new Set(s).add(popups[0].item.id))} />
+        </div>
+      )}
       {toasts.length > 0 && (
         <div className="c-toasts" role="region" aria-label="Notifications">
           {toasts.map((x) => (
@@ -914,7 +950,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <Dialog label="Needs you" onClose={() => setOverlay(null)}>
           {needs > 0 ? (
             <ul className="c-palette-list" aria-label="Waiting on you">
-              {decisions.map((d) => (
+              {questions.map((q) => (
+                <li key={q.item.id} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
+                  onAnswer={(choiceId) => answerQuestion(q.teamId, q.item, choiceId)}
+                  onOpen={() => openDecision({ key: `inbox:${q.item.id}`, teamId: q.teamId, title: q.item.title, taskId: q.item.taskId, kind: 'inbox' })} /></li>
+              ))}
+              {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`)).map((d) => (
                 <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
                   <span>{d.title}</span><span className="c-meta">{workspace.tasks.find((t) => t.id === d.taskId)?.title ?? (team?.teams.find((t) => t.id === d.teamId)?.name ?? 'Team')}</span></button></li>
               ))}

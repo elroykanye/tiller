@@ -33,8 +33,23 @@ describe('New team', () => {
     rerender(<TeamWizard {...props} models={models} />);
     expect((screen.getByLabelText('Manager model') as HTMLSelectElement).value).toBe('openai/gpt-5-codex');
     for (let i = 0; i < 3; i++) await next();
+    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(sent(props)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openai', id: 'gpt-5-codex' } } });
+  });
+
+  it('has no team budget until you choose one, even from a template, and says so on Create team (MGR: no invented 2M)', async () => {
+    const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos' };
+    render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect((screen.getByLabelText('Daily token budget') as HTMLSelectElement).value).toBe('0');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(props.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Choose a daily token budget for the team.');
+    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '5000000');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect((sent(props)[0] as Extract<Command, { kind: 'create' }>).spec.limits.dailyTokens).toBe(5_000_000);
   });
 
   it('walks the five steps and creates exactly the team shown', async () => {
@@ -114,6 +129,7 @@ describe('New team', () => {
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
     await userEvent.click(screen.getByRole('radio', { name: 'Move lanes to a smaller model, and say so' }));
+    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(p.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe('Pick the smaller model for openai, anthropic.');
