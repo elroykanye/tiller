@@ -109,8 +109,9 @@ pub(super) async fn propose(
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 4000 && !tiller_channel::private(s))
         .ok_or("Explain the recommendation without protected content")?;
-    let spec: tiller_teams::TeamSpec = serde_json::from_value(args["spec"].clone())
+    let mut spec: tiller_teams::TeamSpec = serde_json::from_value(args["spec"].clone())
         .map_err(|_| "Provide a complete team specification from a template")?;
+    spec.inherit_lane_budgets();
     spec.validate()?;
     if serde_json::to_vec(&spec).map_err(|e| e.to_string())?.len() > 65536
         || tiller_channel::private(&args["spec"].to_string())

@@ -58,7 +58,8 @@ pub(crate) fn lane(spec: &LaneSpec, ms: i64, tz: &str) -> Result<Value> {
     value.as_object_mut().unwrap().extend(json!({"id":id(),"session":null,"budget":budget(ms,tz,spec.daily_tokens)?,"taskId":null,"state":"idle","status":"","handover":null}).as_object().unwrap().clone());
     Ok(value)
 }
-fn create(spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
+fn create(mut spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
+    spec.inherit_lane_budgets();
     spec.validate().map_err(Error::Invalid)?;
     let lanes = spec
         .lanes

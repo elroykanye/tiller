@@ -762,6 +762,8 @@ export default pi => {{
         let team_url=format!("/api/v1/projects/{pid}/teams");
         let board=request(&router,&team_url,None).await;
         let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
         spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
         spec["source"]=json!({"kind":"conversation"});
         spec["jobs"]=json!([]);
@@ -1643,6 +1645,8 @@ async fn manager_plan_fixture(router: &Router, root: &std::path::Path) {
     let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"]=json!({"kind":"conversation"});
     spec["jobs"]=json!(["idle"]);
@@ -1705,6 +1709,8 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
     let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"]=json!({"kind":"conversation"});
     let (missing,_) = call(router,&commands,Some(json!({"requestId":"adopt-missing","teamId":null,"revision":null,
@@ -1756,6 +1762,7 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
     let board=request(router,&url,None).await;
     let current=&board["teams"][0];
     let mut lane=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"]["lanes"][0].clone();
+    lane["dailyTokens"]=json!(200_000);
     lane["name"]=json!("Existing lane");
     lane["environment"]=json!("project");
     lane["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
@@ -1809,6 +1816,8 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"]=json!({"kind":"conversation"});
     spec["jobs"]=json!(["idle"]);
@@ -1891,6 +1900,8 @@ async fn crash_recovery_fixture(router:&Router,root:&std::path::Path,pi:PiRuntim
     let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);
     spec["lanes"].as_array_mut().unwrap().truncate(1);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});spec["lanes"][0]["mode"]=json!("allow_all");spec["lanes"][0]["environment"]=json!("project");
     let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
@@ -1943,6 +1954,8 @@ async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
     let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["name"]=json!("Fixture recommended team");spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
     fs::write(root.join("recommended-project"),pid).unwrap();fs::write(root.join("recommended-spec.json"),serde_json::to_vec(&spec).unwrap()).unwrap();
     let chat=request(router,"/api/chats",Some(json!({"model":"GPT"}))).await;let id=chat["id"].as_str().unwrap();
@@ -1980,6 +1993,8 @@ async fn manager_link_fixture(router:&Router,root:&std::path::Path) {
         let url=format!("/api/v1/projects/{pid}/teams");
         let board=request(router,&url,None).await;
         let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
         spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
         let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":format!("link-team-{n}"),"teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
         let team=created["teamId"].as_str().unwrap().to_owned();
@@ -2027,6 +2042,8 @@ async fn pa_message_fixture(router:&Router,root:&std::path::Path) {
     let url=format!("/api/v1/projects/{pid}/teams");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
     let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":"pa-message-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
@@ -2076,6 +2093,8 @@ async fn outside_lane_fixture(router: &Router, root: &std::path::Path) {
     let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
     let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"]=json!({"kind":"conversation"});
     spec["jobs"]=json!(["idle"]);
@@ -2129,6 +2148,8 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
     let mut spec = board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"conversation"});
     spec["jobs"] = json!(["idle"]);
@@ -2201,6 +2222,8 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
     let mut spec = board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"conversation"});
     spec["jobs"] = json!(["idle"]);
@@ -2437,6 +2460,8 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         .find(|t| t["id"] == "review")
         .unwrap()["spec"]
         .clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"goal","text":"Build a hello world page"});
     // The manager proposes an unassigned task. Enable pickup by the idle build lane.

@@ -28,6 +28,7 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
         .find(|t| t["id"] == id)
         .unwrap()["spec"]
         .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
     spec["managerModel"]["id"] = json!("fixture-gpt");
     spec["source"] = json!({"kind":"picked","taskIds":[]});
     for lane in spec["lanes"].as_array_mut().unwrap() {
@@ -36,6 +37,21 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
         }
     }
     spec
+}
+
+#[test]
+fn starter_requires_a_chosen_team_budget_and_lanes_inherit_it() {
+    let root=tempfile::tempdir().unwrap();
+    let store=Store::open(root.path()).unwrap();
+    let mut spec=starter(&store,"project","review");
+    spec["limits"].as_object_mut().unwrap().remove("dailyTokens");
+    let request=|spec:Value|tiller_teams::Request {request_id:uuid::Uuid::new_v4().to_string(),team_id:None,revision:None,command:json!({"kind":"create","spec":spec})};
+    assert!(store.execute("project",&request(spec.clone()),0).is_err(),"a budget must be chosen");
+    spec["limits"]["dailyTokens"]=json!(125_000);
+    let receipt=store.execute("project",&request(spec),0).unwrap();
+    let team=store.team("project",receipt["teamId"].as_str().unwrap()).unwrap();
+    assert_eq!(team["limits"]["dailyTokens"],125_000);
+    assert!(team["lanes"].as_array().unwrap().iter().all(|lane|lane["dailyTokens"]==125_000));
 }
 
 #[test]

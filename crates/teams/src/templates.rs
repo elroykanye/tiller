@@ -28,14 +28,25 @@ pub(crate) fn builtins() -> Vec<Value> {
         ("empty", "Start empty", vec![]),
     ];
     sets.into_iter().map(|(id,name,configs)|{
- let lanes:Vec<_>=configs.into_iter().map(|(name,scope,model)|json!({"name":name,"scope":scope,"model":model,"environment":"worktree","mode":"ask_edits","dailyTokens":400000,"deadline":null,"showStatus":true})).collect();
- json!({"id":id,"name":name,"builtin":true,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"conversation"},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"slots":3,"managerCheckSeconds":300,"dailyTokens":2000000,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
+ let lanes:Vec<_>=configs.into_iter().map(|(name,scope,model)|json!({"name":name,"scope":scope,"model":model,"environment":"worktree","mode":"ask_edits","deadline":null,"showStatus":true})).collect();
+ json!({"id":id,"name":name,"builtin":true,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"conversation"},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"managerCheckSeconds":300,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
  }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::builtins;
+
+    #[test]
+    fn starters_never_invent_slots_or_token_budgets() {
+        for template in builtins() {
+            assert!(template["spec"]["limits"].get("slots").is_none());
+            assert!(template["spec"]["limits"].get("dailyTokens").is_none());
+            for lane in template["spec"]["lanes"].as_array().unwrap() {
+                assert!(lane.get("dailyTokens").is_none());
+            }
+        }
+    }
 
     #[test]
     fn starters_do_not_invent_model_ids() {

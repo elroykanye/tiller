@@ -89,6 +89,7 @@ pub struct LaneSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
     pub mode: Mode,
+    #[serde(default)]
     pub daily_tokens: u64,
     pub deadline: Option<String>,
     pub show_status: bool,
@@ -150,6 +151,12 @@ impl LaneSpec {
     }
 }
 impl TeamSpec {
+    /// Unset lane limits inherit the explicit team budget, rather than a fabricated preset.
+    pub fn inherit_lane_budgets(&mut self) {
+        for lane in &mut self.lanes {
+            if lane.daily_tokens==0 {lane.daily_tokens=self.limits.daily_tokens;}
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         self.manager_model.validate()?;
         if !text(&self.name, 128)
