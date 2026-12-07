@@ -311,6 +311,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .calm .mantine-Button-root[data-variant='filled']:hover { filter: brightness(1.06); }
 .calm .mantine-Button-root[data-variant='subtle'] { background: transparent; border: 1px solid transparent; color: var(--ink-2); font-weight: 400; }
 .calm .mantine-Button-root[data-variant='subtle']:hover { background: var(--wash); }
+.calm .mantine-Button-root[data-variant='subtle'][aria-pressed='true'], .calm .mantine-Button-root[data-variant='subtle'][aria-pressed='true']:hover { /* A pressed quiet button (the title bar's PA, Sessions and Board, prototype .ib.on): the two subtle rules above outrank a module's own [aria-pressed] rule, so pressed is said here, also under the pointer (Board, frames 120 to 136). */ background: var(--sunk); color: var(--ink); }
 .calm .mantine-Button-root[data-tone='danger'] { /* prototype .btn.danger: red text on the normal button */ color: var(--red); }
 .calm .mantine-Button-root:disabled, .calm .mantine-Button-root[data-disabled] { background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; filter: none; }
 .calm .mantine-Button-label { gap: 6px; }

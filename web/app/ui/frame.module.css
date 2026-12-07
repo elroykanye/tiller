@@ -15,7 +15,7 @@
 .brand { font: 600 14px var(--sans); letter-spacing: .01em; color: var(--ink); flex-wrap: nowrap; }
 .brand svg { color: var(--teal); }
 .quiet { /* prototype .ib: 28px, 7px sides, 13px. */ color: var(--ink-2); font-weight: 400; height: 28px; padding: 0 7px; font-size: 13px; line-height: 1.55; }
-.quiet[aria-pressed='true'], .quiet[aria-pressed='true']:hover { /* Pressed stays pressed under the pointer: Mantine's own hover rule is as specific as the plain selector and comes later. */ color: var(--ink); background: var(--sunk); }
+.quiet[aria-pressed='true'] { /* Painted by look.css's subtle-button pressed rule, which outranks .calm's subtle rules; kept for the CSS-module tests. */ color: var(--ink); background: var(--sunk); }
 .search { /* prototype .search: 460px (40vw at most), 28px, 13px text, the ground colour, a quiet line border. */
   width: min(460px, 40vw); display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px 0 10px;
   border-radius: 8px; border: 1px solid var(--line); background: var(--ground); color: var(--ink-3); font-size: 13px; line-height: 1.55;

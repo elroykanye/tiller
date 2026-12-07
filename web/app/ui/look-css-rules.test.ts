@@ -9,7 +9,12 @@ const ruleFor = (text: string, selector: string) => text.split('}').find((r) => 
 describe('selected and clipped states', () => {
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
     expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
-    expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']:hover")).toMatch(/background:\s*var\(--sunk\)/);
+    // The .calm subtle-button rules (0,3,0) outrank a module's .quiet[aria-pressed] (0,2,0), so the pressed look must be said
+    // at the subtle rule's own level, also under the pointer (native frames 120 to 136: aria-pressed true, painted unpressed).
+    const pressed = ".calm .mantine-Button-root[data-variant='subtle'][aria-pressed='true']";
+    expect(ruleFor(css('look.css'), pressed)).toMatch(/background:\s*var\(--sunk\)/);
+    expect(ruleFor(css('look.css'), pressed)).toMatch(/color:\s*var\(--ink\)/);
+    expect(ruleFor(css('look.css'), pressed + ':hover')).toMatch(/background:\s*var\(--sunk\)/);
   });
   it('the lane permissions tag wraps inside the card, never cut short with an ellipsis (Manager, frames 127 to 136)', () => {
     const rule = ruleFor(css('look-team.css'), '.c-rule-tag');
