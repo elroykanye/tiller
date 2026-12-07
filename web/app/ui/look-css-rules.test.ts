@@ -142,8 +142,8 @@ describe('the task header at narrow widths (frame 125-900-group-by-status: Code 
 });
 
 describe('Settings fits the window (tour run 3: sections taller than the window, the nav covering Workspace backup)', () => {
-  it('gives the sheet a fixed height in which only the section body scrolls', () => {
-    expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/height:\s*min\(/);
+  it('caps the section body at the prototype 62vh, where only the body scrolls', () => {
+    expect(ruleFor(css('look.css'), '.c-settings-body')).toMatch(/max-height:\s*62vh/);
     expect(ruleFor(css('look.css'), '.c-settings-body')).toMatch(/overflow-y:\s*auto/);
     expect(ruleFor(css('look.css'), '.c-settings-body')).toMatch(/min-height:\s*0/);
     expect(ruleFor(css('look.css'), '.c-settings-nav')).toMatch(/overflow-y:\s*auto/);
@@ -311,8 +311,15 @@ describe('Records (Manager review of frames 061 and 217)', () => {
 });
 
 describe('the Settings sheet (prototype .settings)', () => {
-  it('keeps the prototype 460px body', () => {
-    expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/height:\s*min\(460px/);
+  it('keeps the prototype 460px body as a minimum and grows with the section, as .settings does', () => {
+    expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/min-height:\s*min\(460px/);
+    expect(ruleFor(css('look.css'), '.c-settings-sheet')).not.toMatch(/(^|[^-])height:\s*min\(/);
+  });
+  // Native d7a56f5: the prototype Models section is 531.5 tall and the others 519; ours was fixed at 519. Our nav lists
+  // more sections than the prototype's, so it must not size the sheet: it scrolls inside the height the section sets.
+  it('sizes the sheet from the section body, never from the longer nav', () => {
+    // Comments stripped: the rule's own comment names the property, and a comment is not a declaration.
+    expect(ruleFor(css('look.css'), '.c-settings-nav').replace(/\/\*[\s\S]*?\*\//g, '')).toMatch(/contain:\s*size/);
   });
 });
 
