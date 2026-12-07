@@ -106,8 +106,14 @@ fn conversational_team_chats_then_builds_without_a_plan_gate() {
     );
 }
 
+#[test]
+fn projectless_task_runs_in_real_pi_without_fixture_files() {
+    run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    Projectless,
     Team,
     TeamChat,
     Coding,
@@ -340,6 +346,29 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::Projectless {
+        let started = request(&router, "/api/runs", Some(json!({
+            "task":"Complete the independent session fixture", "model":"GPT"
+        }))).await;
+        let chat = started["chatId"].as_str().unwrap();
+        assert!(started["runId"].is_null());
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+                if row["busy"] == false {
+                    assert!(row["messages"].as_array().unwrap().iter().any(|message|
+                        message["text"] == "Independent session finished."), "{row}");
+                    assert!(state["runs"].as_array().unwrap().is_empty());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        assert!(!state.join("no-project/calendar.mjs").exists());
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::Team {
         team_delivery_fixture(&router,root).await;
         server.abort();

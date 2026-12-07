@@ -525,6 +525,44 @@ struct ProjectRunInput {
     integration_records: Vec<IntegrationReference>,
 }
 
+#[derive(Deserialize)]
+struct StartTaskInput {
+    task: String,
+    model: String,
+    project: Option<String>,
+}
+
+// A task without a folder is a normal Pi chat, not a fabricated fixture run.
+async fn start_task(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<StartTaskInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if let Some(project) = input.project {
+        return create_project_run(State(app), Path(project), headers, Json(ProjectRunInput {
+            task: input.task, model: input.model, mode: None, review_model: None,
+            base_revision: None, delivery: None, preview_version: None, integration_records: vec![],
+        })).await;
+    }
+    if input.task.trim().is_empty() || input.task.len() > 8000 || input.task.contains('\0') || !model(&input.model) {
+        return Err(error(StatusCode::BAD_REQUEST, "Enter a task and choose a valid model."));
+    }
+    if !app.engine.has_native_runtime() {
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is not available to start this chat."));
+    }
+    let Json(created) = create_chat(State(Arc::clone(&app)), headers.clone(), Some(Json(ChatOptions {
+        native_session: None, model: Some(input.model.clone()), project_id: None,
+    }))).await?;
+    let id = created["id"].as_str().ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not create the Pi chat."))?.to_owned();
+    let _ = deliver_message(Arc::clone(&app), id.clone(), Input {
+        text: input.task, chat_model: input.model.clone(), run_model: input.model,
+        auto: false, manual: false, mode: None, review_model: None, references: vec![],
+        request_id: None, resume_live_input: false, delivery: None, context_version: None,
+    }, false).await?;
+    Ok(Json(json!({"chatId":id,"runId":null})))
+}
+
 async fn resolve_project_run(
     app: &App,
     id: &str,
@@ -6739,6 +6777,7 @@ impl Runner {
             )
             .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
+            .route("/api/runs", post(start_task))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/messages", post(send))
             .route(
@@ -7394,5 +7433,44 @@ mod queued_chat_base_tests {
         assert_eq!(value["base_branch"], "chat-work");
         drop(data);
         for job in runner.app.jobs.lock().await.values() { job.abort.abort(); }
+    }
+}
+
+#[cfg(test)]
+mod projectless_task_route_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn starts_a_real_chat_without_creating_a_fixture_run() {
+        let runtime = tempfile::tempdir().unwrap();
+        let sdk = runtime.path().join("sdk.js");
+        fs::write(&sdk, "").unwrap();
+        fs::write(runtime.path().join("cli.js"), "").unwrap();
+        let fake_pi = PiRuntime { node: "/bin/true".into(), cli: "/missing/pi".into(), sdk, claude_bridge: "/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        let app = Arc::clone(&runner.app);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let body = json!({"task":"Explain how photosynthesis works","model":"GPT"}).to_string();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let wire = format!("POST /api/runs HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        stream.write_all(wire.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        server.abort();
+        let response = String::from_utf8(response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{headers}: {body}");
+        let result: Value = serde_json::from_str(body).unwrap();
+        let chat_id = result["chatId"].as_str().unwrap();
+        assert!(result["runId"].is_null());
+        let data = app.data.lock().await;
+        let chat = data.chats.iter().find(|c| c.id == chat_id).unwrap();
+        assert!(chat.project_id.is_none());
+        assert_eq!(chat.messages[0].text, "Explain how photosynthesis works");
+        assert!(data.runs.is_empty());
+        assert!(!runtime.path().join("runs").join(chat_id).join("calendar.mjs").exists());
     }
 }
