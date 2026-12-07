@@ -82,7 +82,10 @@ impl SubscriptionModels {
         let (choices, default) = match provider {
             "GPT" | "openai-codex" => (&self.gpt, &self.default_gpt),
             "Claude" | "claude-code-cli" => (&self.claude, &self.default_claude),
-            _ => return None,
+            other => {
+                return [requested, recommended].into_iter().flatten().find(|id| self.available.iter().any(|m| m["provider"] == other && m["id"] == *id)).map(str::to_owned)
+                    .or_else(|| self.available.iter().find(|m|m["provider"]==other).and_then(|m|m["id"].as_str()).map(str::to_owned));
+            }
         };
         [requested, recommended, Some(default.as_str())].into_iter().flatten()
             .find(|id| !id.is_empty() && choices.iter().any(|choice| choice == id))
@@ -878,9 +881,9 @@ impl Engine {
         let settings = self.settings();
         let (profile, general) = if provider == "Claude" {
             (settings.profiles.chat.claude_model.as_deref(), settings.claude_model.as_deref())
-        } else {
+        } else if provider == "GPT" || provider == "openai-codex" {
             (settings.profiles.chat.gpt_model.as_deref(), settings.gpt_model.as_deref())
-        };
+        } else { (None, None) };
         let exact = agent_model(&directory, provider)?;
         let model = self.resolve_subscription_model(provider, exact.as_deref().or(profile).or(general), profile.or(general)).await?;
         self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, Some(&model))
@@ -912,8 +915,8 @@ impl Engine {
             command.arg("--no-themes");
         }
         let namespace = match provider {
-            "GPT" => "openai-codex",
-            "Claude" => {
+            "GPT" | "openai-codex" => "openai-codex",
+            "Claude" | "claude-code-cli" => {
                 command
                     .arg("--extension")
                     .arg(&self.claude_bridge)
@@ -921,7 +924,8 @@ impl Engine {
                     .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
                 "claude-code-cli"
             }
-            _ => return Err("Choose GPT or Claude".into()),
+            other if !other.is_empty() && other.len() <= 128 && other.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)) => other,
+            _ => return Err("Choose a valid Pi provider".into()),
         };
         command
             .env(
@@ -1254,7 +1258,9 @@ impl Engine {
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
-        self.check_subscription(provider).await?;
+        if matches!(provider, "GPT" | "Claude" | "openai-codex" | "claude-code-cli") {
+            self.check_subscription(if provider == "openai-codex" {"GPT"} else if provider == "claude-code-cli" {"Claude"} else {provider}).await?;
+        }
         let settings = self.settings();
         let inventory = matches!(
             access,
@@ -1296,11 +1302,11 @@ impl Engine {
         let profile_model = profile.and_then(|profile| {
             if provider == "Claude" {
                 profile.claude_model.as_deref()
-            } else {
+            } else if provider == "GPT" || provider == "openai-codex" {
                 profile.gpt_model.as_deref()
-            }
+            } else { None }
         });
-        let (namespace, general_model) = if provider == "Claude" {
+        let (namespace, general_model) = if provider == "Claude" || provider == "claude-code-cli" {
             command.arg("--extension").arg(&self.claude_bridge);
             command
                 .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
@@ -1309,12 +1315,9 @@ impl Engine {
                 "claude-code-cli",
                 settings.claude_model.as_deref(),
             )
-        } else {
-            (
-                "openai-codex",
-                settings.gpt_model.as_deref(),
-            )
-        };
+        } else if provider == "GPT" || provider == "openai-codex" {
+            ("openai-codex", settings.gpt_model.as_deref())
+        } else { (provider, None) };
         let model_override = chat_tools.as_ref().and_then(|tools| tools.model);
         let exact=managed.as_ref().map(|directory|agent_model(directory,provider)).transpose()?.flatten();
         let requested = model_override.or(exact.as_deref()).or(profile_model).or(general_model);

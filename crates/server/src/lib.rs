@@ -225,6 +225,13 @@ fn save(app: &App, data: &mut Workbench) -> Result<(), (StatusCode, Json<Value>)
 fn model(value: &str) -> bool {
     matches!(value, "GPT" | "Claude")
 }
+fn pi_provider(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn provider_namespace(provider: &str) -> &str {
+    match provider { "GPT" => "openai-codex", "Claude" => "claude-code-cli", other => other }
+}
+
 async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
     let reference = app.engine.bundled_settings_reference();
     Json(json!({
@@ -438,9 +445,9 @@ async fn create_chat(
     if options
         .model
         .as_deref()
-        .is_some_and(|provider| !model(provider))
+        .is_some_and(|provider| !pi_provider(provider) || (!model(provider) && options.model_id.is_none()))
     {
-        return Err(error(StatusCode::BAD_REQUEST, "Choose GPT or Claude."));
+        return Err(error(StatusCode::BAD_REQUEST, "Choose a Pi provider and exact model."));
     }
     if let Some(id) = options.model_id.as_deref() {
         validate_pi_model(&app, options.model.as_deref().unwrap_or("Claude"), id).await?;
@@ -688,7 +695,7 @@ async fn start_task(
             base_revision: None, delivery: None, preview_version: None, integration_records: vec![],
         })).await;
     }
-    if input.task.trim().is_empty() || input.task.len() > 8000 || input.task.contains('\0') || !model(&input.model) {
+    if input.task.trim().is_empty() || input.task.len() > 8000 || input.task.contains('\0') || !pi_provider(&input.model) || (!model(&input.model) && input.model_id.is_none()) {
         return Err(error(StatusCode::BAD_REQUEST, "Enter a task and choose a valid model."));
     }
     if !app.engine.has_native_runtime() {
@@ -718,7 +725,8 @@ async fn resolve_project_run(
     let mode = input.mode.as_deref().unwrap_or("Build");
     if task.is_empty()
         || task.len() > 8_000
-        || !model(&input.model)
+        || !pi_provider(&input.model)
+        || (!model(&input.model) && input.model_id.is_none())
         || !matches!(mode, "Build" | "Plan" | "Review")
         || input
             .review_model
@@ -1279,15 +1287,15 @@ enum ChatAction {
 }
 
 async fn validate_pi_model(app: &App, provider: &str, model_id: &str) -> Result<(), (StatusCode, Json<Value>)> {
-    if !model(provider) || model_id.is_empty() || model_id.len() > 160
+    if !pi_provider(provider) || model_id.is_empty() || model_id.len() > 160
         || !model_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
     {
         return Err(error(StatusCode::BAD_REQUEST, "Choose a valid Pi model."));
     }
     let catalog = app.engine.subscription_models().await
         .map_err(|reason| error(StatusCode::SERVICE_UNAVAILABLE, reason))?;
-    let choices = if provider == "GPT" { &catalog.gpt } else { &catalog.claude };
-    if !choices.iter().any(|choice| choice == model_id) {
+    let namespace = provider_namespace(provider);
+    if !catalog.available.iter().any(|choice| choice["provider"] == namespace && choice["id"] == model_id) {
         return Err(error(StatusCode::BAD_REQUEST, "Pi does not list this model for the selected provider."));
     }
     Ok(())
@@ -1537,7 +1545,7 @@ async fn deliver_message(
             "Select a valid run mode and review model.",
         ));
     }
-    if text.is_empty() || text.len() > 8000 || text.contains('\0') || !model(&input.chat_model) || !model(&input.run_model)
+    if text.is_empty() || text.len() > 8000 || text.contains('\0') || !pi_provider(&input.chat_model) || !pi_provider(&input.run_model)
     {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -1566,6 +1574,9 @@ async fn deliver_message(
         .iter()
         .position(|c| c.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    if [&input.chat_model, &input.run_model].iter().any(|provider| !model(provider) && (data.chats[chat].model != **provider || data.chats[chat].model_id.is_none())) {
+        return Err(error(StatusCode::BAD_REQUEST, "Select the exact Pi model for this provider before sending."));
+    }
     let mut existing_request = None;
     if let Some(request_id) = &input.request_id {
         if !internal_event

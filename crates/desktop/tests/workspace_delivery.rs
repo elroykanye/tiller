@@ -60,6 +60,16 @@ fn pi_script_connector_denial_prevents_execution() {
 }
 
 #[test]
+fn project_run_accepts_a_third_pi_provider_and_exact_model() {
+    run_managed_chat_fixture("project_run_accepts_a_third_pi_provider_and_exact_model", ManagedFixture::CustomProvider);
+}
+
+#[test]
+fn projectless_run_accepts_a_third_pi_provider_and_exact_model() {
+    run_managed_chat_fixture("projectless_run_accepts_a_third_pi_provider_and_exact_model", ManagedFixture::CustomProviderFolderless);
+}
+
+#[test]
 fn managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters() {
     run_managed_chat_fixture(
         "managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters",
@@ -228,6 +238,8 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    CustomProvider,
+    CustomProviderFolderless,
     Script,
     ScriptDeny,
     NativeSchedule,
@@ -320,7 +332,7 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
             r#"
 import {{existsSync,writeFileSync}} from 'node:fs';
 export default pi => {{
-  for (const id of ['openai-codex','claude-code-cli']) pi.registerProvider(id,{{
+  for (const id of ['openai-codex','claude-code-cli','fixture-provider']) pi.registerProvider(id,{{
     baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'fixture-local',api:'openai-completions',
     models:['fixture-chat','fixture-alt'].map(id=>({{id,name:id,reasoning:false,input:['text'],
       cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}))
@@ -347,6 +359,14 @@ export default pi => {{
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
                     if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
                     return fixture_completion(messages.len(),None,"Script fixture finished.").into_response();
+                }
+                if scenario==ManagedFixture::CustomProviderFolderless {
+                    return fixture_completion(messages.len(),None,"Third provider completed." ).into_response();
+                }
+                if scenario==ManagedFixture::CustomProvider {
+                    let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="write");
+                    if !invoked {return fixture_completion(messages.len(),Some(("write",json!({"path":"third-provider.txt","content":"created by third provider\n"}))),"").into_response();}
+                    return fixture_completion(messages.len(),None,"Third provider completed.").into_response();
                 }
                 if scenario==ManagedFixture::NativeSchedule {
                     let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
@@ -660,7 +680,7 @@ export default pi => {{
     let cli = bundled.sdk.with_file_name("cli.js");
     fs::rename(&cli, cli.with_file_name("fixture-cli-original.js")).unwrap();
     fs::write(&cli, format!(
-        "if (process.argv.includes('openai-codex')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
+        "if (process.argv.includes('openai-codex') || process.argv.includes('fixture-provider')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
         json!(provider)
     )).unwrap();
     bundled.claude_bridge = provider;
@@ -709,6 +729,37 @@ export default pi => {{
         }}).await.expect("Pi script did not finish");
         if scenario == ManagedFixture::ScriptDeny { assert!(!folder.join("script-result.txt").exists()); } else { assert_eq!(fs::read_to_string(folder.join("script-result.txt")).unwrap(),"done"); }
         server.abort(); return;
+    }
+    if scenario == ManagedFixture::CustomProviderFolderless {
+        let (invalid,_) = call(&router,"/api/runs",Some(json!({"task":"Explain the fixture","model":"fixture-provider","model_id":"unknown-model"}))).await;
+        assert_eq!(invalid,StatusCode::BAD_REQUEST);
+        assert!(request(&router,"/api/state",None).await["chats"].as_array().unwrap().is_empty());
+        let started=request(&router,"/api/runs",Some(json!({"task":"Explain the fixture","model":"fixture-provider","model_id":"fixture-chat"}))).await;
+        let chat=started["chatId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let current=state["chats"].as_array().unwrap().iter().find(|r|r["id"]==chat).unwrap();
+            if current["busy"]==false && current["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Third provider completed.")) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("third-provider projectless session timed out");
+        server.abort();return;
+    }
+    if scenario == ManagedFixture::CustomProvider {
+        let folder=root.join("third-provider-project"); fs::create_dir(&folder).unwrap();
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let project=project["id"].as_str().unwrap();
+        let started=request(&router,&format!("/api/projects/{project}/runs"),Some(json!({"task":"Write third-provider.txt for the fixture.","model":"fixture-provider","model_id":"fixture-chat","permission":"allow_all"}))).await;
+        let run=started["runId"].as_str().unwrap(); let chat=started["chatId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let current=state["runs"].as_array().unwrap().iter().find(|r|r["id"]==run).unwrap();
+            if current["status"]!="Queued" && current["status"]!="Running" {assert_eq!(current["status"],"Completed","{current}");break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("third provider run timed out");
+        let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{chat}"),None).await;
+        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["model"]=="fixture-chat" && entry["text"]=="Third provider completed."),"{history}");
+        assert_eq!(fs::read_to_string(folder.join("third-provider.txt")).unwrap(),"created by third provider\n");
+        server.abort();return;
     }
     if scenario == ManagedFixture::TeamCrash {
         crash_recovery_fixture(&router,root,restart_pi).await;
