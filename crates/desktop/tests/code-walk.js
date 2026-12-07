@@ -48,6 +48,9 @@ async function walk() {
   await waitFor(() => side.textContent.includes(`Working folder: ${window.testProject}/src`), 'Terminal cwd did not follow cd', 300);
   window.ipc.postMessage('TYPE pwd');
   await waitFor(() => side.querySelector('.xterm-rows')?.textContent.includes(`${window.testProject}/src`), 'Terminal did not show pwd output', 300);
+  await click(document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Usage"]'), 'Usage panel');
+  await waitFor(() => side.textContent.includes('Subscription spend is not reported by Pi.'), 'Usage did not explain subscription spend');
+  await waitFor(() => side.textContent.includes('No Pi sessions reported.'), 'Usage did not load its session data');
   window.ipc.postMessage('PASS');
 }
 window.addEventListener('DOMContentLoaded', () => { walk().catch(error => { window.ipc.postMessage(`TRACE Main at failure: ${document.querySelector('main')?.innerText}`); window.ipc.postMessage(`FRAME code-failure`); window.ipc.postMessage(`FAIL ${error.message}`); }); });
