@@ -33,7 +33,7 @@ describe('the Preview panel', () => {
 
   it('shows sending an element to the chat disabled with the reason', () => {
     render(<PreviewPanel />);
-    const pick = screen.getByRole('button', { name: 'Send an element to the chat' });
+    const pick = screen.getByRole('button', { name: 'Send element to chat' });
     expect(pick).toBeDisabled();
     expect(pick).toHaveAccessibleDescription(/engine cannot read the page/);
   });

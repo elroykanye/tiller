@@ -307,9 +307,9 @@ describe('the Settings sheet (prototype .settings)', () => {
 });
 
 describe('Preview in the narrow panel (frame 071)', () => {
-  it('wraps a long button label instead of clipping it', () => {
-    expect(ruleFor(css('look.css'), '.c-preview > .mantine-Button-root .mantine-Button-label')).toMatch(/white-space:\s*normal/);
-    expect(ruleFor(css('look.css'), '.c-preview > .mantine-Button-root')).toMatch(/height:\s*auto/);
+  it('keeps the address wide enough for its placeholder and lets Show wrap under it', () => {
+    expect(ruleFor(css('look.css'), '.c-preview-bar')).toMatch(/flex-wrap:\s*wrap/);
+    expect(ruleFor(css('look.css'), '.c-preview-bar .c-field')).toMatch(/min-width:\s*132px/);
   });
 });
 

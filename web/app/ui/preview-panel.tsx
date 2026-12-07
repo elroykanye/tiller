@@ -41,7 +41,7 @@ export function PreviewPanel() {
         ? <iframe className="c-preview-frame" aria-label={`Preview of ${shown}`} src={shown} sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" />
         : <div className="c-preview-empty c-meta">No page shown yet.</div>}
       <p id="c-preview-why" className="c-meta">Tiller does not start a dev server for each worktree yet, so enter the address of one you run on this computer.</p>
-      <Button variant="default" size="compact-sm" type="button" disabled aria-describedby="c-preview-pick-why">Send an element to the chat</Button>
+      <Button variant="default" size="compact-sm" type="button" disabled aria-describedby="c-preview-pick-why">Send element to chat</Button>
       <p id="c-preview-pick-why" className="c-meta">Clicking an element to send it to the chat as context is not possible yet: the engine cannot read the page.</p>
     </div>
   );
