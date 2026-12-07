@@ -25,7 +25,11 @@ export const PARITY = [
   ['main', 'main pane', { root: true }, { root: true }, { except: /^wizard-/ }],
   ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }],
   ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }, { except: /^wizard-/ }],
-  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }, { except: /^wizard-/ }],
+  // Changes tab x (native 8894d55, frame 009): the Conversation tab before it has equal padding (12/12), icon (16) and
+  // gap (7) on both sides; its text draws 87.98 natively against 86.36 in the prototype (Range rect), +1.62 from the layout
+  // engine. The other 1px of the 2.6 was ours (pane dividers outside the panes) and is fixed. tol x 2 so a new 1px
+  // regression on top of the engine's 1.62 still flags (Manager 7 Dec).
+  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }, { except: /^wizard-/, tol: { x: 2 } }],
   ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }, { except: /^wizard-/ }],
   ['rail', 'side panel', { root: true }, { root: true }, { except: /^wizard-/ }],
   ['rail', 'rail strip', { path: '.strip' }, { cls: 'strip' }],
