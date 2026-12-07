@@ -9,7 +9,7 @@ use tokio::runtime::Runtime;
 use wry::{WebContext, WebViewBuilderExtUnix};
 #[path = "common/xinput.rs"]
 mod xinput;
-use xinput::{real_click, real_drag, real_move, real_type};
+use xinput::{real_click, real_drag, real_key, real_move, real_type};
 
 fn main() {
     if std::env::var_os("TILLER_NATIVE_SMOKE").is_none() {
@@ -128,6 +128,13 @@ fn smoke(folder: &std::path::Path) {
             if let Some(keys) = body.strip_prefix("TYPE ") {
                 let keys = keys.to_owned();
                 std::thread::spawn(move || real_type(&keys));
+                return;
+            }
+            // KEY <chord> presses one key through XTest (X keysym names, "shift+Tab"), as the tour does: a native <select>
+            // is driven by keyboard, since a pointer click opens a GTK popup that holds the pointer.
+            if let Some(chord) = body.strip_prefix("KEY ") {
+                let chord = chord.to_owned();
+                std::thread::spawn(move || real_key(&chord));
                 return;
             }
             // DRAG x1 y1 x2 y2: press at the first point, move to the second in steps, release (a real pointer drag).

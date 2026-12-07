@@ -369,16 +369,36 @@ async function soloTask() {
   // Spec row 1: the chat starts in the mode picked on the home, and the engine reports that mode on the run it started.
   await realClick(segment(main, 'Plan'), 'Plan mode on the chats home');
   await waitFor(() => segment(main, 'Plan')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Plan mode for the new chat');
-  await realClick(named(main, 'button', 'Start chat'), 'Start chat for a solo chat');
-  await waitFor(() => !main.querySelector('#c-home-text') || main.querySelector('#c-home-text').value === '', 'Start chat did not start the solo chat: ' + (main.querySelector('.c-home [role="alert"]')?.textContent ?? 'no reason shown'));
+  // The model is chosen with real keys (Manager on b2626f7): Tab from the composer reaches the picker, ArrowDown moves it
+  // off Pi's default to Pi's first listed model, and Enter in the composer starts the chat. The proof is the model id the
+  // engine recorded on the chat it started, read back from /api/state, not the request the page sent.
+  await realClick(home, 'the chats home composer');
+  const picker = main.querySelector('select[aria-label="Model"]');
+  for (let i = 0; i < 12 && document.activeElement !== picker; i++) { window.ipc.postMessage('KEY Tab'); await pause(150); }
+  if (document.activeElement !== picker) throw Error('Real Tab presses from the composer never reached the model picker; focus is on ' + describeEl(document.activeElement));
+  const before = picker.value;
+  window.ipc.postMessage('KEY Down');
+  const chosen = await waitFor(() => picker.value !== before && picker.value, `ArrowDown on the focused picker did not change the model (still ${before})`, 30);
+  const [chosenProvider, ...chosenId] = chosen.split('/');
+  const chosenModel = chosenId.join('/');
+  if (!chosenModel) throw Error(`ArrowDown left the picker on a Pi default (${chosen}), not a model id`);
+  trace(`Real keys chose ${chosenProvider}/${chosenModel} in the model picker (was ${before})`);
+  await shot('solo-model-chosen');
+  await realClick(home, 'the chats home composer');
+  window.ipc.postMessage('KEY Return');
+  await waitFor(() => !main.querySelector('#c-home-text') || main.querySelector('#c-home-text').value === '', 'Enter in the composer did not start the solo chat: ' + (main.querySelector('.c-home [role="alert"]')?.textContent ?? 'no reason shown'));
   const row = await waitFor(() => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => b.textContent.includes(title)), 'The solo task did not appear in the task list');
   await realClick(row, 'the solo task in the task list');
   const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');
   await waitFor(() => log.textContent.includes(title), 'The solo conversation does not show the task you started: ' + log.textContent.slice(0, 200));
   await shot('solo-conversation');
   // The engine applied Plan to this run, and the open chat's own mode switch changes the chat's mode in the engine.
-  const started = (await (await fetch('/api/state')).json()).runs.find(r => r.id === row.getAttribute('data-task'));
+  const state = await (await fetch('/api/state')).json();
+  const started = state.runs.find(r => r.id === row.getAttribute('data-task'));
   if (started?.permission !== 'plan_first') throw Error(`The engine started the chat in ${started?.permission ?? 'no reported mode'}, not plan_first`);
+  const recordedId = state.chats.find(c => c.id === started.chat_id)?.model_id ?? null;
+  if (recordedId !== chosenModel) throw Error(`The engine recorded model id ${recordedId} on the chat, not the ${chosenModel} chosen by keyboard`);
+  trace(`The engine recorded model id ${recordedId} on chat ${started.chat_id} (run ${started.id}, model ${started.model})`);
   const chip = await waitFor(() => main.querySelector('button[aria-label^="Permission mode for this chat: Plan"]'), 'The open chat shows no mode switch reading Plan');
   await realClick(chip, 'the open chat mode switch');
   const chatMode = async () => (await (await fetch('/api/state')).json()).chats.find(c => c.id === started.chat_id)?.mode;
