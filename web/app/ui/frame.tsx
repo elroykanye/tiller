@@ -13,7 +13,7 @@ import classes from './frame.module.css';
 import { EmptyState } from './layout-parts';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
-import { ChatView } from './chat';
+import { ChatView, type LiveReply } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
 import { inboxWho, nextLaneSpec, teamDecisions, type Decision } from './team-model';
@@ -147,6 +147,10 @@ function Dialog({ label, onClose, children, wide, bare, nt }: { label: string; o
 type Done = void | Promise<void>;
 export type ChatRoutes = {
   onSend?: (taskId: string, text: string) => Done; onQueue?: (taskId: string, text: string) => Done; onStop?: (taskId: string) => Done;
+  /** A chat's running turn as the engine reports it, or null where the task is no chat (a team lane). */
+  live?: (taskId: string) => Promise<LiveReply | null>;
+  /** Retries a stalled reply: stops it, then sends the last message again on the chat's own model. */
+  onRetry?: (taskId: string) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
@@ -521,7 +525,22 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
+  // A running chat's live report, read every second while its turn runs (the agent row in ChatView); none for a lane.
+  const liveRoute = routes.live;
+  const turnRunning = !!(current && chats[current.id]?.running);
+  const [live, setLive] = useState<{ task: string; reply: LiveReply | null } | null>(null);
+  useEffect(() => {
+    if (!current || !turnRunning || !liveRoute) return;
+    let alive = true;
+    const task = current.id;
+    const read = () => void liveRoute(task).then((reply) => { if (alive) setLive({ task, reply }); }, () => {});
+    read();
+    const timer = setInterval(read, 1_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [current?.id, turnRunning, liveRoute]); // eslint-disable-line react-hooks/exhaustive-deps
   const chatRoutes = current ? {
+    live: live?.task === current.id && turnRunning ? live.reply : null,
+    onRetry: routes.onRetry && (() => quiet(routes.onRetry!(current.id))),
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
     onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),

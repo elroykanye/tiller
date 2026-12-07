@@ -14,6 +14,8 @@ import type { Attention } from './attention';
 import { DecisionCard } from './decision-card';
 import { budgetText, teamManagerState } from './team-model';
 import { ModelPicker, providerOfFamily, startArgs, type RunPick } from './run-model';
+import { Stalled, useWaiting, Working, type LiveReply } from './chat';
+import type { ChatEntry } from './conversation';
 import { newRequestId, type PaGrant, type PiModels, type TeamsClient } from './teams-client';
 
 export type PaRow = { projectId: string; projectName: string; team: Team };
@@ -46,6 +48,12 @@ export type PaChat = {
   models?: Model[];
   names?: Record<string, string>;
   modelsProblem?: string | null;
+  /** The engine's live report while PA replies (GET /api/chats/{id}/live), and the model it replies on, by Pi's name. */
+  live?: LiveReply | null;
+  modelName?: string | null;
+  /** Stops PA's reply, and stops then retries it (POST /api/chats/{id}/reply); absent without the route. */
+  stop?: () => Promise<unknown>;
+  retry?: () => Promise<unknown>;
   /** Moves PA to a model through the chat's own route; Pi's default resolves to the id Pi is set to for that provider. */
   setModel?: (pick: RunPick) => Promise<unknown>;
 };
@@ -77,6 +85,15 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     setPick(provider ? { provider, id: chat.model_id ?? null } : null);
     setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text })) }));
   }, [client, chatId]);
+  const [live, setLive] = useState<LiveReply | null>(null);
+  useEffect(() => {
+    if (!active || !chatId || !state.busy || !client?.liveReply) { setLive(null); return; }
+    let alive = true;
+    const poll = () => void client.liveReply!(chatId).then((r) => { if (alive) setLive(r); }, () => {});
+    poll();
+    const timer = setInterval(poll, 1_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [active, chatId, state.busy, client]);
   useEffect(() => {
     if (!active || !chatId) return;
     void read().catch((e: unknown) => setState((s) => ({ ...s, status: 'failed', error: message(e) })));
@@ -104,7 +121,17 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     setPick(next);
     return done;
   } : undefined;
-  return { ...state, send, pick, models, names, modelsProblem: problem, setModel };
+  const modelName = pick ? (pick.id ? names[`${pick.provider}/${pick.id}`] ?? pick.id : `Pi default (${pick.provider})`) : model.current;
+  const reply = client!.replyAction && chatId ? client!.replyAction.bind(client) : null;
+  const stop = reply ? () => reply(chatId!, { action: 'stop' }) : undefined;
+  const retry = reply ? async () => {
+    const family = model.current;
+    if (family !== 'GPT' && family !== 'Claude') throw new Error('PA has not been read yet. Try again in a moment.');
+    await reply(chatId!, { action: 'stop' }).catch(() => {});
+    await reply(chatId!, { action: 'retry', model: family });
+    await read().catch(() => {});
+  } : undefined;
+  return { ...state, send, pick, models, names, modelsProblem: problem, setModel, live, modelName, stop, retry };
 }
 
 /** Reads every project's team snapshot while PA is open, and again every ten seconds. */
@@ -206,6 +233,9 @@ function PaComposer({ chat }: { chat?: PaChat }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const open = chat?.status === 'live';
+  const entries: ChatEntry[] = (chat?.messages ?? []).map((m, i) => (m.speaker === 'You'
+    ? { kind: 'you', id: `m${i}`, text: m.text } : { kind: 'say', id: `m${i}`, by: m.speaker, text: m.text }));
+  const wait = useWaiting({ entries, running: !!chat?.busy }, chat?.live);
   const choose = async (next: RunPick) => {
     if (!chat?.setModel || changing) return;
     setChanging(true); setProblem(null);
@@ -218,7 +248,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
     const text = draft.trim();
     if (!chat || !open || !text || sending) return;
     setSending(true); setProblem(null);
-    try { await chat.send(text); setDraft(''); } catch (err) { setProblem(message(err)); } finally { setSending(false); }
+    try { await chat.send(text); wait.markSent(); setDraft(''); } catch (err) { setProblem(message(err)); } finally { setSending(false); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } };
   return (<>
@@ -226,7 +256,9 @@ function PaComposer({ chat }: { chat?: PaChat }) {
       <div className="c-pa-log" role="log" aria-label="PA conversation">
         {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
           : chat.messages.map((m, i) => <article key={i} className="c-pa-msg"><b>{m.speaker}</b><p>{m.text}</p></article>)}
-        {chat.busy && <p className="c-meta" role="status">PA is replying…</p>}
+        {wait.stalled ? <Stalled model={chat.modelName} onStop={chat.stop && (() => void chat.stop!().catch((e: unknown) => setProblem(message(e))))}
+            onRetry={chat.retry && (() => void chat.retry!().catch((e: unknown) => setProblem(message(e))))} />
+          : wait.waiting && <Working model={chat.modelName} live={chat.live} seconds={wait.seconds} />}
       </div>
     )}
     {/* Greyed as a whole with the reason inside when PA cannot be messaged, so it never reads as a live chat whose Send is broken (frame 120). */}

@@ -201,6 +201,35 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
   });
 });
 
+describe('PA while it replies (Elroy, 7 Dec: a sign of life instead of a wall)', () => {
+  it('shows the agent row from Send until PA’s first reply, with the engine’s activity and Pi’s model name', async () => {
+    let sent = false; let replied = false;
+    const client = {
+      pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
+      chats: vi.fn(async () => ({ runs: [], chats: [{ id: 'pa-1', title: 'PA', model: 'GPT', model_id: 'gpt-5.2', busy: sent && !replied,
+        messages: [...(sent ? [{ speaker: 'You', text: 'Status?' }] : []), ...(replied ? [{ speaker: 'GPT', text: 'Two teams are working.' }] : [])] }] })),
+      paGrants: vi.fn(async () => []),
+      sendChat: vi.fn(async () => { sent = true; return {}; }),
+      models: vi.fn(async () => ({ gpt: ['gpt-5.2'], claude: [], default_gpt: 'gpt-5.2', default_claude: '', available: [{ provider: 'openai-codex', id: 'gpt-5.2', name: 'GPT-5.2' }] })),
+      setChatModel: vi.fn(),
+      liveReply: vi.fn(async () => ({ text: null, activity: 'Reading team status' })),
+    } as unknown as TeamsClient;
+    const user = userEvent.setup();
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(client, true)} />;
+    render(<Screen />);
+    const box = await screen.findByRole('textbox', { name: 'Message PA' });
+    await waitFor(() => expect(box).toBeEnabled());
+    await user.type(box, 'Status?{Enter}');
+    const row = await screen.findByRole('status', { name: 'Agent working' });
+    await waitFor(() => expect(row).toHaveTextContent('Reading team status'));
+    expect(row).toHaveTextContent('GPT-5.2');
+    expect(row.querySelector('.c-typing')).not.toBeNull();
+    replied = true;
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Agent working' })).toBeNull(), { timeout: 4000 });
+    expect(screen.getByRole('log', { name: 'PA conversation' })).toHaveTextContent('Two teams are working.');
+  });
+});
+
 describe('reading every project for PA', () => {
   const snap = (teams: Team[]): Snapshot => ({ ...structuredClone(mockSnapshot), teams });
   it('reads each project’s team snapshot and keeps the project with each team', async () => {

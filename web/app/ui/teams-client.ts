@@ -30,6 +30,10 @@ export interface TeamsClient {
   setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
   /** Moves a chat to a model for its next turn (POST /api/chats/{id} action model, crates/server/src/lib.rs:1379-1449); the engine needs Pi's model id. */
   setChatModel?(chatId: string, provider: 'GPT' | 'Claude', modelId: string): Promise<{ model: string; model_id: string }>;
+  /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
+  liveReply?(chatId: string): Promise<{ text: string | null; activity: string | null }>;
+  /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: 'GPT' | 'Claude' }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** Which teams PA may message (GET /api/v1/personal-assistant `configuration.teams`, personal_assistant.rs:4-17); none when unset. */
@@ -86,6 +90,11 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
+    liveReply: async (chat) => {
+      const r = await call<{ text?: string | null; activity?: string | null }>(`/api/chats/${e(chat)}/live`);
+      return { text: r.text || null, activity: r.activity || null };
+    },
+    replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),
     paGrants: async () => (await call<{ configuration: { teams?: PaGrant[] } | null }>('personal-assistant')).configuration?.teams ?? [],
     paInbox: async () => (await call<{ items?: PaInboxItem[] }>('/api/pa/inbox')).items ?? [],

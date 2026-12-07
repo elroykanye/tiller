@@ -132,6 +132,18 @@ describe('PA and approval routes', () => {
     expect(sent(f)).toEqual({ url: '/api/chats/pa%201', method: 'POST', body: { action: 'model', provider: 'GPT', model_id: 'gpt-5.1' } });
   });
 
+  it('reads a chat’s live report (GET /api/chats/{id}/live, lib.rs:511-530), with an empty text or activity as none', async () => {
+    const { f, c } = setup({ text: '', retry: null, steering: true, activity: 'Reading README.md', pending: null });
+    expect(await c.liveReply!('c 7')).toEqual({ text: null, activity: 'Reading README.md' });
+    expect(sent(f)).toMatchObject({ url: '/api/chats/c%207/live' });
+  });
+
+  it('stops or retries a chat’s reply (POST /api/chats/{id}/reply, lib.rs:2207-2250)', async () => {
+    const { f, c } = setup({});
+    await c.replyAction!('c7', { action: 'retry', model: 'GPT' });
+    expect(sent(f)).toEqual({ url: '/api/chats/c7/reply', method: 'POST', body: { action: 'retry', model: 'GPT' } });
+  });
+
   it('reads PA recommendations and answers one with its choice id', async () => {
     const { f, c } = setup({ items: [{ id: 'r1' }] });
     expect(await c.paInbox!()).toEqual([{ id: 'r1' }]);

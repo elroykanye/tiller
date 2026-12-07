@@ -126,8 +126,66 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
  * onSend (also steers while the agent runs), onQueue and onStop are given only when the engine has a route for them.
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer, draft, hasChanges = false }: {
+/** What the engine reports about a turn still running (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
+export type LiveReply = { text: string | null; activity: string | null };
+
+/** No event for this long and the row stops spinning and says so, with Stop and Retry (Elroy, 7 Dec). */
+export const STALL_MS = 120_000;
+
+/**
+ * The agent row between Send and the reply: the working dots, the engine's activity text or "Thinking", the model and the
+ * seconds waited (only when this window saw the message go); a reply streaming in shows its text with the dots at its end.
+ */
+export function useWaiting(conversation: Pick<Conversation, 'entries' | 'running'>, live: LiveReply | null | undefined) {
+  const { entries, running } = conversation;
+  const [sent, setSent] = useState<{ at: number; base: number } | null>(null);
+  const [lastEvent, setLastEvent] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  const replied = sent ? entries.slice(sent.base).some((e) => e.kind !== 'you') : false;
+  const waiting = sent ? !replied : running && entries[entries.length - 1]?.kind === 'you';
+  useEffect(() => { if (sent && replied) setSent(null); }, [sent, replied]);
+  useEffect(() => { const t = Date.now(); setLastEvent(t); setNow(t); }, [entries.length, live?.text, live?.activity, sent]);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+  return {
+    waiting, stalled: waiting && now - lastEvent >= STALL_MS,
+    seconds: sent ? Math.max(0, Math.floor((now - sent.at) / 1_000)) : null,
+    markSent: () => { const t = Date.now(); setSent({ at: t, base: entries.length }); },
+  };
+}
+
+export function Working({ model, live, seconds }: { model?: string | null; live?: LiveReply | null; seconds: number | null }) {
+  const dots = <span className="c-typing" aria-hidden="true"><i /><i /><i /></span>;
+  return (
+    <div className="c-working" role="status" aria-label="Agent working">
+      {live?.text
+        ? <p className="c-say c-working-text">{live.text} {dots}</p>
+        : <p className="c-working-line">{dots}<span>{live?.activity || 'Thinking'}</span>
+          {model && <span className="c-meta"> · {model}</span>}{seconds != null && <span className="c-meta"> · {seconds}s</span>}</p>}
+    </div>
+  );
+}
+
+/** A reply with no event for STALL_MS: says so, with Stop and Retry where the engine has them. */
+export function Stalled({ model, onStop, onRetry }: { model?: string | null; onStop?: () => void; onRetry?: () => void }) {
+  return (
+    <div className="c-working c-working-stall" role="alert">
+      <p>No reply from {model || 'the agent'} for 2 minutes.</p>
+      {onStop && <Button size="compact-sm" variant="default" onClick={() => onStop()}>Stop</Button>}
+      {onRetry && <Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry</Button>}
+    </div>
+  );
+}
+
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false }: {
   conversation: Conversation;
+  /** The engine's live report on the running turn: its activity text and the reply so far. */
+  live?: LiveReply | null;
+  /** Sends the last message again (POST /api/chats/{id}/messages/{index} action retry); offered once a reply stalls. */
+  onRetry?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
   hasChanges?: boolean;
   /** Optional owner-managed draft survives navigation between workspaces. */
@@ -141,6 +199,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const setText = draft?.setText ?? setLocalText;
   const [sending, setSending] = useState(false);
   const [notSent, setNotSent] = useState<string | null>(null);
+  const wait = useWaiting(conversation, live);
   const feedRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const policy = conversation.policy ?? null;
@@ -154,7 +213,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     onModeChange(modes[(i + 1) % modes.length].value);
   };
 
-  useEffect(() => { feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length]);
+  useEffect(() => { feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length, wait.waiting, wait.stalled, live?.text]);
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
@@ -165,6 +224,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     setSending(true); setNotSent(null);
     try {
       await to(value);
+      if (to === onSend) wait.markSent();
       if (draft?.clearIfUnchanged) draft.clearIfUnchanged(text);
       else if (!draft) setLocalText((current) => current === text ? '' : current);
       else setText('');
@@ -177,7 +237,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   return (
     <div className="c-chat">
       <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation">
-        <div className="c-col">{conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}</div>
+        <div className="c-col">
+          {conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
+          {wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
+            : wait.waiting && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
+        </div>
       </div>
       <div className="c-composer">
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}

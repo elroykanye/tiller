@@ -469,3 +469,25 @@ describe('Pi\'s model list (Manager on 1239b0e: never a fixed list)', () => {
     expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write it', 'Claude', undefined, 'sonnet');
   });
 });
+
+describe('a chat’s running turn (Elroy, 7 Dec: a sign of life while waiting)', () => {
+  const withLive = () => Object.assign(fake(), {
+    liveReply: vi.fn(async () => ({ text: null, activity: 'Reading README.md' })),
+    replyAction: vi.fn(async () => ({})),
+  });
+  it('reads the engine’s live report for a chat by its chat id, and nothing for a team lane', async () => {
+    const c = withLive();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    expect(await result.current.routes.live('chat:c7')).toEqual({ text: null, activity: 'Reading README.md' });
+    expect(c.liveReply).toHaveBeenCalledWith('c7');
+    expect(await result.current.routes.live('no-such-task')).toBeNull();
+  });
+  it('retries a stalled reply: stops the running one, then retries it on the chat’s own model', async () => {
+    const c = withLive();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    await act(() => result.current.routes.onRetry('chat:c7'));
+    expect(c.replyAction.mock.calls).toEqual([['c7', { action: 'stop' }], ['c7', { action: 'retry', model: 'GPT' }]]);
+  });
+});

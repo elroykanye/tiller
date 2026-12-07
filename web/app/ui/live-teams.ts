@@ -254,6 +254,21 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (!epoch) throw new Error('No running writer to stop.');
       await client.stop(r.projectId, r.sessionId, epoch);
     }),
+    live: async (taskId) => {
+      const chat = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      return chat && client.liveReply ? client.liveReply(chat) : null;
+    },
+    onRetry: (taskId) => post(async () => {
+      const loose = looseOf(taskId); const solo = soloOf(taskId);
+      const chat = loose?.id ?? solo?.chatId;
+      const model = loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
+      if (!chat || !client.replyAction) throw new Error('This engine cannot retry this task’s reply.');
+      if (model !== 'GPT' && model !== 'Claude') throw new Error('This chat has not been read yet. Try again in a moment.');
+      // The engine retries only a reply that is not running (lib.rs:2248-2255): stop the stalled one first. A stop
+      // refused because the reply already ended is fine; the retry then says whether there is anything to retry.
+      await client.replyAction(chat, { action: 'stop' }).catch(() => {});
+      await client.replyAction(chat, { action: 'retry', model });
+    }),
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
