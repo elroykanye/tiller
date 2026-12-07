@@ -179,3 +179,39 @@ test('a backlog task has no composer by design (Manager, 7 Dec), so only the com
   assert.equal(applies(row('task title'), { prototype: 'task-chat', checks: ['backlog'] }), true);
   assert.equal(applies(row('Conversation tab'), { prototype: 'task-chat', checks: ['backlog'] }), true);
 });
+
+// Parity decision (Manager, 7 Dec): the status branch's x follows from the leading label, which differs by design (the
+// prototype's "Prototype · sample data" against Tiller's "Demo data" badge), so the gap after that label is compared
+// instead. Boxes from tour b2626f7, frame 144 against prototype task-chat: both gaps are 16 px.
+test('the status branch compares the gap after the leading label, not its absolute x', async () => {
+  const { gapOpts } = await import('./parity.mjs');
+  const row = PARITY.find(([r, n]) => r === 'status' && n === 'branch');
+  const pItems = [
+    { tag: 'footer', box: { x: 0, y: 834, w: 1360, h: 26 }, style: {} },
+    { tag: 'span', path: '#status > span:nth(0)', text: 'Prototype · sample data, nothing runs', box: { x: 12, y: 838.6, w: 204.5, h: 17.8 }, style: {} },
+    { tag: 'button', path: '#status > button:nth(0)', text: 'task/restore', box: { x: 232.5, y: 838.6, w: 83.2, h: 17.8 }, style: {} },
+  ];
+  const badge = { tag: 'div', cls: 'm_347db0ec mantine-Badge-root', box: { x: 12, y: 839.5, w: 73.8, h: 16 }, style: {} };
+  const branch = { tag: 'button', cls: 'mantine-focus-auto Zli-oq_stat', label: 'Branch tiller/lane-d4c97d04-591d-430b-993a-87909e6a56d8', box: { x: 101.8, y: 839, w: 319.1, h: 17 }, style: {} };
+  const aItems = [{ tag: 'footer', box: { x: 0, y: 834, w: 1360, h: 26 }, style: {} }, badge, branch];
+  const p = find(pItems, row[2], 'proto'), a = find(aItems, row[3], 'app');
+  assert.deepEqual(compare(p, a, (el) => el.style, gapOpts(row[4], pItems, aItems, p, a)), []);
+  // A branch that drifts from its label still flags, by the gap.
+  const far = { ...branch, box: { ...branch.box, x: 115.8 } };
+  assert.deepEqual(compare(p, far, (el) => el.style, gapOpts(row[4], pItems, [aItems[0], badge, far], p, far)), ['gap after the leading label 30 vs 16']);
+  // With no leading label to measure from, the absolute x is compared as before.
+  assert.deepEqual(compare(p, a, (el) => el.style, gapOpts(row[4], pItems, [aItems[0], branch], p, a)), ['x 101.8 vs 232.5']);
+});
+
+// Parity decision (Manager, 7 Dec): on New task (092) and Settings · Pi (106) the main and rail regions are the page
+// behind the sheet, as on the wizard, so their pixels are not diffed; the sheet's own diff stays.
+test('New task and Settings · Pi skip the page behind the sheet and keep the sheet diff; other screens keep theirs', () => {
+  for (const screen of ['newtask', 'settings-pi']) {
+    assert.equal(pixelRule(screen, 'main')?.skip, true, screen);
+    assert.equal(pixelRule(screen, 'rail')?.skip, true, screen);
+    assert.equal(pixelRule(screen, 'overlay')?.cropTo, 'sheet', screen);
+    assert.ok(pixelRule(screen, 'main')?.reason, screen);
+  }
+  assert.match(pixelRule('newtask', 'main').reason, /plan 3\.10/);
+  for (const screen of ['settings-models', 'settings-look', 'task-chat']) assert.equal(pixelRule(screen, 'main'), null, screen);
+});

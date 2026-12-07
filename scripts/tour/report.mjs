@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, resolve, dirname, basename } from 'node:path';
 import { launch } from './cdp.mjs';
-import { PARITY, applies, find, compare, pixelRule, cropRGBA, diffRGBA, optsFor } from './parity.mjs';
+import { PARITY, applies, find, compare, pixelRule, cropRGBA, diffRGBA, optsFor, gapOpts } from './parity.mjs';
 
 const [specPath, protoFrames, ...runs] = process.argv.slice(2);
 if (!specPath || !protoFrames || !runs.length) { console.error('usage: report.mjs <spec.json> <prototype-frames-dir> <tour-run-dir> [<tour-run-dir> ...]'); process.exit(2); }
@@ -100,7 +100,7 @@ for (const run of runs) {
         const p = find(pItems, pm, 'proto'), a = find(aItems, am, 'app');
         if (!p) continue;
         if (!a) { flags.push(`[parity] ${name}: missing in the app`); continue; }
-        const diffs = compare(p, a, styleOf, optsFor(opts, g.prototype));
+        const diffs = compare(p, a, styleOf, gapOpts(optsFor(opts, g.prototype), pItems, aItems, p, a));
         if (diffs.length) flags.push(`[parity] ${name}: ${diffs.join(', ')}`);
       }
       let pixels = null, heat = null;

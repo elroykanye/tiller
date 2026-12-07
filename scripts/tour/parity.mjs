@@ -47,7 +47,12 @@ export const PARITY = [
   // The engine names no task/ branch: a solo task runs in a detached worktree with no branch, and only a lane task gets one,
   // tiller/lane-<uuid>, minted at start (crates/server/src/project.rs:60-70, Manager 7 Dec). So the app side matches only
   // that name, and a task/ name in the app is never matched.
-  ['status', 'branch', { text: /^task\// }, { label: /^Branch tiller\/lane-/ }, { only: 'branch' }],
+  // Its x follows from the label that leads the bar, which differs by design: the prototype's "Prototype · sample data,
+  // nothing runs" (204.5 wide) against Tiller's "Demo data" badge (73.8 wide), so the branch sits at 232.5 there and 101.8
+  // here (tour b2626f7, frame 144). The gap after that label is compared instead, 16 against 16 in that run, so a branch
+  // that drifts from its label still flags (parity decision, Manager 7 Dec).
+  ['status', 'branch', { text: /^task\// }, { label: /^Branch tiller\/lane-/ },
+    { only: 'branch', gapAfter: [{ text: /^Prototype · sample data/ }, { cls: 'mantine-Badge-root' }] }],
   // The status bar's right group is right-aligned and its items differ by design (the team budget wording, no dev-server
   // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
   ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
@@ -70,10 +75,25 @@ export const PARITY = [
 export const PIXEL_RULES = [
   { screens: /^wizard-/, region: 'main', skip: true },
   { screens: /^wizard-/, region: 'rail', skip: true },
+  // Parity decision (Manager, 7 Dec): on New task and Settings · Pi the main and rail regions are the page behind the
+  // sheet, the same as on the wizard, so they are not diffed; the sheet itself is (the overlay rule below).
+  ...['main', 'rail'].map((region) => ({ screens: /^newtask$/, region, skip: true,
+    reason: 'New task (frame 092): plan 3.10 is split, so the team sheet is shorter than the prototype\'s (319 vs 520) and leaves more of the page behind it uncovered; that page is the fixture\'s, not the prototype\'s sample' })),
+  ...['main', 'rail'].map((region) => ({ screens: /^settings-pi$/, region, skip: true,
+    reason: 'Settings · Pi (frame 106): the sheet follows its Compaction section under the prototype\'s own height cap (592.2 vs 519, accepted on the sheet row), so it covers a different part of the page behind it' })),
   // Every prototype overlay is rooted at the full-window scrim and the app's at the dialog, so an uncropped overlay diff
   // compares unlike rectangles (settings heatmap, native d7a56f5). Every overlay is diffed on the dialog's own box.
   { screens: /./, region: 'overlay', cropTo: 'sheet' },
 ];
+/** A row's compare options with the gap after its leading label measured on both sides (`gapAfter`: the prototype's and
+ *  the app's matcher for that label). With either label missing, the options stay as they are and x is compared. */
+export const gapOpts = (opts, pItems, aItems, p, a) => {
+  if (!opts?.gapAfter || !p || !a) return opts ?? {};
+  const lp = find(pItems, opts.gapAfter[0], 'proto'), la = find(aItems, opts.gapAfter[1], 'app');
+  if (!lp || !la) return opts;
+  const gap = (el, lead) => Math.round((el.box.x - (lead.box.x + lead.box.w)) * 10) / 10;
+  return { ...opts, gap: { p: gap(p, lp), a: gap(a, la) } };
+};
 export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')) ?? null;
 
 /** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
@@ -118,10 +138,12 @@ const controlOf = (items, i) => {
 export const family = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim();
 // tol: a wider tolerance for one coordinate of one row (default 2px), for a difference measured to come from the layout
 // engine; unlike ignore, a larger difference still flags.
-export const compare = (p, a, styleOf = (el) => el.style, { ignore = [], tol = {} } = {}) => {
+// gap: the gap after a leading label on each side (gapOpts), compared in place of x.
+export const compare = (p, a, styleOf = (el) => el.style, { ignore = [], tol = {}, gap = null } = {}) => {
   const out = [];
   const pb = p.box, ab = a.box;
-  for (const k of ['x', 'y', 'h']) if (!ignore.includes(k) && Math.abs(pb[k] - ab[k]) > (tol[k] ?? 2)) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
+  if (gap && Math.abs(gap.a - gap.p) > (tol.x ?? 2)) out.push(`gap after the leading label ${gap.a} vs ${gap.p}`);
+  for (const k of ['x', 'y', 'h']) if (!(gap && k === 'x') && !ignore.includes(k) && Math.abs(pb[k] - ab[k]) > (tol[k] ?? 2)) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
   if (!p.text && Math.abs(pb.w - ab.w) > 2) out.push(`w ${ab.w} vs ${pb.w}`);
   const ps = styleOf(p), as = styleOf(a);
   if (family(ps['font-family']) !== family(as['font-family'])) out.push(`font ${family(as['font-family'])} vs ${family(ps['font-family'])}`);
