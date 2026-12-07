@@ -64,7 +64,7 @@ use std::{
         Arc, Mutex as SyncMutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
@@ -507,6 +507,101 @@ async fn create_chat(
         return Err(error);
     }
     Ok(Json(json!({"id":id})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachChatProject { project_id: String }
+
+/// Pi records its cwd in the session header. Changing projects therefore
+/// creates a linked native fork instead of rewriting the original history.
+async fn attach_chat_project(
+    State(app): State<Arc<App>>, Path(id): Path<String>, headers: HeaderMap,
+    Json(input): Json<AttachChatProject>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let root = project_folder(&app, &input.project_id, None).await?;
+    validate_open_project(&app, &root).map_err(|reason| error(StatusCode::CONFLICT, reason))?;
+    let source = {
+        let data = app.data.lock().await;
+        if !data.projects.iter().any(|project| project.id == input.project_id && !project.archived && project.backup_folder.is_none() && FsPath::new(&project.root) == root) {
+            return Err(error(StatusCode::NOT_FOUND, "Open an active project first."));
+        }
+        let chat = data.chats.iter().find(|chat| chat.id == id && !chat.archived)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+        if chat.busy || chat.role != tiller_core::SessionRole::Independent {
+            return Err(error(StatusCode::CONFLICT, "Choose an idle independent chat."));
+        }
+        chat.clone()
+    };
+    let registry = app.engine.native_registry();
+    let native = registry.get(&id).map_err(|_| error(StatusCode::CONFLICT, "This chat has no managed Pi session."))?;
+    if native.cwd == root {
+        if source.project_id.as_deref() == Some(&input.project_id) {
+            return Ok(Json(json!({"chatId":id,"sourceChatId":id,"forked":false})));
+        }
+        return Err(error(StatusCode::CONFLICT, "This Pi session is already bound to this folder under another project."));
+    }
+    if let Some(owner) = registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))? {
+        if owner["surface"] != "desktop" || owner["busy"] != false {
+            return Err(error(StatusCode::CONFLICT, "Close or finish the other Pi writer before moving this chat."));
+        }
+        teams::request_model_reload(&registry, &id, &owner).map_err(|e| error(StatusCode::CONFLICT, e))?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if registry.owner(&id).map_err(|e| e.to_string())?.is_none() { return Ok::<(), String>(()); }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.map_err(|_| error(StatusCode::CONFLICT, "Pi is still releasing this chat. Try again."))?
+            .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
+    }
+    let directory = registry.directory(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let writer = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(directory.join("writer.lock")).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    writer.try_lock().map_err(|_| error(StatusCode::CONFLICT, "Another Pi writer opened this chat."))?;
+    let entries = registry.entries(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let leaf = entries.iter().rev().find_map(|entry| entry["id"].as_str());
+    let (fork, has_history) = if let Some(leaf) = leaf {
+        let result = app.engine.session_history_for_worktree(&native.cwd, &id, json!({"action":"fork","entry":leaf}), Some(&root)).await
+            .map_err(|e| error(StatusCode::CONFLICT, e))?;
+        (result["session"].as_str().ok_or_else(|| error(StatusCode::CONFLICT, "Pi did not return a forked session."))?.to_owned(), true)
+    } else {
+        if !source.messages.is_empty() { return Err(error(StatusCode::CONFLICT, "This chat's Pi history is missing; it cannot be attached safely.")); }
+        let fresh = registry.create(&root).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        if let Some(model_id) = &source.model_id {
+            let target = registry.directory(&fresh.id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+            let bytes = serde_json::to_vec(&(&source.model,model_id)).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            continuity::atomic(&target.join("agent-model.json"), &bytes).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        }
+        (fresh.id, false)
+    };
+    if registry.get(&fork).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.cwd != root {
+        return Err(error(StatusCode::CONFLICT, "Pi returned a session for a different folder."));
+    }
+    if has_history {
+        registry.grant_cross_project_origin(&fork, &id)
+            .map_err(|e| error(StatusCode::CONFLICT, format!("Could not record the explicit history link for Pi session {fork}: {e}")))?;
+    }
+    registry.bind_project(&fork, &input.project_id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let mut child = new_chat(fork.clone(), Some(input.project_id.clone()));
+    child.title = source.title.clone();
+    child.custom_title = source.custom_title;
+    child.model = source.model.clone();
+    child.model_id = source.model_id.clone();
+    child.mode = source.mode;
+    child.branch = Some(ChatBranch { chat_id:id.clone(), message_count:source.messages.len(), needs_seed:false });
+    let mut data = app.data.lock().await;
+    if !data.projects.iter().any(|project| project.id == input.project_id && !project.archived && project.backup_folder.is_none() && FsPath::new(&project.root) == root)
+        || !data.chats.iter().any(|chat| chat.id == id && !chat.archived && !chat.busy && chat.role == tiller_core::SessionRole::Independent && chat.model == source.model && chat.model_id == source.model_id && chat.mode == source.mode)
+    {
+        return Err(error(StatusCode::CONFLICT, format!("The chat or project changed; Pi kept the new session {fork} for recovery.")));
+    }
+    data.chats.push(child);
+    if let Err(problem) = save(&app, &mut data) {
+        data.chats.pop();
+        return Err(error(StatusCode::CONFLICT, format!("Could not save the linked chat; Pi kept session {fork} for recovery: {}", problem.1.0["error"])));
+    }
+    Ok(Json(json!({"chatId":fork,"sourceChatId":id,"forked":has_history,"projectId":input.project_id})))
 }
 
 fn new_chat(id: String, project_id: Option<String>) -> Chat {
@@ -6989,6 +7084,7 @@ impl Runner {
             .route("/api/chats", post(create_chat))
             .route("/api/runs", post(start_task))
             .route("/api/chats/{id}", post(chat_action))
+            .route("/api/chats/{id}/project", post(attach_chat_project))
             .route("/api/chats/{id}/messages", post(send))
             .route(
                 "/api/chats/{id}/exchanges/{exchange}",

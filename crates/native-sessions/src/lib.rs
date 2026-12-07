@@ -238,26 +238,61 @@ impl Registry {
         Ok(entries)
     }
 
+    /// Permit history attribution for one explicit cross-folder fork. This
+    /// does not grant either session access to the other folder or tools.
+    pub fn grant_cross_project_origin(&self, child: &str, parent: &str) -> io::Result<()> {
+        let child_session = self.get(child)?;
+        let parent_session = self.get(parent)?;
+        let origin = child_session.origin.as_ref().filter(|origin| origin.session == parent)
+            .ok_or_else(|| io::Error::other("Fork origin does not match the selected session"))?;
+        if child_session.cwd == parent_session.cwd
+            || !self.entries(parent)?.iter().any(|entry| entry["id"] == origin.entry)
+        {
+            return Err(io::Error::other("Cross-folder fork origin is invalid"));
+        }
+        let dir = self.directory(child)?;
+        let expected = serde_json::json!({"version":1,"parent":parent,"entry":origin.entry,
+            "source":parent_session.cwd,"target":child_session.cwd});
+        let path = dir.join("cross-project-origin.json");
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut staged, &expected)?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(&path) {
+            Ok(_) => File::open(dir)?.sync_all(),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists
+                && serde_json::from_reader::<_,Value>(File::open(path)?)? == expected => Ok(()),
+            Err(error) => Err(error.error),
+        }
+    }
+
     /// Resolve carried entries to the original writer, following only the forked ancestry.
     pub fn inherited_entries(
         &self,
         id: &str,
     ) -> io::Result<std::collections::HashMap<String, String>> {
         use std::collections::{HashMap, HashSet};
-        let session = self.get(id)?;
-        let mut origin = session.origin;
+        let mut current = self.get(id)?;
+        let mut origin = current.origin.take();
         let mut inherited = HashMap::new();
         let mut seen = HashSet::from([id.to_owned()]);
         while let Some(from) = origin {
             if !seen.insert(from.session.clone()) {
                 return Err(io::Error::other("Cyclic fork ancestry"));
             }
-            let parent = match self.get(&from.session) {
-                Ok(parent) if parent.cwd == session.cwd => parent,
-                Ok(_) => return Err(io::Error::other("Fork crosses project directories")),
+            let mut parent = match self.get(&from.session) {
+                Ok(parent) => parent,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => break,
                 Err(err) => return Err(err),
             };
+            if parent.cwd != current.cwd {
+                let expected = serde_json::json!({"version":1,"parent":parent.id,"entry":from.entry,
+                    "source":parent.cwd,"target":current.cwd});
+                let grant = File::open(self.directory(&current.id)?.join("cross-project-origin.json"))
+                    .ok().and_then(|file| serde_json::from_reader::<_,Value>(file).ok());
+                if grant.as_ref() != Some(&expected) {
+                    return Err(io::Error::other("Fork crosses project directories without an inheritance grant"));
+                }
+            }
             let rows = self.entries(&parent.id)?;
             let mut cursor = Some(from.entry.as_str());
             let immediate = seen.len() == 2;
@@ -274,7 +309,8 @@ impl Registry {
                 }
                 cursor = row["parentId"].as_str();
             }
-            origin = parent.origin;
+            origin = parent.origin.take();
+            current = parent;
         }
         Ok(inherited)
     }

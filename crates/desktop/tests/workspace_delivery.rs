@@ -364,6 +364,10 @@ export default pi => {{
                 let steering = users.iter().any(|text| text.contains("Start the live input fixture"));
                 let turn = messages.iter().filter(|message| message["role"] == "tool").count();
                 let latest = users.last().map(String::as_str).unwrap_or_default();
+                if scenario == ManagedFixture::Projectless && latest.contains("Recall original fixture") {
+                    assert!(messages.iter().any(|message| message["role"] == "assistant" && message["content"].to_string().contains("Independent session finished.")), "Pi did not receive the original conversation");
+                    return fixture_completion(turn, None, "Remembered original session.").into_response();
+                }
                 if latest.contains("MODEL_SWITCH_BARRIER") {
                     fs::write(dossier.join("model-switch-wait"),"ready").unwrap();
                     while !dossier.join("model-switch-release").exists() {tokio::time::sleep(Duration::from_millis(20)).await;}
@@ -617,6 +621,32 @@ export default pi => {{
         assert!(entries.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
             .any(|entry|entry["message"]["role"]=="assistant" && entry["message"]["model"]=="fixture-alt"));
         assert!(!state.join("no-project/calendar.mjs").exists());
+        let folder=root.join("folderless-target");
+        fs::create_dir(&folder).unwrap();
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let project=project["id"].as_str().unwrap();
+        let moved=request(&router,&format!("/api/chats/{chat}/project"),Some(json!({"project_id":project}))).await;
+        let fork=moved["chatId"].as_str().unwrap();
+        assert_ne!(fork,chat);
+        assert_eq!(moved["sourceChatId"],chat);
+        assert_eq!(moved["forked"],true);
+        let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{fork}"),None).await;
+        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Independent session finished."));
+        let snapshot=request(&router,"/api/state",None).await;
+        let child=snapshot["chats"].as_array().unwrap().iter().find(|row|row["id"]==fork).unwrap();
+        assert_eq!(child["branch"]["chat_id"],chat);
+        assert_eq!(child["project_id"],project);
+        assert!(snapshot["chats"].as_array().unwrap().iter().any(|row|row["id"]==chat));
+        request(&router,&format!("/api/chats/{fork}/messages"),Some(json!({
+            "text":"Recall original fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false, "manual":false
+        }))).await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{fork}"),None).await;
+                if history["entries"].as_array().unwrap().iter().any(|entry|entry["model"]=="fixture-alt" && entry["text"]=="Remembered original session.") {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
         server.abort();
         return;
     }
