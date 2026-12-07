@@ -63,3 +63,20 @@ describe('narrow widths (Manager frame review of run 3, 900 wide)', () => {
     expect(narrow).not.toMatch(/\.meter p\s*\{\s*display:\s*none/);
   });
 });
+
+describe('the task header at narrow widths (frame 125-900-group-by-status: Code wrapped to a second row)', () => {
+  const frame = () => css('frame.module.css');
+  it('keeps the task views on one row, at the prototype sizes (.views: gap 2px; buttons 32px, padding 0 12px)', () => {
+    expect(ruleFor(frame(), '.tabs')).toMatch(/flex-wrap:\s*nowrap/);
+    expect(ruleFor(frame(), '.tabs')).toMatch(/gap:\s*2px/);
+    expect(ruleFor(frame(), '.tab')).toMatch(/height:\s*32px/);
+    expect(ruleFor(frame(), '.tab')).toMatch(/padding:\s*0 12px/);
+  });
+  it('drops the Code key chip, never the tab, when the header is narrow', () => {
+    expect(ruleFor(frame(), '.mainHead')).toMatch(/container-type:\s*inline-size/);
+    expect(frame()).toMatch(/@container \(max-width: 480px\)\s*\{\s*\.tab kbd\s*\{\s*display:\s*none/);
+  });
+  it('lets a long title wrap to two lines at most, so the chips and tabs stay where they are', () => {
+    expect(ruleFor(frame(), '.headline')).toMatch(/-webkit-line-clamp:\s*2/);
+  });
+});
