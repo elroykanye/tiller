@@ -156,6 +156,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // A permission asked of the engine per task, shown as pending until the engine's snapshot reports it.
   const [modeAsked, setModeAsked] = useState<Record<string, PermissionMode>>({});
   const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
+  // The desktop tour marks its labelled fixture content as demo data; read after mount so the static page hydrates as built.
+  const [demo, setDemo] = useState(false);
+  useEffect(() => { setDemo((window as { tillerDemo?: boolean }).tillerDemo === true); }, []);
   const { setColorScheme } = useMantineColorScheme();
   const theme: Theme = useComputedColorScheme('light', { getInitialValueInEffect: false });
   const [grouping, setGrouping] = useState<Grouping>('status');
@@ -639,6 +642,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       </div>
 
       <footer className={classes.status} role="contentinfo">
+        {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <Text span size="xs" c="dimmed">Sample data</Text>}
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
         {current?.branch && <UnstyledButton className={classes.statusItem} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>

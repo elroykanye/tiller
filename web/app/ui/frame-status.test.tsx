@@ -1,7 +1,7 @@
 // Step 4 fold-ins (Manager on f2193c1): the task header shows the real chips (lane·model, branch, permission, +/−) and
 // omits any that are unknown; the Changes tab counts files once the session is read; the side panel says why it is
 // empty; the sidebar footer counts running and all tasks with the Pi version; the status bar carries only real values.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
@@ -113,6 +113,23 @@ describe('the status bar', () => {
     expect(s).not.toHaveTextContent(/Context/);
     expect(s).not.toHaveTextContent(/Today/);
     expect(s).not.toHaveTextContent(/Ask before|Allow|Plan first/);
+  });
+});
+
+// The tour labels its fixture content (Manager, 7 Dec): when the desktop harness marks the page as demo data, the status
+// bar says so on every screen; a normal launch never shows the badge.
+describe('the demo data badge', () => {
+  afterEach(() => { delete (window as { tillerDemo?: boolean }).tillerDemo; });
+
+  it('labels the status bar when the page is marked as demo data', async () => {
+    (window as { tillerDemo?: boolean }).tillerDemo = true;
+    render(<CalmFrame workspace={ws} />);
+    expect(await within(status()).findByText('Demo data')).toBeInTheDocument();
+  });
+
+  it('shows no badge on a normal launch', () => {
+    render(<CalmFrame workspace={ws} />);
+    expect(within(status()).queryByText('Demo data')).toBeNull();
   });
 });
 
