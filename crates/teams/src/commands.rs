@@ -22,6 +22,7 @@ const LANE_OPTIONS: &[&str] = &[
     "name",
     "model",
     "scope",
+    "projectId",
     "environment",
     "dockerImage",
     "mode",
@@ -368,7 +369,7 @@ pub(crate) fn apply(
             match kind {
                 "edit_lane" => {
                     if has_work(l)
-                        && ["environment", "dockerImage", "model", "scope"]
+                        && ["environment", "dockerImage", "model", "scope", "projectId"]
                             .iter()
                             .any(|k| c["changes"].get(k).is_some())
                     {
@@ -376,15 +377,14 @@ pub(crate) fn apply(
                             "Hand over or finish the current task before changing its execution settings",
                         ));
                     }
-                    let changes_plan = ["name", "scope"]
+                    let changes_plan = ["name", "scope", "projectId"]
                         .iter()
                         .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
-                    let command_context_changed = ["environment", "dockerImage"]
+                    let command_context_changed = ["environment", "dockerImage", "projectId"]
                         .iter()
                         .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
-                    if c["changes"]
-                        .get("environment")
-                        .is_some_and(|e| e != &l["environment"])
+                    if ["environment", "projectId"].iter().any(|key|
+                        c["changes"].get(*key).is_some_and(|value| value != &l[*key]))
                     {
                         if !l["session"].is_null() {
                             let previous = l["session"].take();

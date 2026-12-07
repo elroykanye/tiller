@@ -80,6 +80,8 @@ pub struct LaneSpec {
     pub name: String,
     pub model: ModelChoice,
     pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub environment: Environment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
@@ -113,7 +115,8 @@ impl Model {
 }
 impl LaneSpec {
     pub fn validate(&self) -> Result<(), String> {
-        if !text(&self.name, 96) || self.scope.len() > 4000 || self.daily_tokens == 0 {
+        if !text(&self.name, 96) || self.scope.len() > 4000 || self.daily_tokens == 0
+            || self.project_id.as_deref().is_some_and(|id| !text(id, 256)) {
             return Err("Invalid lane name, scope or token limit".into());
         }
         if self.environment == Environment::Docker

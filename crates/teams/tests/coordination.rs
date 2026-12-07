@@ -250,6 +250,9 @@ fn lanes_run_concurrently_without_sharing_a_slot() {
     command(&store, "change-running-mode", Some(team), current["revision"].as_u64(),
         json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"mode":"plan_first"}})).unwrap();
     assert_eq!(store.team("project", team).unwrap()["lanes"][0]["mode"], "plan_first");
+    let current=store.team("project",team).unwrap();
+    assert!(matches!(command(&store,"change-running-project",Some(team),current["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"projectId":"another-project"}})),Err(Error::Conflict(_))));
     store.record("project", team, "claim1", claim(1), clock).unwrap();
     assert!(matches!(store.record("project", team, "duplicate-claim", claim(0), clock), Err(Error::Conflict(_))));
 }
@@ -564,6 +567,13 @@ fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
         store.team("project", team).unwrap()["lanes"][0]["session"]["id"],
         replacement
     );
+    let current=store.team("project",team).unwrap();
+    command(&store,"change-project",Some(team),current["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"projectId":"other-project"}})).unwrap();
+    let moved=store.team("project",team).unwrap();
+    assert_eq!(moved["lanes"][0]["projectId"],"other-project");
+    assert_eq!(moved["lanes"][0]["previousSessions"][1]["id"],replacement);
+    assert!(moved["lanes"][0]["session"].is_null());
 }
 
 #[test]

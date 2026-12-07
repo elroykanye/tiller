@@ -379,6 +379,22 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
+    let project_choices: Vec<Value> = match request.command["kind"].as_str() {
+        Some("create") => request.command["spec"]["lanes"].as_array().into_iter().flatten()
+            .filter_map(|lane| lane.get("projectId").cloned()).collect(),
+        Some("add_lane") => request.command["spec"].get("projectId").cloned().into_iter().collect(),
+        Some("edit_lane") => request.command["changes"].get("projectId").cloned().into_iter().collect(),
+        _ => vec![],
+    };
+    if !project_choices.is_empty() {
+        let data = app.data.lock().await;
+        for value in project_choices.iter().filter(|value| !value.is_null()) {
+            let id = value.as_str().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a valid lane project."))?;
+            let selected = data.projects.iter().find(|item| item.id == id && !item.archived && item.backup_folder.is_none())
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Open the lane's project before choosing it."))?;
+            validate_open_project(&app, FsPath::new(&selected.root)).map_err(|reason| error(StatusCode::CONFLICT, reason))?;
+        }
+    }
     if (request.command["kind"] == "create" && request.command.get("chatSession").is_some())
         || (request.command["kind"] == "add_lane" && request.command.get("managerSession").is_some())
     {
@@ -415,9 +431,12 @@ pub(super) async fn command(
             let data = app.data.lock().await;
             let chat = data.chats.iter().find(|chat| chat.id == session && !chat.archived)
                 .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
-            let open_project = data.projects.iter().find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
+            let expected_project = if request.command["kind"] == "add_lane" {
+                request.command["spec"]["projectId"].as_str().unwrap_or(&project)
+            } else { &project };
+            let open_project = data.projects.iter().find(|item| item.id == expected_project && !item.archived && item.backup_folder.is_none())
                 .ok_or_else(|| error(StatusCode::NOT_FOUND, "Open this project first."))?;
-            if chat.project_id.as_deref() != Some(project.as_str()) || native.cwd != FsPath::new(&open_project.root)
+            if chat.project_id.as_deref() != Some(expected_project) || native.cwd != FsPath::new(&open_project.root)
                 || chat.role != tiller_core::SessionRole::Independent || chat.busy
             {
                 return Err(error(StatusCode::CONFLICT, "Choose an idle independent chat in this project."));
@@ -609,6 +628,12 @@ async fn bind(
         .and_then(|l| l["nextSessionId"].as_str())
         .or(lane_id)
         .unwrap_or(team_id);
+    let working_project = if let Some(pid) = lane.and_then(|item| item["projectId"].as_str()) {
+        let data = app.data.lock().await;
+        data.projects.iter().find(|item| item.id == pid && !item.archived && item.backup_folder.is_none())
+            .cloned().ok_or("Open the lane's project before starting it")?
+    } else { project.clone() };
+    validate_open_project(app, FsPath::new(&working_project.root))?;
     refresh_team_catalog(app).await?;
     let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
@@ -656,10 +681,10 @@ async fn bind(
             .and_then(|l| l["environment"].as_str())
             .unwrap_or("project")
         {
-            "project" => PathBuf::from(&project.root),
+            "project" => PathBuf::from(&working_project.root),
             "worktree" | "docker" => {
                 let tree = project::lane_worktree(
-                    FsPath::new(&project.root),
+                    FsPath::new(&working_project.root),
                     &app.runtime,
                     Uuid::parse_str(id).map_err(|_| "Invalid lane ID")?,
                 )
@@ -680,8 +705,8 @@ async fn bind(
     let writer_guard = fs::File::options().read(true).write(true).create(true).truncate(false)
         .open(dir.join("writer.lock")).map_err(|e| e.to_string())?;
     writer_guard.try_lock().map_err(|_| "Pi session is still owned by another writer")?;
-    let separate = native.cwd != FsPath::new(&project.root);
-    let pid = if separate { id } else { &project.id };
+    let separate = native.cwd != FsPath::new(&working_project.root);
+    let pid = if separate { id } else { &working_project.id };
     registry.bind_project(id, pid).map_err(|e| e.to_string())?;
     if separate && !registry.worktree_peers(id, team_id) {
         registry
@@ -740,12 +765,12 @@ async fn bind(
         let mut data = app.data.lock().await;
         let mut next = data.clone();
         if separate && !next.projects.iter().any(|p| p.id == pid) {
-            let mut child = project.clone();
+            let mut child = working_project.clone();
             child.id = pid.to_owned();
             child.root = root.to_string_lossy().into();
             child.name = format!(
                 "{} · {}",
-                project.name,
+                working_project.name,
                 lane.unwrap()["name"].as_str().unwrap_or("Lane")
             );
             child.version_reservations.clear();

@@ -245,10 +245,14 @@ export default pi => {{
                         return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
                     }
                     if scenario == ManagedFixture::TeamConcurrent {
-                        if assignment && !invoked("team_finish") {
+                        if assignment && !invoked("write") {
                             let n = if latest.contains("Parallel one") { 0 } else { 1 };
                             fs::write(dossier.join(format!("concurrent-start-{n}")), "ready").unwrap();
                             while !dossier.join("concurrent-release").exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+                            return fixture_completion(messages.len(),Some(("write",json!({"path":format!("parallel-{n}.txt"),"content":format!("lane {n}\n")}))),"").into_response();
+                        }
+                        if assignment && !invoked("team_finish") {
+                            let n = if latest.contains("Parallel one") { 0 } else { 1 };
                             let task=fs::read_to_string(dossier.join(format!("concurrent-task-{n}"))).unwrap();
                             return fixture_completion(messages.len(),Some(("team_finish",json!({"taskId":task,"outcome":"ready_for_review","summary":"Parallel task finished."}))),"").into_response();
                         }
@@ -1423,8 +1427,12 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
 async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     let folder=root.join("concurrent-project");
     fs::create_dir(&folder).unwrap();
+    let other_folder=root.join("concurrent-other-project");
+    fs::create_dir(&other_folder).unwrap();
     let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
     let project=project["id"].as_str().unwrap();
+    let other=request(router,"/api/projects",Some(json!({"path":other_folder}))).await;
+    let other_id=other["id"].as_str().unwrap();
     let url=format!("/api/v1/projects/{project}/teams");
     let commands=format!("{url}/commands");
     let board=request(router,&url,None).await;
@@ -1437,7 +1445,14 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
         lane["model"]=json!({"provider":if index==0 {"openai-codex"} else {"claude-code-cli"},"id":"fixture-chat"});
         lane["mode"]=json!("allow_all");
         lane["environment"]=json!("project");
+        if index==1 {lane["projectId"]=json!(other_id);}
     }
+    let mut invalid=spec.clone();
+    invalid["lanes"][1]["projectId"]=json!("missing-project");
+    let (status,_) = call(router,&commands,Some(json!({"requestId":"parallel-invalid","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":invalid}}))).await;
+    assert_eq!(status,StatusCode::NOT_FOUND);
+    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty());
     let created=request(router,&commands,Some(json!({"requestId":"parallel-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id=created["teamId"].as_str().unwrap();
     async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
@@ -1462,18 +1477,22 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(running["lanes"].as_array().unwrap().iter().filter(|lane|lane["state"]=="running").count(),2,"{running}");
     assert!(running["capacity"]["limit"].is_null());
     fs::write(root.join("concurrent-release"),"go").unwrap();
-    let sessions=running["lanes"].as_array().unwrap().iter().map(|lane|lane["session"]["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let sessions=running["lanes"].as_array().unwrap().iter().map(|lane|(
+        lane["session"]["projectId"].as_str().unwrap().to_owned(),lane["session"]["id"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
     tokio::time::timeout(Duration::from_secs(60),async {
         loop {
             let mut finished=0;
-            for session in &sessions {
-                let history=request(router,&format!("/api/v1/projects/{project}/sessions/{session}"),None).await;
+            for (pid,session) in &sessions {
+                let history=request(router,&format!("/api/v1/projects/{pid}/sessions/{session}"),None).await;
                 if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="team_finish" && entry["error"]==false) {finished+=1;}
             }
             if finished==2 {break;}
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.expect("both Pi lanes did not finish");
+    assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
+    assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
+    assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
 }
 
 async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
