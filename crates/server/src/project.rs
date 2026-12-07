@@ -131,6 +131,13 @@ pub async fn current_branch(dir: &Path) -> Option<String> {
 
 /// Report a branch only when it still names the run's starting commit.
 pub async fn starting_branch(dir: &Path, expected: Option<&str>) -> Option<String> {
+    tokio::time::timeout(Duration::from_secs(1), starting_branch_probe(dir, expected))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn starting_branch_probe(dir: &Path, expected: Option<&str>) -> Option<String> {
     let commit = match expected {
         Some(commit) => commit.to_owned(),
         None => revision(dir, "HEAD").await.ok()?,

@@ -7305,6 +7305,27 @@ mod solo_native_event_tests {
 #[cfg(test)]
 mod run_base_branch_tests {
     use super::*;
+    #[tokio::test]
+    async fn slow_git_does_not_block_branch_metadata() {
+        const FIXTURE: &str = "TILLER_SLOW_GIT_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            assert!(project::starting_branch(FsPath::new("/"), Some("fixture")).await.is_none());
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join("git");
+        fs::write(&git, "#!/bin/sh\nexec /bin/sleep 4\n").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "run_base_branch_tests::slow_git_does_not_block_branch_metadata"])
+            .env(FIXTURE, "1")
+            .env("PATH", dir.path())
+            .status().unwrap();
+        assert!(status.success());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "branch metadata delayed task creation");
+    }
     fn git(root: &FsPath, args: &[&str]) {
         assert!(std::process::Command::new("git").args(args).current_dir(root).status().unwrap().success());
     }
