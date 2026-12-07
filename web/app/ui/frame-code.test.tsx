@@ -64,7 +64,8 @@ describe('the Code tab (audit #11)', () => {
     render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [] } }} />);
     await user.keyboard('{Control>}\\{/Control}');
     const panel = screen.getByRole('tabpanel', { name: 'Code' });
-    await user.click(within(panel).getByText('Browse folders'));
+    // With no file open the tree is shown open, with nothing to unfold first (Manager, 7 Dec).
+    expect(within(panel).queryByText('Browse folders')).toBeNull();
     await user.click(await within(panel).findByRole('button', { name: 'README.md' }));
     expect(await within(panel).findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
   });
