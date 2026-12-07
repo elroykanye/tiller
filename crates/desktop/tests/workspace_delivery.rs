@@ -308,7 +308,11 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     let claude = root.path().join("fixture-claude-auth");
     fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
-    let result = Command::new(std::env::current_exe().unwrap())
+    // HP harness (Manager item 1, 7 Dec): the team script test stores a named key, which lives only in a Secret Service.
+    // Its child runs on a private D-Bus session with a throwaway gnome-keyring under this tempdir (the smoke rig's
+    // pattern), so it never reaches the keyring of the desktop running the tests.
+    let mut child = if scenario == ManagedFixture::TeamScript { private_keyring_command(root.path()) } else { Command::new(std::env::current_exe().unwrap()) };
+    let result = child
         .args(["--exact", test_name, "--nocapture", "--include-ignored"])
         .env(FIXTURE, root.path())
         .env("PI_CODING_AGENT_DIR", agent)
@@ -316,6 +320,41 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
         .status()
         .unwrap();
     assert!(result.success());
+}
+
+/// HP harness: this test binary, started inside `dbus-run-session` on a bus with no service directories, after a
+/// gnome-keyring holding only a login keyring in `root` (fixed test password) owns org.freedesktop.secrets.
+fn private_keyring_command(root: &std::path::Path) -> Command {
+    let keyring = root.join("private-keyring");
+    fs::create_dir_all(keyring.join("runtime")).unwrap();
+    fs::set_permissions(keyring.join("runtime"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(keyring.join("bus.conf"), concat!(
+        "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n",
+        "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>",
+        "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n",
+    )).unwrap();
+    let mut command = Command::new("dbus-run-session");
+    command
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", keyring.join("runtime"))
+        .env("XDG_DATA_HOME", keyring.join("share"))
+        .env("XDG_CACHE_HOME", keyring.join("cache"))
+        .arg(format!("--config-file={}", keyring.join("bus.conf").display()))
+        .args(["--", "sh", "-c", r#"
+            mkdir -p -m 700 "$XDG_CACHE_HOME" "$XDG_DATA_HOME/keyrings"
+            printf %s tiller-test-keyring | gnome-keyring-daemon --unlock --foreground --components=secrets >/dev/null 2>&1 &
+            keyring=$!
+            tries=0
+            until dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets 2>/dev/null | grep -q "boolean true"; do
+              tries=$((tries + 1)); [ "$tries" -lt 50 ] || { echo "the test keyring did not start" >&2; kill "$keyring"; exit 1; }
+              sleep 0.1
+            done
+            status=0; "$@" || status=$?
+            kill "$keyring" 2>/dev/null || true
+            exit "$status"
+        "#, "sh"])
+        .arg(std::env::current_exe().unwrap());
+    command
 }
 
 async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) {
@@ -2322,9 +2361,19 @@ async fn team_phone_grant_fixture(router: &Router, root: &std::path::Path) {
 
 async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     let folder=root.join("script-lane-project"); fs::create_dir(&folder).unwrap();
-    let script=root.join("lane-script"); fs::write(&script,"#!/bin/sh\nprintf lane-done > lane-script-result.txt\nprintf LANE_DONE\n").unwrap();
+    // HP harness (Manager item 1): the script needs the named key TILLER_SMOKE_KEY, stored through PUT /api/keys/{name}
+    // in the private test keyring; it fails unless the engine hands it exactly that value.
+    const KEY_VALUE: &str = "tiller-script-key-fixture";
+    let script=root.join("lane-script"); fs::write(&script,format!("#!/bin/sh\n[ \"${{TILLER_SMOKE_KEY-}}\" = '{KEY_VALUE}' ] || {{ printf KEY_MISSING; exit 3; }}\nprintf lane-done > lane-script-result.txt\nprintf LANE_DONE\n")).unwrap();
     fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
-    request(router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":[]}))).await;
+    request(router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":["TILLER_SMOKE_KEY"]}))).await;
+    let stored=router.clone().oneshot(Request::builder().method("PUT").uri("/api/keys/TILLER_SMOKE_KEY").header("origin",ORIGIN).header("content-type","application/json")
+        .body(Body::from(json!({"value":KEY_VALUE}).to_string())).unwrap()).await.unwrap();
+    let status=stored.status();
+    let stored:Value=serde_json::from_slice(&axum::body::to_bytes(stored.into_body(),usize::MAX).await.unwrap()).unwrap();
+    assert!(status.is_success(),"key not stored: {status} {stored}");
+    assert_eq!(stored,json!({"name":"TILLER_SMOKE_KEY","stored":true}));
+    assert_eq!(request(router,"/api/keys",None).await["keys"],json!([{"name":"TILLER_SMOKE_KEY","usedBy":["fixture"]}]));
     let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
     let project=project["id"].as_str().unwrap();
     let url=format!("/api/v1/projects/{project}/teams");let commands=format!("{url}/commands");
@@ -2342,6 +2391,8 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     let route=format!("/api/v1/projects/{project}/sessions/{lane}");
     let approval=tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if let Some(a)=history["approvals"].as_array().unwrap().iter().find(|a|a["tool"]=="script_run"){break a.clone();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script approval did not appear");
     assert!(!folder.join("lane-script-result.txt").exists());
+    assert_eq!(approval["approval_context"]["pin"]["keys"],json!(["TILLER_SMOKE_KEY"]),"the approval must name the key the script receives: {approval}");
+    assert!(!approval.to_string().contains(KEY_VALUE),"the approval must never carry the key's value");
     request(router,&format!("{route}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":true,"epoch":approval["epoch"]}))).await;
     tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="script_run" && entry["error"]==false && entry["text"].as_str().is_some_and(|s|s.contains("LANE_DONE"))){break;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script did not finish");
     assert_eq!(fs::read_to_string(folder.join("lane-script-result.txt")).unwrap(),"lane-done");
