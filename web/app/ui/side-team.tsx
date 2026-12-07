@@ -50,7 +50,7 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
             aria-label={`${l.name}, ${STATE_LABEL[shown]}: open its settings`} onClick={() => onOpenLane(l.id)}>
             <span className={classes.taskTitle}>
               <StateSymbol state={LANE_SYMBOL[shown]} /><span className={classes.taskNoteText}>{l.name}</span>
-              <span className={classes.laneState}>{STATE_LABEL[shown]}</span>
+              <span className={classes.laneState} data-state={shown}>{STATE_LABEL[shown]}</span>
             </span>
             <span className={classes.taskNote}><span className={classes.taskNoteText}>{modelLabel(l.model)} · {envLabel(l)}</span></span>
           </UnstyledButton>

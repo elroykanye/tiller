@@ -57,7 +57,7 @@ body { margin: 0; }
 .c-ib { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 8px; color: var(--ink-2); }
 .c-ib:hover { background: var(--sunk); }
 .c-seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sunk); }
-.c-seg-opt { flex: 1; height: 24px; border-radius: 7px; font-size: 12px; color: var(--ink-3); }
+.c-seg-opt { flex: 1; height: 24px; padding: 0; border: 0; border-radius: 7px; background: transparent; font: 400 12px/1.55 var(--sans); color: var(--ink-3); cursor: pointer; }
 .c-seg-opt[aria-checked='true'] { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-pill); }
 .c-ib[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 

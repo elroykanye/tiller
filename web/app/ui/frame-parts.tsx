@@ -1,6 +1,6 @@
 // Small shared pieces of the Calm frame: the Tiller mark, drawn state symbols, key caps and segmented choices.
-import { Kbd as MantineKbd, SegmentedControl } from '@mantine/core';
-import type { ReactNode } from 'react';
+import { Kbd as MantineKbd } from '@mantine/core';
+import type { KeyboardEvent, ReactNode } from 'react';
 import type { TaskState } from './sample';
 
 export function TillerMark({ size = 16 }: { size?: number }) {
@@ -22,9 +22,25 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <MantineKbd size="xs">{children}</MantineKbd>;
 }
 
-/** A segmented choice (Mantine SegmentedControl: a raised pill on a sunk track), e.g. Light / Dark or the sidebar grouping. */
+/** A segmented choice (prototype .seg: a raised pill on a sunk track), e.g. Light / Dark or the sidebar grouping.
+ *  A radio group: arrow keys move the choice, only the checked option is in the tab order. */
 export function Segmented<T extends string>({ label, options, value, onChange }: {
   label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
 }) {
-  return <SegmentedControl aria-label={label} size="xs" fullWidth data={options} value={value} onChange={(v) => onChange(v as T)} />;
+  const move = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const n = (i + step + options.length) % options.length;
+    onChange(options[n].value);
+    (e.currentTarget.parentElement?.children[n] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div className="c-seg" role="radiogroup" aria-label={label}>
+      {options.map((o, i) => (
+        <button key={o.value} type="button" role="radio" className="c-seg-opt" aria-checked={o.value === value}
+          tabIndex={o.value === value ? 0 : -1} onClick={() => onChange(o.value)} onKeyDown={(e) => move(e, i)}>{o.label}</button>
+      ))}
+    </div>
+  );
 }

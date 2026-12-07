@@ -12,11 +12,11 @@ const ws: CalmWorkspace = { sample: true, project: 'pi-workbench', spendToday: '
 ] };
 
 describe('branch and applied edits', () => {
-  it('shows the measured branch and calls the counts applied edits', () => {
+  it('shows the measured branch and its lines changed in the status bar (prototype status)', () => {
     render(<CalmFrame workspace={ws} />);
     expect(within(screen.getByRole('main')).getByText('feature/icon-fallback')).toBeInTheDocument();
     expect(screen.getByRole('contentinfo')).toHaveTextContent('feature/icon-fallback');
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('Applied edits +31 −4 in 2 files');
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('35 lines changed');
   });
 
   it('shows no branch and no counts for a task the engine has not measured', async () => {
@@ -24,6 +24,6 @@ describe('branch and applied edits', () => {
     render(<CalmFrame workspace={ws} />);
     await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Install guide/ }));
     expect(screen.queryByText(/task\/docs/)).not.toBeInTheDocument();
-    expect(screen.getByRole('contentinfo')).not.toHaveTextContent('Applied edits');
+    expect(screen.getByRole('contentinfo')).not.toHaveTextContent('lines changed');
   });
 });

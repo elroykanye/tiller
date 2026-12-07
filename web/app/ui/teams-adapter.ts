@@ -19,7 +19,7 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) ?? null : null;
   // Applied-edit totals and the branch come from the engine at settlement; absent stays absent (no zero standing in).
   const measured = task.changes ? { added: task.changes.added, removed: task.changes.removed, files: task.changes.files } : {};
-  const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...measured };
+  const base = { id: task.id, title: task.title, project: team.projectId, lane: lane?.name ?? null, branch: task.branch ?? null, where: lane?.environment ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...measured };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.

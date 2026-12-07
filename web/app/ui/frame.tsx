@@ -364,7 +364,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const chatNow = current ? chats[current.id] : undefined;
   const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
   const laneModel = current ? [current.lane, chatNow?.model].filter(Boolean).join(' · ') : '';
-  const lineCounts = current && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : null;
+  // Lines changed: the engine's settled counts, else the sum of a read patch when every file in it was counted.
+  const patchCounts = changesRead && taskChanges.files.length > 0 && taskChanges.files.every((f) => f.added != null && f.removed != null)
+    ? { added: taskChanges.files.reduce((n, f) => n + (f.added ?? 0), 0), removed: taskChanges.files.reduce((n, f) => n + (f.removed ?? 0), 0) } : null;
+  const lineCounts = current && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : patchCounts;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
@@ -574,10 +577,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             <Group gap={8} wrap="nowrap" className={classes.meter}>
               {workspace.budget && workspace.budget.limit > 0 && (
                 <Progress.Root size={4} className={classes.meterBar}>
-                  <Progress.Section value={Math.min(100, Math.round((workspace.budget.used / workspace.budget.limit) * 100))} aria-label="Team tokens used today" />
+                  <Progress.Section color="var(--teal)" value={Math.min(100, Math.round((workspace.budget.used / workspace.budget.limit) * 100))} aria-label="Team tokens used today" />
                 </Progress.Root>
               )}
-              <Text ff="monospace" size="xs" c="dimmed">{workspace.spendToday}</Text>
+              <span>{workspace.spendToday}</span>
             </Group>
           )}
           <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}
@@ -596,11 +599,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <PanelGroup orientation="horizontal" className={classes.panes} defaultLayout={panes.defaultLayout} onLayoutChanged={panes.onLayoutChanged}>
         <Panel id="side" defaultSize="268px" minSize="200px" maxSize="480px" groupResizeBehavior="preserve-pixel-size">
         <nav className={classes.side} aria-label="Tasks">
+          <div className={classes.sideHead}>
           <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewTask()}
             leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New task</Button>
           {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
+          </div>
           <ScrollArea className={classes.sideList} type="hover" scrollbars="y" scrollbarSize={6}>
             {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
             {team && (
@@ -622,17 +627,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     <span className={classes.taskNote}>
                       <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
                       <span className={classes.taskNoteText}>{t.note}</span>
-                      {(t.added || t.removed) ? <Text span ff="monospace" size="xs">+{t.added ?? 0} −{t.removed ?? 0}</Text> : null}
+                      {(t.added || t.removed) ? <span className={classes.pm}><span>+{t.added ?? 0}</span> <span>−{t.removed ?? 0}</span></span> : null}
                     </span>
                   </UnstyledButton>
                 ))}
               </section>
             ))}
           </ScrollArea>
-          <Group className={classes.sideFoot} justify="space-between" wrap="nowrap" role="note" aria-label="Task totals">
-            <Text span size="xs">{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</Text>
-            {piVersion && <Text span size="xs" ff="monospace">Pi {piVersion}</Text>}
-          </Group>
+          <div className={classes.sideFoot} role="note" aria-label="Task totals">
+            <span>{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</span>
+            {piVersion && <span>Pi {piVersion}</span>}
+          </div>
         </nav>
         </Panel>
         <Separator className={classes.divider} aria-label="Resize the task list" />
@@ -758,8 +763,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
         {current?.branch && <UnstyledButton className={classes.statusItem} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> {current.branch}</UnstyledButton>}
+        {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${counted(lineCounts.added + lineCounts.removed, 'line')} changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
-          {applied}</UnstyledButton>}
+          {counted(lineCounts.added + lineCounts.removed, 'line')} changed</UnstyledButton>}
         <Group gap={16} ml="auto" wrap="nowrap">
           {needs > 0 && <span className={classes.needs}><Bell size={13} aria-hidden="true" /> {needs} needs you</span>}
           <span>{running} running</span>
