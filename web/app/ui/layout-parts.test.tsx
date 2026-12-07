@@ -1,6 +1,8 @@
 // The layout primitives (Manager, 7 Dec): every screen builds rows, headers, toolbars, empty states and section lists from
 // these, with the prototype's measurements as theme tokens, instead of ad-hoc flex.
 import { describe, expect, it } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { render, screen, within } from './test-render';
 import { EmptyState, FormRow, PanelHeader, SectionList, Toolbar } from './layout-parts';
 import { theme } from './theme';
@@ -53,5 +55,22 @@ describe('SectionList', () => {
     expect(within(list).getByText('Pi')).toBeInTheDocument();
     expect(within(list).getByRole('tab', { name: 'Models' })).toHaveAttribute('aria-selected', 'true');
     expect(within(list).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Permissions', 'Appearance']);
+  });
+
+  it('moves the choice and the focus with the arrow keys, across groups and round the ends', async () => {
+    function Harness() {
+      const [v, setV] = useState('Permissions');
+      return <SectionList label="Settings" value={v} onChange={setV} groups={[{ title: 'Pi', items: ['Models', 'Permissions'] }, { title: 'Tiller', items: ['Appearance'] }]} />;
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    screen.getByRole('tab', { name: 'Permissions' }).focus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('tab', { name: 'Models' })).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
   });
 });

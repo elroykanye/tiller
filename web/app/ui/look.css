@@ -90,9 +90,10 @@ body { margin: 0; }
 .c-path-start { direction: rtl; text-align: left; margin: 0 8px; }
 .c-palette-none { padding: 7px 9px; }
 .c-settings { display: grid; grid-template-columns: 180px 1fr; gap: 16px; min-height: 320px; }
-.c-settings-tabs { display: flex; flex-direction: column; gap: 2px; }
-.c-settings-tabs [role='tab'] { text-align: left; padding: 7px 10px; border-radius: 8px; color: var(--ink-2); font-size: 12.5px; }
-.c-settings-tabs [role='tab'][aria-selected='true'] { background: var(--sunk); color: var(--ink); font-weight: 600; }
+.c-settings-sheet { /* The Settings sheet (prototype .settings: a 200px nav, the body scrolls): a fixed height, so a long section
+     never runs past the window, and only the nav and the body scroll inside it. */ grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: min(560px, calc(76vh - 64px)); min-height: 0; }
+.c-settings-nav { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; }
+.c-settings-body { min-height: 0; overflow-y: auto; padding-right: 4px; }
 .c-field-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 360px; }
 .c-field-row .c-label { margin: 0; }
 .c-field-row .c-seg { min-width: 160px; }
@@ -102,6 +103,8 @@ body { margin: 0; }
 .c-controls .c-field-row input[type='checkbox'] { justify-self: end; }
 @media (max-width: 640px) {
   .c-settings { grid-template-columns: minmax(0, 1fr); }
+  .c-settings-sheet { grid-template-rows: auto minmax(0, 1fr); }
+  .c-settings-nav { max-height: 40%; }
   .c-controls .c-field-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 

@@ -24,16 +24,27 @@ const open = (section: string) => {
 const body = () => screen.getByRole('tabpanel');
 
 describe('Settings sections', () => {
-  it('groups the sections under Pi and Tiller, with no section that sends you elsewhere', () => {
+  it('groups the sections under five short headings, as the prototype groups its nav', () => {
     expect(SETTINGS_GROUPS).toEqual([
-      { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Integrations', 'Accounts'] },
-      { label: 'Tiller', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
+      { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions'] },
+      { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
+      { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Integrations'] },
+      { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
+      { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Workspace backup', 'Diagnostics'] },
     ]);
+    expect(SETTINGS_GROUPS.every((g) => g.sections.length <= 4)).toBe(true);
     serve();
     render(<CalmSettings theme="light" onTheme={() => {}} />);
     const tabs = screen.getByRole('tablist', { name: 'Settings sections' });
     expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(SETTINGS_GROUPS.flatMap((g) => g.sections));
-    expect(within(tabs).getByText('Pi')).toBeInTheDocument();
+    for (const g of SETTINGS_GROUPS) expect(within(tabs).getByText(g.label)).toBeInTheDocument();
+  });
+
+  it('scrolls a long section inside its own body, beside a nav that stays put', () => {
+    serve();
+    render(<CalmSettings theme="light" onTheme={() => {}} />);
+    expect(screen.getByRole('tabpanel').closest('.c-settings')).not.toBeNull();
+    expect(screen.getByRole('tabpanel')).toHaveClass('c-settings-body');
   });
 
   it('moves between sections with the arrow keys', async () => {
@@ -41,8 +52,8 @@ describe('Settings sections', () => {
     const user = open('Models');
     screen.getByRole('tab', { name: 'Models' }).focus();
     await user.keyboard('{ArrowDown}');
-    expect(screen.getByRole('tab', { name: 'Permissions' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Permissions' })).toHaveFocus();
+    expect(screen.getByRole('tab', { name: 'Accounts' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Accounts' })).toHaveFocus();
   });
 });
 

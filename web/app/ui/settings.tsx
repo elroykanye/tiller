@@ -1,9 +1,10 @@
 'use client';
 // Settings (prototype settings.png): a Pi group and a Tiller group. Values are read from the local runner; a setting
 // with no route says so instead of showing a control that saves nothing.
-import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
+import { SectionList } from './layout-parts';
 import { IntegrationsPanel } from './panels';
 import { PiRuntimeSettings } from './pi-runtime-settings';
 import { McpSettings } from './mcp-settings';
@@ -20,8 +21,11 @@ import { PiLaunchSettings } from './pi-launch-settings';
 import { WorkspaceOperations } from './workspace-operations';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Project resources', 'Packages', 'Diagnostics', 'MCP servers', 'Integrations', 'Accounts'] },
-  { label: 'Tiller', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Workspace backup', 'Keyboard'] },
+  { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions'] },
+  { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
+  { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Integrations'] },
+  { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
+  { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Workspace backup', 'Diagnostics'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
@@ -140,30 +144,14 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
   const [section, setSection] = useState<SettingsSection>(initial);
   const [search, setSearch] = useState('');
   const visible = ALL.filter((item) => matchesSettings(item, search));
-  const step = (e: KeyboardEvent<HTMLDivElement>) => {
-    const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
-    if (!d) return;
-    e.preventDefault();
-    if (visible.length === 0) return;
-    const next = visible[(visible.indexOf(section) + d + visible.length) % visible.length];
-    setSection(next);
-    (e.currentTarget.querySelector(`[data-section="${next}"]`) as HTMLElement | null)?.focus();
-  };
+  const groups = SETTINGS_GROUPS.map((g) => ({ title: g.label, items: g.sections.filter((item) => visible.includes(item)) as string[] })).filter((g) => g.items.length > 0);
   return (
-    <div className="c-settings">
-      <div><input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => matchesSettings(item, value)); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
-      <div className="c-settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={step}>
-        {SETTINGS_GROUPS.filter((g) => g.sections.some((item) => visible.includes(item))).map((g) => (
-          <Fragment key={g.label}>
-            <h2 className="c-group-label" role="presentation">{g.label}</h2>
-            {g.sections.filter((item) => visible.includes(item)).map((s) => (
-              <button key={s} type="button" role="tab" data-section={s} aria-selected={section === s} tabIndex={section === s ? 0 : -1}
-                onClick={() => setSection(s)}>{s}</button>
-            ))}
-          </Fragment>
-        ))}
+    <div className="c-settings c-settings-sheet">
+      <div className="c-settings-nav">
+        <input className="c-field" type="search" aria-label="Search settings" placeholder="Search settings" value={search} onChange={(event) => { const value = event.target.value; setSearch(value); const matches = ALL.filter((item) => matchesSettings(item, value)); if (matches.length && !matches.includes(section)) setSection(matches[0]); }} />
+        <SectionList label="Settings sections" groups={groups} value={section} onChange={(item) => setSection(item as SettingsSection)} />
+        {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}
       </div>
-      {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}</div>
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}

@@ -80,3 +80,12 @@ describe('the task header at narrow widths (frame 125-900-group-by-status: Code 
     expect(ruleFor(frame(), '.headline')).toMatch(/-webkit-line-clamp:\s*2/);
   });
 });
+
+describe('Settings fits the window (tour run 3: sections taller than the window, the nav covering Workspace backup)', () => {
+  it('gives the sheet a fixed height in which only the section body scrolls', () => {
+    expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/height:\s*min\(/);
+    expect(ruleFor(css('look.css'), '.c-settings-body')).toMatch(/overflow-y:\s*auto/);
+    expect(ruleFor(css('look.css'), '.c-settings-body')).toMatch(/min-height:\s*0/);
+    expect(ruleFor(css('look.css'), '.c-settings-nav')).toMatch(/overflow-y:\s*auto/);
+  });
+});
