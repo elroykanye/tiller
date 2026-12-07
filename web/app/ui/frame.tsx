@@ -20,7 +20,7 @@ import dynamic from 'next/dynamic';
 import { ProjectFileTree } from './file-tree';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
-import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
+import { ChangesView, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { UsagePanel } from './usage-panel';
 import { PiContextPanel } from './pi-context-panel';
@@ -175,6 +175,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
+  const [sendingComments, setSendingComments] = useState(false);
+  const commentsInFlight = useRef(false);
+  const commentSerial = useRef(0);
   const [selectionSending, setSelectionSending] = useState(false);
   const selectionInFlight = useRef(false);
   const [desk, chooseDesk] = useWorkspacePreference();
@@ -251,6 +255,21 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     void Promise.resolve().then(() => routes.onSend!(task, prompt)).then(() => setLocalNotice(null)).catch((problem: unknown) => {
       preserve(); setLocalNotice(`Selection was not sent: ${problem instanceof Error ? problem.message : String(problem)}. It was added to the task draft.`);
     }).finally(() => { selectionInFlight.current = false; setSelectionSending(false); });
+  };
+  const currentComments = current ? reviewComments[current.id] ?? [] : [];
+  const sendReviewComments = () => {
+    if (!current || !routes.onSend || commentsInFlight.current) return;
+    const task = current.id;
+    const drafts = (reviewComments[task] ?? []).filter((comment) => !comment.sent);
+    if (!drafts.length) return;
+    const ids = new Set(drafts.map((comment) => comment.id));
+    const message = `Please address these review comments:\n\n${drafts.map((comment, index) => `${index + 1}. ${comment.path} · ${comment.newLine != null ? `new line ${comment.newLine}` : `old line ${comment.oldLine}`}\nCode: ${comment.lineText}\nComment: ${comment.text}`).join('\n\n')}`;
+    commentsInFlight.current = true; setSendingComments(true); setLocalNotice('Sending review comments…');
+    void Promise.resolve().then(() => routes.onSend!(task, message)).then(() => {
+      setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).map((comment) => ids.has(comment.id) ? { ...comment, sent: true } : comment) }));
+      setLocalNotice(null);
+    }).catch((problem: unknown) => setLocalNotice(`Review comments were not sent: ${problem instanceof Error ? problem.message : String(problem)}. Drafts are still available.`))
+      .finally(() => { commentsInFlight.current = false; setSendingComments(false); });
   };
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
   // The tab counts the files the body lists, from the same read; blank until the session is read.
@@ -417,7 +436,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 </div>
                 <div className="c-views" role="tablist" aria-label="Task views">
                   <button type="button" role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={14} aria-hidden="true" />Conversation</button>
-                  <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}</button>
+                  <button type="button" role="tab" aria-selected={view === 'changes'} onClick={() => setView('changes')}><FileStack size={14} aria-hidden="true" />Changes {changed > 0 && <span className="c-tab-count">{changed}</span>}{currentComments.some((comment) => !comment.sent) && <span className="c-tab-count">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</button>
                   {projectId && <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>}
                 </div>
               </div>
@@ -447,7 +466,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}
-                    initialPath={pickedPath} />
+                    initialPath={pickedPath} comments={currentComments} sendingComments={sendingComments}
+                    onAddComment={(comment) => { const task = current.id; const id = `${Date.now()}-${++commentSerial.current}`; setReviewComments((all) => ({ ...all, [task]: [...(all[task] ?? []), { ...comment, id, sent: false }] })); }}
+                    onDeleteComment={(id) => { const task = current.id; setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).filter((comment) => comment.id !== id || comment.sent) })); }}
+                    onSendComments={routes.onSend ? sendReviewComments : undefined} />
                 ) : view === 'code' ? null : (
                   <p className="c-empty">{current.note}</p>
                 )}
