@@ -1,6 +1,7 @@
 // Derived values for the team screens (board, lane panel, wizard, channel), read only from the engine contract
 // (lib/teams-api.ts). Copy and rules follow the approved prototype (tasks/active/_HARNESS/tiller-redesign/prototype.html).
 // Nothing here makes up a number: an unknown stays unknown and the screen says so.
+import { counted } from './words';
 import type {
   Authority, Budget, Command, EditPrompt, InboxItem, Job, Lane, LaneSpec, ModelChoice, Rule, Rules, Source, Task, Team,
 } from '../../lib/teams-api';
@@ -143,7 +144,7 @@ export const budgetHot = (b: Budget): boolean => b.limit > 0 && b.used / b.limit
 export function slotsText(team: Team): string {
   const occupied = team.capacity?.occupied ?? team.lanes.filter((l) => l.taskId || l.mailSlot).length;
   const limit = team.capacity?.limit ?? team.limits.slots;
-  return `${occupied} of ${limit} slots`;
+  return `${occupied} of ${counted(limit, 'slot')}`;
 }
 
 export function laneName(team: Team, laneId: string | null): string {

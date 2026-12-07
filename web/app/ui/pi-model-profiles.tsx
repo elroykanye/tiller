@@ -39,21 +39,22 @@ export function PiModelProfiles() {
       {roles.map((role) => {
         const title = role[0].toUpperCase() + role.slice(1);
         const profile = settings.profiles[role];
-        return <div key={role}>
-          <h3>{title}</h3>
+        // One row per kind of work (prototype .srow): its name, then the GPT and Claude models and the thinking level.
+        return <div key={role} className="c-srow" role="group" aria-label={title}>
+          <b className="c-srow-l">{title}</b>
           {(['gpt', 'claude'] as const).map((provider) => {
             const label = provider === 'gpt' ? 'GPT' : 'Claude';
             const field = provider === 'gpt' ? 'gpt_model' : 'claude_model';
             const selected = profile[field] ?? '';
-            return <label className="c-field-row" key={provider}>{label} <select className="c-field" aria-label={`${title} ${label} model`} value={selected} onChange={(event) => change(role, field, event.target.value)}>
-              <option value="">Pi default</option>
+            return <select key={provider} className="c-field" aria-label={`${title} ${label} model`} value={selected} onChange={(event) => change(role, field, event.target.value)}>
+              <option value="">{label}: Pi default</option>
               {selected && !models[provider].includes(selected) && <option value={selected}>{selected} (not in current catalog)</option>}
               {models[provider].map((model) => <option key={model} value={model}>{model}</option>)}
-            </select></label>;
+            </select>;
           })}
-          <label className="c-field-row">Thinking <select className="c-field" aria-label={`${title} thinking`} value={profile.thinking} onChange={(event) => change(role, 'thinking', event.target.value)}>
-            {['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => <option key={level} value={level}>{level === 'inherit' ? 'Pi default' : level}</option>)}
-          </select></label>
+          <select className="c-field" aria-label={`${title} thinking`} value={profile.thinking} onChange={(event) => change(role, 'thinking', event.target.value)}>
+            {['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => <option key={level} value={level}>{level === 'inherit' ? 'Thinking: Pi default' : `Thinking: ${level}`}</option>)}
+          </select>
         </div>;
       })}
     </fieldset>

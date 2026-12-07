@@ -66,6 +66,26 @@ describe('Models', () => {
     expect(body()).toHaveTextContent('2 models');
   });
 
+  it('says one model in the singular (run 4 item 6: "1 models")', async () => {
+    serve({ '/api/settings/pi/models': { gpt: ['gpt-5-codex'], claude: ['claude-sonnet', 'claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-sonnet' } });
+    open('Models');
+    await within(body()).findByText('gpt-5-codex');
+    expect(body()).toHaveTextContent('GPT · 1 model');
+    expect(body()).not.toHaveTextContent('1 models');
+    expect(body()).toHaveTextContent('Claude · 2 models');
+  });
+
+  it('puts each kind of work on one row, its name then its GPT, Claude and thinking choices (prototype .srow)', async () => {
+    serve();
+    open('Models');
+    const profiles = await within(body()).findByRole('region', { name: 'Model profiles' });
+    expect(within(profiles).queryAllByRole('heading', { level: 3 })).toHaveLength(0);
+    for (const kind of ['Chat', 'Build', 'Review']) {
+      const row = within(profiles).getByRole('group', { name: kind });
+      expect(within(row).getAllByRole('combobox').map((c) => c.getAttribute('aria-label'))).toEqual([`${kind} GPT model`, `${kind} Claude model`, `${kind} thinking`]);
+    }
+  });
+
   it('offers model profiles for chat, build and review', async () => {
     serve();
     open('Models');

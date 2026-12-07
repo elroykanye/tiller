@@ -111,3 +111,22 @@ describe('the board columns (run 4 frame 102: the overlay scrollbar covered the 
     expect(ruleFor(css('look-team.css'), '.c-lanes::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--/);
   });
 });
+
+describe('Settings controls (run 4 item 6, frame 084)', () => {
+  const look = () => css('look.css');
+  it('draws its selects at the 28px control height, not the taller native GTK box', () => {
+    const rule = ruleFor(look(), '.c-settings-body select.c-field');
+    expect(rule).toMatch(/appearance:\s*none/);
+    expect(rule).toMatch(/height:\s*28px/);
+  });
+  it('leaves room above a section heading that follows other content', () => {
+    expect(ruleFor(look(), '.c-settings-body .c-group-label')).toMatch(/margin-top:\s*18px/);
+  });
+  it('shows the nav scrollbar only while the pointer is over the nav', () => {
+    expect(ruleFor(look(), '.c-settings-nav::-webkit-scrollbar-thumb')).toMatch(/background:\s*transparent/);
+    expect(ruleFor(look(), '.c-settings-nav:hover::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--/);
+  });
+  it('keeps the search caret inside the field padding (no native search box)', () => {
+    expect(ruleFor(look(), "input[type='search'].c-field")).toMatch(/appearance:\s*none/);
+  });
+});

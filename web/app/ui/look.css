@@ -204,3 +204,18 @@ body { margin: 0; }
 .c-lc-del { float: right; height: 20px; padding: 0 8px; }
 .c-lc-count { color: var(--orange); }
 .c-lc-stray .c-lc, .c-comments .c-lc { margin: 8px 0 0; }
+.c-settings-body select.c-field { /* Settings selects at the 28px control height (prototype select: padding 5px 8px, 12.5px), drawn by
+     us, not as the taller native GTK box; the chevron is two gradients so it follows the theme ink. */ appearance: none; -webkit-appearance: none;
+  height: 28px; padding: 0 26px 0 8px; line-height: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 12px, calc(100% - 9px) 12px; background-size: 4px 4px, 4px 4px; background-repeat: no-repeat; }
+.c-settings-body .c-group-label { /* A section heading after other content gets room above it. */ margin-top: 18px; }
+.c-settings-body > .c-group-label:first-child, .c-settings-body > :first-child > .c-group-label:first-child { margin-top: 4px; }
+.c-settings-nav::-webkit-scrollbar { /* The nav's scrollbar shows only while the pointer is over the nav. */ width: 6px; }
+.c-settings-nav::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
+.c-settings-nav:hover::-webkit-scrollbar-thumb { background: var(--line-strong); }
+input[type='search'].c-field { /* No native search box: the caret and placeholder both sit inside the field padding. */ appearance: none; -webkit-appearance: none; }
+.c-srow { /* prototype .srow */ display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.c-srow:last-child { border-bottom: 0; }
+.c-srow-l { flex: 1; min-width: 0; }
+.c-srow .c-field { width: auto; max-width: 180px; }

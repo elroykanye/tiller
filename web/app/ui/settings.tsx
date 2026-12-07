@@ -1,6 +1,7 @@
 'use client';
 // Settings (prototype settings.png): a Pi group and a Tiller group. Values are read from the local runner; a setting
 // with no route says so instead of showing a control that saves nothing.
+import { counted } from './words';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
@@ -80,8 +81,8 @@ function ModelsSection() {
       <h2 className="c-group-label">Default model per subscription</h2>
       {error ? <Problem text={error} /> : !value ? <Lives>Reading Pi’s models…</Lives> : (
         <>
-          <Row label="GPT" hint={`${value.gpt.length} models`}><code>{value.default_gpt}</code></Row>
-          <Row label="Claude" hint={`${value.claude.length} models`}><code>{value.default_claude}</code></Row>
+          <Row label="GPT" hint={counted(value.gpt.length, 'model')}><code>{value.default_gpt}</code></Row>
+          <Row label="Claude" hint={counted(value.claude.length, 'model')}><code>{value.default_claude}</code></Row>
         </>
       )}
       {value && <PiModelProfiles />}

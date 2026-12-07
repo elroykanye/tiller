@@ -30,6 +30,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { request } from '../../lib/runner';
+import { counted } from './words';
 import { UsagePanel } from './usage-panel';
 import { PiContextPanel } from './pi-context-panel';
 import { PiHistory } from './pi-history';
@@ -724,7 +725,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
         {current?.branch && <UnstyledButton className={classes.statusItem} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={12} aria-hidden="true" /> {current.branch}</UnstyledButton>}
-        {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${lineCounts.added + lineCounts.removed} lines changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
+        {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${counted(lineCounts.added + lineCounts.removed, 'line')} changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
           <Text span size="xs">{applied}</Text></UnstyledButton>}
         <Group gap={16} ml="auto" wrap="nowrap">
           {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
