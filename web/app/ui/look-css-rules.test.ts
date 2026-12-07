@@ -90,6 +90,15 @@ describe('pane dividers (Manager on f2193c1: the side divider drew double at xâ‰
     expect(rule).not.toMatch(/box-shadow|outline:\s*[1-9]/);
     expect(ruleFor(css('frame.module.css'), '.divider')).toMatch(/width:\s*1px/);
   });
+  // Native 8894d55: the prototype draws each divider as a 1px border inside the sidebar (268) and the rail (365), so main
+  // is 727 at x 268. Our separators sat between the panes and made main 726 at x 269. Each now overlaps its own pane.
+  it('each divider overlaps its own pane by its 1px, so main starts at the sidebar edge', () => {
+    expect(ruleFor(css('frame.module.css'), '.dividerSide')).toMatch(/margin-left:\s*-1px/);
+    expect(ruleFor(css('frame.module.css'), '.dividerRail')).toMatch(/margin-right:\s*-1px/);
+    expect(css('frame.tsx')).toMatch(/className=\{`\$\{classes\.divider\} \$\{classes\.dividerSide\}`\}/);
+    expect(css('frame.tsx')).toMatch(/className=\{`\$\{classes\.divider\} \$\{classes\.dividerRail\}`\}/);
+    expect(css('frame.tsx')).toMatch(/<Panel id="right" defaultSize="365px"/);
+  });
 });
 
 // Tour run 2 at 900 wide: the side panel and rail were pushed out of the window because the frame's grid column grew to

@@ -748,7 +748,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           </div>
         </nav>
         </Panel>
-        <Separator className={classes.divider} aria-label="Resize the task list" />
+        <Separator className={`${classes.divider} ${classes.dividerSide}`} aria-label="Resize the task list" />
         <Panel id="main" minSize="360px">
           <main className={classes.main}>
             {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
@@ -863,8 +863,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           </main>
         </Panel>
         {sideOpen && !narrow && <>
-        <Separator className={classes.divider} aria-label="Resize the side panel" />
-        <Panel id="right" defaultSize="364px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
+        <Separator className={`${classes.divider} ${classes.dividerRail}`} aria-label="Resize the side panel" />
+        <Panel id="right" defaultSize="365px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
           <aside className={classes.right} aria-label="Side panel">
               {sideContent}
             {rail}
