@@ -1,0 +1,48 @@
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitFor(read, message, attempts = 200) {
+  for (let i = 0; i < attempts; i++) { const value = read(); if (value) return value; await pause(100); }
+  throw Error(message);
+}
+const named = (root, selector, name) => [...root.querySelectorAll(selector)].find(el => (el.getAttribute('aria-label') ?? el.textContent.trim()) === name);
+async function click(el, name) {
+  if (!el) throw Error(`Missing ${name}`);
+  el.scrollIntoView({ block: 'nearest' }); await pause(100);
+  const box = el.getBoundingClientRect(); let observed = null;
+  const listener = event => { if (event.isTrusted) observed = event.target; };
+  window.addEventListener('click', listener, true);
+  window.ipc.postMessage(`POINT ${Math.round(box.left + box.width / 2)} ${Math.round(box.top + box.height / 2)}`);
+  try { await waitFor(() => observed, `No native click for ${name}`, 40); }
+  finally { window.removeEventListener('click', listener, true); }
+  if (!el.contains(observed)) throw Error(`Native click for ${name} hit another control`);
+}
+function inputValue(el, value) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+async function walk() {
+  let main = await waitFor(() => document.querySelector('main'), 'Main view missing');
+  await click(await waitFor(() => named(main, 'button', 'Add project'), 'Add project missing'), 'Add project');
+  const dialog = await waitFor(() => document.querySelector('[role="dialog"][aria-label="Add project"]'), 'Project chooser missing');
+  inputValue(dialog.querySelector('#c-project-folder'), window.testProject);
+  await click(named(dialog, 'button', 'Add project'), 'confirm project');
+  await waitFor(() => !document.contains(dialog), 'Project chooser stayed open');
+  main = await waitFor(() => document.querySelector('main'), 'Project main view missing');
+  await click(await waitFor(() => named(main, 'button', 'Open project files'), 'Open project files missing'), 'Open project files');
+  const code = await waitFor(() => document.querySelector('[role="tabpanel"][aria-label="Code"]:not([hidden])'), 'Code workspace missing');
+  await click(code.querySelector('summary'), 'Browse folders');
+  await click(await waitFor(() => named(code, 'button', 'README.md'), 'README missing'), 'README');
+  await waitFor(() => code.querySelector('h1')?.textContent === 'Desktop Markdown', 'Markdown preview missing');
+  await click(await waitFor(() => named(code, 'button', 'Edit Markdown'), 'Edit Markdown missing'), 'Edit Markdown');
+  const editor = await waitFor(() => code.querySelector('[contenteditable="true"][aria-label="Editing README.md"]'), 'Editor missing');
+  editor.focus(); document.execCommand('selectAll', false); document.execCommand('insertText', false, '# Native GUI proof\n');
+  const save = await waitFor(() => { const button = named(code, 'button', 'Save'); return button && !button.disabled && button; }, 'Editor did not become dirty');
+  await click(save, 'Save');
+  await waitFor(() => named(code, 'button', 'Save')?.disabled, 'Save did not complete');
+  const terminalButton = await waitFor(() => document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Terminal"]'), 'Terminal panel missing');
+  await click(terminalButton, 'Terminal panel');
+  const side = await waitFor(() => document.querySelector('aside[aria-label="Side panel"]'), 'Side panel missing');
+  await click(await waitFor(() => named(side, 'button', 'New terminal'), 'New terminal missing'), 'New terminal');
+  await waitFor(() => side.textContent.includes(`Working folder: ${window.testProject}`), 'Terminal did not show its project folder', 300);
+  window.ipc.postMessage('PASS');
+}
+window.addEventListener('DOMContentLoaded', () => { walk().catch(error => { window.ipc.postMessage(`TRACE Main at failure: ${document.querySelector('main')?.innerText}`); window.ipc.postMessage(`FRAME code-failure`); window.ipc.postMessage(`FAIL ${error.message}`); }); });

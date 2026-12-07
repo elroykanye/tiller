@@ -73,6 +73,7 @@ fn smoke(folder: &std::path::Path) {
     let frames = std::env::var_os("TILLER_NATIVE_FRAMES")
         .or_else(|| std::env::var_os("TILLER_TEAMS_FRAMES"))
         .map(std::path::PathBuf::from);
+    let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
@@ -82,7 +83,7 @@ fn smoke(folder: &std::path::Path) {
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     let view = webview(&mut context, &runtime, runner.router())
-        .with_initialization_script(setup + include_str!("teams-walk.js") + include_str!("smoke.js"))
+        .with_initialization_script(if verify_code { setup + include_str!("code-walk.js") } else { setup + include_str!("teams-walk.js") + include_str!("smoke.js") })
         .with_ipc_handler(move |request| {
             let body = request.body();
             if body.starts_with("TRACE ") {
@@ -165,6 +166,10 @@ fn smoke(folder: &std::path::Path) {
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
     assert!(tooltips_seen.borrow().is_empty(), "a native tooltip window showed over the page after: {:?}", tooltips_seen.borrow());
+    if verify_code {
+        assert_eq!(fs::read_to_string(project.join("README.md")).unwrap(), "# Native GUI proof\n");
+        return;
+    }
     if verify_teams {
         if verify_teams_live {
             // C11: an edit allowed from the board card lands as a file, in the project or a lane's worktree.
