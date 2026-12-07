@@ -189,7 +189,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   };
 
   return (
-    <section className="c-chan" data-min={min} aria-label="Team channel" ref={chanRef}
+    <section className="c-chan" data-min={min} data-stuck={(!min && planStopped) || undefined} aria-label="Team channel" ref={chanRef}
       style={height !== null && !min ? ({ '--chan-h': `${height}px` } as CSSProperties) : undefined}>
       {!min && (
         <div className="c-chan-edge" role="separator" aria-orientation="horizontal" aria-label="Resize the team channel" tabIndex={0}

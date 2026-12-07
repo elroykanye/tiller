@@ -108,6 +108,7 @@ button.c-lname:hover { color: var(--teal); }
 .c-chan-edge { /* The resize grip on the channel's top border. */ position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; z-index: 2; }
 .c-chan-edge:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
 .c-chan[data-min='true'] { height: 36px; }
+.c-chan[data-stuck='true'] { /* The Planning stopped banner (channel.tsx) gets its own auto row, so the letters keep the 1fr (the banner took it in the native parked walk, 7 Dec). */ grid-template-rows: auto auto 1fr auto; }
 .c-chan-h { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; font-weight: 600; font-size: 12.5px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .c-chan-h em { font-weight: 400; color: var(--ink-3); font-style: normal; font-size: 12px; }
 .c-chan-h > button { margin-left: auto; }

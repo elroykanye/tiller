@@ -50,6 +50,17 @@ describe('a Manager that stopped before proposing a plan', () => {
     expect(screen.queryByRole('alert', { name: 'Planning stopped' })).toBeNull();
   });
 
+  // Native parked walk, 7 Dec: the banner took the channel's 1fr row (145 px) and left the letters 39 px. The channel
+  // marks itself while the banner shows, so look-team.css gives the banner its own auto row.
+  it('marks the channel while the banner shows, so the letters keep the free height', () => {
+    const { unmount } = render(<TeamChannel team={planning()} dispatch={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Team channel' })).toHaveAttribute('data-stuck', 'true');
+    unmount();
+    const retried = planning(); retried.planningStopped = false;
+    render(<TeamChannel team={retried} dispatch={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Team channel' })).not.toHaveAttribute('data-stuck');
+  });
+
   it('has no banner once a plan is proposed, or when the team is not planning', () => {
     const proposed = planning(); proposed.plan = { revision: 1, text: 'Two lanes.', approved: false };
     const { unmount } = render(<TeamChannel team={proposed} dispatch={vi.fn()} />);
