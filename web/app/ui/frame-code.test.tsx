@@ -17,7 +17,8 @@ function serve() {
   reads.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     reads.push(url);
-    const body = url === '/api/v1/projects/p1/sessions/s1' ? { state: 'idle', context: { source: 'live', tokens: 25, window: 100, percent: 25, model: 'GPT' } }
+    const body = url === '/api/chats/chat1/context/history' ? { rows: [{ id: 'e1', kind: 'message', role: 'user', text: 'Hello' }], count: 1, truncated: false }
+      : url === '/api/v1/projects/p1/sessions/s1' ? { state: 'idle', context: { source: 'live', tokens: 25, window: 100, percent: 25, model: 'GPT' } }
       : url === '/api/v1/command-center' ? { sessions: [] }
       : url === '/api/desktop/shell' ? { tabs: [] }
       : url === '/api/projects/p1/tree?path=' ? { entries: [{ path: 'README.md', kind: 'file' }, { path: 'src', kind: 'directory' }] }
@@ -104,6 +105,17 @@ describe('the Code tab (audit #11)', () => {
     const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
     const view = EditorView.findFromDOM(editor);
     expect(view?.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
+  });
+
+  it('opens reported solo-chat history without pretending fork navigation is connected', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' }, historyChatId: 'chat1' } }} />);
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    expect(await screen.findByText('1 entry')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Fork from this entry' })).toBeDisabled();
+    expect(screen.getByText('Opening a forked chat is not connected in this view.')).toBeInTheDocument();
+    expect(reads).toContain('/api/chats/chat1/context/history');
   });
 
   it('reads Context from the reported native session, never from a task ID', async () => {
