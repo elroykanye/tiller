@@ -177,6 +177,24 @@ describe('the side panel drawer in a narrow window', () => {
     expect(within(rail()).getByRole('button', { name: 'Search' })).toHaveAttribute('aria-pressed', 'false');
     setWidth(1360);
   });
+  // Run 6 (202/206 at 900): a file opened from the drawer was covered by the drawer that opened it.
+  it('closes once it opens something in the task pane, and stays open as a column when wide', async () => {
+    const changes = { a: { files: [{ path: 'src/x.ts', status: 'modified' as const, added: 1, removed: 0, edits: [], uncaptured: 0 }] } };
+    setWidth(900);
+    const user = userEvent.setup();
+    const { unmount } = render(<CalmFrame workspace={ws} changes={changes} />);
+    await user.click(within(rail()).getByRole('button', { name: 'Changes' }));
+    expect(drawer()).not.toBeNull();
+    await user.click(within(drawer() as HTMLElement).getByRole('button', { name: /src\/x\.ts/ }));
+    expect(drawer()).toBeNull();
+    expect(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Changes/ })).toHaveAttribute('aria-selected', 'true');
+    unmount();
+    setWidth(1360);
+    render(<CalmFrame workspace={ws} changes={changes} />);
+    if (!side().querySelector('h2')) await user.click(within(rail()).getByRole('button', { name: 'Changes' }));
+    await user.click(within(side()).getByRole('button', { name: /src\/x\.ts/ }));
+    expect(within(side()).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
+  });
   it('closes on a click outside it and on a second click of its rail button', async () => {
     setWidth(900);
     const user = userEvent.setup();

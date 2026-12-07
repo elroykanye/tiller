@@ -481,7 +481,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <>
                   <ul className="c-palette-list" aria-label="Changed files in this task">
                     {taskChanges.files.map((f) => (
-                      <li key={f.path}><button type="button" className="c-rf" onClick={() => openFile(f.path)}>
+                      <li key={f.path}><button type="button" className="c-rf" onClick={() => { openFile(f.path); leaveDrawer(); }}>
                         <FileRow status={f.status} path={f.path} added={f.added} removed={f.removed} />
                       </button></li>
                     ))}
@@ -499,8 +499,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
                 : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
-                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
-                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
+                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => { openEditor(path); leaveDrawer(); }} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
+                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => { openEditor(path, line); leaveDrawer(); }} />
                 : <InteractiveTerminal key={projectId} project={projectId} />}
                 </div></ScrollArea>
               </div>
@@ -510,6 +510,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const sideRef = useRef<HTMLElement>(null);
   const closeSide = useCallback(() => { setLaneId(null); setBoardPanel(false); setTaskPanel(false); }, []);
   const drawerOpen = narrow && sideOpen;
+  // A drawer that opened something in the task pane gets out of its way (run 6, 202/206 at 900); a wide column stays.
+  function leaveDrawer() { if (narrow) closeSide(); }
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
