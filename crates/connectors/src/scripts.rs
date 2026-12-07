@@ -275,3 +275,229 @@ mod tests {
         assert!(catalog.list().unwrap().is_empty());
     }
 }
+
+/// Result of a bounded, explicitly approved script invocation. Output is redacted.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Execution {
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u128,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+async fn capture(mut input: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+    use tokio::io::AsyncReadExt;
+    let mut output = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = input.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        let remaining = 65536usize.saturating_sub(output.len());
+        output.extend_from_slice(&buf[..n.min(remaining)]);
+        truncated |= n > remaining;
+    }
+    Ok((output, truncated))
+}
+
+fn safe_output(captured: (Vec<u8>, bool), values: &[(String, String)]) -> String {
+    if captured.1 {
+        return "[output truncated and hidden]".into();
+    }
+    let mut output = String::from_utf8_lossy(&captured.0).into_owned();
+    let mut secrets: Vec<&str> = values.iter().map(|(_, value)| value.as_str()).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in secrets {
+        output = output.replace(secret, "[redacted]");
+    }
+    if tiller_channel::private(&output) {
+        "[protected output hidden]".into()
+    } else {
+        output
+    }
+}
+
+/// Execute the exact pinned script with only its declared secrets and a bounded runtime.
+/// The host must authorize the precise invocation before calling this function.
+pub async fn execute(
+    script: &Script,
+    pin: &Pin,
+    extra: &[String],
+    values: &[(String, String)],
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<Execution, String> {
+    use std::process::Stdio;
+    if script.pin()? != *pin {
+        return Err("The approved script changed; approve it again.".into());
+    }
+    if extra.len() > 32
+        || extra.iter().any(|arg| {
+            arg.len() > 2048
+                || arg.contains('\0')
+                || protected_path(arg)
+                || tiller_channel::private(arg)
+        })
+    {
+        return Err("Invalid script arguments.".into());
+    }
+    let expected: std::collections::HashSet<_> = script.keys.iter().map(String::as_str).collect();
+    let actual: std::collections::HashSet<_> =
+        values.iter().map(|(name, _)| name.as_str()).collect();
+    if expected != actual
+        || actual.len() != values.len()
+        || values.iter().any(|(_, value)| {
+            value.is_empty()
+                || value.len() > 16384
+                || value.contains('\0')
+                || extra.iter().any(|arg| arg.contains(value))
+        })
+    {
+        return Err("The script's declared keys are unavailable or invalid.".into());
+    }
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|_| "The project folder is unavailable.")?;
+    if !cwd.is_dir() {
+        return Err("The project folder is unavailable.".into());
+    }
+    let args = script.arguments()?;
+    let mut command = tokio::process::Command::new(&pin.executable);
+    command
+        .args(&args[1..])
+        .args(extra)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/nonexistent")
+        .env("LANG", "C.UTF-8");
+    for (name, value) in values {
+        command.env(name, value);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let started = std::time::Instant::now();
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Could not start the approved script.")?;
+    let pid = child.id().ok_or("Could not identify the script process.")? as i32;
+    let stdout = tokio::spawn(capture(
+        child
+            .stdout
+            .take()
+            .ok_or("Could not capture script output.")?,
+    ));
+    let stderr = tokio::spawn(capture(
+        child
+            .stderr
+            .take()
+            .ok_or("Could not capture script output.")?,
+    ));
+    let (status, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => (Some(status), false),
+        Ok(Err(_)) => (None, false),
+        Err(_) => (None, true),
+    };
+    // Only this invocation's freshly-created process group is targeted.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    if status.is_none() {
+        let _ = child.wait().await;
+    }
+    let stdout = stdout
+        .await
+        .map_err(|_| "Could not capture script output.")?
+        .map_err(|_| "Could not capture script output.")?;
+    let stderr = stderr
+        .await
+        .map_err(|_| "Could not capture script output.")?
+        .map_err(|_| "Could not capture script output.")?;
+    Ok(Execution {
+        exit_code: status.and_then(|s| s.code()),
+        elapsed_ms: started.elapsed().as_millis(),
+        stdout: safe_output(stdout, values),
+        stderr: safe_output(stderr, values),
+        timed_out,
+    })
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[tokio::test]
+    async fn approved_script_redacts_secrets_and_detects_changed_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        fs::write(
+            &path,
+            "#!/bin/sh\nprintf '%s' \"$EXAMPLE_KEY\"\nprintf '%s' \"$EXAMPLE_KEY\" >&2\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = Script {
+            name: "tool".into(),
+            command: path.display().to_string(),
+            keys: vec!["EXAMPLE_KEY".into()],
+        };
+        let pin = script.pin().unwrap();
+        let keys = vec![("EXAMPLE_KEY".into(), "secret-fixture-value".into())];
+        let result = execute(
+            &script,
+            &pin,
+            &[],
+            &keys,
+            dir.path(),
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, "[redacted]");
+        assert_eq!(result.stderr, "[redacted]");
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        assert!(execute(
+            &script,
+            &pin,
+            &[],
+            &keys,
+            dir.path(),
+            std::time::Duration::from_secs(2)
+        )
+        .await
+        .is_err());
+    }
+    #[tokio::test]
+    async fn timeout_stops_script_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        fs::write(&path, "#!/bin/sh\nsleep 10 &\nwait\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = Script {
+            name: "tool".into(),
+            command: path.display().to_string(),
+            keys: vec![],
+        };
+        let result = execute(
+            &script,
+            &script.pin().unwrap(),
+            &[],
+            &[],
+            dir.path(),
+            std::time::Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+        assert!(result.timed_out);
+        assert!(result.elapsed_ms < 3000);
+    }
+}
