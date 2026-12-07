@@ -184,8 +184,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               <button type="button" className="c-chip c-chip-mode" aria-label={`Permission mode for ${policy.lane}: ${label(policy.mode)}. Change`} disabled={!!modePending} onClick={nextMode}>
                 <span className={`c-dot c-dot-${modePending ?? policy.mode}`} aria-hidden="true" />{modePending ? `Changing to ${label(modePending)}…` : label(policy.mode)}
               </button>
-            ) : <span className="c-chip c-chip-mode">{policy ? label(policy.mode) : 'Permission not reported'}</span>}
-            <span className="c-chip">{conversation.model ?? 'Model not reported'}</span>
+            ) : policy ? <span className="c-chip c-chip-mode">{label(policy.mode)}</span> : null}
+            {conversation.model && <span className="c-chip">{conversation.model}</span>}
             <span className="c-crow-fill" />
             {conversation.contextPercent != null && (
               <RingProgress size={22} thickness={3} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
@@ -200,7 +200,10 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
           {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
             <span key={word} data-unavailable={ok ? 'false' : 'true'} data-tip={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
           ))}
-          {conversation.contextPercent != null && <span className="c-hints-right">{conversation.contextPercent}% of context used</span>}
+          {/* An unreported model or permission is said here, quietly; the chips above show only what the engine reported. */}
+          {!conversation.model && <span className="c-hints-keep">Model: unknown</span>}
+          {!policy && <span className="c-hints-keep">Permission: unknown</span>}
+          {conversation.contextPercent != null && <span className="c-hints-right c-hints-keep">{conversation.contextPercent}% of context used</span>}
         </div>
       </div>
     </div>

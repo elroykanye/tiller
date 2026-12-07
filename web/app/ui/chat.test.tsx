@@ -169,7 +169,9 @@ describe('the composer', () => {
     const user = userEvent.setup();
     render(<Harness start={base({ policy: null })} onModeChange={vi.fn()} />);
     expect(screen.queryByRole('button', { name: /Permission mode/ })).toBeNull();
-    expect(screen.getByText('Permission not reported')).toBeInTheDocument();
+    // Unknown is said quietly in the key hints, never as the composer's loudest chip (frame review, run 3).
+    expect(screen.queryByText(/Permission not reported/)).toBeNull();
+    expect(screen.getByRole('note', { name: 'Composer keys' })).toHaveTextContent('Permission: unknown');
     await user.click(screen.getByRole('textbox', { name: 'Message' }));
     await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
@@ -285,9 +287,14 @@ describe('the model chip (audit #13)', () => {
     render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);
     expect(screen.getByText('claude-opus')).toBeInTheDocument();
   });
-  it('says the model is not reported rather than naming a default', () => {
+  it('says the model is unknown in the key hints rather than naming a default or showing a chip', () => {
     render(<ChatView conversation={conv()} onAnswer={vi.fn()} />);
-    expect(screen.getByText('Model not reported')).toBeInTheDocument();
+    expect(screen.queryByText(/Model not reported/)).toBeNull();
+    expect(screen.getByRole('note', { name: 'Composer keys' })).toHaveTextContent('Model: unknown');
     expect(screen.queryByText(/GPT-5 Codex/)).toBeNull();
+  });
+  it('says nothing about a model or permission that is reported, in the hints', () => {
+    render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);
+    expect(screen.getByRole('note', { name: 'Composer keys' })).not.toHaveTextContent('Model: unknown');
   });
 });
