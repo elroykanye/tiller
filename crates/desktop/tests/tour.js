@@ -378,6 +378,12 @@
     if (tall.length) out.push(`[geometry] ${tall.length} select(s) taller than the 28px control: ${tall.slice(0, 4).map(([el, h]) => `${label(el)} ${h}px`).join(' | ')}`);
     if (overlaid.length) out.push(`[geometry] ${overlaid.length} scrollbar(s) drawn over content: ${overlaid.slice(0, 4).join(' | ')}`);
     if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
+    // A pressed title bar button (PA, Sessions, Board) must look pressed: a broader button rule once outranked the pressed
+    // style, so Board read aria-pressed="true" while painted transparent (native frames 120 to 136, Manager 7 Dec).
+    const unpressed = [...document.querySelectorAll('header[role="banner"] [aria-pressed="true"]')].filter(visible)
+      .filter((b) => { const bg = getComputedStyle(b).backgroundColor; return bg === 'transparent' || /^rgba\([^)]*,\s*0\)$/.test(bg); })
+      .map((b) => b.getAttribute('aria-label') || b.textContent.trim());
+    if (unpressed.length) out.push(`[expect] ${unpressed.length} pressed title bar button(s) painted unpressed: ${unpressed.join(' | ')}`);
     if (narrowDiffs.length) out.push(`[geometry] ${narrowDiffs.length} diff(s) narrower than 360px: ${narrowDiffs.map(([d, w]) => `${d.getAttribute('aria-label')} ${w}px`).join(' | ')}`);
     if (rows.length) out.push(`[geometry] ${rows.length} row(s) of controls differ in height or centre: ${rows.slice(0, 4).join(' | ')}`);
     if (overlaps.length) out.push(`[geometry] ${overlaps.length} overlapping sibling pair(s): ${overlaps.slice(0, 4).join(' | ')}`);
