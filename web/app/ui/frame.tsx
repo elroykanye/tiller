@@ -26,6 +26,9 @@ import { UsagePanel } from './usage-panel';
 import { PiContextPanel } from './pi-context-panel';
 import { PiHistory } from './pi-history';
 import { SessionNavigator } from './session-navigator';
+import { WorkspaceSwitcher, useWorkspacePreference, type WorkspaceKind } from './workspace-switcher';
+import { StudentDesk } from './student-desk';
+import { ResearchDesk } from './research-desk';
 import type { Conversation, PermissionMode } from './conversation';
 const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 
@@ -172,6 +175,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [desk, chooseDesk] = useWorkspacePreference();
+  const [visitedDesks, setVisitedDesks] = useState<{ project: string; kind: WorkspaceKind }[]>([]);
+  useEffect(() => {
+    if (!projectId || desk === 'developer') return;
+    setVisitedDesks((items) => items.some((item) => item.project === projectId && item.kind === desk) ? items : [...items, { project: projectId, kind: desk }]);
+  }, [projectId, desk]);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -207,7 +216,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       setTaskError(err instanceof Error ? err.message : String(err));
     } finally { setTaskBusy(false); }
   };
-  const openTask = (id: string) => { setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
+  const openTask = (id: string) => { chooseDesk('developer'); setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   useEffect(() => { setTheme(readTheme()); }, []);
   const chooseTheme = useCallback((next: Theme) => {
@@ -232,7 +241,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // The tab counts the files the body lists, from the same read; blank until the session is read.
   const changed = taskChanges.files.length;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
-  const openEditor = (path: string, line: number | null = null) => { setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
+  const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
   const chatRoutes = current ? {
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
@@ -265,7 +274,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       else if (mod && e.key === '\\') { e.preventDefault(); if (projectId) setView((v) => (v === 'code' ? 'chat' : 'code')); }
       else if (mod && /^[1-9]$/.test(e.key)) {
         const t = workspace.tasks[Number(e.key) - 1];
-        if (t) { e.preventDefault(); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
+        if (t) { e.preventDefault(); chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
       } else if (e.key === 'Escape') { if (overlayRef.current) setOverlay(null); else setLaneId(null); }
     };
     document.addEventListener('keydown', onKey);
@@ -273,20 +282,21 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   }, [workspace.tasks, hasProject, projectId]);
 
   const commands = useMemo(() => [
-    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
+    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => openNewTask() }] : []),
     ...(team ? [
-      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { setMainMode('board'); setLaneId(null); } },
-      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { setMainMode('board'); setOverlay('newteam'); } },
+      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
+      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
     ] : []),
+    ...(['developer', 'student', 'researcher'] as const).map((kind) => ({ id: `desk:${kind}`, label: `${kind[0].toUpperCase()}${kind.slice(1)} workspace`, hint: 'Workspace', run: () => chooseDesk(kind) })),
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
-    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { setPanel(p.key); setBoardPanel(true); } })),
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { chooseDesk('developer'); setPanel(p.key); setBoardPanel(true); } })),
     ...(projects ? [
       { id: 'addproject', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') },
       ...projects.list.filter((p) => p.id !== projects.current).map((p) => ({ id: `project:${p.id}`, label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
     ] : []),
-  ], [workspace.tasks, theme, chooseTheme, team, projects, hasProject]);
+  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject]);
   const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
@@ -294,6 +304,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const onBoard = mainMode === 'board' && team !== null;
   const panelShown = !onBoard || boardPanel;
   const pickPanel = (key: PanelKey) => {
+    chooseDesk('developer');
     if (!onBoard) { setPanel(key); return; }
     if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
@@ -308,10 +319,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <button type="button" className="c-search" onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </button>
+        <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <div className="c-tb-right">
-          <button type="button" className="c-ib c-ib-text" aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }}><MessageSquare size={15} aria-hidden="true" /><span>Sessions</span></button>
+          <button type="button" className="c-ib c-ib-text" aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }}><MessageSquare size={15} aria-hidden="true" /><span>Sessions</span></button>
           <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
-            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
+            aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board'));  setLaneId(null); }}>
             <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
           {!team && <span id="c-board-why" className="c-meta">No team yet</span>}
           <span className="c-meter" data-tip="Spend today across subscriptions">{workspace.spendToday}</span>
@@ -350,7 +362,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </nav>
 
         <main className="c-main">
-          {mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
+          {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
             <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
               dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
               onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
@@ -428,11 +440,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             </>
           )}
           </>)}
-          {sessionVisited && <div className="c-main-body" hidden={mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={mainMode === 'sessions'} /></div>}
-          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
+          {sessionVisited && <div className="c-main-body" hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
+          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
             {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
             <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
           </div>}
+          {desk !== 'developer' && !projectId && <div className="c-main-body"><p className="c-empty">Open a project to use this workspace.</p></div>}
+          {visitedDesks.map((item) => <div className="c-main-body" key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
+            {item.kind === 'student' ? <StudentDesk project={item.project} /> : <ResearchDesk project={item.project} />}
+          </div>)}
         </main>
 
         <aside className="c-right" aria-label="Side panel">

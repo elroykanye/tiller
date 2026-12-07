@@ -40,6 +40,16 @@ async function walk() {
   await historyRequest({ action: 'label', entry: 'abc123', label: 'Checkpoint' });
   const after = await historyRequest({ action: 'tree', retained_offset: 0 });
   if (!after.rows?.some(row => row.id === 'abc123' && row.label === 'Checkpoint')) throw Error('Pi native history label was not saved');
+  await click(await waitFor(() => named(document, 'button', 'Sessions'), 'Sessions navigation missing'), 'Sessions navigation');
+  await waitFor(() => document.querySelector('[aria-label="Session directory"] h1')?.textContent === 'Sessions', 'Sessions workspace missing');
+  await click(named(document, 'button', 'Sessions'), 'return from Sessions');
+  const workspace = await waitFor(() => document.querySelector('select[aria-label="Workspace"]'), 'Workspace switcher missing');
+  const selectDesk = value => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(workspace, value); workspace.dispatchEvent(new Event('change', { bubbles: true })); };
+  selectDesk('student');
+  await waitFor(() => document.querySelector('[aria-label="Student workspace"] h1')?.textContent === 'Study', 'Student desk missing');
+  selectDesk('researcher');
+  await waitFor(() => document.querySelector('[aria-label="Research workspace"] h1')?.textContent === 'Research', 'Research desk missing');
+  selectDesk('developer');
   main = await waitFor(() => document.querySelector('main'), 'Project main view missing');
   await click(await waitFor(() => named(main, 'button', 'Open project files'), 'Open project files missing'), 'Open project files');
   const code = await waitFor(() => document.querySelector('[role="tabpanel"][aria-label="Code"]:not([hidden])'), 'Code workspace missing');
