@@ -7,21 +7,25 @@
   font: 400 13px/1.55 var(--sans); font-variant-numeric: tabular-nums;
 }
 
-.titlebar { display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--ground); }
-.brand { font: 600 14px/1 var(--sans); letter-spacing: .01em; color: var(--ink); flex-wrap: nowrap; }
+.titlebar { /* prototype .titlebar; the search sits in the middle column, centred in the window when both sides fit. */
+  display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: 10px;
+  padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--ground); }
+.tbLeft { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tbRight { display: flex; align-items: center; gap: 4px; justify-self: end; min-width: 0; }
+.brand { font: 600 14px var(--sans); letter-spacing: .01em; color: var(--ink); flex-wrap: nowrap; }
 .brand svg { color: var(--teal); }
-.quiet { color: var(--ink-2); font-weight: 400; }
+.quiet { /* prototype .ib: 28px, 7px sides, 13px. */ color: var(--ink-2); font-weight: 400; height: 28px; padding: 0 7px; font-size: 13px; line-height: 1.55; }
 .quiet[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
-.search {
-  flex: 0 1 460px; margin: 0 auto; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px 0 10px;
-  border-radius: var(--mantine-radius-md); border: 1px solid var(--line-strong); background: var(--raised); color: var(--ink-3); font-size: 12.5px;
+.search { /* prototype .search: 460px (40vw at most), 28px, 13px text, the ground colour, a quiet line border. */
+  width: min(460px, 40vw); display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px 0 10px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--ground); color: var(--ink-3); font-size: 13px; line-height: 1.55;
 }
 .searchLabel { flex: 1; text-align: left; }
 .needsCount { color: var(--orange); margin-left: 4px; }
 .meter { display: flex; align-items: center; gap: 8px; padding: 0 6px; flex: none; }
 .meterBar { width: 44px; }
 .meter p { white-space: nowrap; }
-.tbLabel { white-space: nowrap; }
+.tbLabel { white-space: nowrap; font-size: 12.5px; }
 
 .workspace { display: flex; min-height: 0; }
 .panes { flex: 1; min-width: 0; }
@@ -77,16 +81,17 @@
 .right { height: 100%; display: flex; min-height: 0; background: var(--surface); }
 .workspace > .right { border-left: 1px solid var(--line); }
 .panel { flex: 1; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
-.panelHead { padding: 12px 14px; border-bottom: 1px solid var(--line); }
-.panelTitle { margin: 0; font: 600 13px var(--sans); }
+.panelHead { /* prototype .panel-h: 40px with its border, 14px sides. */ display: flex; align-items: center; height: 40px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.panelTitle { margin: 0; font: 600 13px/1.55 var(--sans); }
 .panelBody { flex: 1; min-height: 0; }
 .panelPad { padding: 12px 14px; }
+.strip button { line-height: 1.55; }
 .strip { width: 46px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; }
 .railButton { color: var(--ink-3); }
 .railButton:hover { color: var(--ink); background: var(--raised); }
 .railButton[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 
-.status { display: flex; align-items: center; gap: 16px; padding: 0 12px; white-space: nowrap; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); }
+.status { display: flex; align-items: center; gap: 16px; padding: 0 12px; white-space: nowrap; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11.5px; line-height: 1.55; }
 .status > * { display: inline-flex; align-items: center; gap: 4px; }
 .needs { color: var(--orange); }
 .sideFoot { margin: 0 -10px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--ink-3); }
@@ -103,7 +108,7 @@
    The token meter goes whole: a bar without its figure says nothing. */
 @media (max-width: 1180px) {
   .tbLabel, .searchLabel, .statusLow { display: none; }
-  .search { flex: 0 1 auto; }
+  .search { width: auto; }
   .meter { display: none; }
 }
 

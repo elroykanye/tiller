@@ -553,13 +553,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   return (
     <Box className={`calm ${classes.frame}`} data-calm-root>
       <header className={classes.titlebar} role="banner">
-        <Group gap={7} className={classes.brand}><TillerMark />Tiller</Group>
+        <div className={classes.tbLeft}>
+        <Group gap={8} wrap="nowrap" className={classes.brand}><TillerMark />Tiller</Group>
         <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
           onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}
           leftSection={<Folder size={15} aria-hidden="true" />} rightSection={<ChevronDown size={14} aria-hidden="true" />}>{hasProject ? projectName : 'Choose project'}</Button>
+        </div>
         <UnstyledButton className={classes.search} onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </UnstyledButton>
+        <div className={classes.tbRight}>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
@@ -586,6 +589,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           </ActionIcon>
           <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></ActionIcon>
         </Group>
+        </div>
       </header>
 
       <div className={classes.workspace}>
