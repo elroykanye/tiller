@@ -139,6 +139,13 @@
       if (addLane && !/^Team · \S/.test(h?.textContent.trim() || '')) out.push('[text] the team block has Add lane but no "Team · name" heading');
       if (rows.length && !/^(Open|Close) board$/.test([...h.querySelectorAll('button')].map(b => b.textContent.trim()).join(''))) out.push('[text] the team heading has lanes but no Open board link');
     }
+    // Each lane task carries its own summary (Manager, run 6 frame 201: every lane task read "Wrote the demo CHANGELOG entry…").
+    // State notes ("Solo · Running", "Docs · Queued") are shared legitimately, so only summary sentences are compared.
+    const notes = [...document.querySelectorAll('nav[aria-label="Tasks"] section:not([aria-labelledby="c-side-team"]) button')]
+      .map(b => [b.textContent.trim(), b.lastElementChild?.textContent.trim() || '']).filter(([, n]) => n && !/ · /.test(n) && n.split(/\s+/).length >= 4); // summaries, not "Docs · Queued" states
+    const seen = new Map(), shared = new Set();
+    for (const [, n] of notes) { if (seen.has(n)) shared.add(n); seen.set(n, true); }
+    if (shared.size) out.push(`[text] lane tasks share a subtitle: ${[...shared].slice(0, 2).map(n => `"${n.slice(0, 40)}"`).join(', ')}`);
     // The composer offering to ask about changes on a task with none (run 4 item 7, frame 047).
     const box = [...document.querySelectorAll('main textarea[aria-label="Message"]')].find(visible);
     const changesTab = [...document.querySelectorAll('main [role="tab"]')].find(t => /^Changes/.test(t.textContent.trim()));
