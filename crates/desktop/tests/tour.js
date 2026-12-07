@@ -234,7 +234,18 @@
     // A diff narrower than a readable line (run 4 frame 135-900: the diff was ~100px and showed "ex").
     const narrowDiffs = [...scope.querySelectorAll('[role="table"][aria-label^="Diff of "]')].filter(visible)
       .map(d => [d, Math.round(d.getBoundingClientRect().width)]).filter(([, w]) => w < 360);
+    // A native horizontal scrollbar that takes no room is drawn over the content under it (run 4 frame 102: over the
+    // Manager column). Mantine's own scroll areas hide the native bar and draw theirs on hover, so they are left out.
+    const overlaid = [];
+    for (const el of scope.querySelectorAll('*')) {
+      if (!visible(el) || tourOwned(el) || el.closest('.mantine-ScrollArea-root')) continue;
+      const st = getComputedStyle(el);
+      if (!/(auto|scroll)/.test(st.overflowX) || el.scrollWidth <= el.clientWidth + 1 || st.scrollbarWidth === 'none') continue;
+      const room = el.offsetHeight - el.clientHeight - parseFloat(st.borderTopWidth) - parseFloat(st.borderBottomWidth);
+      if (room < 2) overlaid.push(where(el));
+    }
     const out = [];
+    if (overlaid.length) out.push(`[geometry] ${overlaid.length} scrollbar(s) drawn over content: ${overlaid.slice(0, 4).join(' | ')}`);
     if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
     if (narrowDiffs.length) out.push(`[geometry] ${narrowDiffs.length} diff(s) narrower than 360px: ${narrowDiffs.map(([d, w]) => `${d.getAttribute('aria-label')} ${w}px`).join(' | ')}`);
     if (rows.length) out.push(`[geometry] ${rows.length} row(s) of controls differ in height or centre: ${rows.slice(0, 4).join(' | ')}`);
