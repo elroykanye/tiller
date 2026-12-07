@@ -536,7 +536,7 @@
       T.flagsTotal += flags.length;
       const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
       ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
-      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, regions: dump() }));
+      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, checks: opts.checks || [], regions: dump() }));
       // TOUR_UNTIL=<n> ends the walk after step n, for region frames beside the prototype without a full tour (Elroy, 7 Dec:
       // the full tour runs once at the end).
       if (window.tourUntil && stepNo >= window.tourUntil) throw Object.assign(Error(`stopped after step ${stepNo} (TOUR_UNTIL)`), { tourUntil: true });
@@ -820,6 +820,13 @@ async function tourWalk() {
   }
   await closeDialogs();
   await T.step('back to the task', () => T.click(T.startsWith('Board')), () => q('main'));
+
+  // A lane task that delivered its work carries the branch the engine reports (task.branch from the lane's evidence), and
+  // the status bar must show it (Manager, 7 Dec: the branch parity row runs on this frame only, so a missing branch display
+  // cannot pass the tour silently). The step fails outright when no branch is shown.
+  const laneRow = await T.waitFor(() => [...(nav()?.querySelectorAll('[data-task]') ?? [])].find(r => /Demo backlog/.test(r.textContent) && /Ready to review|\+\d/.test(r.textContent)), 400);
+  await T.step('lane task with its branch', () => T.click(laneRow || null), () => q('footer[role="contentinfo"] [aria-label^="Branch "]'),
+    { mayNotChange: true, prototype: 'task-chat', checks: ['branch'] });
 
   // The desks.
   for (const desk of ['student', 'researcher', 'developer']) {

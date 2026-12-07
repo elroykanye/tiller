@@ -96,7 +96,7 @@ for (const run of runs) {
       const flags = [];
       if (!aItems) flags.push(`[parity] ${region}: missing in the app`);
       else if (!pItems) flags.push(`[parity] ${region}: the app shows a region the prototype screen does not`);
-      else for (const [r, name, pm, am, opts] of PARITY.filter(([r]) => r === region)) {
+      else for (const [r, name, pm, am, opts] of PARITY.filter(([r, , , , o]) => r === region && (!o?.only || (g.checks ?? []).includes(o.only)))) {
         const p = find(pItems, pm, 'proto'), a = find(aItems, am, 'app');
         if (!p) continue;
         if (!a) { flags.push(`[parity] ${name}: missing in the app`); continue; }

@@ -29,8 +29,10 @@ export const PARITY = [
   ['rail', 'Files button', { label: 'Files' }, { label: 'Files' }],
   ['rail', 'Context button', { label: 'Context' }, { label: 'Context' }],
   ['status', 'status bar', { root: true }, { root: true }],
-  // No branch entry: the tour's solo runs carry no branch from the engine, and the status bar shows one only when the
-  // engine reports it (frame-status.test.tsx), so "branch missing" was the fixture, not the app.
+  // The branch is compared only on frames tagged with the 'branch' check: the tour's solo runs carry no branch from the
+  // engine, and the status bar shows one only when the engine reports it. The tour's "lane task with its branch" step opens
+  // a lane task whose evidence carries the engine's branch and is tagged (Manager, 7 Dec).
+  ['status', 'branch', { text: /^task\// }, { label: /^Branch / }, { only: 'branch' }],
   // The status bar's right group is right-aligned and its items differ by design (the team budget wording, no dev-server
   // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
   ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
