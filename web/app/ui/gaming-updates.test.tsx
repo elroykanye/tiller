@@ -13,7 +13,8 @@ describe('gaming mode', () => {
     const toggle = screen.getByRole('switch', { name: 'Gaming mode' });
     expect(toggle).toBeDisabled();
     expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(/engine cannot throttle builds and tests yet/);
+    expect(toggle).toHaveAccessibleDescription(/comes after 0\.1\.0/);
+    expect(toggle).not.toHaveAccessibleDescription(/yet/);
   });
 });
 
@@ -22,6 +23,7 @@ describe('updates', () => {
     render(<Updates />);
     const check = screen.getByRole('button', { name: 'Check for updates' });
     expect(check).toBeDisabled();
-    expect(check).toHaveAccessibleDescription(/engine has no update check yet/);
+    expect(check).toHaveAccessibleDescription(/comes after 0\.1\.0/);
+    expect(check).not.toHaveAccessibleDescription(/yet/);
   });
 });

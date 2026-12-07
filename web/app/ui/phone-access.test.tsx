@@ -69,5 +69,7 @@ describe('phone access', () => {
     const signIn = await screen.findByRole('button', { name: 'Sign in to Tailscale' });
     expect(signIn).toBeDisabled();
     expect(signIn).toHaveAccessibleDescription(/uses this computer's Tailscale for now/);
+    expect(signIn).toHaveAccessibleDescription(/comes after 0\.1\.0/);
+    expect(signIn).not.toHaveAccessibleDescription(/not there yet/);
   });
 });

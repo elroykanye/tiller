@@ -1,7 +1,7 @@
 'use client';
 // Phone access (TILLER-SPEC-0.1.0 section 7, row 7). The engine serves the phone page on this computer's tailnet address
 // only (POST /api/phone: status, enable, pair, disable), and a phone joins with a one-time pairing code shown here. The
-// spec's sign-in from Tiller itself needs embedded Tailscale in the engine, which is not there yet, so that button is
+// spec's sign-in from Tiller itself needs embedded Tailscale, which comes after 0.1.0, so that button is
 // shown disabled with the reason; everything else is what the engine reports.
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@mantine/core';
@@ -55,7 +55,7 @@ export function PhoneAccess() {
       </section>
       <section aria-labelledby="c-ts-h">
         <h3 id="c-ts-h" className="c-home-h">Tailscale</h3>
-        <p id="c-ts-why" className="c-meta">Tiller uses this computer&apos;s Tailscale for now. Signing in from Tiller itself needs Tailscale built into the engine, which is not there yet.</p>
+        <p id="c-ts-why" className="c-meta">Tiller uses this computer&apos;s Tailscale for now. Signing in from Tiller itself needs Tailscale built into Tiller, which comes after 0.1.0.</p>
         <Button variant="default" type="button" disabled aria-describedby="c-ts-why">Sign in to Tailscale</Button>
       </section>
     </div>
