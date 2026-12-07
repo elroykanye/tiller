@@ -162,6 +162,11 @@ fn team_dependency_download_requires_exact_human_approval() {
 }
 
 #[test]
+fn team_lane_runs_approved_script_connector_through_real_pi() {
+    run_managed_chat_fixture("team_lane_runs_approved_script_connector_through_real_pi", ManagedFixture::TeamScript);
+}
+
+#[test]
 fn team_outside_edits_require_exact_human_approval() {
     run_managed_chat_fixture("team_outside_edits_require_exact_human_approval", ManagedFixture::TeamOutside);
 }
@@ -249,6 +254,7 @@ enum ManagedFixture {
     PaMessage,
     PaStatus,
     TeamOutside,
+    TeamScript,
     TeamPackagesDeny,
     TeamPackages,
     TeamCrossReview,
@@ -421,7 +427,7 @@ export default pi => {{
                     if !invoked {return fixture_completion(messages.len(),Some(("pa_status",json!({}))),"").into_response();}
                     return fixture_completion(messages.len(),None,"PA status checked.").into_response();
                 }
-                if matches!(scenario, ManagedFixture::TeamCrash | ManagedFixture::TeamOutside | ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::TeamCrash | ManagedFixture::TeamOutside | ManagedFixture::TeamScript | ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
@@ -518,6 +524,10 @@ export default pi => {{
                             while !release.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
                             return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
                         }
+                    }
+                    if scenario == ManagedFixture::TeamScript && assignment {
+                        if !invoked("script_run") {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
+                        return fixture_completion(messages.len(),None,"Lane script finished.").into_response();
                     }
                     if scenario == ManagedFixture::TeamOutside && assignment {
                         let writes=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).filter(|c|c["function"]["name"]=="write").count();
@@ -862,6 +872,10 @@ export default pi => {{
         lane_mode_fixture(&router, root).await;
         server.abort();
         return;
+    }
+    if scenario == ManagedFixture::TeamScript {
+        team_script_fixture(&router,root).await;
+        server.abort(); return;
     }
     if scenario == ManagedFixture::TeamOutside {
         outside_lane_fixture(&router,root).await;
@@ -2219,6 +2233,33 @@ async fn pa_message_fixture(router:&Router,root:&std::path::Path) {
     }}).await.expect("PA did not receive and process its manager's reply");
     let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
     assert!(!registry.worktree_peers(pa,&manager),"PA messaging must not grant filesystem access");
+}
+
+async fn team_script_fixture(router: &Router, root: &std::path::Path) {
+    let folder=root.join("script-lane-project"); fs::create_dir(&folder).unwrap();
+    let script=root.join("lane-script"); fs::write(&script,"#!/bin/sh\nprintf lane-done > lane-script-result.txt\nprintf LANE_DONE\n").unwrap();
+    fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
+    request(router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":[]}))).await;
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project=project["id"].as_str().unwrap();
+    let url=format!("/api/v1/projects/{project}/teams");let commands=format!("{url}/commands");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["limits"]["dailyTokens"]=json!(1_000_000);spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["dailyTokens"]=json!(200_000);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"]=json!("allow_all");spec["lanes"][0]["environment"]=json!("project");spec["rules"]["cmd"]=json!("ask");
+    let created=request(router,&commands,Some(json!({"requestId":"script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id=created["teamId"].as_str().unwrap();
+    let team=tokio::time::timeout(Duration::from_secs(60),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["state"]=="active" && team["manager"]["id"].is_string(){break team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
+    request(router,&commands,Some(json!({"requestId":"script-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+    let lane=tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["lanes"][0]["session"]["id"].is_string(){break team["lanes"][0]["session"]["id"].as_str().unwrap().to_owned();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
+    let route=format!("/api/v1/projects/{project}/sessions/{lane}");
+    let approval=tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if let Some(a)=history["approvals"].as_array().unwrap().iter().find(|a|a["tool"]=="script_run"){break a.clone();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script approval did not appear");
+    assert!(!folder.join("lane-script-result.txt").exists());
+    request(router,&format!("{route}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":true,"epoch":approval["epoch"]}))).await;
+    tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="script_run" && entry["error"]==false && entry["text"].as_str().is_some_and(|s|s.contains("LANE_DONE"))){break;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script did not finish");
+    assert_eq!(fs::read_to_string(folder.join("lane-script-result.txt")).unwrap(),"lane-done");
 }
 
 async fn outside_lane_fixture(router: &Router, root: &std::path::Path) {
