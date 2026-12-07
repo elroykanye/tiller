@@ -64,6 +64,35 @@ fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
         1
     );
 }
+
+#[test]
+fn pi_replies_and_failures_are_linked_and_replayed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let created = command(&store, "new", None, None, json!({"kind":"create","spec":starter(&store,"project","two")})).unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let clock = 1_800_000_000_000;
+    store.record("project", team, "manager-bind", RuntimeEvent::SessionReady {
+        lane_id: None, session_id: "manager".into(), model: Model { provider: "test".into(), id: "fixture".into() }, cwd: "/project".into(),
+    }, clock).unwrap();
+    let event = || RuntimeEvent::TurnMessage { session_id: "manager".into(), entry_id: "answer".into(), text: "Hello".into(), failed: false };
+    store.record("project", team, "turn-answer", event(), clock).unwrap();
+    store.record("project", team, "turn-answer", event(), clock).unwrap();
+    store.record("project", team, "turn-error", RuntimeEvent::TurnMessage {
+        session_id: "manager".into(), entry_id: "error".into(), text: "Model unavailable".into(), failed: true,
+    }, clock).unwrap();
+    store.record("project", team, "launch-error", RuntimeEvent::LaunchFailure {
+        lane_id: None, reason: "Pi did not start".into(),
+    }, clock).unwrap();
+    let board = store.snapshot("project").unwrap();
+    let channel = board["teams"][0]["channel"].as_array().unwrap();
+    assert_eq!(channel.iter().filter(|item| item["entryId"] == "answer").count(), 1);
+    assert!(channel.iter().any(|item| item["entryId"] == "error" && item["kind"] == "error" && item["sessionId"] == "manager"));
+    assert!(channel.iter().any(|item| item["text"] == "Pi did not start" && item["kind"] == "error"));
+    assert!(store.record("project", team, "wrong-sender", RuntimeEvent::TurnMessage {
+        session_id: "stranger".into(), entry_id: "fake".into(), text: "No".into(), failed: false,
+    }, clock).is_err());
+}
 #[test]
 fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
     let dir = tempfile::tempdir().unwrap();

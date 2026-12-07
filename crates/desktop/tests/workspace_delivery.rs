@@ -1132,6 +1132,13 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         |latest| latest["tasks"][0]["checkpoint"]["entryId"] == entry).await;
     let finished = wait_for(router, &url, |t| t["tasks"][0]["state"] == "complete").await;
     assert_eq!(finished["tasks"][0]["reviews"][0]["accepted"], true);
+    let manager = finished["manager"]["id"].as_str().unwrap();
+    let lane = finished["lanes"][0]["session"]["id"].as_str().unwrap();
+    for session in [manager, lane] {
+        assert!(finished["channel"].as_array().unwrap().iter().any(|item|
+            item["from"] == session && item["text"] == "Submitted." && item["entryId"].is_string()),
+            "the actual Pi reply from {session} must appear in the team channel: {}", finished["channel"]);
+    }
 }
 
 fn fixture_completion(

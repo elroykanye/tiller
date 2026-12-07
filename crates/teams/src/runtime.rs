@@ -20,6 +20,12 @@ pub struct PlanTask {
     rename_all_fields = "camelCase"
 )]
 pub enum RuntimeEvent {
+    TurnMessage {
+        session_id: String,
+        entry_id: String,
+        text: String,
+        failed: bool,
+    },
     Letter {
         #[serde(default)]
         reply: bool,
@@ -288,6 +294,22 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     refresh_days(team, ms)?;
     match event {
+        RuntimeEvent::TurnMessage { session_id, entry_id, text: body, failed } => {
+            if !text(&body, 8000) || !text(&entry_id, 128) {
+                return Err(Error::Invalid("Invalid Pi turn message".into()));
+            }
+            if team["manager"]["id"] != session_id
+                && !team["lanes"].as_array().unwrap().iter().any(|lane| lane["session"]["id"] == session_id)
+            {
+                return Err(forbidden("Sender is no longer active on this team"));
+            }
+            let key = note(team, &session_id, "team", &body, at, None);
+            let item = team["channel"].as_array_mut().unwrap().last_mut().unwrap();
+            item["entryId"] = json!(entry_id);
+            item["sessionId"] = json!(session_id);
+            item["kind"] = json!(if failed { "error" } else { "assistant" });
+            Ok(("channel", key))
+        }
         RuntimeEvent::Letter {
             reply,
             session_id,
@@ -403,6 +425,7 @@ pub(crate) fn apply(
                 });
             }
             note(team, "service", &lane_id, &detail, at, Some(&task_id));
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!(if stopping || paused { "status" } else { "error" });
             Ok(("task", task_id))
         }
         RuntimeEvent::Report {
@@ -905,6 +928,7 @@ pub(crate) fn apply(
                 team["manager"]["lastError"] = json!(reason);
             }
             let key = note(team, "service", "team", &reason, at, None);
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
             Ok(("channel", key))
         }
         RuntimeEvent::MailStarted {
@@ -1078,6 +1102,7 @@ pub(crate) fn apply(
                 l["state"] = json!("interrupted");
             }
             let entry = note(team, "service", "team", &reason, at, None);
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
             Ok(("channel", entry))
         }
     }

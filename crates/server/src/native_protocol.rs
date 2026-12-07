@@ -669,7 +669,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         return super::teams::board_settled(app,source,key,&call.epoch);
     }
     if op.starts_with("team_"){
-        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"){return Err("This writer has read-only access".into());}
+        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"){return Err("This writer has read-only access".into());}
         return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
     }
     if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {

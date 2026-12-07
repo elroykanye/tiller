@@ -319,6 +319,22 @@ mod starter_model_tests {
         assert_eq!(unknown["templates"][0]["spec"]["managerModel"]["id"], "");
     }
 }
+
+#[cfg(test)]
+mod channel_reply_tests {
+    use super::*;
+
+    #[test]
+    fn pi_errors_are_visible_and_sensitive_text_is_not_copied() {
+        let (body, failed) = channel_reply(&json!({"stopReason":"error","errorMessage":"Model unavailable","content":[]})).unwrap();
+        assert!(failed);
+        assert_eq!(body, "Model unavailable");
+        let (body, failed) = channel_reply(&json!({"stopReason":"stop","content":[{"type":"text","text":"api_key=01234567890123456789"}]})).unwrap();
+        assert!(!failed);
+        assert!(!body.contains("01234567890123456789"));
+        assert!(channel_reply(&json!({"stopReason":"toolUse","content":[{"type":"thinking","thinking":"private"}]})).is_none());
+    }
+}
 #[derive(Deserialize)]
 pub(super) struct Cursor {
     #[serde(default)]
@@ -1536,6 +1552,23 @@ pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Val
     Ok(json!({"allowed":team["state"]=="active" && lane["state"]=="running"}))
 }
 
+fn channel_reply(reply: &Value) -> Option<(String, bool)> {
+    let failed = matches!(reply["stopReason"].as_str(), Some("error" | "aborted"));
+    let mut body = reply["content"].as_array().into_iter().flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
+    if failed {
+        let reason = reply["errorMessage"].as_str().filter(|text| !text.trim().is_empty())
+            .unwrap_or(if reply["stopReason"] == "aborted" { "The run was stopped." } else { "Pi reported an error." });
+        if !body.is_empty() { body.push('\n'); }
+        body.push_str(reason);
+    }
+    if body.trim().is_empty() { return None; }
+    if tiller_channel::private(&body) { body = "The Pi reply contains protected content. Open the session to view it.".into(); }
+    while body.len() > 8000 { body.pop(); }
+    Some((body, failed))
+}
+
 pub(super) async fn native(
     app: &Arc<App>,
     session: &str,
@@ -1551,7 +1584,7 @@ pub(super) async fn native(
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
     if !matches!(
         operation,
-        "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request"
+        "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request" | "team_reply"
     ) {
         if let Some(reason) = operations::held(app) {
             return Err(reason);
@@ -1561,6 +1594,16 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_reply" => {
+            let history = reg.entries(session).map_err(|e| e.to_string())?;
+            let message = history.iter().find(|row| row["id"] == entry && row["type"] == "message" && row["message"]["role"] == "assistant")
+                .ok_or("The channel reply has no matching Pi assistant entry")?;
+            let Some((body, failed)) = channel_reply(&message["message"]) else { return Ok(Value::Null); };
+            let key = format!("turn-{:x}", Sha256::digest(format!("{session}/{entry}").as_bytes()));
+            record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::TurnMessage {
+                session_id: session.into(), entry_id: entry.into(), text: body, failed,
+            })
+        }
         "team_pull" if binding.lane.is_none() => {
             team_pulls::manager_action(
                 app,

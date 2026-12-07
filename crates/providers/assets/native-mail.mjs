@@ -232,9 +232,12 @@ export function installMail(pi,lease){
     });
   }
   pi.on('turn_end',async event=>{
-    if(existsSync(join(lease.dir,'team-binding.json')) && event.message?.usage){
+    if(existsSync(join(lease.dir,'team-binding.json'))){
       const message=[...ctx.sessionManager.getBranch()].reverse().find(e=>e.type==='message'&&e.message?.role==='assistant');
-      if(message)await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_usage',{},'usage-'+message.id).catch(reportError);
+      if(message){
+        await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_reply',{},'reply-'+message.id).catch(reportError);
+        if(event.message?.usage)await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_usage',{},'usage-'+message.id).catch(reportError);
+      }
     }
     if(!external&&event.toolResults.length>0&&event.message?.stopReason==='toolUse')
       await drain(true).catch(reportError);
