@@ -4,21 +4,24 @@ import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { CodeEditor } from './code-editor';
 import { ProjectFileTree } from './file-tree';
-import { X } from 'lucide-react';
+import { ArrowLeft, X } from 'lucide-react';
+import { Button } from '@mantine/core';
 
 type Tab = { path: string; dirty: boolean };
 
 /** Holds open editors in the DOM so switching files preserves unsaved text. */
-type Props = { project: string; initialPath?: string | null; initialLine?: number | null; navigationKey?: number; onOpenFilesChange?: (project: string, paths: string[]) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void };
+type Props = { project: string; initialPath?: string | null; initialLine?: number | null; navigationKey?: number; onOpenFilesChange?: (project: string, paths: string[]) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void;
+  /** Shown when Code opened with no task selected: a way back, at the left end of the tab row. */
+  onBack?: () => void };
 export function CodeWorkspace(props: Props) {
   const [projects, setProjects] = useState([props.project]);
   useEffect(() => setProjects((current) => current.includes(props.project) ? current : [...current, props.project]), [props.project]);
   return <>{projects.map((project) => <div key={project} hidden={project !== props.project}>
-    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} initialLine={project === props.project ? props.initialLine : null} navigationKey={props.navigationKey} onOpenFilesChange={props.onOpenFilesChange} onSelection={props.onSelection} activeProject={project === props.project} />
+    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} initialLine={project === props.project ? props.initialLine : null} navigationKey={props.navigationKey} onOpenFilesChange={props.onOpenFilesChange} onSelection={props.onSelection} onBack={props.onBack} activeProject={project === props.project} />
   </div>)}</>;
 }
 
-function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey, onOpenFilesChange, onSelection, activeProject }: Props & { activeProject: boolean }) {
+function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey, onOpenFilesChange, onSelection, onBack, activeProject }: Props & { activeProject: boolean }) {
   const quickOpen = useRef<HTMLInputElement>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
@@ -84,6 +87,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
   return <section aria-label="Code workspace" className="c-code">
     {/* prototype .etabs: one row of open files on the surface, the active one raised; finding a file sits at its end. */}
     <div className="c-etabs">
+      {onBack && <div className="c-etabs-back"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} onClick={onBack}>Back</Button></div>}
       <div role="tablist" aria-label="Open files" className="c-etabs-list">
         {tabs.map((tab) => <span key={tab.path} className="c-etab" data-active={active === tab.path ? 'true' : 'false'}>
           <button type="button" role="tab" aria-selected={active === tab.path} aria-label={tab.path} data-tip={tab.path} onClick={() => setActive(tab.path)}>

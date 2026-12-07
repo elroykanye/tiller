@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from './test-render';
 import { NativeSessionView } from './native-session-view';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';

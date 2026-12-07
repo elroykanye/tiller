@@ -3,6 +3,8 @@
 // terminal commands in the project folder, and the integrations teams use (GitHub, Slack, Jira, Gmail).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
+import { ArrowLeft } from 'lucide-react';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const Problem = ({ text }: { text: string }) => <p className="c-meta" role="alert">{text}</p>;
@@ -33,7 +35,7 @@ export function FilesPanel({ project, open = null }: { project: string; open?: s
   if (file) {
     return (
       <section aria-label={file.path}>
-        <button type="button" className="c-btn" onClick={() => setFile(null)}>Back to files</button>
+        <Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} onClick={() => setFile(null)}>Back to files</Button>
         <p className="c-label"><code>{file.path}</code></p>
         {file.problem ? <Problem text={file.problem} />
           : file.text === undefined ? <p className="c-meta">Reading…</p>

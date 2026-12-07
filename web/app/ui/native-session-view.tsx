@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
+import { ArrowLeft } from 'lucide-react';
 import type { NativeSessionInspection } from '../../lib/teams-api';
 import { MessageMarkdown } from './message-markdown';
 
@@ -96,7 +98,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   };
   const running = data?.state === 'working' || data?.state === 'starting';
   return <section aria-label="Pi session" className="c-controls">
-    <div className="c-crow"><button className="c-btn" type="button" disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</button><h1>{title}</h1></div>
+    <div className="c-crow"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</Button><h1>{title}</h1></div>
     {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
       <button className="c-btn" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</button>
       <button className="c-btn" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</button></div>}

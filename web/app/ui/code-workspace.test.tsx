@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { CodeWorkspace } from './code-workspace';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
@@ -28,4 +28,20 @@ it('shows the project tree open and ready to click while no file is open (Manage
 it('keeps the tree under Browse folders once a file is open, so the editor has the room', () => {
   render(<CodeWorkspace project="p" initialPath="README.md" />);
   expect(screen.getByText('Tree').closest('details')).not.toBeNull();
+});
+it('puts Back at the left end of the open-file row, sized to its label, when Code opened with no task (Manager, 7 Dec)', () => {
+  const onBack = vi.fn();
+  render(<CodeWorkspace project="p" onBack={onBack} />);
+  const back = screen.getByRole('button', { name: 'Back' });
+  const row = back.closest('.c-etabs');
+  expect(row).not.toBeNull();
+  expect(row!.firstElementChild!.contains(back)).toBe(true);
+  expect(back).toHaveClass('mantine-Button-root');
+  expect(back).not.toHaveClass('c-btn');
+  fireEvent.click(back);
+  expect(onBack).toHaveBeenCalledOnce();
+});
+it('has no Back when a task is open', () => {
+  render(<CodeWorkspace project="p" />);
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
 });

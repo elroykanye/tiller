@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { SessionDirectory } from './session-directory';
 import { SessionNavigator } from './session-navigator';

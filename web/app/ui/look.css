@@ -308,3 +308,4 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-sheet-bare .c-palette-item { /* prototype .pi */ align-items: center; padding: 8px 12px; border-radius: 9px; color: var(--ink-2); }
 .c-sheet-bare .c-palette-item[aria-selected='true'] { color: var(--ink); }
 .c-sheet-bare > .c-palette-foot { margin: 0; padding: 8px 14px; }
+.c-etabs-back { /* Back to the conversation, at the tab row's left end */ display: flex; align-items: center; flex: none; padding: 0 6px; border-right: 1px solid var(--line); }
