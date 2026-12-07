@@ -449,13 +449,13 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-term-tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; }
 .c-term-tab { display: inline-flex; align-items: center; border-radius: 6px; }
 .c-term-tab[data-selected] { background: var(--sunk); }
-.c-term-tab button { all: unset; cursor: pointer; font: 400 12px/1.5 var(--sans); color: var(--ink-3); padding: 2px 4px 2px 8px; }
+.c-term-tab button { /* One line: "Terminal 1" wrapped to two in the side panel (tour 068). */ all: unset; cursor: pointer; white-space: nowrap; font: 400 12px/1.5 var(--sans); color: var(--ink-3); padding: 2px 4px 2px 8px; }
 .c-term-tab[data-selected] button { color: var(--ink); }
 .c-term-tab .c-term-x { padding: 2px 6px 2px 2px; }
 .c-term-tab button:focus-visible, .c-term-new:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; border-radius: 6px; }
 .c-term-new { all: unset; cursor: pointer; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--ink-3); }
 .c-term-new:hover { background: var(--sunk); color: var(--ink); }
-.c-term-cwd { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px var(--mono); color: var(--ink-3); }
+.c-term-cwd { /* The folder gives way first (ellipsis, full path on hover), so the tabs keep their width and do not scroll (tour 068). */ flex: 1 1 0; text-align: right; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px var(--mono); color: var(--ink-3); }
 .c-term-confirm { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
 .c-term-screen { /* The screen fills what is left; xterm fits its rows and columns to it on every resize. */ flex: 1; min-height: 0; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 
