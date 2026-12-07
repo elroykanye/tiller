@@ -1,0 +1,625 @@
+// The native tour (scripts/check-native-tour, tour.rs): walks every screen and state of the app in the real desktop window
+// with real pointer and keyboard input, one frame per step, and records what each step found. Every step runs the same
+// generic checks, so a defect is found without a check written for it:
+//   [expect]   the step's expected element is visible, inside the window, on top and not cut off by a container;
+//   [pane]     the task list, main pane, side panel and rail are present, inside the window and not collapsed;
+//   [click]    a click that changed nothing;
+//   [console]  a console error, an uncaught error or an unhandled rejection;
+//   [text]     placeholder text, a native title tooltip, text cut off or outside the window, a clipped input placeholder;
+//   [geometry] controls in one row that differ in height or vertical centre, siblings that overlap, form controls that do
+//              not share a column edge, a label and its control off the same line.
+// Steps tagged with a prototype screen also send the computed geometry of every element (GEOM) for the parity report.
+(() => {
+  if (window.tour) return;
+  const ipc = text => window.ipc.postMessage(text);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const errors = [];
+  const origError = console.error.bind(console);
+  console.error = (...args) => { errors.push(args.map(a => (a && a.stack) || String(a)).join(' ').slice(0, 300)); origError(...args); };
+  window.addEventListener('error', e => errors.push(('error: ' + (e.message || e.error)).slice(0, 300)));
+  window.addEventListener('unhandledrejection', e => errors.push(('unhandled rejection: ' + ((e.reason && e.reason.message) || e.reason)).slice(0, 300)));
+
+  // The click ring: drawn only in the tour, where the real pointer is about to press, so the video shows every click.
+  const ring = (x, y) => {
+    const r = document.createElement('div');
+    r.setAttribute('data-tour-ring', '');
+    r.style.cssText = `position:fixed;left:${x - 16}px;top:${y - 16}px;width:32px;height:32px;border:3px solid #ff2d55;border-radius:50%;` +
+      'pointer-events:none;z-index:2147483647;box-shadow:0 0 0 3px rgba(255,45,85,.25)';
+    document.documentElement.appendChild(r);
+    setTimeout(() => r.remove(), 650);
+  };
+  // The caption: the step's name in a corner of the video, also tour-only and never measured.
+  const caption = text => {
+    let c = document.querySelector('[data-tour-caption]');
+    if (!c) {
+      c = document.createElement('div');
+      c.setAttribute('data-tour-caption', '');
+      c.style.cssText = 'position:fixed;right:8px;bottom:30px;max-width:420px;padding:3px 8px;border-radius:4px;background:rgba(20,20,20,.82);' +
+        'color:#fff;font:12px/1.4 monospace;pointer-events:none;z-index:2147483646;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+      document.documentElement.appendChild(c);
+    }
+    c.textContent = text;
+  };
+  const tourOwned = el => !!el.closest('[data-tour-ring],[data-tour-caption]');
+
+  const visible = el => {
+    if (!el || !el.isConnected) return false;
+    const s = getComputedStyle(el);
+    if (s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const label = el => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 50);
+  const where = el => {
+    const parts = [];
+    for (let n = el; n && n !== document.body && parts.length < 4; n = n.parentElement) {
+      const name = n.getAttribute('aria-label') || n.getAttribute('role') || '';
+      parts.unshift(n.tagName.toLowerCase() + (name ? `[${name.slice(0, 30)}]` : ''));
+      if (n.getAttribute('aria-label')) break;
+    }
+    return parts.join(' > ');
+  };
+  // The rectangle an element can be seen in: the window, narrowed by every ancestor that clips.
+  const clipRect = el => {
+    let r = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    for (let a = el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (/(hidden|clip|auto|scroll)/.test(s.overflow + s.overflowX + s.overflowY)) {
+        const b = a.getBoundingClientRect();
+        r = { left: Math.max(r.left, b.left), top: Math.max(r.top, b.top), right: Math.min(r.right, b.right), bottom: Math.min(r.bottom, b.bottom) };
+      }
+      if (s.position === 'fixed') break;
+    }
+    return r;
+  };
+  const scrollable = el => {
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if ((/(auto|scroll)/.test(s.overflowY) && a.scrollHeight > a.clientHeight + 1) || (/(auto|scroll)/.test(s.overflowX) && a.scrollWidth > a.clientWidth + 1)) return a;
+    }
+    return null;
+  };
+
+  const placement = (el, what) => {
+    if (!el) return [`[expect] ${what}: not on screen`];
+    if (!visible(el)) return [`[expect] ${what}: present but not visible`];
+    const out = [];
+    const r = el.getBoundingClientRect();
+    if (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1)
+      out.push(`[expect] ${what}: outside the window (${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} in ${innerWidth}x${innerHeight})`);
+    const c = clipRect(el);
+    if (!scrollable(el) && (r.left < c.left - 1 || r.right > c.right + 1 || r.top < c.top - 1 || r.bottom > c.bottom + 1))
+      out.push(`[expect] ${what}: cut off by its container`);
+    const x = Math.min(Math.max(r.left + r.width / 2, 0), innerWidth - 1), y = Math.min(Math.max(r.top + Math.min(r.height / 2, 12), 0), innerHeight - 1);
+    const top = document.elementFromPoint(x, y);
+    if (top && top !== el && !el.contains(top) && !tourOwned(top) && !(top.closest('[role="dialog"]') && !el.closest('[role="dialog"]')))
+      out.push(`[expect] ${what}: covered by ${top.tagName.toLowerCase()} "${label(top)}"`);
+    return out;
+  };
+
+  // The frame's panes: whatever hides or collapses one is caught on every step, without a check written for it.
+  const panes = () => {
+    const out = [];
+    if (document.querySelector('[role="dialog"]')) return out; // a sheet covers the frame on purpose
+    const nav = document.querySelector('nav[aria-label="Tasks"]');
+    const main = document.querySelector('main');
+    const aside = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(visible) || document.querySelector('aside[aria-label="Side panel"]');
+    const rail = document.querySelector('[role="toolbar"][aria-label="Panels"]');
+    for (const [el, name, min] of [[nav, 'task list', 120], [main, 'main pane', 200], [aside, 'side panel', 30], [rail, 'rail', 30]]) {
+      if (!el) { out.push(`[pane] ${name}: missing`); continue; }
+      if (!visible(el)) { out.push(`[pane] ${name}: not visible`); continue; }
+      const r = el.getBoundingClientRect();
+      if (r.width < min) out.push(`[pane] ${name}: collapsed to ${Math.round(r.width)}px`);
+      if (r.left < -1 || r.right > innerWidth + 1) out.push(`[pane] ${name}: outside the window (x ${Math.round(r.left)} to ${Math.round(r.right)} of ${innerWidth})`);
+    }
+    const page = document.documentElement;
+    if (page.scrollWidth > innerWidth + 1) out.push(`[pane] the page is ${page.scrollWidth}px wide in a ${innerWidth}px window`);
+    if (rail) for (const b of rail.querySelectorAll('button')) {
+      const r = b.getBoundingClientRect();
+      if (!visible(b) || r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1) out.push(`[pane] rail button ${label(b)}: not fully in the window`);
+    }
+    return out;
+  };
+
+  const PLACEHOLDER = /Coming in this build|not reported|lorem ipsum|\bNaN\b|\bundefined\b|\[object Object\]|\bnull\b/gi;
+  const canvas = document.createElement('canvas').getContext('2d');
+  const textWidth = (text, s) => { canvas.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; return canvas.measureText(text).width; };
+  const textFlags = () => {
+    const out = [];
+    const m = document.body.innerText.match(PLACEHOLDER);
+    if (m) out.push(`[text] placeholder text: ${[...new Set(m)].join(', ')}`);
+    const titled = [...document.querySelectorAll('[title]')].filter(e => !(e instanceof SVGElement) && e.tagName !== 'TITLE' && e.getAttribute('title'));
+    if (titled.length) out.push(`[text] native title tooltip on: ${titled.slice(0, 4).map(label).join(' | ')}`);
+    const hard = [], soft = [];
+    for (const el of document.body.querySelectorAll('*')) {
+      if (tourOwned(el) || !visible(el)) continue;
+      const own = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+      if (!own) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight) continue;
+      const s = getComputedStyle(el);
+      const text = `"${el.textContent.trim().slice(0, 40)}" in ${where(el)}`;
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && /(hidden|clip)/.test(s.overflowX)) (s.textOverflow === 'ellipsis' ? soft : hard).push(text);
+      else if (!scrollable(el) && (r.right > innerWidth + 1 || r.left < -1)) hard.push(text + ' (outside the window)');
+      else if (!scrollable(el)) { const c = clipRect(el); if (r.right > c.right + 2 || r.left < c.left - 2) hard.push(text + ' (cut off by its container)'); }
+    }
+    // An input's placeholder or value wider than the box it is typed in (the Search panel's "ch as ext:ts").
+    for (const input of document.querySelectorAll('input:not([type=radio]):not([type=checkbox]):not([type=hidden]), textarea')) {
+      if (!visible(input) || tourOwned(input)) continue;
+      const s = getComputedStyle(input);
+      const shown = input.value || input.placeholder;
+      if (!shown || input.tagName === 'TEXTAREA') continue;
+      const room = input.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+      if (textWidth(shown, s) > room + 1) hard.push(`input ${input.value ? 'value' : 'placeholder'} "${shown.slice(0, 40)}" in ${where(input)} (${Math.round(textWidth(shown, s))}px of text in ${Math.round(room)}px)`);
+    }
+    if (hard.length) out.push(`[text] ${hard.length} clipped text: ${hard.slice(0, 5).join(' | ')}`);
+    if (soft.length) out.push(`[text] ${soft.length} truncated with an ellipsis: ${soft.slice(0, 5).join(' | ')}`);
+    return out;
+  };
+
+  // Geometry, measured from the DOM (Manager, 7 Dec): one height and one centre per row of controls, no overlapping
+  // siblings, one column edge per form, and each label on its control's line.
+  const CONTROL = 'button, a[href], input:not([type=radio]):not([type=checkbox]):not([type=hidden]), select, [role="combobox"], [role="tab"], [role="radio"]';
+  const geometry = () => {
+    const rows = [], overlaps = [], columns = [], lines = [];
+    const scope = [...document.querySelectorAll('[role="dialog"]')].filter(visible).pop() || document.body;
+    for (const box of scope.querySelectorAll('*')) {
+      if (!visible(box) || tourOwned(box) || box.closest('svg')) continue;
+      const s = getComputedStyle(box);
+      const kids = [...box.children].filter(k => visible(k) && !tourOwned(k));
+      if (kids.length < 2) continue;
+      // Rows of controls: a flex row whose children are controls, or wrap exactly one control.
+      if (/flex/.test(s.display) && !/column/.test(s.flexDirection)) {
+        const controls = kids.map(k => k.matches(CONTROL) ? k : (k.querySelectorAll(CONTROL).length === 1 ? k.querySelector(CONTROL) : null))
+          .filter(c => c && visible(c));
+        if (controls.length >= 2) {
+          const rects = controls.map(c => [c, c.getBoundingClientRect()]);
+          const groups = [];
+          for (const [c, r] of rects) {
+            const g = groups.find(g => g.some(([, q]) => r.top < q.bottom - 2 && q.top < r.bottom - 2));
+            g ? g.push([c, r]) : groups.push([[c, r]]);
+          }
+          for (const g of groups) {
+            if (g.length < 2) continue;
+            const hs = g.map(([, r]) => Math.round(r.height)), cs = g.map(([, r]) => r.top + r.height / 2);
+            const dh = Math.max(...hs) - Math.min(...hs), dc = Math.max(...cs) - Math.min(...cs);
+            if (dh > 1 || dc > 1) rows.push(`${where(box)}: ${g.map(([c, r]) => `${label(c) || c.tagName.toLowerCase()} ${Math.round(r.height)}px@${Math.round(r.top + r.height / 2)}`).join(', ')}`);
+          }
+        }
+      }
+      // Overlapping siblings in normal flow.
+      const flow = kids.filter(k => !/(absolute|fixed)/.test(getComputedStyle(k).position)).slice(0, 60);
+      for (let i = 0; i < flow.length; i++) for (let j = i + 1; j < flow.length; j++) {
+        const a = flow[i].getBoundingClientRect(), b = flow[j].getBoundingClientRect();
+        const w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (w > 2 && h > 2) overlaps.push(`${where(box)}: "${label(flow[i])}" and "${label(flow[j])}" overlap by ${Math.round(w)}x${Math.round(h)}`);
+      }
+    }
+    // Forms: a label beside its control shares the control's line; controls beside labels in one form start at one edge.
+    const forms = new Map();
+    for (const l of scope.querySelectorAll('label')) {
+      const control = l.control || (l.htmlFor && document.getElementById(l.htmlFor));
+      if (!control || !visible(l) || !visible(control) || /radio|checkbox/.test(control.type || '')) continue;
+      const a = l.getBoundingClientRect(), b = control.getBoundingClientRect();
+      const form = l.closest('form,[role="tabpanel"],[role="dialog"],section,fieldset') || document.body;
+      if (a.right <= b.left + 1) {
+        if (Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) > 2) lines.push(`"${label(l)}" sits ${Math.round((a.top + a.height / 2) - (b.top + b.height / 2))}px off its control's centre`);
+        if (!forms.has(form)) forms.set(form, []);
+        forms.get(form).push([l, Math.round(b.left)]);
+      } else if (a.bottom <= b.top + 1 && Math.abs(a.left - b.left) > 1) {
+        lines.push(`"${label(l)}" starts at x ${Math.round(a.left)} but its control at x ${Math.round(b.left)}`);
+      }
+    }
+    for (const [form, list] of forms) {
+      const edges = [...new Set(list.map(([, x]) => x))].sort((p, q) => p - q);
+      const distinct = edges.filter((x, i) => i === 0 || x - edges[i - 1] > 1);
+      if (distinct.length > 1) columns.push(`${where(form)}: controls start at ${distinct.length} edges (${distinct.join(', ')})`);
+    }
+    const out = [];
+    if (rows.length) out.push(`[geometry] ${rows.length} row(s) of controls differ in height or centre: ${rows.slice(0, 4).join(' | ')}`);
+    if (overlaps.length) out.push(`[geometry] ${overlaps.length} overlapping sibling pair(s): ${overlaps.slice(0, 4).join(' | ')}`);
+    if (columns.length) out.push(`[geometry] form columns do not line up: ${columns.slice(0, 4).join(' | ')}`);
+    if (lines.length) out.push(`[geometry] ${lines.length} label(s) off their control: ${lines.slice(0, 4).join(' | ')}`);
+    return out;
+  };
+
+  // The same dump the prototype extractor takes (scripts/tour/prototype-spec.mjs), over the app's regions.
+  const PROPS = ['display', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'gap', 'row-gap', 'column-gap',
+    'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing', 'text-transform', 'color', 'background-color',
+    'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width', 'border-top-color', 'border-top-style',
+    'border-top-left-radius', 'box-shadow', 'opacity', 'text-align', 'white-space', 'text-overflow'];
+  const REGIONS = { titlebar: 'header[role="banner"]', sidebar: 'nav[aria-label="Tasks"]', main: 'main', rail: 'aside[aria-label="Side panel"]',
+    status: 'footer[role="contentinfo"]', overlay: '[role="dialog"]' };
+  const dump = () => {
+    const out = {};
+    for (const [name, sel] of Object.entries(REGIONS)) {
+      const root = [...document.querySelectorAll(sel)].filter(visible).pop(); if (!root) continue;
+      const items = [];
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if ((el.closest('svg') && el.tagName.toLowerCase() !== 'svg') || tourOwned(el)) continue;
+        const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue;
+        const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
+        const style = {}; for (const p of PROPS) style[p] = cs.getPropertyValue(p);
+        const own = [...el.childNodes].filter(c => c.nodeType === 3).map(c => c.textContent).join('').replace(/\s+/g, ' ').trim();
+        items.push({ tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || undefined, label: el.getAttribute('aria-label') || undefined,
+          text: own.slice(0, 80) || undefined, cls: el.className && typeof el.className === 'string' ? el.className.slice(0, 120) : undefined,
+          box: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }, style });
+      }
+      out[name] = items;
+    }
+    return out;
+  };
+
+  // What a click changed: visible text, selection and expansion states, dialogs, focus, URL and stored choices.
+  const signature = () => [
+    location.href, document.body.innerText.length, document.body.innerText.slice(0, 4000),
+    [...document.querySelectorAll('[aria-pressed],[aria-selected],[aria-expanded],[aria-checked],[aria-current],[data-active]')].map(e =>
+      ['aria-pressed', 'aria-selected', 'aria-expanded', 'aria-checked', 'aria-current', 'data-active'].map(a => e.getAttribute(a)).join()).join('|'),
+    [...document.querySelectorAll('input,select,textarea')].map(i => i.checked + i.value).join('|'),
+    document.querySelectorAll('[role="dialog"],[role="menu"],[role="listbox"]').length,
+    document.activeElement && label(document.activeElement),
+    document.documentElement.getAttribute('data-mantine-color-scheme'),
+    JSON.stringify(localStorage),
+  ].join('\u0001');
+
+  const settle = async () => {
+    let last = Date.now();
+    const seen = new MutationObserver(list => { if (list.some(m => !tourOwned(m.target.nodeType === 1 ? m.target : m.target.parentElement || document.body))) last = Date.now(); });
+    seen.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    const start = Date.now();
+    while (Date.now() - last < 300 && Date.now() - start < 4000) await sleep(60);
+    seen.disconnect();
+    await sleep(120);
+  };
+
+  let stepNo = 0;
+  const T = window.tour = {
+    pass: 'start', flagsTotal: 0, visible, label,
+    find(selector, root = document) { return [...root.querySelectorAll(selector)].find(visible) || null; },
+    byLabel(name, root = document, sel = 'button,[role="tab"],[role="option"],[role="menuitem"],a,input,select,[role="radio"],label') {
+      if (!root) return null;
+      const all = [...root.querySelectorAll(sel)];
+      const named = e => (e.getAttribute('aria-label') || e.textContent).trim() === name;
+      return all.find(e => visible(e) && named(e)) || all.find(named) || null;
+    },
+    startsWith(prefix, root = document, sel = 'button,[role="tab"],a,[role="menuitem"],[role="option"]') {
+      if (!root) return null;
+      return [...root.querySelectorAll(sel)].find(e => visible(e) && ((e.getAttribute('aria-label') || '').startsWith(prefix) || e.textContent.trim().startsWith(prefix))) || null;
+    },
+    async waitFor(read, attempts = 60) { for (let i = 0; i < attempts; i++) { let v = null; try { v = read(); } catch { v = null; } if (v) return v; await sleep(100); } return null; },
+    // A real click: ring, then an XTest press at the element's centre. Returns whether anything changed.
+    async click(el) {
+      if (!el) throw Error('nothing to click');
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      await sleep(60);
+      const r = el.getBoundingClientRect();
+      const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) throw Error(`"${label(el)}" is outside the window at ${x},${y}; a person cannot click it`);
+      const before = signature();
+      ring(x, y); await sleep(160);
+      ipc(`POINT ${x} ${y}`);
+      await sleep(260); await settle();
+      return signature() !== before;
+    },
+    async type(text) { const before = signature(); ipc('TYPE ' + text); await sleep(200 + 40 * text.length); await settle(); return signature() !== before; },
+    async key(chord) { const before = signature(); ipc('KEY ' + chord); await sleep(250); await settle(); return signature() !== before; },
+    async resize(w, h) { ipc(`RESIZE ${w} ${h}`); await T.waitFor(() => Math.abs(innerWidth - w) < 4, 80); await settle(); },
+    // One step: the action, then every generic check, then a frame. Never throws.
+    async step(name, action, expect, opts = {}) {
+      stepNo++;
+      const id = `${String(stepNo).padStart(3, '0')}-${T.pass}-${name}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/-$/, '').slice(0, 90);
+      caption(`${stepNo} · ${T.pass} · ${name}`);
+      const started = Date.now();
+      errors.length = 0;
+      const flags = [];
+      let changed = null;
+      try {
+        const result = action ? await action() : undefined;
+        if (typeof result === 'boolean') { changed = result; if (!result && !opts.mayNotChange) flags.push('[click] the click changed nothing'); }
+      } catch (e) { flags.push('[expect] step failed: ' + ((e && e.message) || e)); }
+      await settle();
+      let target = null;
+      if (expect) {
+        try { target = typeof expect === 'string' ? await T.waitFor(() => T.find(expect), 30) : await T.waitFor(expect, 30); } catch (e) { flags.push('[expect] expectation failed: ' + e.message); }
+        flags.push(...placement(target, 'expected element'));
+      }
+      flags.push(...panes(), ...textFlags(), ...geometry());
+      if (errors.length) flags.push(`[console] ${[...new Set(errors)].slice(0, 3).join(' | ')}`);
+      ipc('NOTOOLTIP ' + id);
+      ipc('FRAME ' + id);
+      await sleep(200);
+      T.flagsTotal += flags.length;
+      const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
+      ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
+      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, regions: dump() }));
+      return target;
+    },
+  };
+})();
+
+// ---- Seeding: demo content written only to this run's throwaway state, through the app's own routes and screens. ----
+async function tourSeed(project) {
+  const post = async (url, body) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const text = await r.text();
+    if (!r.ok) throw Error(`${url} returned ${r.status}: ${text.slice(0, 200)}`);
+    return text ? JSON.parse(text) : {};
+  };
+  const problems = [];
+  // Solo tasks in each state: done (two Plan answers, one with thinking), ready to review (a three-file diff and a new
+  // file), running (the fixture holds its answer) and one the walk stops from its own screen.
+  const tasks = [['Tour: summarise the README', 'Plan'], ['Tour: refactor math helpers across files', 'Build'], ['Tour: add a notes file', 'Build'],
+    ['Tour: keep checking the demo', 'Build'], ['Tour: stop me after I start', 'Build'], ['Tour: plan the docs restructure', 'Plan']];
+  for (const [task, mode] of tasks) {
+    try { await post(`/api/projects/${project}/runs`, { task, model: 'GPT', mode }); } catch (e) { problems.push(e.message); }
+  }
+  // A team with three lanes on the fixture model: one may edit, one asks before edits, one plans first.
+  try {
+    const board = async () => (await (await fetch(`/api/v1/projects/${project}/teams`)).json());
+    const command = async (teamId, cmd, id) => {
+      for (let i = 0; i < 6; i++) {
+        const b = await board();
+        const team = teamId ? b.teams.find(t => t.id === teamId) : null;
+        const r = await fetch(`/api/v1/projects/${project}/teams/commands`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: `${id}-${i}`, teamId, revision: team ? team.revision : null, command: cmd }) });
+        if (r.ok) return r.json();
+        if (r.status !== 409) throw Error(`${cmd.kind} returned ${r.status}: ${(await r.text()).slice(0, 200)}`);
+        await new Promise(res => setTimeout(res, 300));
+      }
+      throw Error(`${cmd.kind} kept conflicting`);
+    };
+    const first = await board();
+    const template = first.templates && first.templates[0];
+    if (!template) throw Error('the board offers no team template');
+    const spec = JSON.parse(JSON.stringify(template.spec));
+    spec.name = 'Demo team';
+    spec.managerModel = { provider: 'openai-codex', id: 'fixture-chat' };
+    spec.source = { kind: 'goal', text: 'Tour demo: tidy the project docs and helpers' };
+    spec.jobs = ['idle'];
+    const base = spec.lanes[0];
+    spec.lanes = ['Docs', 'Helpers', 'Review'].map((name, i) => {
+      const lane = { ...JSON.parse(JSON.stringify(base)), name, model: { provider: 'claude-code-cli', id: 'fixture-chat' }, mode: ['allow_edits', 'ask_edits', 'plan_first'][i] };
+      delete lane.id;
+      return lane;
+    });
+    const created = await command(null, { kind: 'create', spec }, 'tour-create');
+    const teamId = created.teamId || (created.team && created.team.id);
+    await command(teamId, { kind: 'add_task', title: 'Demo backlog: write a CHANGELOG entry', sourceRef: null }, 'tour-backlog-1');
+    await command(teamId, { kind: 'add_task', title: 'Demo backlog: check the README links', sourceRef: null }, 'tour-backlog-2');
+    await command(teamId, { kind: 'message', to: 'team', text: 'Demo message: please keep commits small.' }, 'tour-message');
+  } catch (e) { problems.push('team: ' + e.message); }
+  return problems;
+}
+
+// ---- The walk: every screen and state, with real clicks. Run once per width. ----
+async function tourWalk() {
+  const T = window.tour;
+  const q = s => T.find(s);
+  const nav = () => q('nav[aria-label="Tasks"]');
+  const rail = () => q('[role="toolbar"][aria-label="Panels"]');
+  const railButton = name => rail() && [...rail().querySelectorAll('button[data-panel]')].find(b => b.getAttribute('aria-label') === name);
+  const side = () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible) || null;
+  const status = () => q('footer[role="contentinfo"]');
+  const dialog = name => q(`[role="dialog"][aria-label="${name}"]`);
+  const anyDialog = () => q('[role="dialog"]');
+  const tab = name => [...document.querySelectorAll('[role="tablist"][aria-label="Task views"] [role="tab"]')].find(t => t.textContent.trim().startsWith(name));
+  const closeDialogs = async () => { for (let i = 0; i < 3 && (anyDialog() || q('[role="menu"]')); i++) await T.key('Escape'); };
+  const radioLabel = (root, text) => [...(root || document).querySelectorAll('input[type="radio"]')].map(i => i.labels && i.labels[0]).find(l => l && l.textContent.trim() === text);
+
+  // The sidebar groupings.
+  for (const g of ['Project', 'Lane', 'Status']) {
+    await T.step(`group by ${g}`, () => T.click(radioLabel(nav(), g)), () => nav(), { prototype: g === 'Status' ? 'task-chat' : null });
+  }
+
+  // Every task and each of its views.
+  const rows = [...(nav()?.querySelectorAll('[data-task]') ?? [])].map(r => r.getAttribute('data-task'));
+  if (!rows.length) await T.step('task rows', null, () => nav()?.querySelector('[data-task]'));
+  for (const id of rows) {
+    const row = () => document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(id)}"]`);
+    const title = (row()?.textContent || id).trim().replace(/\s+/g, ' ').slice(0, 40);
+    const needs = /need|waiting/i.test(row()?.textContent || '');
+    await T.step(`task ${title}`, () => T.click(row()), () => q('main h1, main h2'), { mayNotChange: true, prototype: needs ? 'task-needs' : 'task-chat' });
+    for (const view of ['Changes', 'Code', 'Conversation']) {
+      await T.step(`task ${title} ${view}`, () => T.click(tab(view)), () => q(`[role="tabpanel"][aria-label="${view}"]`) || q('[role="tabpanel"]'),
+        { prototype: view === 'Changes' ? 'task-changes' : view === 'Code' ? 'task-code' : null });
+    }
+  }
+  // A line comment in Changes on the task that changed several files.
+  const multi = rows.find(id => /refactor/i.test(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(id)}"]`)?.textContent || ''));
+  if (multi) {
+    await T.step('open the multi-file task', () => T.click(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(multi)}"]`)), () => q('main'), { mayNotChange: true });
+    await T.step('its Changes', () => T.click(tab('Changes')), () => q('[role="tabpanel"][aria-label="Changes"]'), { mayNotChange: true, prototype: 'task-changes' });
+    await T.step('comment on a line', async () => {
+      const line = await T.waitFor(() => T.startsWith('Comment on line', q('main')) || q('main [data-line] button, main [aria-label^="Add a comment"]'));
+      if (!line) throw Error('the diff offers no way to comment on a line');
+      return T.click(line);
+    }, () => q('main textarea'));
+    await T.step('type the comment', async () => { const box = q('main textarea'); if (!box) throw Error('no comment box'); await T.click(box); return T.type('Demo comment: keep this name'); }, () => q('main textarea'));
+    await T.step('save the comment', () => T.click(T.byLabel('Save', q('main')) || T.byLabel('Comment', q('main')) || T.byLabel('Add comment', q('main'))), () => q('main'));
+  }
+  // Stop the task that asked to be stopped, from its own screen.
+  const stopRow = rows.find(id => /stop me/i.test(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(id)}"]`)?.textContent || ''));
+  if (stopRow && T.pass === '1360') {
+    await T.step('open the task to stop', () => T.click(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(stopRow)}"]`)), () => q('main'), { mayNotChange: true });
+    await T.step('stop it', () => T.click(T.byLabel('Stop', q('main')) || T.startsWith('Stop', q('main'))), () => q('main'));
+    if (anyDialog()) await T.step('confirm the stop', () => T.click(T.startsWith('Stop', anyDialog())), () => q('main'));
+  }
+
+  // Every rail panel, names hidden and then shown.
+  const names = [...(rail()?.querySelectorAll('button[data-panel]') ?? [])].map(b => b.getAttribute('aria-label'));
+  for (const name of names) {
+    await T.step(`rail ${name}`, () => T.click(railButton(name)), () => side(), { mayNotChange: true, prototype: `panel-${{ Terminal: 'term' }[name] || name.toLowerCase()}` });
+  }
+  await T.step('rail names shown', () => T.click(T.byLabel('Show panel names', rail())), () => rail());
+  for (const name of names) await T.step(`rail ${name} named`, () => T.click(railButton(name)), () => side(), { mayNotChange: true });
+  await T.step('rail names hidden', () => T.click(T.byLabel('Hide panel names', rail())), () => rail());
+
+  // Opening a file from Files, from Search and from Ctrl K.
+  await T.step('Files panel', async () => { if (railButton('Files')?.getAttribute('aria-pressed') !== 'true') return T.click(railButton('Files')); return true; }, () => side(), { mayNotChange: true });
+  await T.step('open README.md from Files', async () => {
+    const file = await T.waitFor(() => [...side().querySelectorAll('button,[role="treeitem"],a')].find(b => b.textContent.trim() === 'README.md' || (b.getAttribute('aria-label') || '') === 'README.md'));
+    if (!file) throw Error('Files does not list README.md');
+    return T.click(file);
+  }, () => [...document.querySelectorAll('main, aside')].map(r => r.querySelector('[aria-label="README.md"], [data-path="README.md"]')).find(Boolean) || null);
+  await T.step('Search panel', () => T.click(railButton('Search')), () => side(), { mayNotChange: true });
+  await T.step('search the project', async () => {
+    const box = await T.waitFor(() => side()?.querySelector('input'));
+    if (!box) throw Error('Search has no input');
+    await T.click(box);
+    return T.type('Lavender');
+  }, () => side());
+  await T.step('run the search', () => T.key('Return'), () => side(), { mayNotChange: true });
+  await T.step('open a search result', async () => {
+    const hit = await T.waitFor(() => [...side().querySelectorAll('button,li,[role="option"],a')].find(b => /course\.md/.test(b.textContent)));
+    if (!hit) throw Error('Search found no course.md for Lavender');
+    return T.click(hit);
+  }, () => q('main'));
+  await T.step('Ctrl K', () => T.key('ctrl+k'), () => anyDialog(), { prototype: 'palette' });
+  await T.step('Ctrl K search', () => T.type('math'), () => anyDialog());
+  await T.step('Ctrl K open', () => T.key('Return'), () => q('main'));
+  await closeDialogs();
+
+  // The status bar items.
+  const statusItems = [...(status()?.querySelectorAll('button') ?? [])].map(b => b.getAttribute('aria-label') || b.textContent.trim());
+  for (const name of statusItems) {
+    await T.step(`status bar ${name}`, () => T.click(T.byLabel(name, status())), () => side() || q('main'));
+    await closeDialogs();
+  }
+
+  // New task: the sheet and each option.
+  await T.step('New task sheet', () => T.click(T.startsWith('New task', nav())), () => dialog('New task') || anyDialog(), { prototype: 'newtask' });
+  const sheet = anyDialog();
+  if (sheet) {
+    const options = [...sheet.querySelectorAll('input[type="radio"]')].map(i => i.labels?.[0]?.textContent.trim()).filter(Boolean);
+    for (const opt of options) await T.step(`New task option ${opt}`, () => T.click(radioLabel(anyDialog(), opt)), () => anyDialog(), { mayNotChange: true });
+    for (const select of [...sheet.querySelectorAll('select, [role="combobox"]')].slice(0, 4)) {
+      await T.step(`New task ${select.getAttribute('aria-label') || 'menu'}`, () => T.click(select), () => anyDialog(), { mayNotChange: true });
+      await T.key('Escape');
+      if (!anyDialog()) await T.click(T.startsWith('New task', nav()));
+    }
+  }
+  await closeDialogs();
+
+  // Every Settings section.
+  const SETTINGS_PROTOTYPE = { Models: 'settings-models', Permissions: 'settings-perm', 'Compaction and retries': 'settings-pi', 'MCP servers': 'settings-mcp',
+    Accounts: 'settings-acct', Appearance: 'settings-look', Keyboard: 'settings-keys' };
+  await T.step('Settings', () => T.key('ctrl+comma'), () => dialog('Settings'), { prototype: 'settings-models' });
+  const sections = [...(dialog('Settings')?.querySelectorAll('[role="tab"]') ?? [])].map(t => t.textContent.trim());
+  for (const s of sections) {
+    await T.step(`Settings ${s}`, () => T.click([...dialog('Settings').querySelectorAll('[role="tab"]')].find(t => t.textContent.trim() === s)),
+      () => q('[role="dialog"][aria-label="Settings"] [role="tabpanel"]'), { mayNotChange: s === sections[0], prototype: SETTINGS_PROTOTYPE[s] || null });
+  }
+  await closeDialogs();
+
+  // The board: plan approval, lanes, lane panel, stop menu, inbox and the new-team wizard.
+  await T.step('Board', () => T.click(T.startsWith('Board')), () => q('main'), { prototype: 'board' });
+  const approve = T.startsWith('Approve', q('main'));
+  if (approve) await T.step('approve the plan', () => T.click(approve), () => q('main'));
+  const lanes = [...document.querySelectorAll('main [data-lane]')].map(l => l.getAttribute('data-lane')).slice(0, 3);
+  if (!lanes.length) await T.step('board lanes', null, () => q('main [data-lane]'));
+  for (const lane of lanes) {
+    await T.step(`lane ${lane}`, () => T.click(document.querySelector(`main [data-lane="${CSS.escape(lane)}"] button, main [data-lane="${CSS.escape(lane)}"]`)), () => side(), { prototype: 'lane-panel' });
+    const stop = T.startsWith('Stop', side());
+    if (stop) { await T.step(`lane ${lane} stop menu`, () => T.click(stop), () => q('[role="menu"]') || anyDialog() || side()); await closeDialogs(); }
+  }
+  for (const item of [...document.querySelectorAll('main [data-inbox] button, main [aria-label="Waiting on you"] button')].slice(0, 4)) {
+    const name = item.textContent.trim() || item.getAttribute('aria-label');
+    await T.step(`inbox ${name}`, () => T.click(item), () => q('main'));
+    await closeDialogs();
+  }
+  await T.step('New team wizard', () => T.click(T.startsWith('New team')), () => dialog('New team') || anyDialog(), { prototype: 'wizard-0' });
+  for (let i = 1; i <= 5 && anyDialog(); i++) {
+    const next = T.byLabel('Next', anyDialog());
+    if (!next || next.disabled) break;
+    await T.step(`wizard step ${i + 1}`, () => T.click(next), () => anyDialog(), { prototype: `wizard-${i}` });
+  }
+  await closeDialogs();
+  await T.step('back to the task', () => T.click(T.startsWith('Board')), () => q('main'));
+
+  // The desks.
+  for (const desk of ['student', 'researcher', 'developer']) {
+    await T.step(`desk ${desk}`, async () => {
+      const select = q('select[aria-label="Workspace"]') || q('[aria-label="Workspace"]');
+      if (!select) throw Error('no Workspace switch');
+      if (select.tagName === 'SELECT') {
+        await T.click(select);
+        await T.key('Escape');
+        const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        set.call(select, desk); select.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 400));
+        return true;
+      }
+      await T.click(select);
+      return T.click(T.byLabel(desk[0].toUpperCase() + desk.slice(1), document, '[role="option"]'));
+    }, () => q('main'));
+    if (desk !== 'developer') for (const b of [...(q('main')?.querySelectorAll('button') ?? [])].filter(T.visible).slice(0, 4)) {
+      await T.step(`desk ${desk} ${T.label(b)}`, () => T.click(b), () => q('main'), { mayNotChange: true });
+      await closeDialogs();
+    }
+  }
+  await T.step('Sessions', () => T.click(T.byLabel('Sessions')), () => q('main'));
+  await T.step('back from Sessions', () => T.click(T.byLabel('Sessions')), () => q('main'));
+
+  // Notifications and confirmations.
+  const bell = [...document.querySelectorAll('header button')].find(b => /need|notification/i.test(b.getAttribute('aria-label') || ''));
+  await T.step('notifications', () => T.click(bell), () => anyDialog() || q('[role="menu"]') || q('[role="region"]'));
+  await closeDialogs();
+  const themeButton = () => [...document.querySelectorAll('header button')].find(b => /^Switch to /.test(b.getAttribute('aria-label') || ''));
+  await T.step('theme switch', () => T.click(themeButton()), () => q('header'));
+  await T.step('theme switch back', () => T.click(themeButton()), () => q('header'));
+}
+
+async function nativeTour() {
+  const T = window.tour;
+  T.pass = 'first-run';
+  await T.waitFor(() => document.querySelector('main'), 100);
+  await new Promise(r => setTimeout(r, 1200));
+  const main = () => T.find('main');
+  await T.step('first run', null, () => main(), { prototype: null });
+  await T.step('Add project sheet', () => T.click(T.byLabel('Add project', main())), () => T.find('[role="dialog"][aria-label="Add project"]'));
+  const sheet = () => T.find('[role="dialog"][aria-label="Add project"]');
+  await T.step('Add project browse', async () => {
+    const changed = await T.click(T.byLabel('Browse', sheet()));
+    await T.waitFor(() => { const i = sheet()?.querySelector('input'); return i && i.value.includes('repo'); }, 150);
+    return changed;
+  }, () => sheet(), { mayNotChange: true });
+  await T.step('Add project confirm', () => T.click(T.byLabel('Add project', sheet())), () => T.find('nav[aria-label="Tasks"]'));
+  const project = await T.waitFor(() => new URLSearchParams(location.search).get('project'), 100);
+  if (!project) throw Error('adding the demo project did not open it');
+
+  T.pass = 'seed';
+  const problems = await tourSeed(project);
+  // Let the fixture model take the solo tasks and the team's plan to real states before the walk reads them.
+  await T.waitFor(() => (T.find('nav[aria-label="Tasks"]')?.querySelectorAll('[data-task]').length ?? 0) >= 6, 300);
+  await new Promise(r => setTimeout(r, 15000));
+  await T.step('demo data seeded', async () => { if (problems.length) throw Error(problems.join(' | ')); }, () => T.find('nav[aria-label="Tasks"] [data-task]'));
+
+  T.pass = '1360';
+  await tourWalk();
+  T.pass = '900';
+  await T.resize(900, 860);
+  await tourWalk();
+  // Back to the full width: every pane has to come back, with nothing left collapsed by the narrow pass.
+  T.pass = 'restored';
+  await T.resize(1360, 860);
+  await T.step('width restored', null, () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible));
+  await T.step('open README.md after the resize', async () => {
+    const rail = T.find('[role="toolbar"][aria-label="Panels"]');
+    const files = rail && [...rail.querySelectorAll('button[data-panel]')].find(b => b.getAttribute('aria-label') === 'Files');
+    if (files && files.getAttribute('aria-pressed') !== 'true') await T.click(files);
+    const side = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible);
+    const file = side && await T.waitFor(() => [...side.querySelectorAll('button,[role="treeitem"],a')].find(b => b.textContent.trim() === 'README.md'));
+    if (!file) throw Error('Files does not list README.md');
+    return T.click(file);
+  }, () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible));
+  window.ipc.postMessage('PASS');
+}
+
+window.addEventListener('DOMContentLoaded', async () => {
+  if (window.tourStarted) return;
+  window.tourStarted = true;
+  try { await nativeTour(); } catch (error) {
+    window.ipc.postMessage('STEP ' + JSON.stringify({ id: 'tour-stopped', name: 'tour stopped', pass: window.tour.pass, at: Date.now(), flags: ['[expect] the tour stopped: ' + ((error && error.message) || error)] }));
+    window.ipc.postMessage('PASS');
+  }
+});

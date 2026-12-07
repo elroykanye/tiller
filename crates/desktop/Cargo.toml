@@ -38,6 +38,11 @@ name = "native-smoke"
 path = "tests/native.rs"
 harness = false
 
+[[test]]
+name = "native-tour"
+path = "tests/tour.rs"
+harness = false
+
 [dependencies.hyper]
 version = "1"
 features = ["client","server","http1"]

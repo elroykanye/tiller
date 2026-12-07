@@ -1,0 +1,110 @@
+#!/bin/sh
+# The native tour: the gate before any build reaches a person. It walks every screen and state of the real desktop app with
+# real X input, at 1360x860 and then 900 wide, once in light and once in dark, and writes:
+#   tour/REPORT.md          one row per step (step, video time, frame, matching prototype frame, flags) and the prototype
+#                           parity per region (geometry against spec/prototype-geometry.json, pixel diff, heat map)
+#   tour/run-<theme>/frames every frame as a PNG          tour/tour-<theme>.mp4  the recording, kept when a step fails
+#   tour/contact-<theme>-N.png contact sheets             tour/prototype/frames the prototype's own screens, rendered here
+# It exits non-zero while any flag is open.
+#
+# Each run gets its own Xvfb display (picked free with -displayfd), a private D-Bus session with no service directories,
+# a throwaway HOME and runtime folder, and demo data that exists only in that folder. Nothing touches your desktop.
+#
+# usage: XVFB=/path/to/Xvfb scripts/check-native-tour
+#   PROTOTYPE=<prototype.html>  the approved prototype (default: the workspace copy next to this checkout)
+#   TOUR_THEMES="light dark"    which themes to walk        TOUR_OUT=<dir>  where to write (default: tour/)
+#   TOUR_DISPLAY=:0             watch it on a real display instead of Xvfb. Opt-in for a person at the screen only: it
+#                               takes over that display's pointer and keyboard, so never set it in an unattended run.
+set -eu
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo"
+out=${TOUR_OUT:-$repo/tour}
+themes=${TOUR_THEMES:-light dark}
+prototype=${PROTOTYPE:-$repo/../elivo/workspace/tasks/active/_HARNESS/tiller-redesign/prototype.html}
+[ -f "$prototype" ] || { echo "check-native-tour: no prototype at $prototype; set PROTOTYPE." >&2; exit 2; }
+command -v ffmpeg >/dev/null || { echo "check-native-tour: ffmpeg is needed for the recording." >&2; exit 2; }
+if [ -z "${TOUR_DISPLAY:-}" ]; then
+  xvfb=${XVFB:-$(command -v Xvfb || true)}
+  [ -x "$xvfb" ] || { echo "Set XVFB to an Xvfb binary." >&2; exit 2; }
+fi
+node --check crates/desktop/tests/tour.js
+rm -rf "$out"
+mkdir -p "$out"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+
+# Build before any display or recording starts, so the video holds the walk and not the compile.
+cargo test --locked -p tiller-desktop --test native-tour --no-run
+
+# The prototype's own screens, measured fresh from the file; the committed spec is what parity is checked against.
+node scripts/tour/prototype-spec.mjs "$prototype" "$out/prototype"
+if ! cmp -s "$out/prototype/prototype-geometry.json" spec/prototype-geometry.json; then
+  echo "check-native-tour: the prototype differs from spec/prototype-geometry.json; refresh the spec deliberately:" >&2
+  echo "  node scripts/tour/prototype-spec.mjs <prototype.html> spec/ && git add spec/prototype-geometry.json" >&2
+  exit 1
+fi
+
+scratch=$(mktemp -d)
+cat > "$scratch/bus.conf" <<'CONF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>
+CONF
+xpid=
+fpid=
+stop_children() {
+  [ -n "$fpid" ] && kill -INT "$fpid" 2>/dev/null && wait "$fpid" 2>/dev/null || true
+  [ -n "$xpid" ] && kill "$xpid" 2>/dev/null || true
+  fpid= xpid=
+}
+trap 'stop_children; rm -rf "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+
+failed=0
+runs=
+for theme in $themes; do
+  run="$out/run-$theme"
+  mkdir -p "$run" "$scratch/$theme/home" "$scratch/$theme/runtime"
+  chmod 700 "$scratch/$theme/runtime"
+  if [ -n "${TOUR_DISPLAY:-}" ]; then
+    display=$TOUR_DISPLAY
+  else
+    rm -f "$scratch/display"
+    "$xvfb" -displayfd 3 -screen 0 1360x860x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb-$theme.log" 2>&1 &
+    xpid=$!
+    display=
+    tries=0
+    while [ -z "$display" ] && [ "$tries" -lt 50 ]; do
+      [ -s "$scratch/display" ] && display=:$(tr -d '[:space:]' < "$scratch/display")
+      tries=$((tries + 1)); sleep 0.1
+    done
+    sleep 1
+    kill -0 "$xpid" && [ -n "$display" ] || { cat "$scratch/xvfb-$theme.log" >&2; exit 1; }
+  fi
+  echo "check-native-tour: $theme on X display $display" >&2
+  # The recording: the whole tour display at 15 fps, H.264. -INT lets ffmpeg finish the file when the walk ends or fails.
+  ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -framerate 15 -video_size 1360x860 -i "$display.0+0,0" \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart -y "$out/tour-$theme.mp4" 2>"$scratch/ffmpeg-$theme.log" &
+  fpid=$!
+  date +%s%3N > "$run/video-start"
+  status=0
+  env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+    HOME="$scratch/$theme/home" XDG_RUNTIME_DIR="$scratch/$theme/runtime" \
+    XDG_CONFIG_HOME="$scratch/$theme/home/.config" XDG_DATA_HOME="$scratch/$theme/home/.local/share" XDG_CACHE_HOME="$scratch/$theme/home/.cache" \
+    DISPLAY="$display" GDK_BACKEND=x11 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 \
+    TILLER_TOUR=1 TILLER_TOUR_OUT="$run" TOUR_THEME="$theme" \
+    dbus-run-session --config-file="$scratch/bus.conf" -- cargo test --locked -p tiller-desktop --test native-tour \
+    >"$run/harness.log" 2>&1 || status=$?
+  stop_children
+  [ -s "$out/tour-$theme.mp4" ] || { echo "check-native-tour: no recording for $theme:" >&2; cat "$scratch/ffmpeg-$theme.log" >&2; failed=1; }
+  [ "$status" -eq 0 ] || { echo "check-native-tour: the $theme walk did not finish (exit $status); see $run/harness.log" >&2; failed=1; }
+  runs="$runs $run"
+done
+
+# shellcheck disable=SC2086
+node scripts/tour/report.mjs spec/prototype-geometry.json "$out/prototype/frames" $runs || failed=1
+echo "check-native-tour: report at $out/REPORT.md" >&2
+exit "$failed"
