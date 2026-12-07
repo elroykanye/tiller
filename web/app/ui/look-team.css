@@ -168,3 +168,6 @@ button.c-lname:hover { color: var(--teal); }
 .c-wz-sum { margin-right: auto; align-self: center; font-size: 12px; color: var(--ink-3); }
 .c-lp-stop { /* prototype lane panel: Stop now on its own row, set apart from the routine buttons */ grid-column: 1 / -1; margin-top: 14px; }
 .c-lp > .c-panel-head { /* prototype .panel-h: 40px with its border */ height: 40px; padding-block: 0; }
+.c-sheet:has(> .c-wz) { /* prototype team sheet: 940px, head, steps and footer flush to the edges */ width: min(940px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
+.c-sheet:has(> .c-wz) > .c-sheet-head { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.c-sheet:has(> .c-wz) > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
