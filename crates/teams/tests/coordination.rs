@@ -21,13 +21,20 @@ fn command(
 }
 /// A built-in starter by its id; the list order is not part of the contract.
 fn starter(store: &Store, project: &str, id: &str) -> Value {
-    store.snapshot(project).unwrap()["templates"]
+    let mut spec = store.snapshot(project).unwrap()["templates"]
         .as_array()
         .unwrap()
         .iter()
         .find(|t| t["id"] == id)
         .unwrap()["spec"]
-        .clone()
+        .clone();
+    spec["managerModel"]["id"] = json!("fixture-gpt");
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        if let Some(provider) = lane["model"]["provider"].as_str() {
+            lane["model"]["id"] = json!(if provider == "openai-codex" { "fixture-gpt" } else { "fixture-claude" });
+        }
+    }
+    spec
 }
 #[test]
 fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {

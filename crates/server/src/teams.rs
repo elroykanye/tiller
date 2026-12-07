@@ -134,6 +134,40 @@ pub(super) async fn snapshot(
     let mut board = read(&app, &project, move |store| store.snapshot(&id))
         .await?
         .0;
+    let catalog = {
+        let mut cached = app.model_catalog.lock().await;
+        if let Some((_, value)) = cached.as_ref().filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30)) {
+            if let Some(reason) = value["error"].as_str() { Err(reason.to_owned()) } else { Ok(value.clone()) }
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), app.engine.subscription_models()).await {
+                Ok(Ok(models)) => {
+                    let value = json!(models);
+                    *cached = Some((std::time::Instant::now(), value.clone()));
+                    Ok(value)
+                }
+                failed => {
+                    let reason = match failed {
+                        Ok(Err(problem)) => problem,
+                        Err(_) => "Pi's model catalog is taking too long. Refresh the model list.".into(),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                    *cached = Some((std::time::Instant::now(), json!({"error":reason})));
+                    Err(reason)
+                }
+            }
+        }
+    };
+    match &catalog {
+        Ok(value) => {
+            resolve_starter_models(&mut board, value);
+            if value["default_gpt"].as_str().is_none_or(str::is_empty)
+                || value["default_claude"].as_str().is_none_or(str::is_empty)
+            {
+                board["modelCatalogError"] = json!("Pi has no available GPT or Claude model for one or more starter roles. Choose an available model or connect the provider.");
+            }
+        },
+        Err(reason) => board["modelCatalogError"] = json!(reason),
+    }
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
     for team in board["teams"].as_array_mut().unwrap() {
@@ -242,6 +276,48 @@ pub(super) async fn snapshot(
     let data = app.data.lock().await;
     board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":r.goal,"status":r.status,"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
     Ok(Json(board))
+}
+
+fn resolve_starter_models(board: &mut Value, catalog: &Value) {
+    for template in board["templates"].as_array_mut().into_iter().flatten().filter(|t| t["builtin"] == true) {
+        fn resolve(model: &mut Value, catalog: &Value) {
+            if model["id"] != "" { return; }
+            let key = match model["provider"].as_str() {
+                Some("openai-codex") => "default_gpt",
+                Some("claude-code-cli") => "default_claude",
+                _ => return,
+            };
+            if let Some(id) = catalog[key].as_str().filter(|id| !id.is_empty()) {
+                model["id"] = json!(id);
+            }
+        }
+        let spec = &mut template["spec"];
+        resolve(&mut spec["managerModel"], catalog);
+        for lane in spec["lanes"].as_array_mut().into_iter().flatten() {
+            resolve(&mut lane["model"], catalog);
+        }
+    }
+}
+
+#[cfg(test)]
+mod starter_model_tests {
+    use super::*;
+
+    #[test]
+    fn starter_models_use_pi_defaults_and_leave_unknown_and_saved_models_alone() {
+        let mut board = json!({"templates":[
+            {"builtin":true,"spec":{"managerModel":{"provider":"openai-codex","id":""},"lanes":[{"model":{"provider":"claude-code-cli","id":""}},{"model":{"strategy":"opposite_vendor"}}]}},
+            {"builtin":false,"spec":{"managerModel":{"provider":"openai-codex","id":"saved"},"lanes":[]}}
+        ]});
+        resolve_starter_models(&mut board, &json!({"default_gpt":"actual-gpt","default_claude":"actual-claude"}));
+        assert_eq!(board["templates"][0]["spec"]["managerModel"]["id"], "actual-gpt");
+        assert_eq!(board["templates"][0]["spec"]["lanes"][0]["model"]["id"], "actual-claude");
+        assert!(board["templates"][0]["spec"]["lanes"][1]["model"]["id"].is_null());
+        assert_eq!(board["templates"][1]["spec"]["managerModel"]["id"], "saved");
+        let mut unknown = json!({"templates":[{"builtin":true,"spec":{"managerModel":{"provider":"openai-codex","id":""},"lanes":[]}}]});
+        resolve_starter_models(&mut unknown, &json!({"default_gpt":""}));
+        assert_eq!(unknown["templates"][0]["spec"]["managerModel"]["id"], "");
+    }
 }
 #[derive(Deserialize)]
 pub(super) struct Cursor {

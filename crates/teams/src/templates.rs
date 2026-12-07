@@ -7,8 +7,9 @@ type Lanes<'a> = Vec<(&'a str, &'a str, &'a Value)>;
 /// Configuration starters, marked `builtin` so the UI can tell them from templates a user saved. Presets never create
 /// sessions or dispatch work.
 pub(crate) fn builtins() -> Vec<Value> {
-    let gpt = json!({"provider":"openai-codex","id":"gpt-5-codex"});
-    let claude = json!({"provider":"claude-code-cli","id":"sonnet"});
+    // The host resolves these blanks from Pi's current catalog before display.
+    let gpt = json!({"provider":"openai-codex","id":""});
+    let claude = json!({"provider":"claude-code-cli","id":""});
     let opposite = json!({"strategy":"opposite_vendor"});
     let sets: Vec<(&str, &str, Lanes)> = vec![
         (
@@ -35,6 +36,18 @@ pub(crate) fn builtins() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::builtins;
+
+    #[test]
+    fn starters_do_not_invent_model_ids() {
+        for template in builtins() {
+            assert_eq!(template["spec"]["managerModel"]["id"], "");
+            for lane in template["spec"]["lanes"].as_array().unwrap() {
+                if lane["model"]["provider"].is_string() {
+                    assert_eq!(lane["model"]["id"], "");
+                }
+            }
+        }
+    }
 
     // Audit 4a4824d #1: "A fresh profile has neutral starters. Distinguish built-in and user-saved templates."
     #[test]

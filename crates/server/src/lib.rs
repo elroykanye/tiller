@@ -95,6 +95,7 @@ struct App {
     private_connector_host: bool,
     native_views: SyncMutex<HashMap<String, u64>>,
     native_wakes: Mutex<HashSet<String>>,
+    model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
     team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
     pdf_references: pdf_reference::Cache,
@@ -220,11 +221,13 @@ async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn get_pi_models(State(app): State<Arc<App>>) -> ResultJson {
-    app.engine
+    let models = app.engine
         .subscription_models()
         .await
-        .map(|models| Json(json!(models)))
-        .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))
+        .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))?;
+    let value = json!(models);
+    *app.model_catalog.lock().await = Some((std::time::Instant::now(), value.clone()));
+    Ok(Json(value))
 }
 
 async fn get_chat_model_target(
@@ -6555,6 +6558,7 @@ impl Runner {
             private_connector_host,
             native_views: Default::default(),
             native_wakes: Default::default(),
+            model_catalog: Default::default(),
             team_clock_started: AtomicBool::new(false),
             context_storage: SyncMutex::new(()),
             pdf_references,
