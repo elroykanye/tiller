@@ -278,7 +278,8 @@ pub(super) fn listen(app: &Arc<App>) {
     let weak = Arc::downgrade(app);
     let folder = app.background.pending.clone();
     tokio::spawn(async move {
-        let mut pending: BTreeMap<Uuid, CompletionEvent> = BTreeMap::new();
+        // Keep unjournaled events in memory and retry persistence before delivery.
+        let mut pending: BTreeMap<Uuid, (CompletionEvent, bool)> = BTreeMap::new();
         if let Ok(files) = fs::read_dir(&folder) {
             for file in files
                 .flatten()
@@ -287,18 +288,18 @@ pub(super) fn listen(app: &Arc<App>) {
                 if let Ok(bytes) = fs::read(file.path())
                     && let Ok(e) = serde_json::from_slice::<CompletionEvent>(&bytes)
                 {
-                    pending.insert(e.task_id, e);
+                    pending.insert(e.task_id, (e, true));
                 }
             }
         }
         let mut retry = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
-                event=events.recv()=>{let Some(event)=event else{break};if let Err(e)=persist_event(&folder,&event){eprintln!("Background completion could not be journaled: {e}");}
+                event=events.recv()=>{let Some(event)=event else{break};let persisted=match persist_event(&folder,&event){Ok(())=>true,Err(e)=>{eprintln!("Background completion could not be journaled: {e}");false}};
                 if let Some(app)=weak.upgrade(){
                     super::operations::alert(&app,"A background task finished.");
                     let _=super::ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"background task","id":event.task_id,"chat":event.chat_id,"action":"finished"})]);
-                }pending.insert(event.task_id,event);},
+                }pending.insert(event.task_id,(event,persisted));},
                 _=retry.tick()=>{}
             }
             if pending.is_empty() {
@@ -306,7 +307,13 @@ pub(super) fn listen(app: &Arc<App>) {
             }
             let Some(app) = weak.upgrade() else { break };
             let mut done = Vec::new();
-            for event in pending.values() {
+            for (event, persisted) in pending.values_mut() {
+                if !*persisted {
+                    if persist_event(&folder, event).is_err() {
+                        continue;
+                    }
+                    *persisted = true;
+                }
                 if wake(&app, event).await {
                     done.push(event.task_id);
                 }
@@ -493,4 +500,49 @@ pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<V
     result["phase"] = json!(task.phase);
     result["status"] = json!(task.status);
     Ok(result)
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use tiller_core::{Workbench, store};
+    use tiller_providers::PiRuntime;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn completion_is_not_delivered_until_it_is_journaled_and_retries_after_storage_recovers() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let chat = super::super::new_chat(session.id.clone(), None);
+        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], ..Workbench::default() }).unwrap();
+        let pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let runner = super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        let pending = &app.background.pending;
+        fs::remove_dir(pending).unwrap();
+        fs::write(pending, b"temporarily unavailable").unwrap();
+        listen(app);
+        let task = app.background.manager.launch_with(LaunchRequest { chat_id: session.id.clone(), project_dir: project.path().to_path_buf(), script: "printf completed".into() }, |_| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", "printf completed"]); command
+        }).await.unwrap();
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(format!("background:{}.json", task.task_id));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if app.background.manager.list(&session.id).await.iter().any(|task| !matches!(task.phase, tiller_background_tasks::TaskPhase::Starting | tiller_background_tasks::TaskPhase::Running)) { break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        assert!(!mailbox.exists(), "a completion must not be acknowledged before its journal is durable");
+        fs::remove_file(pending).unwrap(); fs::create_dir(pending).unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !mailbox.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        let delivery: Value = serde_json::from_slice(&fs::read(&mailbox).unwrap()).unwrap();
+        assert_eq!(delivery["target"], session.id);
+        assert!(delivery["text"].as_str().unwrap().contains("passed"));
+    }
 }
