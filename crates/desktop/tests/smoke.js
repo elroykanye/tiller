@@ -389,10 +389,8 @@ async function soloTask() {
   // A file shows as an editor labelled "Editor <path>"; the "Code workspace" section around it is not a file.
   const opened = await waitFor(() => code.querySelector('section[aria-label^="Editor "]') ?? code.querySelector('ul[aria-label="Project files"] button'), 'Code shows neither a file nor the file chooser', 150);
   if (opened.tagName === 'BUTTON') {
-    // The chooser's tree sits under "Browse folders", closed at first: open it the way a person does.
-    const browse = code.querySelector('details');
-    if (browse && !browse.open) await realClick(browse.querySelector('summary'), 'Browse folders in the Code tab chooser');
-    await waitFor(() => browse?.open, 'Browse folders did not open');
+    // With no file open the chooser shows the tree open and ready (Manager, 7 Dec): no folded section to open first.
+    if (code.querySelector('details:not([open]) ul[aria-label="Project files"]')) throw Error('The Code tab hides its file tree in a closed section while no file is open');
     named(code, 'button', 'README.md')?.scrollIntoView({ block: 'center' });
     await realClick(named(code, 'button', 'README.md'), 'README.md in the Code tab chooser');
     await editorShows('README.md', 'Desktop Markdown', 'Code did not open README.md from its chooser');

@@ -19,3 +19,13 @@ it('focuses quick open when Ctrl P is pressed', () => {
   fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
   expect(screen.getByRole('searchbox', { name: 'Find a file to open' })).toHaveFocus();
 });
+it('shows the project tree open and ready to click while no file is open (Manager, 7 Dec)', () => {
+  render(<CodeWorkspace project="p" />);
+  const tree = screen.getByText('Tree');
+  expect(tree.closest('details')).toBeNull();
+  expect(screen.queryByText('Browse folders')).toBeNull();
+});
+it('keeps the tree under Browse folders once a file is open, so the editor has the room', () => {
+  render(<CodeWorkspace project="p" initialPath="README.md" />);
+  expect(screen.getByText('Tree').closest('details')).not.toBeNull();
+});
