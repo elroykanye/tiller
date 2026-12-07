@@ -454,6 +454,10 @@ async function teamsParked(project, teams) {
   const letters = Math.round(document.querySelector('section[aria-label="Team channel"] .c-msgs').getBoundingClientRect().height);
   trace(`Parked banner ${bannerHeight} px high; the letters below it ${letters} px`);
   if (bannerHeight > 64) throw Error('The Planning stopped banner is ' + bannerHeight + ' px high, taking the letters\' room (' + letters + ' px)');
+  // MGR 7 Dec: the Manager column says what the banner says while the plan is parked.
+  const chip = () => document.querySelector('section[aria-label="Manager"] .c-lh')?.textContent.trim() ?? '';
+  if (!chip().includes('stopped · no plan')) throw Error('The Manager column reads "' + chip() + '" while the banner says the Manager stopped');
+  trace(`Parked Manager column: "${chip()}"`);
   await frame('parked-banner');
   trace(`Parked: the engine reports planningStopped ${parked.planningStopped}, Manager ${parked.manager.status}; the banner reads "${banner.textContent.trim()}"`);
 
@@ -464,6 +468,8 @@ async function teamsParked(project, teams) {
   const retried = await walkWait(async () => { const t = await now(); return t.planningStopped !== true && t; }, 'Request a new plan did not reach the engine')
     .catch(async e => { throw Error(e.message + '. Engine: ' + brief(await now())); });
   await walkWait(() => !document.querySelector('[aria-label="Planning stopped"]'), 'The banner stayed after Request a new plan');
+  if (chip().includes('stopped · no plan')) throw Error('The Manager column still reads "' + chip() + '" after Request a new plan');
+  trace(`After Request a new plan the Manager column reads "${chip()}"`);
   await frame('parked-banner-cleared');
   trace(`Request a new plan: the engine reports planningStopped ${retried.planningStopped}, plan generation ${retried.planGeneration}, Manager ${retried.manager?.status}; the banner is gone`);
 

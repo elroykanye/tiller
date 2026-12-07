@@ -4,7 +4,7 @@ import type { Lane, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import {
   askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, letterAuthor, modelLabel, needsYouCount,
-  openInbox, parseMention, ruleTag, sourceLabel, teamManagerState,
+  MANAGER_LABEL, openInbox, parseMention, ruleTag, sourceLabel, teamManagerState,
 } from './team-model';
 
 const team = (): Team => structuredClone(mockSnapshot.teams[0]);
@@ -87,6 +87,16 @@ describe('manager column', () => {
     t.state = 'paused';
     expect(teamManagerState(t)).toBe('paused');
     t.state = 'planning';
+    expect(teamManagerState(t)).toBe('planning');
+  });
+  // MGR 7 Dec (parked-banner.png): the chip read "planning" while the channel said the Manager stopped. While the engine
+  // has the plan parked (planningStopped, 699bb00), the chip says what the banner says.
+  it('is stopped with no plan while the engine has the plan parked, and planning again once it is retried', () => {
+    const t = team();
+    t.state = 'planning'; t.plan = null; t.planningStopped = true;
+    expect(teamManagerState(t)).toBe('plan_stopped');
+    expect(MANAGER_LABEL[teamManagerState(t)]).toBe('stopped · no plan');
+    t.planningStopped = false;
     expect(teamManagerState(t)).toBe('planning');
   });
 });

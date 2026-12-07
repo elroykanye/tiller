@@ -9,19 +9,19 @@ import { formatTokens } from './teams-adapter';
 import type { TaskState } from './sample';
 
 export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
-export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'stopped';
+export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
 
 export const STATE_LABEL: Record<LaneShown, string> = {
   waiting: 'waiting on you', running: 'running', idle: 'idle', queued: 'queued', paused: 'paused', pausing: 'pausing',
   stopped: 'stopped', interrupted: 'interrupted',
 };
 export const MANAGER_LABEL: Record<ManagerShown, string> = {
-  paused: 'paused', waiting: 'waiting on you', running: 'working', planning: 'planning', stopped: 'stopped',
+  paused: 'paused', waiting: 'waiting on you', running: 'working', planning: 'planning', plan_stopped: 'stopped · no plan', stopped: 'stopped',
 };
 /** The drawn symbol (DESIGN.md, Shapes) that goes with each lane state; always paired with its word. */
 export const LANE_SYMBOL: Record<LaneShown | ManagerShown, TaskState> = {
   running: 'running', waiting: 'needs', queued: 'queued', paused: 'paused', pausing: 'paused', stopped: 'stopped',
-  interrupted: 'stopped', idle: 'done', planning: 'queued',
+  interrupted: 'stopped', idle: 'done', planning: 'queued', plan_stopped: 'stopped',
 };
 export const CARD_LABEL: Record<TaskState, string> = {
   needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
@@ -116,6 +116,8 @@ export function teamManagerState(team: Team): ManagerShown {
   if (team.state === 'paused') return 'paused';
   if (team.state === 'stopped') return 'stopped';
   if (team.state === 'awaiting_approval' || openInbox(team).some((i) => i.kind === 'plan')) return 'waiting';
+  // The engine parked the plan (planningStopped, 699bb00): the chip says what the channel's banner says (MGR 7 Dec).
+  if (team.state === 'planning' && !team.plan && team.planningStopped === true) return 'plan_stopped';
   if (team.state === 'planning') return 'planning';
   return 'running';
 }

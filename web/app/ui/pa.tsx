@@ -163,7 +163,7 @@ export function usePaOverview(client: TeamsClient, projects: { id: string; name:
 }
 
 const MANAGER_WORD: Record<ReturnType<typeof teamManagerState>, string> = {
-  running: 'Manager working', waiting: 'Manager waits for you', planning: 'Manager planning', paused: 'Paused', stopped: 'Stopped',
+  running: 'Manager working', waiting: 'Manager waits for you', planning: 'Manager planning', plan_stopped: 'Manager stopped · no plan', paused: 'Paused', stopped: 'Stopped',
 };
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 

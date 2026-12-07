@@ -356,3 +356,14 @@ describe('a stopped lane says what it handed over (audit #8)', () => {
     expect(lane).not.toHaveTextContent(/handover is in the channel/);
   });
 });
+
+describe('the Manager column while the plan is parked', () => {
+  // MGR 7 Dec: the board and the channel agree; the chip says what the Planning stopped banner says.
+  it('reads stopped · no plan while the engine has the plan parked', () => {
+    const t = team(); t.state = 'planning'; t.plan = null; t.planningStopped = true;
+    setup({ team: t });
+    const manager = screen.getByRole('region', { name: 'Manager' });
+    expect(manager).toHaveTextContent('stopped · no plan');
+    expect(manager).not.toHaveTextContent(/^planning/);
+  });
+});
