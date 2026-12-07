@@ -117,6 +117,15 @@ fn tour_reply(messages: &[Value]) -> (Option<(&'static str, Value)>, Option<&'st
         };
     }
     if all.contains("Tour demo") {
+        // The plan is submitted once per conversation. The engine wakes the manager again for its periodic checks (frame
+        // 112: each wake re-submitted the plan and repeated "Plan submitted for your approval."), so a later wake only
+        // reports that it checked.
+        let planned_before = messages[..start].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+            .any(|c| c["function"]["name"] == "team_plan");
+        if planned_before {
+            let check = messages[..start].iter().filter(|m| m["role"] == "user").count();
+            return (None, None, format!("Check {check}: the team has nothing new since the plan."));
+        }
         if !invoked("team_plan") {
             return (Some(("team_plan", json!({"text":"Tidy the demo docs and helpers in three small steps.","tasks":[
                 {"title":"Write the demo CHANGELOG entry","laneId":null,"sourceRef":null},

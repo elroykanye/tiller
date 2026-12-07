@@ -59,9 +59,9 @@ describe('changing the permission from the conversation', () => {
     await user.click(task(new RegExp(first.title)));
     await user.click(screen.getByRole('button', { name: /Permission mode/ }));
     expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } });
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Allow edits…');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Edit auto…');
     rerender(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('allow_edits')} routes={{ onTeamCommand }} />);
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Edit auto');
   });
 
   it('shows each task its own lane permission, not one shared value', async () => {
@@ -74,9 +74,9 @@ describe('changing the permission from the conversation', () => {
     };
     render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} routes={{ onTeamCommand: vi.fn() }} />);
     await user.click(task(new RegExp(a.title)));
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Edit auto');
     await user.click(task(new RegExp(b.title)));
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Plan first');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Plan');
   });
 });
 

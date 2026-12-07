@@ -673,7 +673,14 @@ async function tourWalk() {
   // Every rail panel, names hidden and then shown.
   const names = [...(rail()?.querySelectorAll('button[data-panel]') ?? [])].map(b => b.getAttribute('aria-label'));
   for (const name of names) {
-    await T.step(`rail ${name}`, () => T.click(railButton(name)), () => side(), { mayNotChange: true, prototype: `panel-${{ Terminal: 'term' }[name] || name.toLowerCase()}` });
+    // Records has no prototype frame (it is TILLER-SPEC row 5, after the prototype), so it is walked without a parity pair.
+    await T.step(`rail ${name}`, () => T.click(railButton(name)), () => side(), { mayNotChange: true, prototype: name === 'Records' ? null : `panel-${{ Terminal: 'term' }[name] || name.toLowerCase()}` });
+    if (name === 'Records') {
+      // Each record view, as the engine reports it: the activity ledger, answered decisions, handover notes, the rules editor.
+      for (const view of ['Decisions', 'Handovers', 'Rules', 'Activity']) {
+        await T.step(`Records ${view}`, () => T.click(radioLabel(side(), view)), () => side()?.querySelector('section[aria-label="Records"]'), { mayNotChange: view === 'Activity' });
+      }
+    }
   }
   await T.step('rail names shown', () => T.click(T.byLabel('Show panel names', rail())), () => rail());
   for (const name of names) await T.step(`rail ${name} named`, () => T.click(railButton(name)), () => side(), { mayNotChange: true });

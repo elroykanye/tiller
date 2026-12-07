@@ -299,6 +299,11 @@ describe('the lane permissions tag on an inbox card', () => {
     const tag = screen.getAllByText(/^lane permissions:/)[0];
     expect(tag).toHaveAttribute('data-tip', tag.textContent ?? '');
   });
+  it('names the lane’s mode short and in the chat vocabulary, so it fits the card (frame 112)', () => {
+    setup({ pendingEdits: mockSnapshot.pendingEdits ?? [] });
+    const tag = screen.getAllByText(/^lane permissions:/)[0];
+    expect(tag.textContent).toMatch(/^lane permissions: (Full auto|Edit auto|Plan|Ask before edits)$/);
+  });
 });
 
 describe('an edit waiting on the board', () => {

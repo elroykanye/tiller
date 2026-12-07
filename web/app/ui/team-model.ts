@@ -29,8 +29,8 @@ export const CARD_LABEL: Record<TaskState, string> = {
 };
 
 export const MODES: { id: LaneSpec['mode']; label: string }[] = [
-  { id: 'ask_edits', label: 'Ask before edits' }, { id: 'allow_edits', label: 'Allow edits' },
-  { id: 'plan_first', label: 'Plan first' }, { id: 'allow_all', label: 'Allow everything' },
+  { id: 'ask_edits', label: 'Ask before edits' }, { id: 'allow_edits', label: 'Edit auto' },
+  { id: 'plan_first', label: 'Plan' }, { id: 'allow_all', label: 'Full auto' },
 ];
 export const ENVS: { id: LaneSpec['environment']; label: string }[] = [
   { id: 'worktree', label: 'Git worktree' }, { id: 'docker', label: 'Docker' }, { id: 'project', label: 'This folder' },

@@ -41,7 +41,7 @@ describe('the task header chips', () => {
     expect(within(h).queryByText(/·/)).toBeNull();
     expect(within(h).queryByText(/not reported/i)).toBeNull();
     expect(within(h).queryByText(/^\+/)).toBeNull();
-    expect(within(h).queryByText(/Ask before|Allow|Plan first/)).toBeNull();
+    expect(within(h).queryByText(/Ask before|Allow|Full auto|Edit auto|Plan\b/)).toBeNull();
   });
 });
 
@@ -130,7 +130,7 @@ describe('the status bar', () => {
     const s = status();
     expect(s).not.toHaveTextContent(/Context/);
     expect(s).not.toHaveTextContent(/Today/);
-    expect(s).not.toHaveTextContent(/Ask before|Allow|Plan first/);
+    expect(s).not.toHaveTextContent(/Ask before|Allow|Full auto|Edit auto|Plan\b/);
   });
 });
 

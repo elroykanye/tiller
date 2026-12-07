@@ -59,7 +59,9 @@ button.c-lname:hover { color: var(--teal); }
 .c-bud-scale s[data-on='true'] { background: var(--teal); }
 .c-bud[data-hot='true'] .c-bud-scale s[data-on='true'] { background: var(--orange); }
 .c-bud em { font: 400 11px var(--mono); font-style: normal; }
-.c-team-bud { width: 150px; }
+.c-team-bud { /* Frame 112: a fixed 150px wrapped "0 / 2M team budget today" onto two lines; the scale keeps 60px and the text one line. */ width: auto; }
+.c-team-bud .c-bud-scale { flex: 0 0 60px; }
+.c-team-bud em { white-space: nowrap; }
 
 /* task cards (proto .bc 257-260/386-389/588/696/698, .mv 387-388) */
 .c-bc { position: relative; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; margin-top: 2px; text-align: left; width: 100%; color: var(--ink-2); }
@@ -102,7 +104,7 @@ button.c-lname:hover { color: var(--teal); }
 .c-rule-tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--ink-3); margin-left: auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* team channel (proto .chan 412-425/550/601-603/707-709) */
-.c-chan { /* The main conversation (Manager, frame 258): a viewport-sized default, resizable from .c-chan-edge into --chan-h. */ position: relative; border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: var(--chan-h, clamp(240px, 42vh, 460px)); min-height: 0; }
+.c-chan { /* The main conversation (Manager, frames 258 and 112): a third of the window by default so the board above stays usable, resizable from .c-chan-edge into --chan-h. */ position: relative; border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: var(--chan-h, clamp(200px, 32vh, 400px)); min-height: 0; }
 .c-chan-edge { /* The resize grip on the channel's top border. */ position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; z-index: 2; }
 .c-chan-edge:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
 .c-chan[data-min='true'] { height: 36px; }

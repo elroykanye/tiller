@@ -214,7 +214,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     return (
       <article key={e.id} className="c-inb" aria-label={`Apply edit to ${e.path}`}>
-        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode).toLowerCase()}`}>lane permissions: {modeLabel(lane.mode).toLowerCase()}</span>}</div>
+        <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode)}`}>lane permissions: {modeLabel(lane.mode)}</span>}</div>
         <b>Apply edit to {e.path}</b>
         <div className="c-inb-acts">
           {onAnswerEdit && <>

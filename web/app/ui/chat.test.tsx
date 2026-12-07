@@ -160,9 +160,9 @@ describe('the composer', () => {
 
   it('says a change is pending until the engine reports the new permission', () => {
     const { rerender } = render(<ChatView conversation={base()} modePending="allow_edits" onModeChange={vi.fn()} onAnswer={vi.fn()} />);
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Allow edits…');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Edit auto…');
     rerender(<ChatView conversation={base({ policy: { ...policy, mode: 'allow_edits' } })} modePending={null} onModeChange={vi.fn()} onAnswer={vi.fn()} />);
-    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Allow edits');
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Edit auto');
   });
 
   it('does not offer a permission change it cannot make, and says the permission was not reported', async () => {

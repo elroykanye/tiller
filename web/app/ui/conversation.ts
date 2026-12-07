@@ -4,11 +4,13 @@ import type { EditPrompt, InboxItem, LaneSpec, NativeConversation, NativeEntry }
 import type { Chat, Run } from '../../lib/runner';
 
 export type PermissionMode = LaneSpec['mode'];
+// The spec's names, the same as a chat's mode (TILLER-SPEC section 2; Manager, frame 112). ask_edits has no spec name: it
+// is an engine mode a lane may still carry, so it keeps its plain description.
 export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: 'ask_edits', label: 'Ask before edits' },
-  { value: 'allow_edits', label: 'Allow edits' },
-  { value: 'plan_first', label: 'Plan first' },
-  { value: 'allow_all', label: 'Allow everything' },
+  { value: 'allow_edits', label: 'Edit auto' },
+  { value: 'plan_first', label: 'Plan' },
+  { value: 'allow_all', label: 'Full auto' },
 ];
 
 export type DiffLine = { kind: 'context' | 'added' | 'removed'; old: number | null; new: number | null; text: string };

@@ -40,6 +40,15 @@ describe('the board at 900 and 1360 (frame 258)', () => {
     expect(rule).not.toMatch(/height:\s*196px/);
     expect(rule).toMatch(/height:\s*var\(--chan-h,\s*clamp\(/);
   });
+  it('the channel default leaves the board usable at 860px tall: at most a third of the window (frame 112)', () => {
+    const m = /clamp\((\d+)px,\s*(\d+)vh,\s*(\d+)px\)/.exec(ruleFor(css('look-team.css'), '.c-chan'))!;
+    expect(Number(m[2])).toBeLessThanOrEqual(33);
+    expect(Number(m[3])).toBeLessThanOrEqual(400);
+  });
+  it('the header budget chip stays on one line (frame 112)', () => {
+    expect(ruleFor(css('look-team.css'), '.c-team-bud')).not.toMatch(/width:\s*\d+px/);
+    expect(ruleFor(css('look-team.css'), '.c-team-bud em')).toMatch(/white-space:\s*nowrap/);
+  });
   it('on a narrow board the long header buttons drop their labels so Stop stays on the first row', () => {
     expect(css('look-team.css')).toMatch(/@container board \(max-width: \d+px\)\s*\{\s*\.c-team-btns \.c-tbtn-label\s*\{[^}]*display:\s*none/);
     expect(ruleFor(css('look-team.css'), '.c-board')).toMatch(/container:\s*board \/ inline-size/);
