@@ -7,7 +7,7 @@ import {
   Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, Sparkles,
   PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
-import { ActionIcon, Badge, Box, Button, Group, Progress, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
 import { EmptyState } from './layout-parts';
@@ -672,16 +672,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
             leftSection={<Kanban size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Board</span></Button>
           {!team && <Text id="c-board-why" size="xs" c="dimmed">No team yet</Text>}
-          {workspace.spendToday && (
-            <Group gap={8} wrap="nowrap" className={classes.meter}>
-              {workspace.budget && workspace.budget.limit > 0 && (
-                <Progress.Root size={4} className={classes.meterBar}>
-                  <Progress.Section color="var(--teal)" value={Math.min(100, Math.round((workspace.budget.used / workspace.budget.limit) * 100))} aria-label="Team tokens used today" />
-                </Progress.Root>
-              )}
-              <span>{workspace.spendToday}</span>
-            </Group>
-          )}
+          {/* The day's team budget has one global place, the status bar (Manager, frame 120). */}
           <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}
             w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
             <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}

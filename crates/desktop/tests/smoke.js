@@ -102,7 +102,7 @@ async function realInput() {
   await waitFor(() => segment(main, 'Claude')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new chat');
   await realClick(segment(main, 'GPT'), 'GPT on the chats home');
   let dialog;
-  // The bell, at its centre and at its left edge next to the spend meter; then its neighbour, the theme toggle.
+  // The bell, at its centre and at its left edge; then its neighbour, the theme toggle.
   const bell = () => document.querySelector('button[aria-label$="need you"]');
   for (const at of ['centre', 'left-edge']) {
     await realClick(bell(), 'the bell', at);

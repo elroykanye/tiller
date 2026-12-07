@@ -22,8 +22,6 @@
 }
 .searchLabel { flex: 1; text-align: left; }
 .needsCount { color: var(--orange); margin-left: 4px; }
-.meter { /* prototype .meter: a 44px teal bar and the figure in sans 12px. */ display: flex; align-items: center; gap: 7px; padding: 0 8px; flex: none; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
-.meterBar { width: 44px; background: var(--line); }
 .tbLabel { white-space: nowrap; font-size: 12.5px; }
 
 .workspace { display: flex; min-height: 0; }
@@ -117,12 +115,10 @@
 .railNamed[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 .railToggle { margin-top: auto; align-self: center; }
 
-/* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut.
-   The token meter goes whole: a bar without its figure says nothing. */
+/* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut. */
 @media (max-width: 1180px) {
   .tbLabel, .searchLabel, .statusLow { display: none; }
   .search { width: auto; }
-  .meter { display: none; }
 }
 
 .right { position: relative; }

@@ -25,7 +25,7 @@ describe('the PA screen', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent('Release');
     expect(rows[0]).toHaveTextContent('tiller');
-    expect(rows[0]).toHaveTextContent('120k / 1M tokens today');
+    expect(rows[0]).toHaveTextContent('120k / 1M team budget today');
     expect(rows[1]).toHaveTextContent('Docs');
     expect(rows[1]).toHaveTextContent('site');
     expect(rows[1]).toHaveTextContent('no daily cap');
@@ -70,6 +70,10 @@ describe('the PA screen', () => {
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} />);
     const box = screen.getByRole('textbox', { name: 'Message PA' });
     expect(box).toBeDisabled();
+    // The whole box is greyed with the reason inside it, so it never reads as a live chat whose Send is broken (frame 120).
+    const shell = box.closest('.c-pa-box')!;
+    expect(shell).toHaveAttribute('data-disabled', 'true');
+    expect(shell).toContainElement(document.getElementById('c-pa-why'));
     expect(box).toHaveAccessibleDescription('PA needs its own session in the engine, which is not there yet. Until then this page shows what every team reports.');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });

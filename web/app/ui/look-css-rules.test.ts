@@ -94,10 +94,8 @@ describe('narrow widths (Manager frame review of run 3, 900 wide)', () => {
     expect(ruleFor(css('look.css'), '.c-composer')).toMatch(/container-type:\s*inline-size/);
     expect(css('look.css')).toMatch(/@container \(max-width: 560px\)\s*\{\s*\.c-hints > span:not\(\.c-hints-keep\)\s*\{\s*display:\s*none/);
   });
-  it('hides the whole token meter, never a bare bar, when the title bar is narrow', () => {
-    const narrow = css('frame.module.css').split('@media (max-width: 1180px)')[1] ?? '';
-    expect(narrow).toMatch(/\.meter\s*\{\s*display:\s*none/);
-    expect(narrow).not.toMatch(/\.meter p\s*\{\s*display:\s*none/);
+  it('has no title-bar token meter at any width: the day’s budget lives in the status bar alone (Manager, frame 120)', () => {
+    expect(css('frame.module.css')).not.toMatch(/\.meter\b/);
   });
 });
 

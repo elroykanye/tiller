@@ -65,11 +65,14 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
     <div className="c-pa">
       <Title order={1} className="c-home-title">PA</Title>
       <p className="c-meta">Your main chat over every team.</p>
-      <div className="c-cbox c-home-box">
-        <textarea aria-label="Message PA" rows={2} disabled aria-describedby="c-pa-why" placeholder="Ask PA about any team." />
-        <div className="c-crow"><span className="c-crow-fill" /><Button variant="filled" type="button" disabled aria-describedby="c-pa-why">Send</Button></div>
+      {/* Greyed as a whole with the reason inside, so it never reads as a live chat whose Send is broken (frame 120). */}
+      <div className="c-cbox c-home-box c-pa-box" data-disabled="true">
+        <textarea aria-label="Message PA" rows={2} disabled aria-describedby="c-pa-why" placeholder="PA is not running yet." />
+        <div className="c-crow">
+          <p id="c-pa-why" className="c-meta c-pa-why">PA needs its own session in the engine, which is not there yet. Until then this page shows what every team reports.</p>
+          <Button variant="default" type="button" disabled aria-describedby="c-pa-why">Send</Button>
+        </div>
       </div>
-      <p id="c-pa-why" className="c-meta c-home-note">PA needs its own session in the engine, which is not there yet. Until then this page shows what every team reports.</p>
       <section className="c-home-recent" aria-labelledby="c-pa-teams-h">
         <h2 id="c-pa-teams-h" className="c-home-h">Every team</h2>
         {overview.failed.length > 0 && (
@@ -88,7 +91,7 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
                     <div className="c-pa-name"><b>{team.name}</b> <span className="c-meta">· {projectName}</span></div>
                     <div className="c-meta">
                       {MANAGER_WORD[teamManagerState(team)]} · {working} of {team.lanes.length} lanes working
-                      {' · '}{budgetText(team.budget, 'tokens today')}
+                      {' · '}{budgetText(team.budget, 'team budget today')}
                       {waiting > 0 && <> · <b>{counted(waiting, 'decision', 'decisions')} for you</b></>}
                     </div>
                     {currentProject && projectId !== currentProject

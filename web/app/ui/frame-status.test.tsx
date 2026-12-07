@@ -146,18 +146,13 @@ describe('an empty conversation says why', () => {
   });
 });
 
-// The title-bar meter is a bar plus the figure (prototype .bud), drawn only from measured numbers.
-describe('the title-bar token meter', () => {
-  it('draws a bar for the share used, beside the figure', () => {
-    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '439k / 2M tokens', budget: { used: 439_000, limit: 2_000_000, estimated: false } }} />);
-    const bar = within(screen.getByRole('banner')).getByRole('progressbar', { name: 'Team tokens used today' });
-    expect(bar).toHaveAttribute('aria-valuenow', '22');
-    expect(within(screen.getByRole('banner')).getByText('439k / 2M tokens')).toBeInTheDocument();
-  });
-
-  it('draws no bar without measured numbers', () => {
-    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '' }} />);
+// The day's team budget has one global place, the status bar (Manager, frame 120: it showed in three places at once).
+describe('the team budget', () => {
+  it('is in the status bar and not in the title bar', () => {
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '439k of 2M team budget', budget: { used: 439_000, limit: 2_000_000, estimated: false } }} />);
+    expect(within(screen.getByRole('banner')).queryByText(/team budget/)).toBeNull();
     expect(within(screen.getByRole('banner')).queryByRole('progressbar')).toBeNull();
+    expect(within(status()).getByRole('button', { name: 'Spend today 439k of 2M team budget' })).toBeInTheDocument();
   });
 });
 
