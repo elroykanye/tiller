@@ -39,6 +39,36 @@ describe('PA in the frame', () => {
     expect(screen.getByRole('button', { name: 'PA: oversight of every team' })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  // Tour 299-300 at 900 (7 Dec): below 1000px the side panel is a drawer that closes on a press outside it, and the PA
+  // button sits outside it in the title bar, so its press closed PA and its click opened it again: PA stayed over the
+  // board and hid New team. The PA button closes the drawer it opened.
+  it('closes again on a second click in the narrow drawer', async () => {
+    const setWidth = (w: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: w }); window.dispatchEvent(new Event('resize')); };
+    const { user } = setup();
+    setWidth(900);
+    try {
+      await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+      expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+      expect(screen.queryByRole('textbox', { name: 'Message PA' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'PA: oversight of every team' })).toHaveAttribute('aria-pressed', 'false');
+    } finally { setWidth(1024); }
+  });
+
+  // Tour 134-136 (7 Dec): PA opened and closed on the board came back in the task's side panel when a task opened. Closed
+  // PA stays closed: the task's side panel shows what it showed before PA.
+  it('stays closed after it was closed on the board, and the task’s side panel shows its own panel again', async () => {
+    const { user } = setup();
+    const before = within(side()).getByRole('heading', { level: 2 }).textContent;
+    await user.click(screen.getByRole('button', { name: 'Board: manager and lanes' }));
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button').find((b) => b.hasAttribute('data-task'))!);
+    expect(screen.queryByRole('textbox', { name: 'Message PA' })).toBeNull();
+    expect(within(side()).getByRole('heading', { level: 2 })).toHaveTextContent(before!);
+  });
+
   it('opens from the top bar and lists the teams of every project', async () => {
     const { snapshot, user } = setup();
     expect(snapshot).not.toHaveBeenCalled();

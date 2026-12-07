@@ -222,6 +222,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [codeVisited, setCodeVisited] = useState(false);
   const [lastCodeProject, setLastCodeProject] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelKey>('changes');
+  // The panel PA replaced: closing PA brings it back, so a closed PA does not reappear in another view's side panel
+  // (tour 134-136: closed on the board, back on the next task).
+  const beforePa = useRef<Exclude<PanelKey, 'pa'>>('changes');
+  const leavePa = () => setPanel((p) => (p === 'pa' ? beforePa.current : p));
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
   // The side panel on a task: open by default; a second click on its rail button closes it (prototype panel(p)). When the
@@ -632,14 +636,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const panelShown = onBoard ? boardPanel : taskPanel;
   const pickPanel = (key: PanelKey) => {
     chooseDesk('developer');
-    if (!onBoard) { if (taskPanel && panel === key) { setTaskPanel(false); return; } setPanel(key); setTaskPanel(true); return; }
-    if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
+    if (key === 'pa' && panel !== 'pa') beforePa.current = panel;
+    if (!onBoard) { if (taskPanel && panel === key) { setTaskPanel(false); leavePa(); return; } setPanel(key); setTaskPanel(true); return; }
+    if (boardPanel && panel === key && !laneId) { setBoardPanel(false); leavePa(); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
   const panelLabel = panel === 'pa' ? 'PA' : PANELS.find((p) => p.key === panel)?.label ?? '';
   // Open a panel in the side, also on the board (a status-bar item or the command menu).
   // Opens the panel where you are: on a task its pick does not carry onto the board, which starts without a side panel.
-  const showPanel = (key: PanelKey) => { setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
+  const showPanel = (key: PanelKey) => { if (key === 'pa' && panel !== 'pa') beforePa.current = panel; setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
   // Names beside the rail icons, remembered across restarts.
   const [railNames, setRailNames] = useLocalStorage<boolean>({ key: 'tiller.railNames', defaultValue: false, getInitialValueInEffect: false });
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
@@ -696,7 +701,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   </>);
   // The drawer closes on Esc (focus back to its rail button), on a click outside it and the rail, or on its rail button.
   const sideRef = useRef<HTMLElement>(null);
-  const closeSide = useCallback(() => { setLaneId(null); setBoardPanel(false); setTaskPanel(false); }, []);
+  const closeSide = useCallback(() => { setLaneId(null); setBoardPanel(false); setTaskPanel(false); setPanel((p) => (p === 'pa' ? beforePa.current : p)); }, []);
   const drawerOpen = narrow && sideOpen;
   // A drawer that opened something in the task pane gets out of its way (run 6, 202/206 at 900); a wide column stays.
   function leaveDrawer() { if (narrow) closeSide(); }
@@ -707,7 +712,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       e.preventDefault(); closeSide();
       sideRef.current?.querySelector<HTMLElement>(`[data-panel="${panel}"]`)?.focus();
     };
-    const onDown = (e: MouseEvent) => { if (sideRef.current && !sideRef.current.contains(e.target as Node)) closeSide(); };
+    // A press on a button that toggles the side panel from outside it (PA in the title bar) is left to that button's click,
+    // which closes what it opened; closing here first made the click open it again (tour 299-300 at 900).
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as Element | null)?.closest?.('[data-side-toggle]')) return;
+      if (sideRef.current && !sideRef.current.contains(e.target as Node)) closeSide();
+    };
     document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onDown);
     return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown); };
@@ -753,7 +763,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <div className={classes.tbRight}>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
-          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={paOpen} onClick={() => pickPanel('pa')} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
+          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={paOpen} data-side-toggle onClick={() => pickPanel('pa')} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
