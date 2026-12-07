@@ -96,7 +96,10 @@ fn tour_reply(messages: &[Value]) -> (Option<(&'static str, Value)>, Option<&'st
     };
     let latest = users.iter().rev().find(|u| u.contains("Work on the approved team task")).cloned().unwrap_or_default();
     if !latest.is_empty() {
-        let task = latest.split("\"taskId\"").nth(1).and_then(|rest| rest.split('"').nth(1)).unwrap_or_default().to_owned();
+        // The id after "taskId", whether the task JSON is plain or escaped inside the message (\"taskId\":\"…\").
+        let task: String = latest.split("taskId").nth(1).unwrap_or_default()
+            .trim_start_matches(|c: char| c == '\\' || c == '"' || c == ':' || c.is_whitespace())
+            .chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         return match steps {
             0 => (Some(("read", json!({"path":"README.md"}))), None, String::new()),
             1 => (Some(("write", json!({"path":"CHANGELOG.md","content":"# Changelog\n\n- Demo entry written by a lane.\n"}))), None, String::new()),
@@ -390,5 +393,12 @@ fn fixture_self_check() {
     assert_eq!(args["taskId"], "task-b", "team_finish must name the second task");
     messages.extend([call("team_finish"), tool()]);
     assert!(tour_reply(&messages).0.is_none(), "after its own team_finish the lane only answers");
-    println!("fixture self-check: a lane's second assignment finishes task-b");
+    // The engine's real assignment carries the task as escaped JSON inside the message (run 4 frame 153: team_finish failed
+    // with no taskId, so the engine left the task Blocked). The id must be read from that shape too.
+    let real = json!({"role":"user","content":"Assigned project task. {\"from\":\"m\",\"message\":\"Work on the approved team task. Use team_finish to report.\n{\\\"checkpoint\\\":null,\\\"taskId\\\":\\\"28230ff6-0f0b-459a-a69c-5a080d5ca811\\\"}\"}"});
+    let escaped = vec![real, call("read"), tool(), call("write"), tool()];
+    let (next, _, _) = tour_reply(&escaped);
+    assert_eq!(next.expect("team_finish after read and write").1["taskId"], "28230ff6-0f0b-459a-a69c-5a080d5ca811",
+        "team_finish must name the task from the engine's escaped assignment");
+    println!("fixture self-check: a lane's second assignment finishes task-b, and the escaped assignment names its task");
 }

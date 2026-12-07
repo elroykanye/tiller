@@ -683,6 +683,12 @@ async function nativeTour() {
   await tourWalk();
   T.pass = '900';
   await T.resize(900, 860);
+  // Long after the plan was approved in the 1360 pass, every lane has finished its tasks with team_finish: none may be
+  // Blocked (run 4: the fixture's team_finish named no task and four tasks sat under BLOCKED). Grouped by status here.
+  await T.step('no team task left blocked', null, () => {
+    const labels = [...(T.find('nav[aria-label="Tasks"]')?.querySelectorAll('h2') ?? [])].map(h => h.textContent.trim());
+    return labels.length && !labels.some(l => /^blocked/i.test(l)) ? T.find('nav[aria-label="Tasks"]') : null;
+  });
   await tourWalk();
   // Back to the full width: every pane has to come back, with nothing left collapsed by the narrow pass.
   T.pass = 'restored';
