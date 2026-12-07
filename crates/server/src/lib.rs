@@ -83,6 +83,11 @@ use uuid::Uuid;
 
 type ResultJson = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+#[cfg(test)]
+fn fake_model_and_wake_script(marker: &str) -> String {
+    format!("case \" $* \" in *' --no-session '*) read -r line; printf '%s\\n' '{{\"type\":\"response\",\"id\":\"1\",\"command\":\"get_available_models\",\"success\":true,\"data\":{{\"models\":[{{\"provider\":\"openai-codex\",\"id\":\"fixture-gpt\"}},{{\"provider\":\"claude-code-cli\",\"id\":\"fixture-claude\"}}]}}}}';; *) printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/{marker}\";; esac\n")
+}
+
 struct App {
     runtime: PathBuf,
     ui_origin: String,
@@ -255,19 +260,17 @@ async fn get_chat_model_target(
             settings.profiles.chat.gpt_model.or(settings.gpt_model),
         )
     };
-    let selected = configured.unwrap_or_else(|| Engine::default_model(&provider));
-    let context = app
-        .engine
-        .subscription_models()
-        .await
-        .ok()
-        .and_then(|catalog| {
-            catalog
-                .context_labels
-                .get(&format!("{namespace}/{selected}"))
-                .cloned()
-        });
-    Ok(Json(json!({"model":selected,"catalog_context":context})))
+    match app.engine.subscription_models().await {
+        Ok(catalog) => {
+            let selected = catalog.resolve(&provider, configured.as_deref(), None);
+            let context = selected.as_ref().and_then(|id| catalog.context_labels.get(&format!("{namespace}/{id}"))).cloned();
+            let fallback = configured.as_ref().filter(|requested| selected.as_ref() != Some(*requested));
+            Ok(Json(json!({"model":selected,"requested_model":configured,"fallback_from":fallback,
+                "catalog_context":context,"unavailable_reason":if selected.is_none(){Some("Pi has no available model for this provider.")}else{None}})))
+        }
+        Err(reason) => Ok(Json(json!({"model":null,"requested_model":configured,"fallback_from":null,
+            "catalog_context":null,"unavailable_reason":reason}))),
+    }
 }
 
 async fn set_pi_settings(

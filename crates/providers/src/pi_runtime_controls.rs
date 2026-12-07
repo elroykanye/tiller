@@ -621,7 +621,7 @@ impl Engine {
         if let Some(dir) = managed.as_ref() {
             self.bind_managed(&mut command, dir, "desktop");
         }
-        let model = name.unwrap_or_else(|| Self::default_model(provider));
+        let model = self.resolve_subscription_model(provider, name.as_deref(), None).await?;
         command
             .current_dir(&directory)
             .args([

@@ -364,7 +364,7 @@ mod tests {
         let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
         store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/watch-started\"\n").unwrap();
+        fs::write(&fake_pi, super::super::fake_model_and_wake_script("watch-started")).unwrap();
         let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let watch = Watch { id: Uuid::new_v4(), chat: session.id.clone(), project: "p".into(), repository: "fixture/repo".into(), kind: "review".into(), number: 1, target: String::new(), start: 1, deadline: 2, interval: 30_000, next: 1, outcome: Some("Fixture event".into()), source_at: None, observed: Some(2), delivered: false, problem: None };

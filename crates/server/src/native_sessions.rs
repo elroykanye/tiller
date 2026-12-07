@@ -559,7 +559,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     if !ready{return None;}
     let mut command = app
         .engine
-        .terminal_session(&session.cwd, id, &provider, allow_edits, None)
+        .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None).await
         .ok()?;
     command
         .args(["--mode", "rpc"])

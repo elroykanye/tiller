@@ -41,6 +41,7 @@ pub struct Engine {
     pi_project_trust: std::sync::Mutex<HashMap<PathBuf, ProjectTrust>>,
     live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
     pi_package_jobs: tokio::sync::Mutex<()>,
+    model_cache: std::sync::Mutex<Option<(std::time::Instant, SubscriptionModels)>>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -65,7 +66,7 @@ pub enum ToolAccess {
     Routing,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SubscriptionModels {
     pub gpt: Vec<String>,
     pub claude: Vec<String>,
@@ -598,6 +599,7 @@ impl Engine {
             pi_workers: std::sync::Mutex::default(),
             live_pi: std::sync::Mutex::default(),
             pi_package_jobs: tokio::sync::Mutex::default(),
+            model_cache: std::sync::Mutex::default(),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -645,6 +647,7 @@ impl Engine {
             .unwrap_or_else(|error| error.into_inner());
         pi_settings::save(&self.assets, &settings)?;
         *saved = settings;
+        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.stop_idle_pi();
         Ok(())
     }
@@ -674,14 +677,6 @@ impl Engine {
         let version = manifest.get("version")?.as_str()?.to_owned();
         let catalog = fs::read_to_string(package.join("docs/settings.md")).ok()?;
         Some((version, catalog))
-    }
-
-    pub fn default_model(provider: &str) -> String {
-        if provider == "Claude" {
-            env::var("WORKBENCH_CLAUDE_MODEL").unwrap_or_else(|_| "haiku".into())
-        } else {
-            env::var("WORKBENCH_GPT_MODEL").unwrap_or_else(|_| "gpt-6-sol".into())
-        }
     }
 
     /// Ask Pi for configured models, including provider extensions, without starting a session.
@@ -740,7 +735,15 @@ impl Engine {
         let default = |configured: Option<String>, choices: &[String]| configured.filter(|id| choices.contains(id)).or_else(|| choices.first().cloned()).unwrap_or_default();
         models.default_gpt = default(settings.gpt_model, &models.gpt);
         models.default_claude = default(settings.claude_model, &models.claude);
+        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), models.clone()));
         Ok(models)
+    }
+
+    pub async fn resolve_subscription_model(&self, provider: &str, requested: Option<&str>, recommended: Option<&str>) -> Result<String, String> {
+        let cached = self.model_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(30)).map(|(_, models)| models.clone());
+        let models = match cached { Some(models) => models, None => self.subscription_models().await? };
+        models.resolve(provider, requested, recommended).ok_or_else(|| format!("Pi has no available {provider} model. Connect the provider or choose another model."))
     }
 
     /// Recover file metadata from a Pi transcript when both session IDs and the checkout match.
@@ -855,6 +858,33 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
+        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None)
+    }
+
+    pub async fn terminal_session_resolved(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+    ) -> Result<Command, String> {
+        let directory = self.managed_directory(id, cwd)?.ok_or("Unknown managed session")?;
+        let settings = self.settings();
+        let (profile, general) = if provider == "Claude" {
+            (settings.profiles.chat.claude_model.as_deref(), settings.claude_model.as_deref())
+        } else {
+            (settings.profiles.chat.gpt_model.as_deref(), settings.gpt_model.as_deref())
+        };
+        let exact = agent_model(&directory, provider)?;
+        let model = self.resolve_subscription_model(provider, exact.as_deref().or(profile).or(general), profile.or(general)).await?;
+        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, Some(&model))
+    }
+
+    fn terminal_session_with_model(
+        &self, cwd: &Path, id: &str, provider: &str, allow_edits: bool,
+        connectors: Option<McpSession<'_>>, resolved: Option<&str>,
+    ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
@@ -896,7 +926,7 @@ impl Engine {
             .arg("--extension")
             .arg(self.assets.join("lifecycle.mjs"));
         let profile = &settings.profiles.chat;
-        let model = if provider == "Claude" {
+        let configured = if provider == "Claude" {
             profile
                 .claude_model
                 .as_ref()
@@ -904,12 +934,11 @@ impl Engine {
         } else {
             profile.gpt_model.as_ref().or(settings.gpt_model.as_ref())
         }
-        .cloned()
-        .unwrap_or_else(|| Self::default_model(provider));
-        let model=if let Some(exact)=agent_model(&directory,provider)? {
-            command.env("TILLER_SELECTED_MODEL",&exact).env("TILLER_SELECTED_PROVIDER",namespace);
-            exact
-        }else{model};
+        .cloned();
+        let exact = agent_model(&directory, provider)?;
+        let model = resolved.map(str::to_owned).or(exact).or(configured)
+            .ok_or("Resolve this session's model from Pi before starting the terminal.")?;
+        command.env("TILLER_SELECTED_MODEL",&model).env("TILLER_SELECTED_PROVIDER",namespace);
         if let Some(thinking) = profile.thinking.flag().or_else(|| settings.thinking.flag()) {
             command.args(["--thinking", thinking]);
         }
@@ -1264,39 +1293,31 @@ impl Engine {
                 profile.gpt_model.as_deref()
             }
         });
-        let (namespace, selected_model) = if provider == "Claude" {
+        let (namespace, general_model) = if provider == "Claude" {
             command.arg("--extension").arg(&self.claude_bridge);
             command
                 .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
                 .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
             (
                 "claude-code-cli",
-                settings
-                    .claude_model
-                    .clone()
-                    .unwrap_or_else(|| Self::default_model("Claude")),
+                settings.claude_model.as_deref(),
             )
         } else {
             (
                 "openai-codex",
-                settings
-                    .gpt_model
-                    .clone()
-                    .unwrap_or_else(|| Self::default_model("GPT")),
+                settings.gpt_model.as_deref(),
             )
         };
         let model_override = chat_tools.as_ref().and_then(|tools| tools.model);
         let exact=managed.as_ref().map(|directory|agent_model(directory,provider)).transpose()?.flatten();
-        let selected_model = model_override.or(exact.as_deref()).or(profile_model).unwrap_or(&selected_model);
-        if exact.is_some() || model_override.is_some()
-            || profile_model.is_some()
-            || (provider == "Claude" && settings.claude_model.is_some())
-            || (provider != "Claude" && settings.gpt_model.is_some())
-        {
-            command
-                .env("TILLER_SELECTED_MODEL", selected_model)
-                .env("TILLER_SELECTED_PROVIDER", namespace);
+        let requested = model_override.or(exact.as_deref()).or(profile_model).or(general_model);
+        let selected_model = self.resolve_subscription_model(provider, requested, profile_model.or(general_model)).await?;
+        if let Some(requested) = requested.filter(|requested| *requested != selected_model) {
+            let note = format!("Pi could not use {requested}; using {selected_model} from its available models.");
+            observe(Some(&note), None);
         }
+        let selected_model = selected_model.as_str();
+        command.env("TILLER_SELECTED_MODEL", selected_model).env("TILLER_SELECTED_PROVIDER", namespace);
         command
             .args([
                 "--provider",
@@ -2308,6 +2329,11 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert_eq!(catalog.resolve("GPT", Some("stale-gpt"), Some("recommended-gpt")).unwrap(), "recommended-gpt");
         assert_eq!(catalog.resolve("GPT", Some("fresh-gpt"), Some("recommended-gpt")).unwrap(), "fresh-gpt");
         assert!(catalog.resolve("unknown", None, None).is_none());
+        assert_eq!(engine.resolve_subscription_model("GPT", Some("stale-gpt"), Some("recommended-gpt")).await.unwrap(), "recommended-gpt");
+        let session = engine.native_registry().create(state.path()).unwrap();
+        let command = engine.terminal_session_resolved(state.path(), &session.id, "GPT", false, None).await.unwrap();
+        let args: Vec<_> = command.as_std().get_args().map(|value| value.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--model", "fresh-gpt"]), "{args:?}");
         let json = serde_json::to_value(catalog).unwrap();
         assert!(json["available"].as_array().unwrap().iter().any(|model| model["provider"] == "custom" && model["id"] == "custom-model"));
         assert!(!json.to_string().contains("fixture-secret"));

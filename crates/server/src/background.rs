@@ -526,10 +526,11 @@ mod delivery_tests {
         store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
         // The stand-in records process launch; it does not contact a model provider.
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/headless-started\"\n").unwrap();
+        fs::write(&fake_pi, super::super::fake_model_and_wake_script("headless-started")).unwrap();
         let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
         let runner = super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let app = &runner.app;
+        assert_eq!(app.engine.resolve_subscription_model("GPT", None, None).await.unwrap(), "fixture-gpt");
         listen(app);
         let task = app.background.manager.launch_with(LaunchRequest { chat_id: session.id.clone(), project_dir: project.path().to_path_buf(), script: "printf completed".into() }, |_| {
             let mut command = tokio::process::Command::new("/bin/sh"); command.args(["-c", "printf completed"]); command

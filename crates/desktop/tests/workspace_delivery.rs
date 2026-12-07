@@ -3176,7 +3176,7 @@ async fn managed_terminal_and_desktop_share_native_history() {
     .unwrap()
     .with_pi(pi);
     let mut terminal = engine
-        .terminal_session(&cwd, id, "GPT", true, None)
+        .terminal_session_resolved(&cwd, id, "GPT", true, None).await
         .unwrap();
     let mut child = terminal
         .args(["--mode", "rpc"])
@@ -3478,9 +3478,9 @@ async fn native_task_wake_crosses_between_terminal_and_desktop_in_both_direction
         .await;
         let id = chat["id"].as_str().unwrap();
         let native = format!("/api/v1/projects/{project}/sessions/{id}");
-        let start_terminal = || {
+        let start_terminal = || async {
             let mut cmd = engine
-                .terminal_session(&cwd, id, "GPT", true, None)
+                .terminal_session_resolved(&cwd, id, "GPT", true, None).await
                 .unwrap();
             cmd.args(["--mode", "rpc"])
                 .stdin(Stdio::piped())
@@ -3492,7 +3492,7 @@ async fn native_task_wake_crosses_between_terminal_and_desktop_in_both_direction
         };
         let mut terminal = None;
         if starts_in_terminal {
-            let mut worker = start_terminal();
+            let mut worker = start_terminal().await;
             worker
                 .stdin
                 .as_mut()
@@ -3529,7 +3529,7 @@ async fn native_task_wake_crosses_between_terminal_and_desktop_in_both_direction
                 terminal.as_mut().unwrap().wait().await.unwrap();
                 request(&router, &format!("{native}/activate"), Some(json!({}))).await;
             } else {
-                terminal = Some(start_terminal());
+                terminal = Some(start_terminal().await);
                 while registry.owner(id).unwrap().is_none() {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
@@ -3988,7 +3988,7 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     let engine = tiller_providers::Engine::new(
         state,tiller_server::claude_executable(),installed.claude_bridge.clone()
     ).unwrap().with_pi(installed);
-    let terminal = engine.terminal_session(&cwd,id,"GPT",true,None).unwrap();
+    let terminal = engine.terminal_session_resolved(&cwd,id,"GPT",true,None).await.unwrap();
     assert_terminal_takeover(terminal,router,&live,&retry_epoch).await;
     let after_takeover = registry.entries(id).unwrap();
     assert_eq!(&after_takeover[..before_takeover.len()],before_takeover.as_slice());
@@ -4159,7 +4159,7 @@ async fn managed_terminal_loop_registers_once_in_the_desktop_calendar() {
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session(&cwd, id, "GPT", false, None)
+        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
         .unwrap();
     let mut child = cmd
         .args(["--mode", "rpc"])
@@ -4351,7 +4351,7 @@ signal.pidfd_send_signal(fd,signal.SIGKILL)
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session(&cwd, id, "GPT", false, None)
+        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
         .unwrap();
     let reply=tokio::time::timeout(Duration::from_secs(100),cmd.kill_on_drop(true).args(["--print","What two words did I want in the file? Reply with those words only. Do not write any files."]).output()).await.unwrap().unwrap();
     assert!(
@@ -4394,7 +4394,7 @@ async fn managed_terminal_denial_is_visible_on_desktop() {
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session(&cwd, id, "GPT", false, None)
+        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
         .unwrap();
     let mut child = cmd
         .args(["--mode", "rpc"])

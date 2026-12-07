@@ -22,6 +22,10 @@ async fn project_turn_keeps_pi_native_instruction_discovery() {
         &pi,
         r#"#!/bin/sh
 set -eu
+case " $* " in *' --mode rpc --no-session '*)
+    read -r request
+    printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"claude-code-cli","id":"sonnet"},{"provider":"claude-code-cli","id":"haiku"}]}}'
+    exit 0;; esac
 test -f CLAUDE.md
 disabled=0
 thinking=inherit
@@ -149,6 +153,10 @@ async fn pi_receives_oversize_text_on_stdin() {
         format!(
             r#"#!/bin/sh
 set -eu
+case " $* " in *' --mode rpc --no-session '*)
+    read -r request
+    printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"claude-code-cli","id":"sonnet"}}]}}}}'
+    exit 0;; esac
 while [ "$1" != -- ]; do shift; done
 test "$#" -eq 1
 test "${{TILLER_FRAMED_STDIN:-}}" = 1

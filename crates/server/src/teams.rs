@@ -339,6 +339,16 @@ mod starter_model_tests {
         runner.app.engine.save_settings(settings).unwrap();
         assert_eq!(desired_model(&runner.app, &team, Some(&lane)).unwrap().id, "actual-review-model");
     }
+
+    #[tokio::test]
+    async fn unavailable_team_model_falls_back_to_pis_available_choice() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let team = json!({"managerModel":{"provider":"openai-codex","id":"unsupported"},"tasks":[],"lanes":[],"limits":{"exhaustion":"pause"},"budget":{"used":0,"limit":100}});
+        assert!(desired_model(&runner.app, &team, None).is_err());
+        *runner.app.model_catalog.lock().await = Some((std::time::Instant::now(), json!({"gpt":["supported"],"default_gpt":"supported"})));
+        assert_eq!(desired_model(&runner.app, &team, None).unwrap().id, "supported");
+    }
 }
 
 #[cfg(test)]
@@ -483,7 +493,20 @@ fn desired_model(
             id: selected.ok_or("Pi has no available model for the opposite-vendor reviewer. Refresh its model catalog or select a review model.")?,
         }
     } else {
-        serde_json::from_value(requested.clone()).map_err(|_| "Choose an exact model")?
+        let requested: tiller_teams::Model = serde_json::from_value(requested.clone()).map_err(|_| "Choose an exact model")?;
+        let vendor = platform(&requested)?;
+        let settings = app.engine.settings();
+        let (choices_key, default_key, recommended) = if vendor == "Claude" {
+            ("claude", "default_claude", if lane.is_some() { settings.profiles.build.claude_model.or(settings.claude_model) } else { settings.profiles.chat.claude_model.or(settings.claude_model) })
+        } else {
+            ("gpt", "default_gpt", if lane.is_some() { settings.profiles.build.gpt_model.or(settings.gpt_model) } else { settings.profiles.chat.gpt_model.or(settings.gpt_model) })
+        };
+        let selected = app.model_catalog.try_lock().ok().and_then(|catalog| catalog.as_ref().and_then(|(_, value)| {
+            let choices = value[choices_key].as_array()?;
+            [Some(requested.id.as_str()), recommended.as_deref(), value[default_key].as_str()].into_iter().flatten()
+                .find(|id| !id.is_empty() && choices.iter().any(|choice| choice == *id)).map(str::to_owned)
+        })).ok_or("Pi has no available model for this team provider. Refresh the catalog or connect the provider.")?;
+        tiller_teams::Model { provider: requested.provider, id: selected }
     };
     if lane.is_some()
         && team["limits"]["exhaustion"] == "smaller"
@@ -492,6 +515,16 @@ fn desired_model(
         model=serde_json::from_value(team["limits"]["smallerModels"][&model.provider].clone()).map_err(|_|"Team budget reached. Configure a smaller model for this provider or raise the limit")?;
     }
     Ok(model)
+}
+
+async fn refresh_team_catalog(app: &App) -> Result<(), String> {
+    let mut cached = app.model_catalog.lock().await;
+    if cached.as_ref().is_some_and(|(at, value)| at.elapsed() < std::time::Duration::from_secs(30) && !value["error"].is_string()) {
+        return Ok(());
+    }
+    let catalog = app.engine.subscription_models().await?;
+    *cached = Some((std::time::Instant::now(), json!(catalog)));
+    Ok(())
 }
 
 /// Only desktop-created IDs can enter this function. Reconcile register, policy and
@@ -509,12 +542,7 @@ async fn bind(
         .and_then(|l| l["nextSessionId"].as_str())
         .or(lane_id)
         .unwrap_or(team_id);
-    if lane.is_some_and(|lane| lane["model"]["strategy"] == "opposite_vendor")
-        && app.model_catalog.lock().await.as_ref().is_none_or(|(at, value)| at.elapsed() >= std::time::Duration::from_secs(30) || value["error"].is_string())
-    {
-        let catalog = app.engine.subscription_models().await?;
-        *app.model_catalog.lock().await = Some((std::time::Instant::now(), json!(catalog)));
-    }
+    refresh_team_catalog(app).await?;
     let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
@@ -847,7 +875,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
             else {
                 continue;
             };
-            if Some(target) == manager && team["manager"]["model"] != team["managerModel"] {
+            if Some(target) == manager && !desired_model(app, team, None).is_ok_and(|model| json!(model) == team["manager"]["model"]) {
                 continue;
             }
             if target == source {
@@ -1027,6 +1055,9 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             )?,
         }
     }
+    if !matches!(t["state"].as_str(), Some("paused" | "stopped")) {
+        refresh_team_catalog(app).await?;
+    }
     let now = evidence_now() as i64;
     let timezone = t["limits"]["timezone"]
         .as_str()
@@ -1042,7 +1073,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         )?;
         return Ok(());
     }
-    let changing_manager = !t["manager"].is_null() && t["manager"]["model"] != t["managerModel"];
+    let changing_manager = !t["manager"].is_null() && desired_model(app, t, None).is_ok_and(|model| json!(model) != t["manager"]["model"]);
     if t["source"]["kind"] == "conversation" && t["state"] == "active" && t["manager"].is_null() {
         bind(app, project, t, None).await?;
         return Ok(());
@@ -1451,7 +1482,7 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
     let Some(id) = b.lane else {
         return Ok((
             team["manager"]["lastError"].is_null()
-                && team["manager"]["model"] == team["managerModel"],
+                && desired_model(app, &team, None).is_ok_and(|model| json!(model) == team["manager"]["model"]),
             false,
         ));
     };

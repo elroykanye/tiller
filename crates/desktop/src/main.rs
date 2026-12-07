@@ -266,7 +266,6 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Could not register this Pi session".into());
     }
-    drop(runtime);
     let store = tiller_connectors::Store::attach(profile.join("connectors"))?;
     let grants = store.load()?.session_config(project);
     let connector = if grants.is_empty() {
@@ -285,7 +284,8 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
         home: store.root(),
         operation: dir.path(),
     });
-    let command = engine.terminal_session(&cwd, &session.id, provider, edits, mcp)?;
+    let command = runtime.block_on(engine.terminal_session_resolved(&cwd, &session.id, provider, edits, mcp))?;
+    drop(runtime);
     eprintln!("Tiller Pi session {}", session.id);
     let status = command.into_std().status()?;
     drop(connector);

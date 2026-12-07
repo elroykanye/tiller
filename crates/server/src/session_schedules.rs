@@ -346,7 +346,7 @@ mod delivery_tests {
         let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
         store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/manager-started\"\n").unwrap();
+        fs::write(&fake_pi, super::super::fake_model_and_wake_script("manager-started")).unwrap();
         let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         wake_managers(&runner.app).await;
@@ -396,7 +396,7 @@ mod delivery_tests {
         store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
         // This stand-in records the local process launch and does not call a model provider.
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/schedule-started\"\n").unwrap();
+        fs::write(&fake_pi, super::super::fake_model_and_wake_script("schedule-started")).unwrap();
         let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let app = &runner.app;
