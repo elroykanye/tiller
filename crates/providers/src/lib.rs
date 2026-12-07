@@ -75,6 +75,20 @@ pub struct SubscriptionModels {
     pub available: Vec<Value>,
 }
 
+impl SubscriptionModels {
+    /// Pick only from Pi-reported IDs: requested, recommended, then Pi's provider default.
+    pub fn resolve(&self, provider: &str, requested: Option<&str>, recommended: Option<&str>) -> Option<String> {
+        let (choices, default) = match provider {
+            "GPT" | "openai-codex" => (&self.gpt, &self.default_gpt),
+            "Claude" | "claude-code-cli" => (&self.claude, &self.default_claude),
+            _ => return None,
+        };
+        [requested, recommended, Some(default.as_str())].into_iter().flatten()
+            .find(|id| !id.is_empty() && choices.iter().any(|choice| choice == id))
+            .map(str::to_owned)
+    }
+}
+
 pub struct ChatTools<'a> {
     pub socket: &'a Path,
     pub run_consultation: bool,
@@ -2282,14 +2296,18 @@ case "$*" in *--list-models*) printf 'openai-codex stale-model\n'; exit 0;; esac
 case "$*" in *'--mode rpc'*) ;; *) exit 2;; esac
 read -r request
 case "$request" in *get_available_models*) ;; *) exit 3;; esac
-printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"fresh-gpt","contextWindow":200000,"headers":{"Authorization":"fixture-secret"}},{"provider":"claude-code-cli","id":"fresh-claude","contextWindow":100000},{"provider":"custom","id":"custom-model","contextWindow":32000}]}}'
+printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"fresh-gpt","contextWindow":200000,"headers":{"Authorization":"fixture-secret"}},{"provider":"openai-codex","id":"recommended-gpt","contextWindow":16000},{"provider":"claude-code-cli","id":"fresh-claude","contextWindow":100000},{"provider":"custom","id":"custom-model","contextWindow":32000}]}}'
 "#).unwrap();
         let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
         let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
         let catalog = engine.subscription_models().await.unwrap();
-        assert_eq!(catalog.gpt, vec!["fresh-gpt"]);
+        assert_eq!(catalog.gpt, vec!["fresh-gpt", "recommended-gpt"]);
         assert_eq!(catalog.claude, vec!["fresh-claude"]);
         assert_eq!(catalog.context_labels["openai-codex/fresh-gpt"], "200000");
+        assert_eq!(catalog.resolve("GPT", Some("stale-gpt"), None).unwrap(), "fresh-gpt");
+        assert_eq!(catalog.resolve("GPT", Some("stale-gpt"), Some("recommended-gpt")).unwrap(), "recommended-gpt");
+        assert_eq!(catalog.resolve("GPT", Some("fresh-gpt"), Some("recommended-gpt")).unwrap(), "fresh-gpt");
+        assert!(catalog.resolve("unknown", None, None).is_none());
         let json = serde_json::to_value(catalog).unwrap();
         assert!(json["available"].as_array().unwrap().iter().any(|model| model["provider"] == "custom" && model["id"] == "custom-model"));
         assert!(!json.to_string().contains("fixture-secret"));
