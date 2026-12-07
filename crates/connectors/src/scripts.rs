@@ -256,7 +256,7 @@ mod tests {
         };
         let catalog = Catalog::at(root.path().join("catalog"));
         catalog.save(script.clone()).unwrap();
-        assert_eq!(catalog.list().unwrap(), [script.clone()]);
+        assert_eq!(catalog.list().unwrap().as_slice(), std::slice::from_ref(&script));
         assert_eq!(script.arguments().unwrap()[1], "one argument");
         let before = script.pin().unwrap();
         fs::write(&file, "#!/bin/sh\nprintf changed\n").unwrap();

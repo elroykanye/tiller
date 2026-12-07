@@ -71,10 +71,9 @@ async fn pa_replies_through_real_pi_on_gpt() {
             let chat = state["chats"].as_array().unwrap().iter().find(|c| c["id"] == chat.as_str()).cloned().expect("PA chat in state");
             let messages = chat["messages"].as_array().cloned().unwrap_or_default();
             let asked = messages.iter().position(|m| m["speaker"] == "You" && m["text"] == MESSAGE);
-            if let (Some(at), false) = (asked, chat["busy"].as_bool().unwrap_or(true)) {
-                if let Some(answer) = messages[at + 1..].iter().find(|m| m["speaker"] != "You") {
-                    break (answer["speaker"].as_str().unwrap_or("").to_owned(), answer["text"].as_str().unwrap_or("").to_owned(), chat["model_id"].clone());
-                }
+            if let (Some(at), false) = (asked, chat["busy"].as_bool().unwrap_or(true))
+                && let Some(answer) = messages[at + 1..].iter().find(|m| m["speaker"] != "You") {
+                break (answer["speaker"].as_str().unwrap_or("").to_owned(), answer["text"].as_str().unwrap_or("").to_owned(), chat["model_id"].clone());
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }

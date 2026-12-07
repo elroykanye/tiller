@@ -488,6 +488,49 @@ async fn sync(app: &Arc<App>, project: &str, force: bool) -> Result<Value, Strin
     Ok(json!({"status":outcome,"configuration":config}))
 }
 
+pub(super) async fn sync_now(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    sync(&app, &project, true)
+        .await
+        .map(Json)
+        .map_err(|e| error(StatusCode::CONFLICT, e))
+}
+
+pub(super) fn start(app: &Arc<App>) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        loop {
+            let Some(app) = weak.upgrade() else { return };
+            if operations::held(&app).is_none() {
+                let projects = app
+                    .data
+                    .lock()
+                    .await
+                    .projects
+                    .iter()
+                    .filter(|p| !p.archived && p.backup_folder.is_none())
+                    .map(|p| p.id.clone())
+                    .collect::<Vec<_>>();
+                for project in projects {
+                    if load(&app, &project)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| c.enabled && evidence_now() >= c.next_at_ms)
+                    {
+                        let _ = sync(&app, &project, false).await;
+                    }
+                }
+            }
+            drop(app);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,47 +789,4 @@ mod tests {
             activity
         );
     }
-}
-
-pub(super) async fn sync_now(
-    State(app): State<Arc<App>>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-) -> ResultJson {
-    origin(&app, &headers)?;
-    sync(&app, &project, true)
-        .await
-        .map(Json)
-        .map_err(|e| error(StatusCode::CONFLICT, e))
-}
-
-pub(super) fn start(app: &Arc<App>) {
-    let weak = Arc::downgrade(app);
-    tokio::spawn(async move {
-        loop {
-            let Some(app) = weak.upgrade() else { return };
-            if operations::held(&app).is_none() {
-                let projects = app
-                    .data
-                    .lock()
-                    .await
-                    .projects
-                    .iter()
-                    .filter(|p| !p.archived && p.backup_folder.is_none())
-                    .map(|p| p.id.clone())
-                    .collect::<Vec<_>>();
-                for project in projects {
-                    if load(&app, &project)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|c| c.enabled && evidence_now() >= c.next_at_ms)
-                    {
-                        let _ = sync(&app, &project, false).await;
-                    }
-                }
-            }
-            drop(app);
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-    });
 }
