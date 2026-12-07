@@ -64,7 +64,7 @@ button.c-lname:hover { color: var(--teal); }
 .c-bc[draggable='true'] { cursor: grab; }
 .c-bc-open { display: block; width: 100%; text-align: left; }
 .c-bc-open b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
-.c-bc-row { display: flex; align-items: center; font-size: 11.5px; color: var(--ink-3); }
+.c-bc-row { /* the state and its note never run together */ display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; font-size: 11.5px; color: var(--ink-3); }
 .c-bc-note { margin-left: auto; }
 .c-bc-mv { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 8px; display: grid; place-items: center; color: var(--ink-3); opacity: 0; }
 .c-bc:hover .c-bc-mv, .c-bc:focus-within .c-bc-mv { opacity: 1; }

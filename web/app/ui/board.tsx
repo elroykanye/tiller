@@ -233,7 +233,8 @@ export function TeamBoard(props: TeamBoardProps) {
         <div className="c-inb-acts">
           {onAnswerEdit && <>
             <button type="button" className="c-btn c-btn-primary" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</button>
-            {lane && <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow, and let {lane.name} edit without asking</button>}
+            {lane && <button type="button" className="c-btn" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
+              onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</button>}
             <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</button>
           </>}
           {lane?.taskId && <button type="button" className={`c-btn${onAnswerEdit ? ' c-btn-ghost' : ' c-btn-primary'}`} onClick={() => onOpenTask(lane.taskId!)}>Open the task</button>}
