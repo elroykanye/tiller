@@ -38,6 +38,10 @@ fn load_queue(app: &App) -> io::Result<Vec<Decision>> {
         Err(e) => Err(e),
     }
 }
+pub(super) fn project_records(app:&App,chats:&HashSet<String>)->io::Result<Vec<Value>> {
+    load_queue(app)?.into_iter().filter(|decision|chats.contains(&decision.chat))
+        .map(serde_json::to_value).collect::<Result<Vec<_>,_>>().map_err(io::Error::other)
+}
 pub(super) fn pending_for_ledger(
     app: &App,
     chats: &BTreeMap<String, String>,

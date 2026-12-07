@@ -158,6 +158,115 @@ async fn run(root: &FsPath, args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|_| "Git returned invalid text.".into())
 }
 
+/// Build project-scoped snapshots without copying Pi conversations or other projects.
+async fn snapshot_records(app: &App, project: &str, root: &FsPath) -> Result<(), String> {
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.is_dir() && root.canonicalize().ok().as_deref() == Some(root) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err("The continuity records folder changed or is unavailable.".into()),
+    }
+    let chats: HashSet<String> = app
+        .data
+        .lock()
+        .await
+        .chats
+        .iter()
+        .filter(|chat| chat.project_id.as_deref() == Some(project))
+        .map(|chat| chat.id.clone())
+        .collect();
+    let activity = ledger::project_records(&app.runtime, project, &chats)
+        .map_err(|e| format!("Could not read project activity: {e}"))?;
+    let decisions =
+        decisions::project_records(app, &chats).map_err(|_| "Could not read project decisions.")?;
+    let recommendations = pa_recommendations::project_records(app, project)
+        .map_err(|_| "Could not read PA decisions.")?;
+    let mut team_decisions = Vec::new();
+    if app.runtime.join("teams/teams-v1.sqlite3").is_file() {
+        let store = tiller_teams::Store::open(&app.runtime.join("teams"))
+            .map_err(|_| "Could not read team decisions.")?;
+        for (pid, id) in store
+            .team_keys()
+            .map_err(|_| "Could not read team decisions.")?
+        {
+            if pid != project {
+                continue;
+            }
+            let team = store
+                .team(&pid, &id)
+                .map_err(|_| "Could not read team decisions.")?;
+            for decision in team["inbox"].as_array().into_iter().flatten() {
+                team_decisions.push(json!({"teamId":id,"decision":decision}));
+            }
+        }
+        for team in store
+            .archived_teams(project)
+            .map_err(|_| "Could not read archived team decisions.")?
+        {
+            let id = team["id"].as_str().ok_or("An archived team has no ID.")?;
+            for decision in team["inbox"].as_array().into_iter().flatten() {
+                team_decisions.push(json!({"teamId":id,"archived":true,"decision":decision}));
+            }
+        }
+    }
+    let decision_doc = json!({"chatDecisions":decisions,"teamDecisions":team_decisions,"teamRecommendations":recommendations});
+    let mut activity_bytes = activity
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Could not serialize project activity.")?
+        .join("\n");
+    let decisions_bytes = serde_json::to_vec_pretty(&decision_doc)
+        .map_err(|_| "Could not serialize project decisions.")?;
+    if activity_bytes.len() + decisions_bytes.len() > MAX_BYTES as usize
+        || tiller_channel::private(&activity_bytes)
+        || std::str::from_utf8(&decisions_bytes).map_or(true, tiller_channel::private)
+    {
+        return Err(
+            "Project activity or decisions contain protected content or exceed the sync limit."
+                .into(),
+        );
+    }
+    let dir = root.join("tiller-exports");
+    let any = !activity.is_empty()
+        || !decision_doc["chatDecisions"].as_array().unwrap().is_empty()
+        || !decision_doc["teamDecisions"].as_array().unwrap().is_empty()
+        || !decision_doc["teamRecommendations"]
+            .as_array()
+            .unwrap()
+            .is_empty();
+    if !any && !dir.exists() {
+        return Ok(());
+    }
+    let owner = dir.join(".tiller-export-owner");
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(root).map_err(|_| "Could not prepare the records folder.")?;
+            if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir())
+                || root.canonicalize().ok().as_deref() != Some(root)
+            {
+                return Err("The continuity records folder changed or is unavailable.".into());
+            }
+            fs::create_dir(&dir).map_err(|_| "Could not prepare the records export.")?;
+            continuity::atomic(&owner, b"tiller-record-export-v1\n")
+                .map_err(|_| "Could not mark the records export.")?;
+        }
+        Ok(meta)
+            if meta.is_dir()
+                && fs::symlink_metadata(&owner)
+                    .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() <= 64)
+                && fs::read(&owner).ok().as_deref() == Some(b"tiller-record-export-v1\n") => {}
+        _ => return Err("The records export folder is not owned by Tiller.".into()),
+    }
+    if !activity_bytes.is_empty() {
+        activity_bytes.push('\n');
+    }
+    continuity::atomic(&dir.join("activity.jsonl"), activity_bytes.as_bytes())
+        .map_err(|_| "Could not save project activity.")?;
+    continuity::atomic(&dir.join("decisions.json"), &decisions_bytes)
+        .map_err(|_| "Could not save project decisions.")?;
+    Ok(())
+}
+
 /// Prepare a commit locally; the caller performs a separate authenticated, non-force push.
 async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     fs::create_dir_all(root).map_err(|_| "Could not create the records folder.")?;
@@ -168,7 +277,7 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     }
     let mut total = 0;
     let mut tracked = Vec::new();
-    for name in ["MEMORY.md", "notes", "handovers"] {
+    for name in ["MEMORY.md", "notes", "handovers", "tiller-exports"] {
         let item = root.join(name);
         if inspect_tree(&item, &mut total)? {
             tracked.push(name);
@@ -201,7 +310,7 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     {
         return Err("The records repository or branch changed. Review sync settings.".into());
     }
-    let allowed = ["MEMORY.md", "notes", "handovers"];
+    let allowed = ["MEMORY.md", "notes", "handovers", "tiller-exports"];
     let staged = run(root, &["diff", "--cached", "--name-only", "-z"]).await?;
     if staged.split('\0').filter(|s| !s.is_empty()).any(|s| {
         !allowed
@@ -214,7 +323,15 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     }
     let previous = run(
         root,
-        &["ls-files", "-z", "--", "MEMORY.md", "notes", "handovers"],
+        &[
+            "ls-files",
+            "-z",
+            "--",
+            "MEMORY.md",
+            "notes",
+            "handovers",
+            "tiller-exports",
+        ],
     )
     .await?;
     for base in allowed {
@@ -256,7 +373,7 @@ pub(super) async fn status(State(app): State<Arc<App>>, Path(project): Path<Stri
     teams::access(&app, &project).await?;
     let config = load(&app, &project).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     Ok(Json(
-        json!({"configuration":config,"included":["memory notes","handovers"],"excluded":["activity ledger","decisions","Pi histories","project files","credentials"]}),
+        json!({"configuration":config,"included":["memory notes","handovers","project activity and decision snapshots"],"excluded":["unattributed activity","Pi histories","project files","credentials"]}),
     ))
 }
 
@@ -298,7 +415,7 @@ pub(super) async fn configure(
     }
     save(&app, &project, &config).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     Ok(Json(
-        json!({"configuration":config,"included":["memory notes","handovers"]}),
+        json!({"configuration":config,"included":["memory notes","handovers","project activity and decision snapshots"]}),
     ))
 }
 
@@ -333,6 +450,7 @@ async fn sync(app: &Arc<App>, project: &str, force: bool) -> Result<Value, Strin
     let result = async {
         let root = record_paths::resolve(&app.runtime, project)
             .map_err(|_| "The continuity records folder is unavailable.")?;
+        snapshot_records(app, project, &root).await?;
         let Some(head) = commit(&root, &config).await? else {
             return Ok(None);
         };
@@ -521,6 +639,112 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join(".git")).unwrap();
         assert!(commit(&root, &config()).await.is_err());
         assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    }
+    #[tokio::test]
+    async fn snapshots_only_the_selected_projects_activity_and_decisions() {
+        let runtime = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let make_project = |path: &FsPath| {
+            serde_json::from_value::<super::super::RegisterProject>(json!({"path":path})).unwrap()
+        };
+        let Json(p1) = register_project(
+            State(app.clone()),
+            headers.clone(),
+            Json(make_project(first.path())),
+        )
+        .await
+        .unwrap();
+        let Json(p2) = register_project(
+            State(app.clone()),
+            headers.clone(),
+            Json(make_project(second.path())),
+        )
+        .await
+        .unwrap();
+        let p1 = p1["id"].as_str().unwrap();
+        let p2 = p2["id"].as_str().unwrap();
+        let make_chat = |project: &str| {
+            Some(Json(ChatOptions {
+                project_id: Some(project.into()),
+                ..Default::default()
+            }))
+        };
+        let Json(c1) = create_chat(State(app.clone()), headers.clone(), make_chat(p1))
+            .await
+            .unwrap();
+        let Json(c2) = create_chat(State(app.clone()), headers, make_chat(p2))
+            .await
+            .unwrap();
+        let c1 = c1["id"].as_str().unwrap();
+        let c2 = c2["id"].as_str().unwrap();
+        ledger::append(
+            &app.runtime,
+            &[
+                json!({"project":p1,"chat":c1,"action":"first-project"}),
+                json!({"project":p2,"chat":c2,"action":"other-project"}),
+                json!({"chat":c1,"action":"first-chat"}),
+            ],
+        )
+        .unwrap();
+        let decision = |chat: &str| json!({"id":Uuid::new_v4(),"chat":chat,"entry":"pi-entry","created":1,"questions":[{"header":"Choose","question":"Which one?","options":["A","B"],"multiple":false,"preview":null}],"answered":null,"answers":null,"delivered":false});
+        fs::write(
+            app.runtime.join("decisions.json"),
+            serde_json::to_vec(&json!([decision(c1), decision(c2)])).unwrap(),
+        )
+        .unwrap();
+        let teams_dir = app.runtime.join("teams");
+        tiller_teams::Store::open(&teams_dir).unwrap();
+        let db = rusqlite::Connection::open(teams_dir.join("teams-v1.sqlite3")).unwrap();
+        let archived =
+            json!({"id":"archived-team","inbox":[{"id":"archived-decision","entryId":"pi-entry"}]});
+        db.execute(
+            "INSERT INTO archived_teams(project,id,data) VALUES (?1,?2,?3)",
+            rusqlite::params![p1, "archived-team", archived.to_string()],
+        )
+        .unwrap();
+        let root = record_paths::resolve(&app.runtime, p1).unwrap();
+        snapshot_records(&app, p1, &root).await.unwrap();
+        let activity = fs::read_to_string(root.join("tiller-exports/activity.jsonl")).unwrap();
+        assert!(activity.contains("first-project") && activity.contains("first-chat"));
+        assert!(!activity.contains("other-project"));
+        let decisions: Value =
+            serde_json::from_slice(&fs::read(root.join("tiller-exports/decisions.json")).unwrap())
+                .unwrap();
+        assert_eq!(decisions["chatDecisions"].as_array().unwrap().len(), 1);
+        assert_eq!(decisions["chatDecisions"][0]["chat"], c1);
+        assert_eq!(decisions["chatDecisions"][0]["entry"], "pi-entry");
+        assert_eq!(
+            decisions["teamDecisions"][0]["decision"]["id"],
+            "archived-decision"
+        );
+        assert_eq!(decisions["teamDecisions"][0]["archived"], true);
+        assert!(!decisions.to_string().contains(c2));
+        let first_head = commit(&root, &config()).await.unwrap().unwrap();
+        snapshot_records(&app, p1, &root).await.unwrap();
+        assert_eq!(
+            commit(&root, &config()).await.unwrap().unwrap(),
+            first_head,
+            "unchanged records must not create hourly commits"
+        );
+        let fake_key = ["sk", "-", "xxxxxxxxxxxxxxxxxxxx"].concat();
+        ledger::append(
+            &app.runtime,
+            &[json!({"project":p1,"chat":c1,"action":fake_key})],
+        )
+        .unwrap();
+        assert!(
+            snapshot_records(&app, p1, &root).await.is_err(),
+            "protected content must block synchronization"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tiller-exports/activity.jsonl")).unwrap(),
+            activity
+        );
     }
 }
 

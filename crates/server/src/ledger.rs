@@ -22,6 +22,21 @@ pub(super) fn append(root: &FsPath, records: &[Value]) -> io::Result<()> {
     file.sync_data()
 }
 
+/// Export only events bound to the selected project or one of its Pi chats.
+pub(super) fn project_records(root:&FsPath,project:&str,chats:&HashSet<String>)->io::Result<Vec<Value>> {
+    let file=match fs::File::open(root.join("activity.jsonl")) {Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(Vec::new()),Err(e)=>return Err(e)};
+    file.lock_shared()?;
+    let mut reader=BufReader::new(file);let mut line=String::new();let mut rows=Vec::new();let mut bytes=0usize;
+    loop {
+        line.clear();let count=reader.read_line(&mut line)?;if count==0 {break;}
+        if !line.ends_with('\n') {return Err(io::Error::other("Activity ledger has an incomplete entry"));}
+        let row:Value=serde_json::from_str(&line)?;
+        let belongs=match row["project"].as_str() {Some(id)=>id==project,None=>row["chat"].as_str().is_some_and(|id|chats.contains(id))};
+        if belongs {bytes=bytes.saturating_add(count);if bytes>50*1024*1024 {return Err(io::Error::other("Project activity exceeds the sync size limit"));}rows.push(row);}
+    }
+    Ok(rows)
+}
+
 #[derive(Deserialize)]
 pub(super) struct Page {
     before: Option<u64>,

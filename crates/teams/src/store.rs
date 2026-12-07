@@ -201,6 +201,9 @@ impl Store {
             project,
         )
     }
+    pub fn archived_teams(&self,project:&str)->Result<Vec<Value>> {
+        rows(&self.connection()?,"SELECT data FROM archived_teams WHERE project=? ORDER BY rowid",project)
+    }
     pub fn snapshot(&self, project: &str) -> Result<Value> {
         let mut c = self.connection()?;
         let tx = c.transaction()?;

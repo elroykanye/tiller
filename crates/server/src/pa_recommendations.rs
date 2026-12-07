@@ -1,5 +1,6 @@
 //! A PA may propose a team; only an operator decision creates it.
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 fn path(app: &App, id: &str) -> Result<PathBuf, String> {
     let id = Uuid::parse_str(id).map_err(|_| "Invalid recommendation ID")?;
@@ -157,6 +158,35 @@ pub(super) async fn list(State(app): State<Arc<App>>) -> ResultJson {
         }
     }
     Ok(Json(json!({"recommendations":rows})))
+}
+
+pub(super) fn project_records(app: &App, project: &str) -> io::Result<Vec<Value>> {
+    let dir = app.runtime.join("pa-recommendations");
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut rows = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            return Err(io::Error::other("Invalid PA recommendation record"));
+        }
+        let meta = entry.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 131072 {
+            return Err(io::Error::other("Invalid PA recommendation record"));
+        }
+        let row: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
+        if row["projectId"] == project {
+            rows.push(row);
+        }
+    }
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(rows)
 }
 
 pub(super) async fn inbox(State(app): State<Arc<App>>) -> ResultJson {
