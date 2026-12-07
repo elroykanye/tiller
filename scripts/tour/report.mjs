@@ -182,7 +182,10 @@ for (const r of rows) for (const f of r.flags) { const c = f.match(/^\[[a-z]+\]/
 for (const p of parityRows) byCategory['[parity]'] = (byCategory['[parity]'] || 0) + p.flags.length;
 const md = [];
 md.push('# Tiller native tour report', '');
-md.push(`Open flags: **${open}**. Steps: ${rows.filter((r) => r.id !== 'end').length}. Runs: ${runs.map((r) => basename(r)).join(', ')}.`, '');
+const geomCount = parityRows.length ? new Set(parityRows.map((p) => `${p.id}:${p.theme}`)).size : 0;
+const stepFlags = rows.reduce((n, r) => n + r.flags.length, 0);
+md.push(`Open flags: **${open}** = ${stepFlags} from the step checks + ${open - stepFlags} from prototype parity. Steps: ${rows.filter((r) => r.id !== 'end').length}. Runs: ${runs.map((r) => basename(r)).join(', ')}.`, '');
+md.push(`Each steps.jsonl holds one "step" line per step, one "geom" line per step tagged with a prototype screen at full width (${geomCount} here, the element geometry the parity table is built from), "tooltip" lines when a native tooltip window was open, and one "end" line.`, '');
 md.push('Every figure below was measured by this run from the DOM of the real desktop window (steps) or from the frames it saved (pixel parity). The prototype numbers come from spec/prototype-geometry.json.', '');
 md.push('## Flags by kind', '', '| Kind | Flags |', '|---|---|');
 for (const c of Object.keys(byCategory).sort((a, b) => severity(a) - severity(b))) md.push(`| ${c} | ${byCategory[c]} |`);

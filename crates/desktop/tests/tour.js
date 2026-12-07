@@ -41,6 +41,8 @@
     c.textContent = text;
   };
   const tourOwned = el => !!el.closest('[data-tour-ring],[data-tour-caption]');
+  // Text meant only for screen readers is clipped to a pixel on purpose; it is not a clipping defect.
+  const srOnly = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return (r.width <= 1 && r.height <= 1) || /rect\(0/.test(s.clip) || /inset\(50%\)/.test(s.clipPath); };
 
   const visible = el => {
     if (!el || !el.isConnected) return false;
@@ -132,7 +134,7 @@
     if (titled.length) out.push(`[text] native title tooltip on: ${titled.slice(0, 4).map(label).join(' | ')}`);
     const hard = [], soft = [];
     for (const el of document.body.querySelectorAll('*')) {
-      if (tourOwned(el) || !visible(el)) continue;
+      if (tourOwned(el) || !visible(el) || srOnly(el)) continue;
       const own = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
       if (!own) continue;
       const r = el.getBoundingClientRect();
@@ -326,8 +328,12 @@
       flags.push(...panes(), ...textFlags(), ...geometry());
       if (errors.length) flags.push(`[console] ${[...new Set(errors)].slice(0, 3).join(' | ')}`);
       ipc('NOTOOLTIP ' + id);
+      const cap = document.querySelector('[data-tour-caption]');
+      if (cap) cap.style.visibility = 'hidden';
+      await sleep(40);
       ipc('FRAME ' + id);
       await sleep(200);
+      if (cap) cap.style.visibility = '';
       T.flagsTotal += flags.length;
       const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
       ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
