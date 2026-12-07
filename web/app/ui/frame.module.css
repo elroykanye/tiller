@@ -104,6 +104,7 @@
 .status { display: flex; align-items: center; gap: 16px; padding: 0 12px; white-space: nowrap; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11.5px; line-height: 1.55; }
 .status > * { display: inline-flex; align-items: center; gap: 5px; }
 .needs { color: var(--orange); }
+.statusR { /* prototype .status .r: the counts at the right, 16px apart */ margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .sideFoot { /* prototype .side-f: 10px 12px, 12px type. */ display: flex; justify-content: space-between; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12px; line-height: 1.55; white-space: nowrap; }
 .statusItem { display: inline-flex; align-items: center; gap: 4px; color: inherit; font-size: 11.5px; }
 .statusItem:hover { color: var(--ink); }

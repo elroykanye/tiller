@@ -302,3 +302,9 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-settings-sheet > .c-settings-body { /* prototype .sbody */ padding: 6px 20px 16px; }
 .c-settings-sheet > .c-settings-nav > input.c-field { /* the nav scrolls, so the field must not shrink to fit */ flex: none; }
 .c-settings-sheet .c-settings-body .c-group-label { /* headings line up with the rows under them */ padding-left: 0; }
+.c-sheet-bare:has(> .c-palette-input) { /* prototype .palette: 620px, the field is the top edge, rows and footer inside */ width: min(620px, calc(100vw - 32px)); padding: 0; overflow: hidden; border-radius: 14px; }
+.c-sheet-bare > input.c-palette-input { height: 50px; padding: 0 18px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; font: 400 15px var(--sans); }
+.c-sheet-bare > .c-palette-results { margin: 0; padding: 6px; }
+.c-sheet-bare .c-palette-item { /* prototype .pi */ align-items: center; padding: 8px 12px; border-radius: 9px; color: var(--ink-2); }
+.c-sheet-bare .c-palette-item[aria-selected='true'] { color: var(--ink); }
+.c-sheet-bare > .c-palette-foot { margin: 0; padding: 8px 14px; }

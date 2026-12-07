@@ -108,7 +108,7 @@ type PaletteRow = { id: string; group: (typeof PALETTE_GROUPS)[number]; label: s
 /** The palette lists the first file matches only; the Code view's quick open (Ctrl P) is the full file search. */
 const PALETTE_FILES = 8;
 
-function Dialog({ label, onClose, children, wide }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+function Dialog({ label, onClose, children, wide, bare }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean; bare?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // A field first, then the selected tab, and only then any button: Close is never the first stop.
@@ -120,11 +120,12 @@ function Dialog({ label, onClose, children, wide }: { label: string; onClose: ()
   }, []);
   return (
     <div className="c-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
-        <div className="c-sheet-head">
+      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}${bare ? ' c-sheet-bare' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
+        {/* A bare sheet (the Ctrl K palette) has no title row: its field is the top edge, and Esc or a click outside closes it. */}
+        {!bare && <div className="c-sheet-head">
           <h2 className="c-title">{label}</h2>
           <button type="button" className="c-ib" aria-label="Close" onClick={onClose}><X size={15} /></button>
-        </div>
+        </div>}
         {children}
       </div>
     </div>
@@ -429,7 +430,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   }, [workspace.tasks, hasProject, projectId]);
 
   const commands = useMemo((): PaletteRow[] => [
-    ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state], run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
+    ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state].charAt(0).toUpperCase() + STATE_WORD[t.state].slice(1), run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New task', keys: 'Ctrl N', run: () => openNewTask() } as PaletteRow] : []),
     ...(team ? [
       { id: 'board', group: 'Team', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
@@ -789,13 +790,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${counted(lineCounts.added + lineCounts.removed, 'line')} changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
           {counted(lineCounts.added + lineCounts.removed, 'line')} changed</UnstyledButton>}
-        <Group gap={16} ml="auto" wrap="nowrap">
+        <span className={classes.statusR}>
           {needs > 0 && <span className={classes.needs}><Bell size={13} aria-hidden="true" /> {needs} needs you</span>}
           <span>{running} running</span>
           {chatNow?.contextPercent != null && <UnstyledButton className={classes.statusItem} aria-label={`Context ${chatNow.contextPercent}%`} onClick={() => showPanel('context')}>Context {chatNow.contextPercent}%</UnstyledButton>}
           {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
           {modeLabel && <span className={classes.statusLow}>{modeLabel}</span>}
-        </Group>
+        </span>
       </footer>
       {toasts.length > 0 && (
         <div className="c-toasts" role="region" aria-label="Notifications">
@@ -817,7 +818,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       )}
 
       {overlay === 'palette' && (
-        <Dialog label="Command menu" onClose={() => setOverlay(null)}>
+        <Dialog label="Command menu" onClose={() => setOverlay(null)} bare>
           <input className="c-field c-palette-input" aria-label="Search files, tasks and commands" value={query} placeholder="Type a task, file, command or setting…"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
