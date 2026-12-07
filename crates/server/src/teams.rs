@@ -171,6 +171,10 @@ pub(super) async fn snapshot(
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
     for team in board["teams"].as_array_mut().unwrap() {
+        if let Some(team_id) = team["id"].as_str().map(str::to_owned) {
+            let streams = app.team_streams.channel(&project, &team_id);
+            if let Some(channel) = team["channel"].as_array_mut() { channel.extend(streams); }
+        }
         let occupied = tiller_teams::occupied_slots(team);
         let limit = team["limits"]["slots"].as_u64().unwrap_or(0);
         team["capacity"] = json!({"occupied":occupied,"limit":limit});
@@ -1584,7 +1588,7 @@ pub(super) async fn native(
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
     if !matches!(
         operation,
-        "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request" | "team_reply"
+        "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request" | "team_reply" | "team_stream"
     ) {
         if let Some(reason) = operations::held(app) {
             return Err(reason);
@@ -1594,15 +1598,28 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_stream" => {
+            let id = args["streamId"].as_str().filter(|id| Uuid::parse_str(id).is_ok()).ok_or("Invalid stream ID")?;
+            let sequence = args["sequence"].as_u64().ok_or("Invalid stream sequence")?;
+            let text = args["text"].as_str().ok_or("Missing stream text")?;
+            app.team_streams.publish(&binding.project, &binding.team, session, id, sequence, text)?;
+            Ok(json!({"accepted":true}))
+        }
         "team_reply" => {
             let history = reg.entries(session).map_err(|e| e.to_string())?;
             let message = history.iter().find(|row| row["id"] == entry && row["type"] == "message" && row["message"]["role"] == "assistant")
                 .ok_or("The channel reply has no matching Pi assistant entry")?;
-            let Some((body, failed)) = channel_reply(&message["message"]) else { return Ok(Value::Null); };
+            let stream = args["streamId"].as_str().filter(|id| Uuid::parse_str(id).is_ok());
+            let Some((body, failed)) = channel_reply(&message["message"]) else {
+                if let Some(id) = stream { app.team_streams.finish(session, id); }
+                return Ok(Value::Null);
+            };
             let key = format!("turn-{:x}", Sha256::digest(format!("{session}/{entry}").as_bytes()));
-            record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::TurnMessage {
+            let result = record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::TurnMessage {
                 session_id: session.into(), entry_id: entry.into(), text: body, failed,
-            })
+            });
+            if result.is_ok() && let Some(id) = stream { app.team_streams.finish(session, id); }
+            result
         }
         "team_pull" if binding.lane.is_none() => {
             team_pulls::manager_action(

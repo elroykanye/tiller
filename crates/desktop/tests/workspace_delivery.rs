@@ -2,6 +2,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
+    response::IntoResponse,
 };
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
@@ -202,11 +203,14 @@ export default pi => {{
                     } else if !assignment && !invoked("team_plan") {
                         Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":null}]})))
                     } else {None};
-                    return fixture_completion(messages.len(),tool,"Submitted.");
+                    if tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
+                        return delayed_team_reply(dossier.join("release-team-stream"));
+                    }
+                    return fixture_completion(messages.len(),tool,"Submitted.").into_response();
                 }
                 if scenario == ManagedFixture::Roots {
                     let (tool, answer) = roots_fixture_response(&dossier, messages);
-                    return fixture_completion(messages.len(),tool,answer);
+                    return fixture_completion(messages.len(),tool,answer).into_response();
                 }
                 if scenario == ManagedFixture::Assignment {
                     let (tool, answer) = assignment_fixture_response(messages);
@@ -214,7 +218,7 @@ export default pi => {{
                         entered.notify_one();
                         release.notified().await;
                     }
-                    return fixture_completion(messages.len(), tool, answer);
+                    return fixture_completion(messages.len(), tool, answer).into_response();
                 }
                 if scenario == ManagedFixture::Lifecycle {
                     let user = messages.iter().rposition(|message|message["role"]=="user").unwrap();
@@ -227,7 +231,7 @@ export default pi => {{
                             fixture_completion(messages.len(),Some(("bash",json!({
                                 "command":"printf 'FIXTURE_BASH_STARTED\n'; until grep -qx go retry.txt; do sleep 0.1; done; printf 'FIXTURE_BASH_COMPLETED\n'"
                             }))),"")
-                        };
+                        }.into_response();
                     }
                     let answer = if input.contains("<conversation>") || input.contains("# Conversation") {
                         assert!(input.contains("Keep the list of plants and next work."), "{input}");
@@ -245,7 +249,7 @@ export default pi => {{
                     } else {
                         "Remembered the three plants."
                     };
-                    return fixture_completion(messages.len(), None, answer);
+                    return fixture_completion(messages.len(), None, answer).into_response();
                 }
                 let users: Vec<String> = messages.iter().filter(|m| m["role"] == "user")
                     .map(|m| m["content"].to_string()).collect();
@@ -288,7 +292,7 @@ export default pi => {{
                     else if latest.contains("Follow-up fixture input") {"Finished follow-up."}
                     else if latest.contains("Steering fixture input") {"Consumed the correction."}
                     else {"Finished without consuming steering."};
-                fixture_completion(turn, tool, answer)
+                fixture_completion(turn, tool, answer).into_response()
             }
         }
     }));
@@ -1101,6 +1105,10 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     }
     let plan = wait_for(router, &url, |t| t["state"] == "awaiting_approval").await;
     assert_eq!(plan["id"], team, "the board shows the team this test created");
+    let live = wait_for(router, &url, |t| t["channel"].as_array().unwrap().iter().any(|item|
+        item["streaming"] == true && item["text"] == "Sub" && item["from"] == t["manager"]["id"])).await;
+    assert!(live["channel"].as_array().unwrap().iter().any(|item| item["streaming"] == true && item["entryId"].is_null()));
+    fs::write(root.join("release-team-stream"), "go").unwrap();
     assert!(plan["lanes"][0]["session"].is_null());
     assert!(!folder.join("hello-world.html").exists());
     let task = plan["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
@@ -1139,6 +1147,44 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             item["from"] == session && item["text"] == "Submitted." && item["entryId"].is_string()),
             "the actual Pi reply from {session} must appear in the team channel: {}", finished["channel"]);
     }
+}
+
+struct DelayedTeamReply {
+    stage: u8,
+    release: std::path::PathBuf,
+    timer: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+impl hyper::body::Body for DelayedTeamReply {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        use std::{future::Future, task::Poll};
+        let chunk = |text, reason| json!({"id":"fixture","object":"chat.completion.chunk","created":1,
+            "model":"fixture-chat","choices":[{"index":0,"delta":{"content":text},"finish_reason":reason}]});
+        if self.stage == 0 {
+            self.stage = 1;
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data(format!("data: {}\n\n", chunk("Sub", Value::Null)).into()))));
+        }
+        if self.stage == 1 && self.release.exists() {
+            self.stage = 2;
+            let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat",
+                "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data(format!("data: {}\n\ndata: {done}\n\ndata: [DONE]\n\n", chunk("mitted.", Value::Null)).into()))));
+        }
+        if self.stage == 2 { return Poll::Ready(None); }
+        if self.timer.as_mut().poll(cx).is_ready() {
+            self.timer.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(25));
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    }
+}
+
+fn delayed_team_reply(release: std::path::PathBuf) -> axum::response::Response {
+    axum::http::Response::builder().header("content-type", "text/event-stream")
+        .body(Body::new(DelayedTeamReply { stage: 0, release, timer: Box::pin(tokio::time::sleep(Duration::from_millis(25))) })).unwrap()
 }
 
 fn fixture_completion(

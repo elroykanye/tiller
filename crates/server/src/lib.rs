@@ -36,6 +36,7 @@ mod run_inputs;
 mod run_queue;
 mod session_schedules;
 mod teams;
+mod team_streams;
 mod team_pulls;
 mod shell;
 mod verification;
@@ -96,6 +97,7 @@ struct App {
     native_views: SyncMutex<HashMap<String, u64>>,
     native_wakes: Mutex<HashSet<String>>,
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
+    team_streams: team_streams::TeamStreams,
     team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
     pdf_references: pdf_reference::Cache,
@@ -6559,6 +6561,7 @@ impl Runner {
             native_views: Default::default(),
             native_wakes: Default::default(),
             model_catalog: Default::default(),
+            team_streams: Default::default(),
             team_clock_started: AtomicBool::new(false),
             context_storage: SyncMutex::new(()),
             pdf_references,

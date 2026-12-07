@@ -7,6 +7,8 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | Method and path | Request |
 | --- | --- |
 | `GET /api/state` | Projects, chats, runs, and retained evidence |
+| `GET /api/settings/pi/models` | Pi RPC's available models. `gpt` and `claude` retain subscription-specific IDs; `available` includes sanitized model metadata for all configured providers. |
+| `GET /api/v1/projects/{id}/teams` | Desktop team snapshot. `channel` includes Pi-linked completed assistant/error entries and, while text arrives, transient entries with `streaming: true`, a stable live `id` and `sessionId`, increasing `sequence`, and null `entryId`. Poll the snapshot for live updates; the final Pi-linked entry replaces the transient item. `modelCatalogError` explains unavailable starter choices. |
 | `POST /api/workspace/changes` | Send the previous response’s `cursor` and optional `wait_ms` up to 12,000. Returns a current cursor with a full `snapshot` or ordered `changes`. Omit the cursor to request a snapshot. |
 | `POST /api/verification/preflight` | Local Git `path`, optional `revision`, and optional `command`. Returns the resolved commit, sandbox and runtime readiness, and matching presets. |
 | `POST /api/projects` | Register or update a Git `path` with optional `check`, `verification_setup`, and `verification_runtimes` version pins. |
