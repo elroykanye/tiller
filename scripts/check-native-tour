@@ -1,10 +1,12 @@
 #!/bin/sh
 # The native tour: the gate before any build reaches a person. It walks every screen and state of the real desktop app with
 # real X input, at 1360x860 and then 900 wide, once in light and once in dark, and writes:
-#   tour/REPORT.md          one row per step (step, video time, frame, matching prototype frame, flags) and the prototype
+#   REPORT.md               one row per step (step, video time, frame, matching prototype frame, flags) and the prototype
 #                           parity per region (geometry against spec/prototype-geometry.json, pixel diff, heat map)
-#   tour/run-<theme>/frames every frame as a PNG          tour/tour-<theme>.mp4  the recording, kept when a step fails
-#   tour/contact-<theme>-N.png contact sheets             tour/prototype/frames the prototype's own screens, rendered here
+#   run-<theme>/frames      every frame as a PNG           run-<theme>/steps.jsonl  the step log
+#   tour-<theme>.mp4        the recording, kept when a step fails
+#   contact-<theme>-N.png   contact sheets                 prototype/frames  the prototype's own screens, rendered here
+# all in one new folder per run (see out= below).
 # It exits non-zero while any flag is open.
 #
 # Each run gets its own Xvfb display (picked free with -displayfd), a private D-Bus session with no service directories,
@@ -12,13 +14,18 @@
 #
 # usage: XVFB=/path/to/Xvfb scripts/check-native-tour
 #   PROTOTYPE=<prototype.html>  the approved prototype (default: the workspace copy next to this checkout)
-#   TOUR_THEMES="light dark"    which themes to walk        TOUR_OUT=<dir>  where to write (default: tour/)
+#   TOUR_THEMES="light dark"    which themes to walk        TOUR_OUT=<dir>  a new folder to write (default: a new
+#                               ../tiller-ui-logs/tour-<commit>-<time>/; an existing folder is refused, never cleared)
 #   TOUR_DISPLAY=:0             watch it on a real display instead of Xvfb. Opt-in for a person at the screen only: it
 #                               takes over that display's pointer and keyboard, so never set it in an unattended run.
 set -eu
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
-out=${TOUR_OUT:-$repo/tour}
+# Output is durable and never deleted by the tour: by default a new folder per run beside the checkout,
+# ../tiller-ui-logs/tour-<commit>[-dirty]-<UTC time>/, and the tour refuses to start if its folder already exists.
+commit=$(git rev-parse --short=7 HEAD)
+[ -z "$(git status --porcelain --untracked-files=no)" ] || commit="$commit-dirty"
+out=${TOUR_OUT:-${TOUR_LOGS:-$repo/../tiller-ui-logs}/tour-$commit-$(date -u +%Y%m%dT%H%M%SZ)}
 themes=${TOUR_THEMES:-light dark}
 prototype=${PROTOTYPE:-$repo/../elivo/workspace/tasks/active/_HARNESS/tiller-redesign/prototype.html}
 [ -f "$prototype" ] || { echo "check-native-tour: no prototype at $prototype; set PROTOTYPE." >&2; exit 2; }
@@ -28,8 +35,10 @@ if [ -z "${TOUR_DISPLAY:-}" ]; then
   [ -x "$xvfb" ] || { echo "Set XVFB to an Xvfb binary." >&2; exit 2; }
 fi
 node --check crates/desktop/tests/tour.js
-rm -rf "$out"
+if [ -e "$out" ]; then echo "check-native-tour: $out already exists; the tour never overwrites a run. Pick another TOUR_OUT." >&2; exit 2; fi
 mkdir -p "$out"
+out=$(CDPATH='' cd -- "$out" && pwd)
+echo "check-native-tour: writing to $out" >&2
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 
 # Build before any display or recording starts, so the video holds the walk and not the compile.
