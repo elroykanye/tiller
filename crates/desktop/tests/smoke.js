@@ -230,19 +230,15 @@ async function calmSmoke() {
   await openPanel('Changes');
   await shot('changes-light');
 
-  // Preview is still a slot that says so; Comments, History, Context and Usage are real panels and must show their own content.
-  for (const label of ['Preview']) {
-    const slot = await openPanel(label);
-    if (!slot.textContent.includes('Coming in this build.')) throw Error(label + ' does not say it is coming in this build: ' + slot.textContent.slice(0, 120));
-  }
+  // Every panel is real now (Preview took the last slot): each must show its own content, never "Coming in this build."
   const real = [];
-  for (const label of ['Comments', 'History', 'Context', 'Usage']) {
+  for (const label of ['Preview', 'Comments', 'History', 'Context', 'Usage']) {
     const opened = await openPanel(label);
     const body = await waitFor(() => { const t = opened.textContent.replace(label, '').trim(); return t.length > 0 ? t : null; }, label + ' opened empty');
     if (body.includes('Coming in this build.')) throw Error(label + ' still says it is coming in this build');
     real.push(`${label}: "${body.slice(0, 60)}"`);
   }
-  trace('Preview says it is coming in this build; ' + real.join('; '));
+  trace('Real panels: ' + real.join('; '));
   // Panel names beside the rail icons: a real click shows them, and the choice is kept under tiller.railNames.
   await realClick(named(document, 'button', 'Show panel names'), 'Show panel names on the rail');
   await waitFor(() => named(document, 'button', 'Hide panel names') && panelButton('Usage')?.textContent === 'Usage', 'The rail did not show its panel names');

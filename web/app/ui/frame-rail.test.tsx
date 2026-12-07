@@ -1,5 +1,5 @@
 // Step 4 chunk B (Manager, 7 Dec): the rail has the prototype's nine panels in its order, with a separator before
-// Context. The five panels whose content GPT builds show a plain "Coming in this build." slot; names can be shown
+// Context. Every panel shows real content (Preview was the last slot); names can be shown
 // beside the icons and the choice is remembered; the status bar opens History, Context and Usage. Integrations moved
 // from the rail to Settings (the prototype keeps it under Settings).
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -33,13 +33,14 @@ describe('the rail', () => {
   });
 
   // Comments is a real panel now (frame-review-comments.test.tsx); Preview is the one slot left.
-  it.each(['Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
+  it('opens Preview as a real panel: the address to show, not a coming-soon slot', async () => {
     const user = userEvent.setup();
     render(<CalmFrame opensOn="task" workspace={ws} />);
-    await user.click(within(rail()).getByRole('button', { name }));
-    expect(within(rail()).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(side()).getByRole('heading', { name })).toBeInTheDocument();
-    expect(within(side()).getByText('Coming in this build.')).toBeInTheDocument();
+    await user.click(within(rail()).getByRole('button', { name: 'Preview' }));
+    expect(within(rail()).getByRole('button', { name: 'Preview' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(side()).getByRole('heading', { name: 'Preview' })).toBeInTheDocument();
+    expect(within(side()).getByRole('textbox', { name: 'Preview address' })).toBeInTheDocument();
+    expect(within(side()).queryByText('Coming in this build.')).toBeNull();
   });
 });
 

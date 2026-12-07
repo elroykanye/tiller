@@ -34,6 +34,7 @@ import { CodeWorkspace } from './code-workspace';
 import { ChatsHome, type ChatMode } from './chats-home';
 import { PaScreen, usePaOverview } from './pa';
 import { RecordsPanel } from './records';
+import { PreviewPanel } from './preview-panel';
 import type { TeamsClient } from './teams-client';
 import { request } from '../../lib/runner';
 import { counted } from './words';
@@ -70,7 +71,7 @@ export const PANELS = [
   { key: 'records', label: 'Records', icon: NotebookText },
 ] as const;
 /** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
-const COMING: ReadonlySet<string> = new Set(['preview']);
+const COMING: ReadonlySet<string> = new Set<string>();
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
@@ -599,6 +600,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
                   : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
                 : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
+                : panel === 'preview' ? <PreviewPanel />
                 : panel === 'usage' ? <UsagePanel />
                 : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} teams={team?.teams ?? []} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
