@@ -291,6 +291,12 @@
       const gap = asideEl.getBoundingClientRect().left - mainEl.getBoundingClientRect().right;
       if (!drawerEl) squeezed.push('a side panel open as a column');
       if (gap > 3) squeezed.push(`main stops ${Math.round(gap)}px short of the rail`);
+      // The pane under the drawer's edge is covered by the scrim, not cut through (Manager, run 6 frame 201).
+      if (drawerEl) {
+        const dr = drawerEl.getBoundingClientRect();
+        const under = document.elementsFromPoint(Math.max(0, dr.left - 4), dr.top + dr.height / 2).find(e => !tourOwned(e));
+        if (!under?.matches('[data-scrim="true"]')) squeezed.push(`the drawer edge meets ${under ? label(under) || under.tagName : 'nothing'}, not its scrim`);
+      }
     }
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
