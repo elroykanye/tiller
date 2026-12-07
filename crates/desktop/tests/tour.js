@@ -605,8 +605,13 @@ async function tourSeed(project) {
     spec.lanes = ['Docs', 'Helpers', 'Review'].map((name, i) => {
       const lane = { ...JSON.parse(JSON.stringify(base)), name, model: { provider: 'claude-code-cli', id: 'fixture-chat' }, mode: ['allow_edits', 'ask_edits', 'plan_first'][i] };
       delete lane.id;
+      // Templates carry no budget since 0a4a403 (an explicit team budget is required): the tour states one, the same
+      // figures as the engine's own tests (workspace_delivery.rs:783-784). Without it create returned 400 at step 005
+      // (native 328ece4) and the board had no lanes.
+      lane.dailyTokens = 200_000;
       return lane;
     });
+    spec.limits = { ...(spec.limits || {}), dailyTokens: 1_000_000 };
     const created = await command(null, { kind: 'create', spec }, 'tour-create');
     const teamId = created.teamId || (created.team && created.team.id);
     await command(teamId, { kind: 'add_task', title: 'Demo backlog: write a CHANGELOG entry', sourceRef: null }, 'tour-backlog-1');
