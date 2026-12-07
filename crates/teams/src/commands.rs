@@ -79,10 +79,11 @@ pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value
 }
 fn reset_plan(team: &mut Value) {
     team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
+    let state = if team["source"]["kind"] == "conversation" { "active" } else { "planning" };
     if team["state"] == "paused" {
-        team["beforePause"] = json!("planning");
+        team["beforePause"] = json!(state);
     } else {
-        team["state"] = json!("planning");
+        team["state"] = json!(state);
     }
     if team["manager"].is_object() {
         team["manager"]["lastError"] = Value::Null;

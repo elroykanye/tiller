@@ -30,6 +30,7 @@ pub enum Strategy {
     deny_unknown_fields
 )]
 pub enum Source {
+    Conversation,
     Jira { query: String },
     Goal { text: String },
     Picked { task_ids: Vec<Id> },

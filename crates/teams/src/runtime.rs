@@ -233,9 +233,11 @@ pub fn occupied_slots(team: &Value) -> usize {
         .filter(|l| !l["taskId"].is_null() || l["mailSlot"].is_object())
         .count()
 }
+pub fn ready_for_dispatch(team: &Value) -> bool {
+    team["state"] == "active" && (team["source"]["kind"] == "conversation" || team["plan"]["approved"] == true)
+}
 pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
-    team["state"] == "active"
-        && team["plan"]["approved"] == true
+    ready_for_dispatch(team)
         && matches!(lane["state"].as_str(), Some("idle" | "queued"))
         && lane["taskId"].is_null()
         && lane["mailSlot"].is_null()
@@ -604,11 +606,9 @@ pub(crate) fn apply(
                     "Planning inputs changed. Answer the current plan request.",
                 ));
             }
+            let conversational = team["source"]["kind"] == "conversation" && team["state"] == "active";
             if team["manager"]["id"] != session_id
-                || !matches!(
-                    team["state"].as_str(),
-                    Some("planning" | "awaiting_approval")
-                )
+                || !(conversational || matches!(team["state"].as_str(), Some("planning" | "awaiting_approval")))
             {
                 return Err(forbidden(
                     "Plan must come from this team's manager before dispatch",
@@ -638,17 +638,23 @@ pub(crate) fn apply(
                         "Plan contains an invalid assignment or duplicate source".into(),
                     ));
                 }
-                proposed.push(json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,"state":"backlog","checkpoint":null}));
+                if conversational && t.source_ref.as_ref().is_some_and(|source| team["tasks"].as_array().unwrap().iter().any(|task| task["sourceRef"] == *source)) {
+                    return Err(conflict("A plan task is already in the backlog"));
+                }
+                let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,"state":"backlog","checkpoint":null});
+                if conversational { task["planEntryId"] = json!(entry_id); }
+                proposed.push(task);
             }
             let revision = team["plan"]["revision"].as_u64().unwrap_or(0) + 1;
-            team["plan"] = json!({"revision":revision,"text":body,"approved":false,"entryId":entry_id,"proposedTasks":proposed});
-            team["state"] = json!("awaiting_approval");
+            if conversational { team["tasks"].as_array_mut().unwrap().extend(proposed.clone()); }
+            team["plan"] = json!({"revision":revision,"text":body,"approved":conversational,"approval":if conversational {"automatic"}else{"pending"},"entryId":entry_id,"proposedTasks":proposed});
+            if !conversational { team["state"] = json!("awaiting_approval"); }
             team["manager"]["entryId"] = json!(entry_id);
             note(team, &session_id, "team", &body, at, None);
             Ok(("plan", session_id))
         }
         RuntimeEvent::Claim { lane_id, task_id } => {
-            if team["state"] != "active" || team["plan"]["approved"] != true {
+            if !ready_for_dispatch(team) {
                 return Err(conflict("An active, approved plan is required"));
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
@@ -828,7 +834,7 @@ pub(crate) fn apply(
         } => {
             if team["manager"]["id"] != session_id
                 || team["state"] != "active"
-                || team["plan"]["approved"] != true
+                || !ready_for_dispatch(team)
                 || !text(&entry_id, 128)
             {
                 return Err(forbidden("An active approved manager session is required"));

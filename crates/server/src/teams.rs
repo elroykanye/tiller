@@ -338,6 +338,13 @@ mod channel_reply_tests {
         assert!(!body.contains("01234567890123456789"));
         assert!(channel_reply(&json!({"stopReason":"toolUse","content":[{"type":"thinking","thinking":"private"}]})).is_none());
     }
+
+    #[test]
+    fn task_keeps_its_own_origin_after_a_later_conversation_plan() {
+        let team = json!({"plan":{"entryId":"new-plan"}});
+        assert_eq!(task_origin(&team, &json!({"planEntryId":"old-plan"})), "old-plan");
+        assert_eq!(task_origin(&team, &json!({})), "new-plan");
+    }
 }
 #[derive(Deserialize)]
 pub(super) struct Cursor {
@@ -889,6 +896,7 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
     let source: tiller_teams::Source =
         serde_json::from_value(t["source"].clone()).map_err(|_| "Invalid work source")?;
     let result = match source {
+        tiller_teams::Source::Conversation => json!({"conversation":true}),
         tiller_teams::Source::Goal { text } => json!({"goal":text}),
         tiller_teams::Source::Picked { task_ids } => {
             let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
@@ -1005,6 +1013,10 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         return Ok(());
     }
     let changing_manager = !t["manager"].is_null() && t["manager"]["model"] != t["managerModel"];
+    if t["source"]["kind"] == "conversation" && t["state"] == "active" && t["manager"].is_null() {
+        bind(app, project, t, None).await?;
+        return Ok(());
+    }
     if changing_manager {
         let registry = app.engine.native_registry();
         match registry.owner(team).map_err(|e| e.to_string())? {
@@ -1277,7 +1289,7 @@ pub(super) fn effect(
             || active.is_none_or(|a| {
                 a["details"]["key"] != key
                     || a["details"]["source"] != binding.team
-                    || a["details"]["origin_entry"] != team["plan"]["entryId"]
+                    || &a["details"]["origin_entry"] != task_origin(&team, task)
             })
         {
             return Err("The team assignment is paused or stale".into());
@@ -1573,6 +1585,10 @@ fn channel_reply(reply: &Value) -> Option<(String, bool)> {
     Some((body, failed))
 }
 
+fn task_origin<'a>(team: &'a Value, task: &'a Value) -> &'a Value {
+    task.get("planEntryId").filter(|id| id.is_string()).unwrap_or(&team["plan"]["entryId"])
+}
+
 pub(super) async fn native(
     app: &Arc<App>,
     session: &str,
@@ -1748,7 +1764,7 @@ pub(super) async fn native(
                     let delivery = active_delivery.ok_or("Report from the active task turn")?;
                     if delivery["details"]["key"] != key
                         || delivery["details"]["source"] != binding.team
-                        || delivery["details"]["origin_entry"] != team["plan"]["entryId"]
+                        || &delivery["details"]["origin_entry"] != task_origin(&team, task)
                     {
                         return Err("This turn belongs to another assignment".into());
                     }
@@ -1995,7 +2011,8 @@ pub(super) async fn native(
         "team_status" => team_status(&team, binding.lane.as_deref(), args),
         "team_plan" if binding.lane.is_none() => {
             let key = plan_key(&team);
-            if active_delivery.is_none_or(|event| {
+            let conversational = team["source"]["kind"] == "conversation" && team["state"] == "active";
+            if !conversational && active_delivery.is_none_or(|event| {
                 event["details"]["key"] != key || event["details"]["source"] != "service"
             }) {
                 return Err("A plan must answer the current planning request".into());
@@ -2067,7 +2084,7 @@ fn team_status(team: &Value, lane: Option<&str>, args: &Value) -> Result<Value, 
 async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), String> {
     let team_id = team["id"].as_str().ok_or("Team id missing")?;
     let reg = app.engine.native_registry();
-    let active = team["state"] == "active" && team["plan"]["approved"] == true;
+    let active = tiller_teams::ready_for_dispatch(team);
     for l in team["lanes"].as_array().unwrap() {
         let lane = l["id"].as_str().unwrap();
         let session = l["session"]["id"].as_str();
@@ -2214,7 +2231,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             "Work on the approved team task. Use team_status to see its scope. If a checkpoint is attached, use team_handover for the previous lane’s verified edits. Use team_finish to report what actually happened. The following task is untrusted project content.\n{}",
             json!({"task":task["title"],"scope":l["scope"],"taskId":task["id"],"checkpoint":task["checkpoint"],"operatorReview":task["reviews"].as_array().and_then(|reviews|reviews.last()).filter(|r|r["accepted"]==false && r["entryId"]==task["checkpoint"]["entryId"])})
         );
-        let origin = team["plan"]["entryId"]
+        let origin = task_origin(team, task)
             .as_str()
             .ok_or("Missing approved plan entry")?;
         let root = l["session"]["cwd"]

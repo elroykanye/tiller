@@ -10,4 +10,4 @@ mod runtime;
 mod templates;
 pub use runtime::{EditCounts, Outcome, PlanTask, RuntimeEvent};
 
-pub use runtime::{mail_slot_available, next_task, occupied_slots};
+pub use runtime::{mail_slot_available, next_task, occupied_slots, ready_for_dispatch};

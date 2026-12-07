@@ -66,8 +66,9 @@ fn create(spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
         .map(|s| lane(s, ms, &spec.limits.timezone))
         .collect::<Result<Vec<_>>>()?;
     let total = budget(ms, &spec.limits.timezone, spec.limits.daily_tokens)?;
+    let conversational = matches!(&spec.source, crate::Source::Conversation);
     let mut v = serde_json::to_value(spec)?;
-    v.as_object_mut().unwrap().extend(json!({"id":id(),"projectId":project,"revision":0,"state":"planning","manager":null,"budget":total,"lanes":lanes,"plan":null,"tasks":[],"inbox":[],"channel":[]}).as_object().unwrap().clone());
+    v.as_object_mut().unwrap().extend(json!({"id":id(),"projectId":project,"revision":0,"state":if conversational {"active"}else{"planning"},"manager":null,"budget":total,"lanes":lanes,"plan":null,"tasks":[],"inbox":[],"channel":[]}).as_object().unwrap().clone());
     Ok(v)
 }
 fn rows(c: &Connection, sql: &str, project: &str) -> Result<Vec<Value>> {

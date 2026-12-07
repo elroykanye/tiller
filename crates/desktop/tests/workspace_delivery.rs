@@ -98,9 +98,18 @@ fn team_planning_assignment_edit_and_operator_review_use_native_pi_sessions() {
     );
 }
 
+#[test]
+fn conversational_team_chats_then_builds_without_a_plan_gate() {
+    run_managed_chat_fixture(
+        "conversational_team_chats_then_builds_without_a_plan_gate",
+        ManagedFixture::TeamChat,
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
     Team,
+    TeamChat,
     Coding,
     Sustained,
     Assignment,
@@ -190,20 +199,26 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if scenario == ManagedFixture::Team {
+                if scenario == ManagedFixture::Team || scenario == ManagedFixture::TeamChat {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
+                    let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario == ManagedFixture::TeamChat && !assignment && latest.contains("Hello manager") {
+                        return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
+                    }
                     let tool = if assignment && !invoked("write") {
                         Some(("write",json!({"path":"hello-world.html","content":PAGE})))
                     } else if assignment && !invoked("team_finish") {
-                        let task=fs::read_to_string(dossier.join("approved-task")).unwrap();
+                        let path = dossier.join("approved-task");
+                        while !path.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+                        let task=fs::read_to_string(path).unwrap();
                         Some(("team_finish",json!({"taskId":task,"outcome":"ready_for_review","summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
                         Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":null}]})))
                     } else {None};
-                    if tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
+                    if scenario == ManagedFixture::Team && tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
                         return delayed_team_reply(dossier.join("release-team-stream"));
                     }
                     return fixture_completion(messages.len(),tool,"Submitted.").into_response();
@@ -327,6 +342,11 @@ export default pi => {{
     let router = runner.router();
     if scenario == ManagedFixture::Team {
         team_delivery_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::TeamChat {
+        conversational_team_fixture(&router,root).await;
         server.abort();
         return;
     }
@@ -1038,6 +1058,56 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(tools.len(),2);
     assert!(tools.iter().all(|row|row["error"]==true),"{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+async fn conversational_team_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("conversation-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let url = format!("/api/v1/projects/{}/teams", project["id"].as_str().unwrap());
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("allow_edits");
+    spec["lanes"][0]["environment"] = json!("project");
+    let created = request(router, &commands, Some(json!({"requestId":"new-chat-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value)->bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let team = request(router,url,None).await["teams"][0].clone();
+                if predicate(&team) { return team; }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("conversational team did not reach the expected state")
+    }
+    async fn say(router:&Router,url:&str,commands:&str,id:&str,key:&str,text:&str) {
+        for _ in 0..20 {
+            let team = request(router,url,None).await["teams"][0].clone();
+            let (status, body) = call(router,commands,Some(json!({"requestId":key,"teamId":id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":text}}))).await;
+            if status.is_success() { return; }
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        }
+        panic!("Could not submit the channel message");
+    }
+    let initial = wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
+    assert!(initial["plan"].is_null());
+    say(router,&url,&commands,team_id,"hello","Hello manager").await;
+    let chatted = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager.")).await;
+    assert!(chatted["tasks"].as_array().unwrap().is_empty());
+    say(router,&url,&commands,team_id,"build","Build a simple hello world page.").await;
+    let planned = wait_team(router,&url,|team|!team["tasks"].as_array().unwrap().is_empty()).await;
+    assert_eq!(planned["state"],"active");
+    assert_eq!(planned["plan"]["approval"],"automatic");
+    fs::write(root.join("approved-task"), planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
+    let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
+    assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(), PAGE);
+    assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
 }
 
 async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {

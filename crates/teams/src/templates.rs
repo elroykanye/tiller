@@ -29,7 +29,7 @@ pub(crate) fn builtins() -> Vec<Value> {
     ];
     sets.into_iter().map(|(id,name,configs)|{
  let lanes:Vec<_>=configs.into_iter().map(|(name,scope,model)|json!({"name":name,"scope":scope,"model":model,"environment":"worktree","mode":"ask_edits","dailyTokens":400000,"deadline":null,"showStatus":true})).collect();
- json!({"id":id,"name":name,"builtin":true,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"picked","taskIds":[]},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"slots":3,"dailyTokens":2000000,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
+ json!({"id":id,"name":name,"builtin":true,"spec":{"name":name,"managerModel":gpt,"source":{"kind":"conversation"},"jobs":["idle","handover"],"rules":Rules::default(),"limits":{"slots":3,"dailyTokens":2000000,"exhaustion":"pause","smallerModels":{},"timezone":"UTC"},"lanes":lanes}})
  }).collect()
 }
 
