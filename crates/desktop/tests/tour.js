@@ -744,6 +744,17 @@ async function tourWalk() {
   await T.step('New chat home', () => T.click(T.startsWith('New chat', nav())), () => q('main .c-home'));
   for (const label of [...(q('main .c-home')?.querySelectorAll('[role="radio"]') ?? [])].map((r) => r.textContent.trim()))
     await T.step(`New chat option ${label}`, () => T.click(radioLabel(q('main .c-home'), label)), () => q('main .c-home'), { mayNotChange: true });
+  // Run options (plan 3.10, solo part): the prototype New task sheet's run choices live on the chats home, collapsed.
+  const runOptions = q('main .c-home details.c-home-run');
+  if (runOptions) {
+    await T.step('Run options on the chats home', () => T.click(runOptions.querySelector('summary')), () => q('main .c-home details.c-home-run[open]'));
+    await T.click(runOptions.querySelector('summary'));
+  }
+  // Plan 3.10 is split (Manager decision, 7 Dec; the spec overrides the plan): spec [1]/[22] make the chats home the place
+  // a solo chat starts, so the solo run choices (where it runs, when it finishes, two models) are the home's Run options
+  // above. The prototype's newtask screen is paired below with Ctrl K → Add a task to a team, which keeps the prototype
+  // frame only (820 wide, prompt left, Run with Model and Permissions for On its own right, Start task at the foot); its
+  // right column is shorter than the prototype's by design, so the sheet's height differs.
   // The prototype draws its sheets over an open task (its Conversation view), so the New task sheet and Settings are opened
   // over one too; over the chats home every task-view measure behind the sheet is flagged as missing.
   const openTaskBehind = (what) => T.step(`open a task behind ${what}`, () => T.click(document.querySelector('nav[aria-label="Tasks"] [data-task]')),
