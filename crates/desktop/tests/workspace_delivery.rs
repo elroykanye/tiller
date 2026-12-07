@@ -316,7 +316,7 @@ export default pi => {{
                         let path = dossier.join("approved-task");
                         while !path.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
                         let task=fs::read_to_string(path).unwrap();
-                        Some(("team_finish",json!({"taskId":task,"outcome":"ready_for_review","summary":"Wrote hello-world.html for operator review."})))
+                        Some(("team_finish",json!({"taskId":task,"outcome":if scenario==ManagedFixture::TeamChat {"complete"} else {"ready_for_review"},"summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
                         Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":null}]})))
                     } else {None};

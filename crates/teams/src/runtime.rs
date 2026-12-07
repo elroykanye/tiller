@@ -1110,8 +1110,7 @@ pub(crate) fn apply(
                     json!("Context saved. Queued to continue after the budget handoff.");
             } else {
                 t["state"] = json!(match outcome {
-                    Outcome::Complete => "complete",
-                    Outcome::ReadyForReview => "ready_for_review",
+                    Outcome::Complete | Outcome::ReadyForReview => "ready_for_review",
                     Outcome::Blocked => "blocked",
                     Outcome::Interrupted | Outcome::Handover => "stopped",
                 });
@@ -1135,6 +1134,17 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn lane_cannot_declare_its_own_work_complete_without_review() {
+        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC","exhaustion":"pause"},
+            "budget":{},"channel":[],"inbox":[],"lanes":[{"id":"lane","state":"running","taskId":"task",
+            "session":{"id":"pi","cwd":"/project","model":{"provider":"test","id":"model"}}}],
+            "tasks":[{"id":"task","state":"running","claim":"claim","laneId":"lane"}]});
+        apply(&mut team,RuntimeEvent::Settled {lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),entry_id:"entry".into(),claim:"claim".into(),outcome:Outcome::Complete,summary:"Implemented".into(),commit:Some("abc".into())},0,"now").unwrap();
+        assert_eq!(team["tasks"][0]["state"],"ready_for_review");
+        assert_eq!(team["tasks"][0]["checkpoint"]["entryId"],"entry");
+    }
 
     #[test]
     fn manager_controlled_merge_still_requires_an_explicit_human_decision() {
