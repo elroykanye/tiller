@@ -1120,6 +1120,53 @@ pub(super) fn request_model_reload(
     Ok(())
 }
 
+const MANAGER_PULSE: &str = "Periodic team check. Use team_status to inspect active work, assign idle lanes where appropriate and try to unblock stalled work. Tell the operator only when you cannot resolve an issue; if nothing needs attention, remain silent.";
+
+// The marker is written before enqueueing, so a restart can recreate an
+// interrupted delivery with the same id. Only one undelivered pulse may exist.
+fn manager_pulse(registry: &tiller_native_sessions::Registry, session: &str, now: u64, interval_ms: u64, relevant: bool) -> Result<Option<String>, String> {
+    let directory = registry.directory(session).map_err(|e| e.to_string())?;
+    let guard = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(directory.join("manager-pulse.lock")).map_err(|e| e.to_string())?;
+    match guard.try_lock() {
+        Ok(()) => {},
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+    }
+    let path = directory.join("manager-pulse.json");
+    let previous: Option<Value> = match fs::read(&path) {
+        Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|_| "Invalid manager timer state")?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(previous) = previous.as_ref() {
+        let at = previous["at"].as_u64().ok_or("Invalid manager timer timestamp")?;
+        let key = previous["key"].as_str().filter(|key| key.strip_prefix("team-job-pulse-")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.len() <= 20 && suffix.bytes().all(|byte| byte.is_ascii_digit())))
+            .ok_or("Invalid manager timer delivery")?;
+        if !directory.join("mail").join(format!("{key}.received")).exists() {
+            registry.enqueue(session, key, "service", None, MANAGER_PULSE).map_err(|e| e.to_string())?;
+            return Ok(Some(key.into()));
+        }
+        if now.saturating_sub(at) < interval_ms { return Ok(None); }
+    }
+    if !relevant { return Ok(None); }
+    let key = format!("team-job-pulse-{now}");
+    continuity::atomic(&path, &serde_json::to_vec(&json!({"version":1,"at":now,"key":key})).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    registry.enqueue(session, &key, "service", None, MANAGER_PULSE).map_err(|e| e.to_string())?;
+    let mail = directory.join("mail");
+    for entry in fs::read_dir(&mail).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(old) = name.strip_prefix("team-job-pulse-").and_then(|name| name.strip_suffix(".json")) else { continue };
+        if !old.bytes().all(|byte| byte.is_ascii_digit()) || name == format!("{key}.json") { continue; }
+        let receipt = mail.join(format!("team-job-pulse-{old}.received"));
+        if receipt.exists() && fs::remove_file(entry.path()).is_ok() { let _ = fs::remove_file(receipt); }
+    }
+    Ok(Some(key))
+}
+
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
     for l in t["lanes"].as_array().unwrap() {
@@ -1208,6 +1255,19 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             .into_iter()
             .map(|(key, prompt)| (key, prompt.to_owned()))
             .collect::<Vec<_>>();
+        if jobs.contains(&tiller_teams::Job::Idle) {
+            let relevant = t["tasks"].as_array().into_iter().flatten().any(|task|
+                matches!(task["state"].as_str(), Some("running" | "backlog" | "queued"))
+                    || (task["state"] == "blocked" && task["waitingForDecision"] != true)
+                    || (task["state"] == "ready_for_review" && t["lanes"].as_array().into_iter().flatten()
+                        .any(|lane| lane["id"] == task["laneId"] && lane["mode"] == "allow_all")));
+            let idle = registry.owner(team).map_err(|e| e.to_string())?.as_ref()
+                .is_none_or(|owner| owner["busy"] == false);
+            let seconds = t["limits"]["managerCheckSeconds"].as_u64().unwrap_or(300).clamp(30,86_400);
+            if manager_pulse(&registry, team, now.max(0) as u64, seconds * 1000, relevant && idle)?.is_some() {
+                native_sessions::wake_addressed(app, team).await;
+            }
+        }
         for lane in t["lanes"].as_array().unwrap() {
             if let Some(deadline) = lane["deadline"]
                 .as_str()
@@ -2666,5 +2726,44 @@ mod outbound_policy_tests {
             }
         }
         assert!(check_outbound_rules(&json!({"live":"ask"}), "unknown").is_err());
+    }
+}
+
+#[cfg(test)]
+mod manager_pulse_tests {
+    use super::*;
+
+    #[test]
+    fn pulse_recovers_once_and_respects_the_interval() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let directory = registry.directory(&session.id).unwrap();
+        assert!(manager_pulse(&registry,&session.id,1_000_000,300_000,false).unwrap().is_none());
+        let first=manager_pulse(&registry,&session.id,1_000_000,300_000,true).unwrap().unwrap();
+        let mail=directory.join("mail").join(format!("{first}.json"));
+        fs::remove_file(&mail).unwrap();
+        assert_eq!(manager_pulse(&registry,&session.id,1_000_001,300_000,false).unwrap(),Some(first.clone()));
+        assert!(mail.exists());
+        fs::write(directory.join("mail").join(format!("{first}.received")),"ok").unwrap();
+        assert!(manager_pulse(&registry,&session.id,1_299_999,300_000,true).unwrap().is_none());
+        let second=manager_pulse(&registry,&session.id,1_300_000,300_000,true).unwrap().unwrap();
+        assert_ne!(first,second);
+        assert!(!mail.exists());
+        assert!(!directory.join("mail").join(format!("{first}.received")).exists());
+        assert!(manager_pulse(&registry,&session.id,1_400_000,300_000,false).unwrap().is_some());
+    }
+
+    #[test]
+    fn malformed_timer_state_cannot_escape_the_session() {
+        let runtime=tempfile::tempdir().unwrap();
+        let project=tempfile::tempdir().unwrap();
+        let registry=tiller_native_sessions::Registry::at(runtime.path());
+        let session=registry.create(project.path()).unwrap();
+        let directory=registry.directory(&session.id).unwrap();
+        fs::write(directory.join("manager-pulse.json"),json!({"at":1,"key":"team-job-pulse-../../outside"}).to_string()).unwrap();
+        assert!(manager_pulse(&registry,&session.id,2,300_000,true).is_err());
+        assert!(!runtime.path().join("outside.json").exists());
     }
 }

@@ -54,11 +54,14 @@ pub enum Exhaustion {
 pub struct Limits {
     #[serde(default)]
     pub slots: u8,
+    #[serde(default = "default_manager_check_seconds")]
+    pub manager_check_seconds: u32,
     pub daily_tokens: u64,
     pub exhaustion: Exhaustion,
     pub smaller_models: BTreeMap<String, Model>,
     pub timezone: String,
 }
+fn default_manager_check_seconds() -> u32 { 300 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Environment {
@@ -151,10 +154,11 @@ impl TeamSpec {
         self.manager_model.validate()?;
         if !text(&self.name, 128)
             || self.limits.daily_tokens == 0
+            || !(30..=86_400).contains(&self.limits.manager_check_seconds)
             || self.limits.timezone.parse::<Tz>().is_err()
             || self.lanes.len() > 100
         {
-            return Err("Invalid name, token budget, time zone or lane count".into());
+            return Err("Invalid name, manager check interval, token budget, time zone or lane count".into());
         }
         for (provider, model) in &self.limits.smaller_models {
             model.validate()?;

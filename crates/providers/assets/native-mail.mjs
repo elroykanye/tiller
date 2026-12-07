@@ -146,6 +146,9 @@ export function installMail(pi,lease){
         seen.add(e.details.key);
         queued.delete(e.details.key);
         const mark=join(messages,e.details.key+'.received');
+        // Consumed periodic checks are pruned from the spool; their durable
+        // delivery entry remains in Pi history and must not recreate old files.
+        if(typeof e.details.key==='string' && e.details.key.startsWith('team-job-pulse-') && !existsSync(join(messages,e.details.key+'.json')))continue;
         if(!existsSync(mark) && typeof e.details.key==='string' && /^[\w:.-]{1,180}$/.test(e.details.key))
           writeFileSync(mark,JSON.stringify({entry:e.id,session:ctx.sessionManager.getSessionId(),at:Date.now()}),{mode:0o600});
       }

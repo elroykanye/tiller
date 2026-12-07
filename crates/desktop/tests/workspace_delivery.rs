@@ -244,6 +244,10 @@ export default pi => {{
                     if scenario == ManagedFixture::TeamAdopt && latest.contains("Before joining the team") {
                         return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
                     }
+                    if !assignment && latest.contains("Periodic team check") {
+                        let answer=if scenario == ManagedFixture::TeamConcurrent {"Manager checked active lanes."} else {""};
+                        return fixture_completion(messages.len(),None,answer).into_response();
+                    }
                     if scenario == ManagedFixture::TeamConcurrent {
                         if assignment && !invoked("write") {
                             let n = if latest.contains("Parallel one") { 0 } else { 1 };
@@ -1476,6 +1480,13 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     let running=request(router,&url,None).await["teams"][0].clone();
     assert_eq!(running["lanes"].as_array().unwrap().iter().filter(|lane|lane["state"]=="running").count(),2,"{running}");
     assert!(running["capacity"]["limit"].is_null());
+    tokio::time::timeout(Duration::from_secs(30),async {
+        loop {
+            let team=request(router,&url,None).await["teams"][0].clone();
+            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Manager checked active lanes.") {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("the manager did not check on active lanes");
     fs::write(root.join("concurrent-release"),"go").unwrap();
     let sessions=running["lanes"].as_array().unwrap().iter().map(|lane|(
         lane["session"]["projectId"].as_str().unwrap().to_owned(),lane["session"]["id"].as_str().unwrap().to_owned())).collect::<Vec<_>>();

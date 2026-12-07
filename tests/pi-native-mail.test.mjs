@@ -1,11 +1,36 @@
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {installMail} from '../crates/providers/assets/native-mail.mjs';
+
+test('pruned manager pulses do not recreate receipts from Pi history',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-pulse-'));
+  const dir=join(root,'session');
+  const key='team-job-pulse-12345';
+  const entries=[{type:'custom_message',customType:'tiller.delivery',details:{key},id:'delivered'}];
+  const handlers=new Map();
+  const pi={registerTool(){},registerCommand(){},on(name,handler){handlers.set(name,handler);}};
+  const context={isIdle:()=>true,sessionManager:{getSessionId:()=>'session',getEntries:()=>entries,getBranch:()=>entries,
+    getLeafId:()=>'delivered',getSessionFile:()=>undefined},ui:{notify:message=>assert.fail(message)}};
+  try{
+    installMail(pi,{dir,epoch:'fixture'});
+    handlers.get('session_start')({},context);
+    await delay(50);
+    const receipt=join(dir,'mail',key+'.received');
+    assert.equal(existsSync(receipt),false);
+    await writeFile(join(dir,'mail',key+'.json'),JSON.stringify({version:1,key,target:'session',source:'service',text:'check'}));
+    for(let n=0;n<100&&!existsSync(receipt);n++)await delay(10);
+    assert.equal(existsSync(receipt),true);
+  }finally{
+    handlers.get('session_shutdown')?.();
+    await rm(root,{recursive:true,force:true});
+  }
+});
 
 test('a settled continuation returns its final answer to the original assignment',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-mail-'));
