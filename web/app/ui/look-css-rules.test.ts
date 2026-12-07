@@ -278,6 +278,15 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   });
 });
 
+describe('Records (Manager review of frames 061 and 217)', () => {
+  it('scrolls a long ledger inside the window instead of running past it', () => {
+    const rule = ruleFor(css('look.css'), '.c-records > .c-records-list');
+    expect(rule).toMatch(/max-height:\s*calc\(100vh/);
+    expect(rule).toMatch(/overflow-y:\s*auto/);
+    expect(ruleFor(css('look.css'), '.c-records-list > li')).toMatch(/flex:\s*0 0 auto/);
+  });
+});
+
 describe('the Settings sheet (prototype .settings)', () => {
   it('keeps the prototype 460px body', () => {
     expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/height:\s*min\(460px/);
