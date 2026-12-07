@@ -123,13 +123,23 @@
     return out;
   };
 
-  const PLACEHOLDER = /Coming in this build|not reported|lorem ipsum|\bNaN\b|\bundefined\b|\[object Object\]|\bnull\b/gi;
+  const PLACEHOLDER = /Coming in this build|not reported|\b[A-Z][a-z]+: unknown\b|lorem ipsum|\bNaN\b|\bundefined\b|\[object Object\]|\bnull\b/gi;
   const canvas = document.createElement('canvas').getContext('2d');
   const textWidth = (text, s) => { canvas.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; return canvas.measureText(text).width; };
   const textFlags = () => {
     const out = [];
     const m = document.body.innerText.match(PLACEHOLDER);
     if (m) out.push(`[text] placeholder text: ${[...new Set(m)].join(', ')}`);
+    // The composer offering to ask about changes on a task with none (run 4 item 7, frame 047).
+    const box = [...document.querySelectorAll('main textarea[aria-label="Message"]')].find(visible);
+    const changesTab = [...document.querySelectorAll('main [role="tab"]')].find(t => /^Changes/.test(t.textContent.trim()));
+    if (box && /ask about the changes/.test(box.placeholder) && changesTab && !/[1-9]/.test(changesTab.textContent))
+      out.push('[text] the composer offers to ask about changes on a task with none');
+    // The sidebar team block's heading in view (run 4 item 8: cut off under the groups at 1360x860).
+    const teamHead = document.querySelector('nav[aria-label="Tasks"] section[aria-labelledby] h2');
+    const navList = teamHead?.closest('.mantine-ScrollArea-root');
+    if (teamHead && navList && teamHead.getBoundingClientRect().bottom > navList.getBoundingClientRect().bottom + 1)
+      out.push('[text] the sidebar team block starts below the visible list');
     // A count of one in the plural (run 4 item 6: "1 models").
     const plural = document.body.innerText.match(/(?<![\d.,])1 (models|tasks|files|items|lanes|slots|lines|replies|comments|edits|cards|changes|hours|minutes|days|turns|runs|agents)\b/g);
     if (plural) out.push(`[text] a count of one in the plural: ${[...new Set(plural)].join(', ')}`);
