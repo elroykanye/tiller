@@ -69,6 +69,14 @@ test('an entry can leave out a measure that follows from content by design, and 
   assert.ok(compare(p, a, (el) => el.style).some((d) => d.startsWith('x ')));
 });
 
+test('compare: tol widens one coordinate only, and a difference past it still flags', () => {
+  const p = { text: 'Changes', box: { x: 425.4, y: 10, w: 60, h: 28 }, style: {} };
+  assert.deepEqual(compare(p, { ...p, box: { ...p.box, x: 428 } }, (el) => el.style, { tol: { x: 3 } }), []);
+  assert.deepEqual(compare(p, { ...p, box: { ...p.box, x: 428 } }, (el) => el.style), ['x 428 vs 425.4']);
+  assert.deepEqual(compare(p, { ...p, box: { ...p.box, x: 429 } }, (el) => el.style, { tol: { x: 3 } }), ['x 429 vs 425.4']);
+  assert.deepEqual(compare(p, { ...p, box: { ...p.box, y: 13 } }, (el) => el.style, { tol: { x: 3 } }), ['y 13 vs 10']);
+});
+
 test('the wizard screens skip the task-view rows, with the board behind them by design, and every other screen keeps them', () => {
   const row = (name) => PARITY.find(([, n]) => n === name)[4];
   for (const name of ['main pane', 'Conversation tab', 'Changes tab', 'composer', 'side panel', 'panel heading']) {

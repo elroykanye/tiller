@@ -399,6 +399,9 @@
     'border-top-left-radius', 'box-shadow', 'opacity', 'text-align', 'white-space', 'text-overflow'];
   const REGIONS = { titlebar: 'header[role="banner"]', sidebar: 'nav[aria-label="Tasks"]', main: 'main', rail: 'aside[aria-label="Side panel"]',
     status: 'footer[role="contentinfo"]', overlay: '[role="dialog"]' };
+  // The drawn width of an element's own text (a Range over its text nodes), so a box difference can be split into text
+  // width and padding (Manager 7 Dec, the Conversation tab's 2.6px).
+  const textW = (el) => { let w = 0, any = false; for (const c of el.childNodes) { if (c.nodeType !== 3 || !c.textContent.trim()) continue; const rg = document.createRange(); rg.selectNodeContents(c); w += rg.getBoundingClientRect().width; any = true; } return any ? Math.round(w * 100) / 100 : undefined; };
   const dump = () => {
     const out = {};
     for (const [name, sel] of Object.entries(REGIONS)) {
@@ -412,7 +415,7 @@
         const own = [...el.childNodes].filter(c => c.nodeType === 3).map(c => c.textContent).join('').replace(/\s+/g, ' ').trim();
         items.push({ tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || undefined, label: el.getAttribute('aria-label') || undefined,
           pressed: el.getAttribute('aria-pressed') || undefined, selected: el.getAttribute('aria-selected') || undefined,
-          text: own.slice(0, 80) || undefined, cls: el.className && typeof el.className === 'string' ? el.className.slice(0, 120) : undefined,
+          text: own.slice(0, 80) || undefined, textW: own ? textW(el) : undefined, cls: el.className && typeof el.className === 'string' ? el.className.slice(0, 120) : undefined,
           box: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }, style });
       }
       out[name] = items;
@@ -542,8 +545,13 @@
       if (cap) cap.style.visibility = '';
       T.flagsTotal += flags.length;
       const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
-      ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
-      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, checks: opts.checks || [], regions: dump(),
+      // Every pressed title bar button with its computed paint, on every step, so "looks pressed" is a measured value.
+      const pressed = [...document.querySelectorAll('header[role="banner"] [aria-pressed="true"]')].filter(visible)
+        .map((b) => { const c = getComputedStyle(b); return { label: b.getAttribute('aria-label') || b.textContent.trim(), bg: c.backgroundColor, color: c.color }; });
+      ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, pressed, flags }));
+      // opts.geom: a GEOM line for a state the prototype has no screen for (PA, Sessions), so its geometry is on record;
+      // the report compares only GEOM lines whose prototype screen exists.
+      if ((opts.prototype || opts.geom) && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype || null, theme, checks: opts.checks || [], regions: dump(),
         // The font faces the frame actually loaded, so a width difference can be traced to the face that drew it.
         fonts: [...document.fonts].map(f => `${f.family} ${f.weight} ${f.style} ${f.status}`) }));
       // TOUR_UNTIL=<n> ends the walk after step n, for region frames beside the prototype without a full tour (Elroy, 7 Dec:
@@ -822,7 +830,7 @@ async function tourWalk() {
   // Spec row 4: PA lists every team of every project; its chat waits for the engine's PA session and says so.
   const paButton = T.byLabel('PA: oversight of every team');
   if (paButton) {
-    await T.step('PA oversight', () => T.click(paButton), () => q('main .c-pa'));
+    await T.step('PA oversight', () => T.click(paButton), () => q('main .c-pa'), { geom: true });
     await T.click(T.byLabel('PA: oversight of every team'));
     if (!q('.c-lanes') && T.startsWith('Board')) await T.click(T.startsWith('Board'));
   }
@@ -883,7 +891,7 @@ async function tourWalk() {
       await closeDialogs();
     }
   }
-  await T.step('Sessions', () => T.click(T.byLabel('Sessions')), () => q('main'));
+  await T.step('Sessions', () => T.click(T.byLabel('Sessions')), () => q('main'), { geom: true });
   await T.step('back from Sessions', () => T.click(T.byLabel('Sessions')), () => q('main'));
 
   // Notifications and confirmations.

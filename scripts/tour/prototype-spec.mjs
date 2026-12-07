@@ -51,6 +51,7 @@ const DUMP = `(() => {
     if (!n.id && n.parentElement) { const same = [...n.parentElement.children].filter((c) => c.tagName === n.tagName && c.className === n.className); if (same.length > 1) s += ':nth(' + same.indexOf(n) + ')'; }
     parts.unshift(s); if (n.id) break; } return parts.join(' > '); };
   const own = (el) => [...el.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join('').replace(/\\s+/g, ' ').trim();
+  const textW = (el) => { let w = 0, any = false; for (const c of el.childNodes) { if (c.nodeType !== 3 || !c.textContent.trim()) continue; const rg = document.createRange(); rg.selectNodeContents(c); w += rg.getBoundingClientRect().width; any = true; } return any ? Math.round(w * 100) / 100 : undefined; };
   const out = {};
   for (const [name, sel] of Object.entries(REGIONS)) {
     const root = document.querySelector(sel); if (!root) continue;
@@ -61,7 +62,7 @@ const DUMP = `(() => {
       const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
       const style = {}; for (const p of PROPS) style[p] = cs.getPropertyValue(p);
       items.push({ path: path(el, root), tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || undefined,
-        label: el.getAttribute('aria-label') || el.dataset.tip || undefined, text: own(el).slice(0, 80) || undefined,
+        label: el.getAttribute('aria-label') || el.dataset.tip || undefined, text: own(el).slice(0, 80) || undefined, textW: own(el) ? textW(el) : undefined,
         box: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 },
         style });
     }

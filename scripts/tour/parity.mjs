@@ -91,10 +91,12 @@ const controlOf = (items, i) => {
   return el;
 };
 export const family = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim();
-export const compare = (p, a, styleOf = (el) => el.style, { ignore = [] } = {}) => {
+// tol: a wider tolerance for one coordinate of one row (default 2px), for a difference measured to come from the layout
+// engine; unlike ignore, a larger difference still flags.
+export const compare = (p, a, styleOf = (el) => el.style, { ignore = [], tol = {} } = {}) => {
   const out = [];
   const pb = p.box, ab = a.box;
-  for (const k of ['x', 'y', 'h']) if (!ignore.includes(k) && Math.abs(pb[k] - ab[k]) > 2) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
+  for (const k of ['x', 'y', 'h']) if (!ignore.includes(k) && Math.abs(pb[k] - ab[k]) > (tol[k] ?? 2)) out.push(`${k} ${ab[k]} vs ${pb[k]}`);
   if (!p.text && Math.abs(pb.w - ab.w) > 2) out.push(`w ${ab.w} vs ${pb.w}`);
   const ps = styleOf(p), as = styleOf(a);
   if (family(ps['font-family']) !== family(as['font-family'])) out.push(`font ${family(as['font-family'])} vs ${family(ps['font-family'])}`);
