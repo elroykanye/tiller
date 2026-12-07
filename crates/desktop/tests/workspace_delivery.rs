@@ -167,6 +167,11 @@ fn projectless_pa_recommends_team_but_only_human_approval_creates_it() {
 }
 
 #[test]
+fn interrupted_team_lane_recovers_its_real_pi_history_after_restart() {
+    run_managed_chat_fixture("interrupted_team_lane_recovers_its_real_pi_history_after_restart",ManagedFixture::TeamCrash);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -208,6 +213,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamCrash,
     PaRecommendation,
     ManagerLink,
     PaMessage,
@@ -365,7 +371,7 @@ export default pi => {{
                     if !invoked {return fixture_completion(messages.len(),Some(("pa_status",json!({}))),"").into_response();}
                     return fixture_completion(messages.len(),None,"PA status checked.").into_response();
                 }
-                if matches!(scenario, ManagedFixture::TeamOutside | ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::TeamCrash | ManagedFixture::TeamOutside | ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
@@ -469,6 +475,13 @@ export default pi => {{
                             let path=if writes==2 {dossier.join("outside-ungranted")} else {dossier.join("outside-granted")}.join(format!("{writes}.txt"));
                             return fixture_completion(messages.len(),Some(("write",json!({"path":path,"content":format!("result {writes}\n")}))),"").into_response();
                         }
+                    }
+                    if scenario==ManagedFixture::TeamCrash && assignment && !invoked("write") {
+                        if !dossier.join("crash-release").exists() {
+                            fs::write(dossier.join("crash-ready"),"ready").unwrap();
+                            while !dossier.join("crash-release").exists(){tokio::time::sleep(Duration::from_millis(20)).await;}
+                        }else {assert!(latest.contains("interrupted by shutdown"),"Recovery must tell Pi to inspect its prior work: {latest}");}
+                        return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
                     }
                     if scenario == ManagedFixture::TeamBudget && !assignment && latest.contains("Hello manager") {
                         let (headers, body)=fixture_completion(messages.len(),None,"Hello from manager.");
@@ -633,11 +646,17 @@ export default pi => {{
         .to_string(),
     )
     .unwrap();
+    let restart_pi=PiRuntime {node:bundled.node.clone(),cli:bundled.cli.clone(),sdk:bundled.sdk.clone(),claude_bridge:bundled.claude_bridge.clone()};
     let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
     fs::write(assets.join("connect.mjs"),
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::TeamCrash {
+        crash_recovery_fixture(&router,root,restart_pi).await;
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::ManagerPlan {
         manager_plan_fixture(&router,root).await;
         server.abort();
@@ -1864,6 +1883,58 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
+}
+
+async fn crash_recovery_fixture(router:&Router,root:&std::path::Path,pi:PiRuntime) {
+    let folder=root.join("crash-project");fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");let commands=format!("{url}/commands");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});spec["lanes"][0]["mode"]=json!("allow_all");spec["lanes"][0]["environment"]=json!("project");
+    let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id=created["teamId"].as_str().unwrap();
+    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
+        tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap()
+    }
+    let team=wait_team(router,&url,|t|t["state"]=="active" && t["manager"]["id"].is_string()).await;
+    request(router,&format!("/api/chats/{}",team["manager"]["id"].as_str().unwrap()),Some(json!({"action":"mode","mode":"allow_all"}))).await;
+    for attempt in 0..20 {
+        let current=if attempt==0 {team.clone()} else {request(router,&url,None).await["teams"][0].clone()};
+        let (status,_)=call(router,&commands,Some(json!({"requestId":"crash-task","teamId":team_id,"revision":current["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+        if status.is_success(){break;}assert_eq!(status,StatusCode::CONFLICT);assert!(attempt<19);
+    }
+    let planned=wait_team(router,&url,|t|t["tasks"].as_array().is_some_and(|v|!v.is_empty()) && t["lanes"][0]["session"]["id"].is_string()).await;
+    fs::write(root.join("approved-task"),planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(60),async {while !root.join("crash-ready").exists(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
+    let running=wait_team(router,&url,|t|t["tasks"][0]["state"]=="running" && t["tasks"][0]["claim"].is_string()).await;
+    let session=running["lanes"][0]["session"]["id"].as_str().unwrap();let claim=running["tasks"][0]["claim"].as_str().unwrap();
+    let state=root.join("tiller-state");let registry=tiller_native_sessions::Registry::at(&state);
+    let owner=registry.owner(session).unwrap().expect("fixture Pi writer must be running");let process=owner["pid"].as_u64().unwrap();
+    assert!(registry.entries(session).unwrap().iter().any(|entry|entry["customType"]=="tiller.delivery" && entry["details"]["key"]==format!("peer:{claim}")));
+    let snapshot=root.join("crash-snapshot");
+    let copy=Command::new("python3").arg("-c").arg("import shutil,sys; shutil.copytree(sys.argv[1],sys.argv[2],ignore=lambda d,n:[x for x in n if x.endswith('.sock') or x in ('runner.lock','writer.lock')])").arg(&state).arg(&snapshot).status().unwrap();assert!(copy.success());
+    let source=state.join("teams/teams-v1.sqlite3");let backup=snapshot.join("teams/recovered.sqlite3");
+    let backup_status=Command::new("python3").arg("-c").arg("import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()").arg(source).arg(&backup).status().unwrap();assert!(backup_status.success());
+    for suffix in ["teams-v1.sqlite3-wal","teams-v1.sqlite3-shm"] {let _=fs::remove_file(snapshot.join("teams").join(suffix));}
+    fs::rename(backup,snapshot.join("teams/teams-v1.sqlite3")).unwrap();
+    let history_dir=snapshot.join("native-v1").join(session);
+    let transcript=fs::read_dir(&history_dir).unwrap().flatten().find(|entry|entry.path().extension().is_some_and(|ext|ext=="jsonl")).unwrap().path();
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(b"{\"torn\"").unwrap();
+    assert!(Command::new("/bin/kill").args(["-9",&process.to_string()]).status().unwrap().success());
+    tokio::time::timeout(Duration::from_secs(20),async {while registry.owner(session).unwrap().is_some(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
+    fs::write(root.join("crash-release"),"go").unwrap();
+    let restarted=Runner::open_with_pi(&snapshot,ORIGIN.into(),Some(pi)).unwrap();restarted.start_queued().await;let routes=restarted.router();
+    let recovered=wait_team(&routes,&url,|t|t["tasks"][0]["state"]=="ready_for_review").await;
+    assert_eq!(recovered["tasks"][0]["recoveryCount"],1);
+    assert_eq!(recovered["lanes"][0]["session"]["id"],session);
+    assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
+    let recovered_registry=tiller_native_sessions::Registry::at(&snapshot);
+    let history=recovered_registry.entries(session).unwrap();
+    assert!(history.iter().filter(|entry|entry["customType"]=="tiller.delivery").count()>=2,"{history:?}");
+    assert!(fs::read_dir(&history_dir).unwrap().flatten().any(|entry|entry.file_name().to_string_lossy().contains(".interrupted-")),"torn history tail was not preserved");
 }
 
 async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {

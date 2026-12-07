@@ -54,6 +54,12 @@ pub enum RuntimeEvent {
         detail: String,
         received_entry: Option<String>,
     },
+    CrashRecovery {
+        lane_id:String,
+        task_id:String,
+        claim:String,
+        received_entry:String,
+    },
     Report {
         lane_id: String,
         session_id: String,
@@ -421,6 +427,30 @@ pub(crate) fn apply(
             }
             task["fallbackRequest"] = json!({"claim":claim,"target":target});
             Ok(("task", task_id))
+        }
+        RuntimeEvent::CrashRecovery {lane_id,task_id,claim,received_entry} => {
+            if team["state"]!="active" || !text(&received_entry,128) {return Err(conflict("This team cannot recover the assignment"));}
+            let lane=find(team,"lanes",&lane_id)?;
+            if lane["state"]!="running" || lane["taskId"]!=task_id || lane["stopRequested"].is_string() || lane["mailSlot"].is_object() {
+                return Err(conflict("The lane is stopped or no longer owns this assignment"));
+            }
+            let task=find(team,"tasks",&task_id)?;
+            if task["state"]!="running" || task["claim"]!=claim || task["handoverRequested"]==true || task["recoveryCount"].as_u64().unwrap_or(0)>=2 {
+                return Err(conflict("The assignment cannot be automatically recovered"));
+            }
+            let attempts=task["recoveryCount"].as_u64().unwrap_or(0)+1;
+            task["recoveryCount"]=json!(attempts);
+            task["lastReceivedEntryId"]=json!(received_entry);
+            task["recoveryReport"]=task["report"].take();
+            task["claim"]=Value::Null;
+            task["state"]=json!("queued");
+            task["progress"]=json!("Resuming after an unexpected shutdown; inspect the prior Pi history and existing effects before continuing.");
+            let lane=find(team,"lanes",&lane_id)?;
+            lane["taskId"]=Value::Null;
+            lane["state"]=json!("idle");
+            lane["session"]["status"]=json!("recovering");
+            note(team,"service",&lane_id,"Requeued the interrupted assignment in its existing Pi session.",at,Some(&task_id));
+            Ok(("task",task_id))
         }
         RuntimeEvent::ClaimInterrupted {
             lane_id,
@@ -1188,6 +1218,25 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn crash_recovery_preserves_session_and_has_a_bounded_claim() {
+        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"channel":[],"inbox":[],
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{}}],
+            "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"claim","report":null}]});
+        let event=||RuntimeEvent::CrashRecovery {lane_id:"lane".into(),task_id:"task".into(),claim:"claim".into(),received_entry:"receipt".into()};
+        let mut stopped=team.clone();stopped["lanes"][0]["stopRequested"]=json!("immediate");
+        assert!(apply(&mut stopped,event(),0,"now").is_err());
+        let mut capped=team.clone();capped["tasks"][0]["recoveryCount"]=json!(2);
+        assert!(apply(&mut capped,event(),0,"now").is_err());
+        apply(&mut team,event(),0,"now").unwrap();
+        assert_eq!(team["tasks"][0]["state"],"queued");
+        assert_eq!(team["tasks"][0]["recoveryCount"],1);
+        assert_eq!(team["tasks"][0]["lastReceivedEntryId"],"receipt");
+        assert_eq!(team["lanes"][0]["session"]["id"],"pi");
+        assert!(team["tasks"][0]["claim"].is_null());
+        assert!(apply(&mut team,event(),0,"now").is_err());
+    }
 
     #[test]
     fn human_review_decision_is_unique_and_can_return_the_exact_checkpoint() {
