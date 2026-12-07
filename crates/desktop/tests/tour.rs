@@ -286,8 +286,10 @@ fn tour(folder: &Path, out: &Path) {
     let theme = std::env::var("TOUR_THEME").unwrap_or_else(|_| "light".into());
     assert!(theme == "light" || theme == "dark", "TOUR_THEME is light or dark");
     // The theme is chosen before the first paint; window.tillerDemo labels every screen as demo data in the status bar.
+    // TOUR_UNTIL=<n>: end the walk after step n (region frames during the rebuild; 0 walks everything).
+    let until: u32 = std::env::var("TOUR_UNTIL").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let setup = format!(
-        "window.testProject = {:?}; window.tillerDemo = true; window.tourTheme = {theme:?};\n\
+        "window.testProject = {:?}; window.tillerDemo = true; window.tourTheme = {theme:?}; window.tourUntil = {until};\n\
          try {{ if (!sessionStorage.getItem('tour.themed')) {{ localStorage.setItem('tiller.theme', {theme:?}); sessionStorage.setItem('tour.themed', '1'); }} }} catch (e) {{}}\n",
         project.to_str().unwrap(),
     );

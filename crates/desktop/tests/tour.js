@@ -504,6 +504,9 @@
       const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
       ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
       if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, regions: dump() }));
+      // TOUR_UNTIL=<n> ends the walk after step n, for region frames beside the prototype without a full tour (Elroy, 7 Dec:
+      // the full tour runs once at the end).
+      if (window.tourUntil && stepNo >= window.tourUntil) throw Object.assign(Error(`stopped after step ${stepNo} (TOUR_UNTIL)`), { tourUntil: true });
       return target;
     },
   };
@@ -823,6 +826,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   if (window.tourStarted) return;
   window.tourStarted = true;
   try { await nativeTour(); } catch (error) {
+    if (error && error.tourUntil) { window.ipc.postMessage('PASS'); return; }
     window.ipc.postMessage('STEP ' + JSON.stringify({ id: 'tour-stopped', name: 'tour stopped', pass: window.tour.pass, at: Date.now(), flags: ['[expect] the tour stopped: ' + ((error && error.message) || error)] }));
     window.ipc.postMessage('PASS');
   }
