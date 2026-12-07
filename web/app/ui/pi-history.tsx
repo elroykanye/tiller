@@ -6,7 +6,7 @@ import { MessageMarkdown } from './message-markdown';
 
 type Row = { id: string; parent?: string | null; kind: string; role?: string; label?: string | null; when?: string; text?: string; model?: string };
 type Tree = { rows: Row[]; count: number; truncated: boolean; leaf?: string | null; compaction?: { summary: string; tokens_before?: number; retained_count: number; retained_offset: number; retained: { id: string; speaker?: string; role: string; text?: string }[] } | null };
-export function PiHistory({ chat, project, onFork }: { chat: string; project?: string; onFork?: (session: string) => void }) {
+export function PiHistory({ chat, project, nativeSession, onFork }: { chat?: string; project?: string; nativeSession?: { projectId: string; sessionId: string }; onFork?: (session: string) => void }) {
   const [tree, setTree] = useState<Tree | null>(null);
   const [round, setRound] = useState(0);
   const [retainedOffset, setRetainedOffset] = useState(0);
@@ -14,19 +14,20 @@ export function PiHistory({ chat, project, onFork }: { chat: string; project?: s
   const [error, setError] = useState<string | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [instructions, setInstructions] = useState('');
+  const historyPath = nativeSession ? `v1/projects/${encodeURIComponent(nativeSession.projectId)}/sessions/${encodeURIComponent(nativeSession.sessionId)}/history` : `chats/${encodeURIComponent(chat ?? '')}/context/history`;
   useEffect(() => {
     let active = true;
     setTree(null); setError(null);
-    void request<Tree>(`chats/${encodeURIComponent(chat)}/context/history`, { action: 'tree', retained_offset: retainedOffset })
+    void request<Tree>(historyPath, { action: 'tree', retained_offset: retainedOffset })
       .then((value) => { if (active) setTree(value); })
       .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { active = false; };
-  }, [chat, round, retainedOffset]);
+  }, [historyPath, round, retainedOffset]);
   const act = async (body: object, fork = false) => {
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      const result = await request<{ chat?: { id: string } }>(`chats/${encodeURIComponent(chat)}/context/history`, body);
+      const result = await request<{ chat?: { id: string } }>(historyPath, body);
       if (fork) {
         if (!result.chat?.id) throw new Error('Pi did not return the new chat.');
         onFork?.(result.chat.id);
@@ -35,7 +36,7 @@ export function PiHistory({ chat, project, onFork }: { chat: string; project?: s
     finally { setBusy(false); }
   };
   const compact = async () => {
-    if (busy) return;
+    if (busy || !chat) return;
     setBusy(true); setError(null);
     try { await request(`chats/${encodeURIComponent(chat)}/context/compact`, { instructions }); setRound((value) => value + 1); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
@@ -56,11 +57,11 @@ export function PiHistory({ chat, project, onFork }: { chat: string; project?: s
         {entry.text && <MessageMarkdown text={entry.text} project={project} />}
         <label>Checkpoint label <input className="c-field" value={labels[entry.id] ?? entry.label ?? ''} onChange={(event) => setLabels((current) => ({ ...current, [entry.id]: event.target.value }))} /></label>
         <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'label', entry: entry.id, label: labels[entry.id] ?? entry.label ?? '' })}>Save label</button>
-        <button className="c-btn" type="button" disabled={busy || !onFork} onClick={() => void act({ action: 'fork', entry: entry.id }, true)}>Fork from this entry</button>
+        <button className="c-btn" type="button" disabled={busy || !onFork || !!nativeSession} onClick={() => void act({ action: 'fork', entry: entry.id }, true)}>Fork from this entry</button>
       </li>)}</ol>
-      {!onFork && <p className="c-meta">Opening a forked chat is not connected in this view.</p>}
-      <label>Compaction instructions <textarea className="c-field" maxLength={4000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void compact()}>Compact now</button>
+      {(!onFork || nativeSession) && <p className="c-meta">Opening a forked chat is not connected in this view.</p>}
+      {chat ? <><label>Compaction instructions <textarea className="c-field" maxLength={4000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
+      <button className="c-btn" type="button" disabled={busy} onClick={() => void compact()}>Compact now</button></> : <p className="c-meta">Compaction is unavailable for this session in this view.</p>}
     </>}
   </section>;
 }

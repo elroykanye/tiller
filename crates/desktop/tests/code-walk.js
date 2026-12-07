@@ -26,6 +26,20 @@ async function walk() {
   inputValue(dialog.querySelector('#c-project-folder'), window.testProject);
   await click(named(dialog, 'button', 'Add project'), 'confirm project');
   await waitFor(() => !document.contains(dialog), 'Project chooser stayed open');
+  const projectId = new URLSearchParams(location.search).get('project');
+  if (!projectId || !window.testNativeSession) throw Error('Native history fixture is unavailable');
+  const historyPath = `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(window.testNativeSession)}/history`;
+  const historyRequest = async body => {
+    const response = await fetch(historyPath, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const value = await response.json();
+    if (!response.ok) throw Error(`Native history request failed: ${value.error || response.status}`);
+    return value;
+  };
+  const before = await historyRequest({ action: 'tree', retained_offset: 0 });
+  if (!before.rows?.some(row => row.id === 'abc123' && row.text === 'History fixture')) throw Error('Pi native history fixture was not read');
+  await historyRequest({ action: 'label', entry: 'abc123', label: 'Checkpoint' });
+  const after = await historyRequest({ action: 'tree', retained_offset: 0 });
+  if (!after.rows?.some(row => row.id === 'abc123' && row.label === 'Checkpoint')) throw Error('Pi native history label was not saved');
   main = await waitFor(() => document.querySelector('main'), 'Project main view missing');
   await click(await waitFor(() => named(main, 'button', 'Open project files'), 'Open project files missing'), 'Open project files');
   const code = await waitFor(() => document.querySelector('[role="tabpanel"][aria-label="Code"]:not([hidden])'), 'Code workspace missing');

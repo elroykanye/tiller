@@ -47,7 +47,17 @@ fn smoke(folder: &std::path::Path) {
     gtk::init().unwrap();
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.join("state");
+    let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
     let pi = install_pi(&state_dir).unwrap();
+    let test_native_session = if verify_code {
+        let registry = tiller_native_sessions::Registry::at(&state_dir);
+        let session = registry.create(&project).unwrap();
+        let directory = registry.directory(&session.id).unwrap();
+        let header = serde_json::json!({"type":"session","version":3,"id":session.id,"timestamp":"2026-01-01T00:00:00.000Z","cwd":session.cwd});
+        let entry = serde_json::json!({"type":"message","id":"abc123","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"History fixture"}],"timestamp":1767225601000u64}});
+        fs::write(directory.join(format!("fixture_{}.jsonl", session.id)), format!("{header}\n{entry}\n")).unwrap();
+        Some(session.id)
+    } else { None };
     // The bundled Pi runs with a cleared environment: no PATH, no system Node.
     let version = Command::new(&pi.node).env_clear().arg(&pi.cli).arg("--version").output().unwrap();
     assert!(version.status.success(), "{}", String::from_utf8_lossy(&version.stderr));
@@ -73,13 +83,13 @@ fn smoke(folder: &std::path::Path) {
     let frames = std::env::var_os("TILLER_NATIVE_FRAMES")
         .or_else(|| std::env::var_os("TILLER_TEAMS_FRAMES"))
         .map(std::path::PathBuf::from);
-    let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
+        serde_json::to_string(&test_native_session).unwrap(),
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     let view = webview(&mut context, &runtime, runner.router())

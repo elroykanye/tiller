@@ -56,6 +56,33 @@ async fn registry_for(
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum NativeHistoryAction {
+    Tree { #[serde(default)] retained_offset: u32 },
+    Label { entry: String, label: String },
+}
+
+pub(super) async fn history(
+    State(app): State<Arc<App>>,
+    Path((project, session)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(action): Json<NativeHistoryAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    registry_for(&app, &project, &session).await?;
+    let cwd = super::pi_runtime::project_root(&app, &project).await?;
+    let operation = match action {
+        NativeHistoryAction::Tree { retained_offset } => json!({"action":"tree","retained_offset":retained_offset}),
+        NativeHistoryAction::Label { entry, label }
+            if !entry.is_empty() && entry.len() <= 80 && entry.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                && label.len() <= 300 && !label.chars().any(char::is_control) => json!({"action":"label","entry":entry,"label":label.trim()}),
+        _ => return Err(error(StatusCode::BAD_REQUEST, "Choose a Pi history entry and a short checkpoint label.")),
+    };
+    app.engine.session_history(&cwd, &session, operation).await.map(Json)
+        .map_err(|message| error(StatusCode::CONFLICT, message))
+}
+
+#[derive(Deserialize)]
 pub(super) struct Cursor {
     revision: Option<String>,
     entry: Option<String>,

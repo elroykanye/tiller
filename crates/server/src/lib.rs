@@ -6538,6 +6538,7 @@ impl Runner {
                     "/api/v1/projects/{pid}/sessions/{id}/release",
                     post(native_sessions::release),
                 )
+                .route("/api/v1/projects/{pid}/sessions/{id}/history", post(native_sessions::history))
                 .route("/api/chats/{id}/outbox", post(outbox::handle))
                 .route("/api/phone", post(phone::configure))
                 .route("/api/chats/{id}/watchers", post(watchers::handle))
