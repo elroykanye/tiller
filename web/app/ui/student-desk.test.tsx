@@ -51,3 +51,14 @@ it('reports the number of cards due from the saved review schedule', async () =>
   render(<StudentDesk project="p" />);
   expect(await screen.findByText('1 card is due for review today.')).toBeInTheDocument();
 });
+
+it('chooses a source from the project without exposing file edits', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.includes('/tree?')
+    ? { entries: [{ path: 'notes.pdf', kind: 'file' }] } as never
+    : { deck: null, attempt: '', grades: [] } as never);
+  render(<StudentDesk project="p" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose from project' }));
+  expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'notes.pdf' }));
+  expect(screen.getByLabelText('Source file')).toHaveValue('notes.pdf');
+});

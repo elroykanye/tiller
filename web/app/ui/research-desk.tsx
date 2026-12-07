@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
+import { FileTree } from './file-tree';
 
 type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string; page?: number }; annotation?: string; tags?: string[] };
 type Claim = { id: string; revision: string; title: string; draft: string; assessment: string; sources: Source[]; citations: Source[] };
@@ -15,6 +16,7 @@ export function ResearchDesk({ project }: { project: string }) {
   const [title, setTitle] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [path, setPath] = useState('');
+  const [choosingFile, setChoosingFile] = useState(false);
   const [first, setFirst] = useState('1');
   const [last, setLast] = useState('10');
   const [query, setQuery] = useState('');
@@ -27,7 +29,7 @@ export function ResearchDesk({ project }: { project: string }) {
   useEffect(() => {
     let live = true;
     generation.current += 1;
-    setBusy(false);
+    setBusy(false); setChoosingFile(false);
     setBook(null); setError(null); setDrafts({}); setSelected(''); setResults(null); setChosen([]); setReference({ title: '', author: '', year: '', doi: '' });
     void request<Book>(`projects/${encodeURIComponent(project)}/notebook`, { action: 'list' })
       .then((value) => { if (live) setBook(value); })
@@ -84,7 +86,8 @@ export function ResearchDesk({ project }: { project: string }) {
       </select></label>
       <h3>Linked citations</h3>
       {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title}{citation.locator.page ? ` · Page ${citation.locator.page}` : ''} · {citation.locator.span}</li>)}</ul>}
-      <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label>
+      <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label><button type="button" className="c-btn" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</button>
+      {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
       <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'source', id: claim.id, revision: claim.revision, path, first: Number(first), last: Number(last) })}>Add passage</button>

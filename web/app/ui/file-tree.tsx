@@ -42,7 +42,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
     {entries.length > shown && <li><button className="c-btn" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</button> <button className="c-btn" type="button" onClick={() => setShown(entries.length)}>Show all</button></li>}
   </ul>;
 }
-export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChanged }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; statuses?: Statuses; onChanged?: () => void }) {
+export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChanged, readOnly = false }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; statuses?: Statuses; onChanged?: () => void; readOnly?: boolean }) {
   const [round, setRound] = useState(0);
   const [selected, setSelected] = useState<Entry | null>(null);
   const [action, setAction] = useState<'create_file' | 'create_directory' | 'rename' | 'delete' | null>(null);
@@ -70,10 +70,10 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
   return <section className="c-file-tree" aria-label="File tree">
     <div className="c-crow" style={{ flexWrap: 'wrap' }}>
       <button className="c-btn" type="button" onClick={() => { setRound((value) => value + 1); onChanged?.(); }}>Refresh files</button>
-      <button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
+      {!readOnly && <><button className="c-btn" type="button" onClick={() => begin('create_file')}>New file</button>
       <button className="c-btn" type="button" onClick={() => begin('create_directory')}>New folder</button>
       <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('rename')}>Rename</button>
-      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('delete')}>Delete</button>
+      <button className="c-btn" type="button" disabled={!selected} onClick={() => begin('delete')}>Delete</button></>}
     </div>
     {selected && <p className="c-meta">Selected: {selected.path}</p>}
     {action && <div role="group" aria-label={label}>

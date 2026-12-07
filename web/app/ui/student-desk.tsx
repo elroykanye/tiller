@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
+import { FileTree } from './file-tree';
 
 type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string; page?: number } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
@@ -11,6 +12,7 @@ export function StudentDesk({ project }: { project: string }) {
   const generation = useRef(0);
   const [book, setBook] = useState<Book | null>(null);
   const [path, setPath] = useState('');
+  const [choosingFile, setChoosingFile] = useState(false);
   const [first, setFirst] = useState('1');
   const [last, setLast] = useState('10');
   const [quiz, setQuiz] = useState(false);
@@ -20,7 +22,7 @@ export function StudentDesk({ project }: { project: string }) {
   useEffect(() => {
     let live = true;
     generation.current += 1;
-    setBusy(false);
+    setBusy(false); setChoosingFile(false);
     setBook(null); setError(null); setAnswers({});
     void request<Book>(`projects/${encodeURIComponent(project)}/notebook`, { action: 'list' })
       .then((value) => { if (live) setBook(value); })
@@ -42,7 +44,8 @@ export function StudentDesk({ project }: { project: string }) {
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening study notes…</p>}
     <section aria-label="Create practice"><h2>Create practice</h2>
-      <label>Source file <input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label>
+      <label>Source file <input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><button type="button" className="c-btn" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</button>
+      {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
       <label><input type="checkbox" checked={quiz} onChange={(event) => setQuiz(event.target.checked)} /> Quiz mode</label>
