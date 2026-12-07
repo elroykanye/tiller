@@ -32,6 +32,7 @@ mod project;
 mod project_roots;
 mod project_inspector;
 mod record_paths;
+mod records_sync;
 mod release_verdict;
 mod reviewer_receipts;
 mod routing;
@@ -7166,6 +7167,8 @@ impl Runner {
             .route("/api/verification/preflight", post(verification::preflight))
             .route("/api/projects", post(register_project))
             .route("/api/projects/{id}/records-location",get(project_records_location))
+            .route("/api/projects/{id}/records-sync",get(records_sync::status).post(records_sync::configure))
+            .route("/api/projects/{id}/records-sync/run",post(records_sync::sync_now))
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/runs/preview", post(preview_project_run))

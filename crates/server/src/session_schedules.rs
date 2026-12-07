@@ -209,6 +209,7 @@ pub(super) fn start(app: &Arc<App>) {
     if app.schedule_clock_started.swap(true, Ordering::AcqRel) {
         return;
     }
+    super::records_sync::start(app);
     let watch_host = Arc::downgrade(app);
     tokio::spawn(async move {
         while let Some(host) = watch_host.upgrade() {

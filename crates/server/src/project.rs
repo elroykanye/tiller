@@ -150,7 +150,7 @@ async fn starting_branch_probe(dir: &Path, expected: Option<&str>) -> Option<Str
     Some(branch)
 }
 
-async fn push_from_objects(
+pub(super) async fn push_from_objects(
     root: &Path,
     head: &str,
     branch: &str,
