@@ -176,6 +176,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
+  const [commentStoreReady, setCommentStoreReady] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
   const commentsInFlight = useRef(false);
   const commentSerial = useRef(0);
@@ -190,6 +191,30 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tiller.review-comment-drafts.v1');
+      if (raw) {
+        const stored: unknown = JSON.parse(raw);
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Invalid saved review drafts');
+        const result: Record<string, ReviewComment[]> = {};
+        for (const [task, rows] of Object.entries(stored)) {
+          if (!Array.isArray(rows) || !rows.every((row) => row && typeof row.id === 'string' && typeof row.path === 'string' && typeof row.text === 'string' && typeof row.lineText === 'string' && (row.oldLine === null || Number.isInteger(row.oldLine)) && (row.newLine === null || Number.isInteger(row.newLine)))) throw new Error('Invalid saved review drafts');
+          result[task] = rows.map((row) => ({ ...row, sent: false }));
+        }
+        setReviewComments(result);
+      }
+      setCommentStoreReady(true);
+    } catch { setLocalNotice('Could not read saved review drafts. They have not been overwritten.'); }
+  }, []);
+  useEffect(() => {
+    if (!commentStoreReady) return;
+    try {
+      const drafts = Object.fromEntries(Object.entries(reviewComments).map(([task, comments]) => [task, comments.filter((comment) => !comment.sent)]).filter(([, comments]) => comments.length));
+      localStorage.setItem('tiller.review-comment-drafts.v1', JSON.stringify(drafts));
+    } catch { setLocalNotice('Could not update saved review drafts. Keep this window open; previously sent comments may reappear after restart.'); }
+  }, [reviewComments, commentStoreReady]);
+
   const [taskText, setTaskText] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);

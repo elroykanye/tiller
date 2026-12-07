@@ -1,9 +1,10 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 import { parseUnifiedDiff } from './conversation';
+afterEach(() => localStorage.removeItem('tiller.review-comment-drafts.v1'));
 const task = sampleWorkspace.tasks[0];
 const diff = parseUnifiedDiff('diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n')[0];
 const changes = { [task.id]: { files: [{ path: 'a.ts', status: 'modified' as const, added: 1, removed: 1, edits: [diff], uncaptured: 0 }] } };
@@ -35,4 +36,17 @@ it('keeps unsent review comments after a send failure and does not put them on a
   expect(screen.queryByText('Keep me')).not.toBeInTheDocument();
   await user.click(tasks.getByRole('button', { name: new RegExp(task.title) })); await user.click(tab(/Changes/));
   expect(screen.getByText('Keep me')).toBeInTheDocument();
+});
+
+it('restores unsent review comments after the workspace is reopened', async () => {
+  localStorage.removeItem('tiller.review-comment-drafts.v1');
+  const user = userEvent.setup(); const routes = { onSend: vi.fn() };
+  const first = render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={routes} />);
+  const tab = () => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Changes/ });
+  await user.click(tab()); await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
+  await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Survive restart'); await user.click(screen.getByRole('button', { name: 'Add comment' }));
+  first.unmount();
+  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={routes} />);
+  await user.click(tab());
+  expect(await screen.findByText('Survive restart')).toBeInTheDocument();
 });
