@@ -6,6 +6,8 @@ import { forwardRef, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
 import { Segmented, StateSymbol } from './frame-parts';
 import type { CalmTask } from './sample';
+import type { Model } from '../../lib/teams-api';
+import { ModelPicker, type RunPick } from './run-model';
 
 export type ChatMode = 'allow_all' | 'allow_edits' | 'plan_first';
 export const CHAT_MODES: { value: ChatMode; label: string }[] = [
@@ -22,8 +24,11 @@ export type ChatsHomeProps = {
   onWhere?: (where: 'folder' | 'none') => void;
   text: string;
   onText: (text: string) => void;
-  model: 'GPT' | 'Claude';
-  onModel: (model: 'GPT' | 'Claude') => void;
+  /** Pi's models (get_available_models) and why the list is empty, if it is; the pick in force and its setter. */
+  models: Model[];
+  modelsProblem?: string | null;
+  pick: RunPick | null;
+  onPick: (pick: RunPick) => void;
   mode: ChatMode;
   onMode: (mode: ChatMode) => void;
   /** The engine takes a chat's mode; until it does the picker is shown disabled with the reason. */
@@ -39,12 +44,16 @@ export type ChatsHomeProps = {
   onOpenFiles?: () => void;
   /** Starts the prompt once per subscription, each in its own worktree (Run on two models); absent without the route. */
   onStartTwo?: () => void;
+  /** The providers Pi lists that a chat can start on; two are needed to run on two models. */
+  twoProviders?: string[];
+  /** Sample data: no start route, so nothing is sent and no model is needed. */
+  sample?: boolean;
 };
 
 export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
-  { folder, where = 'folder', onWhere, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo }, composer,
+  { folder, where = 'folder', onWhere, text, onText, models, modelsProblem, pick, onPick, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo, twoProviders = [], sample = false }, composer,
 ) {
-  const canStart = folder !== '' && text.trim() !== '' && !busy;
+  const canStart = folder !== '' && text.trim() !== '' && !busy && (pick !== null || sample);
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canStart) onStart(); }
   };
@@ -58,14 +67,14 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           {onWhere && folder
             ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
             : <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>}
-          <Segmented label="Subscription" value={model} onChange={onModel} options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />
+          <ModelPicker models={models} problem={modelsProblem} pick={pick} onPick={onPick} />
           <Segmented label="Mode" value={mode} onChange={onMode} options={CHAT_MODES} disabled={!modeAvailable}
             describedBy={modeAvailable ? undefined : 'c-home-mode-why'} />
           <span className="c-crow-fill" />
           <Button variant="filled" type="button" disabled={!canStart} onClick={onStart}>{busy ? 'Starting…' : 'Start chat'}</Button>
         </div>
       </div>
-      <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} />
+      <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} providers={twoProviders} />
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
       {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.
         {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
@@ -94,8 +103,9 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
 /** Plan 3.10, solo part (Manager decision, 7 Dec): the prototype New task sheet's run choices, on the home where spec [1]
  *  and [22] start a solo chat, as one collapsed row. It never blocks Enter or adds a step: closed, it is one line. Only
  *  routes the engine has are live; the rest say why. No branch name is shown: the engine names none before a start. */
-function RunOptions({ folder, where, canStart, onStartTwo }: { folder: string; where: 'folder' | 'none'; canStart: boolean; onStartTwo?: () => void }) {
+function RunOptions({ folder, where, canStart, onStartTwo, providers }: { folder: string; where: 'folder' | 'none'; canStart: boolean; onStartTwo?: () => void; providers: string[] }) {
   const inFolder = folder !== '' && where === 'folder';
+  const two = providers.length >= 2;
   return (
     <details className="c-home-run" aria-label="Run options">
       <summary className="c-meta">Run options</summary>
@@ -121,10 +131,12 @@ function RunOptions({ folder, where, canStart, onStartTwo }: { folder: string; w
           <p id="c-run-after-why" className="c-meta">The engine does not act when a chat finishes yet, so nothing is run after it.</p>
         </div>
         <div className="c-fld">
-          <Button variant="default" size="compact-sm" type="button" disabled={!onStartTwo || !inFolder || !canStart}
+          <Button variant="default" size="compact-sm" type="button" disabled={!onStartTwo || !inFolder || !two || !canStart}
             aria-describedby="c-run-two-why" onClick={onStartTwo}>Run on two models</Button>
-          <p id="c-run-two-why" className="c-meta">{!onStartTwo ? 'Sample data: nothing can be started.' : inFolder
-            ? 'Starts the prompt on GPT and on Claude, each in its own worktree, to compare the diffs.' : 'Two models need a folder: each runs in its own worktree.'}</p>
+          <p id="c-run-two-why" className="c-meta">{!onStartTwo ? 'Sample data: nothing can be started.'
+            : !inFolder ? 'Two models need a folder: each runs in its own worktree.'
+            : !two ? (providers.length ? `Pi lists only ${providers[0]}; a second provider must be signed in to run on two models.` : 'Pi lists no models to run on.')
+            : `Starts the prompt on ${providers[0]} and ${providers[1]}, each with Pi's default model in its own worktree, to compare the diffs.`}</p>
         </div>
       </div>
     </details>

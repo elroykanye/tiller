@@ -32,6 +32,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
+import { ModelPicker, pickIn, providersOf, startArgs, type Family, type RunPick } from './run-model';
 import { PaScreen, usePaOverview } from './pa';
 import { RecordsPanel } from './records';
 import { PreviewPanel } from './preview-panel';
@@ -155,9 +156,9 @@ export type ChatRoutes = {
   onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
   /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
    * when the engine names one, so the home can open the chat once it is listed. */
-  onStartTask?: (title: string, model: 'GPT' | 'Claude', mode?: ChatMode) => void | Promise<unknown>;
+  onStartTask?: (title: string, model: Family, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
   /** Starts a chat with no folder (a managed Pi chat). Resolves to its task id so the home can open it once listed. */
-  onStartChat?: (title: string, model: 'GPT' | 'Claude', mode?: ChatMode) => void | Promise<unknown>;
+  onStartChat?: (title: string, model: Family, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
   /** The engine starts a chat in the mode asked (and echoes it), so the home offers the mode picker. */
   chatModes?: boolean;
   /** Changes an open chat's own mode (a solo or folderless chat); resolves once the engine applied it. */
@@ -165,7 +166,9 @@ export type ChatRoutes = {
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
-export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; pendingEdits?: EditPrompt[] };
+export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; pendingEdits?: EditPrompt[];
+  /** Why Pi's model list is empty (its read failed or it listed none); null when it was read. */
+  modelsProblem?: string | null };
 
 const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
 
@@ -316,7 +319,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [taskText, setTaskText] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
-  const [taskModel, setTaskModel] = useState<'GPT' | 'Claude'>('GPT');
+  // The model comes from Pi's list (run-model.tsx); taskPick is the user's choice, pick the one in force.
+  const [taskPick, setTaskPick] = useState<RunPick | null>(null);
+  const piModels = team?.models ?? [];
+  const pick = pickIn(piModels, taskPick);
+  const noModels = `No models: ${team?.modelsProblem || 'Pi lists none. Sign in to a provider in Settings.'}`;
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
@@ -335,7 +342,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     const title = taskText.trim();
     const send = taskWhere === 'team' && shownTeam
       ? (routes.onTeamCommand ? () => routes.onTeamCommand!(shownTeam.id, { kind: 'add_task', title, sourceRef: null }) : null)
-      : (routes.onStartTask ? () => (routes.chatModes ? routes.onStartTask!(title, taskModel, chatMode) : routes.onStartTask!(title, taskModel)) : null);
+      : (routes.onStartTask ? () => { if (!pick) throw new Error(noModels); return routes.onStartTask!(title, ...startArgs(pick, routes.chatModes ? chatMode : undefined)); } : null);
     if (!send) { setLocalNotice('Sample data: nothing was sent.'); setOverlay(null); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
@@ -352,10 +359,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     const start = routes.onStartTask;
     if (!title || !start) return;
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
-    const run = (m: 'GPT' | 'Claude') => (routes.chatModes ? start(title, m, chatMode) : start(title, m));
+    const [first, second] = providersOf(piModels);
+    if (!second) return;
+    const run = (provider: string) => start(title, ...startArgs({ provider, id: null }, routes.chatModes ? chatMode : undefined));
+    const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
     try {
-      try { await run('GPT'); } catch (err) { setTaskError(`GPT: ${err instanceof Error ? err.message : String(err)}`); return; }
-      try { await run('Claude'); } catch (err) { setTaskError(`Started on GPT. Claude: ${err instanceof Error ? err.message : String(err)}`); return; }
+      try { await run(first); } catch (err) { setTaskError(`${first}: ${said(err)}`); return; }
+      try { await run(second); } catch (err) { setTaskError(`Started on ${first}. ${second}: ${said(err)}`); return; }
       setTaskText('');
     } finally { setTaskBusy(false); }
   };
@@ -367,7 +377,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     if (!start) { setLocalNotice('Sample data: nothing was sent.'); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
-      const id = await (routes.chatModes ? start(title, taskModel, chatMode) : start(title, taskModel));
+      if (!pick) { setTaskError(noModels); return; }
+      const id = await start(title, ...startArgs(pick, routes.chatModes ? chatMode : undefined));
       setTaskText('');
       if (typeof id === 'string') setOpenWhenListed(id);
     } catch (err) {
@@ -784,7 +795,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.body}>
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
-                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} twoProviders={providersOf(piModels)} sample={!routes.onStartTask && !routes.onStartChat} models={piModels} modelsProblem={team?.modelsProblem} pick={pick} onPick={setTaskPick} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
@@ -995,8 +1006,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               {shownTeam && <Segmented label="Run" value={taskWhere} onChange={setTaskWhere}
                 options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
               {(taskWhere === 'solo' || !shownTeam) && <>
-                <Segmented label="Subscription" value={taskModel} onChange={setTaskModel}
-                  options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />
+                <ModelPicker models={piModels} problem={team?.modelsProblem} pick={pick} onPick={setTaskPick} />
                 <Segmented label="Permissions" value={chatMode} onChange={setChatMode} options={CHAT_MODES} disabled={!routes.chatModes}
                   describedBy={routes.chatModes ? undefined : 'c-nt-mode-why'} />
                 {!routes.chatModes && <p id="c-nt-mode-why" className="c-meta">The engine does not take a task&apos;s mode yet, so it runs as your project is set up.</p>}

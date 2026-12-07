@@ -9,7 +9,9 @@ import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
 
 const teams = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [{ provider: 'openai-codex', id: 'gpt-5-codex' }] };
-const noTeams = { teams: [], templates: mockSnapshot.templates, models: [] };
+// Pi's model list as the engine reports it (get_available_models): a start needs one, never a fixed GPT/Claude pair.
+const piModels = [{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'sonnet' }];
+const noTeams = { teams: [], templates: mockSnapshot.templates, models: piModels };
 const visible = (el: Element) => !el.closest('.c-sr') && !el.classList.contains('c-sr');
 
 /** Every enabled button on screen has a click handler React will run (or submits a form). */
@@ -71,7 +73,7 @@ describe('controls that cannot act yet', () => {
   it('offers the chat mode once the engine takes it, and starts the chat in the mode chosen', async () => {
     const onStartTask = vi.fn(async () => 'r1');
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask, chatModes: true }} />);
+    render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask, chatModes: true }} />);
     const mode = screen.getByRole('radiogroup', { name: 'Mode' });
     for (const r of within(mode).getAllByRole('radio')) expect(r).toBeEnabled();
     expect(screen.queryByText(/does not take a chat's mode yet/)).toBeNull();
@@ -107,12 +109,12 @@ describe('the chats home (spec row 1)', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(solo.title);
   });
 
-  it('starts a chat on Enter with the chosen subscription, clears the composer, and opens the chat once the engine lists it', async () => {
+  it('starts a chat on Enter with the chosen model\'s provider, clears the composer, and opens the chat once the engine lists it', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn().mockResolvedValue('run-9');
     const { rerender } = render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask, onTeamCommand: vi.fn() }} />);
     expect(screen.getByRole('button', { name: 'Start chat' })).toBeDisabled();
-    await user.click(screen.getByRole('radio', { name: 'Claude' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Model' }), 'claude-code-cli/');
     await user.type(box(), 'Write the release notes{Enter}');
     expect(onStartTask).toHaveBeenCalledWith('Write the release notes', 'Claude');
     await waitFor(() => expect(box()).toHaveValue(''));
@@ -121,10 +123,10 @@ describe('the chats home (spec row 1)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Write the release notes' })).toBeInTheDocument();
   });
 
-  it('starts on GPT by default, and Shift+Enter is a new line, not a send', async () => {
+  it('starts on Pi\'s default of the first provider Pi lists, and Shift+Enter is a new line, not a send', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();
-    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask }} />);
+    render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask }} />);
     await user.type(box(), 'Tidy{Shift>}{Enter}{/Shift}the README');
     expect(onStartTask).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Start chat' }));
@@ -134,9 +136,9 @@ describe('the chats home (spec row 1)', () => {
   it('offers No folder only when the engine can start a folderless chat, and starts it there', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn(); const onStartChat = vi.fn();
-    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask }} />);
+    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask }} />);
     expect(screen.queryByRole('radiogroup', { name: 'Folder' })).toBeNull();
-    rerender(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask, onStartChat }} />);
+    rerender(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask, onStartChat }} />);
     const where = screen.getByRole('radiogroup', { name: 'Folder' });
     expect(within(where).getByRole('radio', { name: sampleWorkspace.project })).toBeChecked();
     await user.click(within(where).getByRole('radio', { name: 'No folder' }));
@@ -155,7 +157,7 @@ describe('the chats home (spec row 1)', () => {
   it('keeps a rejected chat in the composer and shows the reason', async () => {
     const user = userEvent.setup();
     const send = vi.fn().mockRejectedValue(new Error('Fixture rejected task'));
-    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask: send }} />);
+    render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask: send }} />);
     await user.type(box(), 'Keep this draft after rejection{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('Fixture rejected task');
     expect(box()).toHaveValue('Keep this draft after rejection');

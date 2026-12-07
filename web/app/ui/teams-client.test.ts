@@ -39,6 +39,15 @@ describe('the teams client', () => {
     expect(sent(f, 0)).toEqual({ url: '/api/runs', method: 'POST', body: { task: 'Explain photosynthesis', model: 'GPT' } });
   });
 
+  it('sends Pi\'s model id as model_id on either start route, with its family as model (lib.rs:638-659)', async () => {
+    const a = setup({ runId: 'r1', chatId: 'c1' });
+    await a.c.startRun!('p1', 'Plan it', 'Claude', undefined, 'sonnet');
+    expect(sent(a.f, 0).body).toEqual({ task: 'Plan it', model: 'Claude', model_id: 'sonnet' });
+    const b = setup({ chatId: 'c7', runId: null });
+    await b.c.startChat!('Explain', 'GPT', 'allow_all', 'gpt-5-codex');
+    expect(sent(b.f, 0).body).toEqual({ task: 'Explain', model: 'GPT', permission: 'allow_all', model_id: 'gpt-5-codex' });
+  });
+
   it('asks the engine for the chat mode on either start route, and returns the mode it applied', async () => {
     const a = setup({ runId: 'r1', chatId: 'c1', permission: 'plan_first' });
     expect(await a.c.startRun!('p1', 'Plan it', 'GPT', 'plan_first')).toEqual({ runId: 'r1', chatId: 'c1', permission: 'plan_first' });

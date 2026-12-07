@@ -1,0 +1,54 @@
+'use client';
+// The model a chat or task starts on, from Pi's get_available_models (the engine's /api/settings/pi/models), never from a
+// fixed list. The choice is grouped by Pi's provider names, each with "Pi default" first (no model id: the engine uses
+// the model Pi is set to for that provider, so Enter keeps your defaults). The engine's start routes take the family and
+// Pi's model id; the family is the engine's wire value for the two providers it can start (crates/server/src/lib.rs:224,
+// teams.rs:573-574), not a label shown to anyone.
+import type { Model } from '../../lib/teams-api';
+import type { ChatMode } from './chats-home';
+
+export type Family = 'GPT' | 'Claude';
+const FAMILY: Record<string, Family> = { 'openai-codex': 'GPT', 'claude-code-cli': 'Claude' };
+
+/** A choice: a provider Pi lists and one of its model ids, or null for Pi's default on that provider. */
+export type RunPick = { provider: string; id: string | null };
+
+/** The providers Pi lists that the engine can start, in Pi's order. */
+export function providersOf(models: Model[]): string[] {
+  return [...new Set(models.map((m) => m.provider))].filter((p) => FAMILY[p]);
+}
+
+/** The pick in force: the one chosen if Pi still lists it, else Pi's default on the first provider Pi lists. */
+export function pickIn(models: Model[], chosen: RunPick | null): RunPick | null {
+  const providers = providersOf(models);
+  if (chosen && providers.includes(chosen.provider) && (chosen.id === null || models.some((m) => m.provider === chosen.provider && m.id === chosen.id))) return chosen;
+  return providers.length ? { provider: providers[0], id: null } : null;
+}
+
+/** The start route's arguments after the title: family, then the mode when the engine takes one, then Pi's model id. */
+export function startArgs(pick: RunPick, mode?: ChatMode): [Family, ChatMode?, string?] {
+  const family = FAMILY[pick.provider];
+  if (pick.id !== null) return [family, mode, pick.id];
+  return mode !== undefined ? [family, mode] : [family];
+}
+
+/** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. */
+export function ModelPicker({ models, problem, pick, onPick, disabled }: {
+  models: Model[]; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
+}) {
+  const providers = providersOf(models);
+  if (!providers.length || !pick) {
+    return <span className="c-meta c-model-empty" role="note">No models: {problem || 'Pi lists none. Sign in to a provider in Settings.'}</span>;
+  }
+  return (
+    <select className="c-field c-model-pick" aria-label="Model" disabled={disabled} value={`${pick.provider}/${pick.id ?? ''}`}
+      onChange={(e) => { const [provider, ...id] = e.target.value.split('/'); onPick({ provider, id: id.join('/') || null }); }}>
+      {providers.map((p) => (
+        <optgroup key={p} label={p}>
+          <option value={`${p}/`}>Pi default</option>
+          {models.filter((m) => m.provider === p).map((m) => <option key={m.id} value={`${p}/${m.id}`}>{m.id}</option>)}
+        </optgroup>
+      ))}
+    </select>
+  );
+}

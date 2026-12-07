@@ -53,11 +53,16 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const state = useRef({ snapshot, natives, solos, loose });
   state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
+  // Why Pi's list is empty, as the engine said it; shown where the model is chosen, never replaced by a fixed list.
+  const [modelsProblem, setModelsProblem] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    client.models?.().then((m) => {
-      if (live) setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
-    }).catch(() => { /* no models: the wizard refuses with its own reason */ });
+    if (!client.models) { setModelsProblem('This engine does not list Pi\'s models.'); return; }
+    client.models().then((m) => {
+      if (!live) return;
+      setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
+      setModelsProblem(m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.');
+    }).catch((err) => { if (live) setModelsProblem(err instanceof Error ? err.message : String(err)); });
     return () => { live = false; };
   }, [client]);
   // Team commands go one at a time; each carries the revision the previous receipt returned (or the snapshot's).
@@ -211,9 +216,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
 
   const routes: Required<ChatRoutes> = {
     chatModes: true,
-    onStartChat: (title, model, mode) => post(async () => {
+    onStartChat: (title, model, mode, modelId) => post(async () => {
       if (!client.startChat) throw new Error('This engine cannot start a chat without a folder.');
-      const started = await client.startChat(title, model, mode);
+      const started = await (modelId ? client.startChat(title, model, mode, modelId) : client.startChat(title, model, mode));
       appliedAsAsked(mode, started.permission);
       return LOOSE + started.chatId;
     }),
@@ -249,9 +254,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
-    onStartTask: (title, model, mode) => post(async () => {
+    onStartTask: (title, model, mode, modelId) => post(async () => {
       if (!client.startRun) throw new Error('This engine cannot start a solo task.');
-      const started = await client.startRun(project, title, model, mode);
+      const started = await (modelId ? client.startRun(project, title, model, mode, modelId) : client.startRun(project, title, model, mode));
       appliedAsAsked(mode, started.permission);
       return started.runId;
     }),
@@ -297,7 +302,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   }, [snapshot, natives, solos, sessionErrors, project, loose]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
-    team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };
+    team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, modelsProblem, pendingEdits: snapshot.pendingEdits ?? [] } : null };
 }
 
 /** A solo task's chat carries its own mode, which the engine reports per chat. */

@@ -444,3 +444,19 @@ describe('the mode of an open chat', () => {
     expect(String(err)).toContain('The engine kept the chat in Full auto, not Plan.');
   });
 });
+
+describe('Pi\'s model list (Manager on 1239b0e: never a fixed list)', () => {
+  it('keeps the engine\'s reason when the model list cannot be read', async () => {
+    const c = Object.assign(fake(), { models: vi.fn(async () => { throw new Error('Pi did not report any available models.'); }) });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.team?.modelsProblem).toBe('Pi did not report any available models.'));
+    expect(result.current.team?.models).toEqual([]);
+  });
+
+  it('passes Pi\'s model id to the start route with its family', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await act(async () => { await result.current.routes.onStartTask('Write it', 'Claude', undefined, 'sonnet'); });
+    expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write it', 'Claude', undefined, 'sonnet');
+  });
+});
