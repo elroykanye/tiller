@@ -544,7 +544,13 @@ async fn create_chat(
     options: Option<Json<ChatOptions>>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let options = options.map(|Json(input)| input).unwrap_or_default();
+    let mut options = options.map(|Json(input)| input).unwrap_or_default();
+    if options.model.is_none() && app.engine.has_native_runtime() {
+        let (provider, default_id) = app.engine.default_pi_model().await
+            .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
+        options.model = Some(provider);
+        if options.model_id.is_none() { options.model_id = Some(default_id); }
+    }
     if options
         .model
         .as_deref()

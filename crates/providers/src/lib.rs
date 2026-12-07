@@ -758,6 +758,33 @@ impl Engine {
         models.resolve(provider, requested, recommended).ok_or_else(|| format!("Pi has no available {provider} model. Connect the provider or choose another model."))
     }
 
+    /// Resolve a new chat's default from Pi's current model and available catalog.
+    pub async fn default_pi_model(&self) -> Result<(String, String), String> {
+        let models = self.subscription_models().await?;
+        let mut command = self.pi_command();
+        command.current_dir(&self.assets).args(["--mode", "rpc", "--no-session", "--no-approve"]);
+        if self.claude_bridge.is_file() { command.arg("--extension").arg(&self.claude_bridge); }
+        let state = match PiRpc::spawn(command) {
+            Ok(mut rpc) => rpc.request("get_state", serde_json::json!({}), Duration::from_secs(5)).await.ok(),
+            Err(_) => None,
+        };
+        if let Some(state) = state {
+            let selected = &state["model"];
+            if let (Some(provider), Some(id)) = (selected["provider"].as_str(), selected["id"].as_str())
+                && models.available.iter().any(|model| model["provider"] == provider && model["id"] == id)
+            { return Ok((provider.to_owned(), id.to_owned())); }
+        }
+        let settings = self.settings();
+        for (provider, id) in [("openai-codex",settings.profiles.chat.gpt_model.as_deref().or(settings.gpt_model.as_deref())),
+            ("claude-code-cli",settings.profiles.chat.claude_model.as_deref().or(settings.claude_model.as_deref()))] {
+            if let Some(id)=id && models.available.iter().any(|model| model["provider"]==provider && model["id"]==id) {
+                return Ok((provider.into(),id.into()));
+            }
+        }
+        models.available.iter().find_map(|model| Some((model["provider"].as_str()?.to_owned(),model["id"].as_str()?.to_owned())))
+            .ok_or_else(|| "Pi has no available model. Connect a provider and try again.".into())
+    }
+
     /// Recover file metadata from a Pi transcript when both session IDs and the checkout match.
     pub fn saved_tool_activity(&self, dir: &Path, session: &str) -> Option<Vec<SavedToolActivity>> {
         let suffix = format!("_{session}.jsonl");

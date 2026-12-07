@@ -266,8 +266,12 @@ fn team_gate_failure_blocks_real_pi_work() { run_managed_chat_fixture("team_gate
 #[test]
 fn team_gate_timeout_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_timeout_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
 
+#[test]
+fn pa_uses_available_pi_default_when_only_gpt_is_connected() { run_managed_chat_fixture("pa_uses_available_pi_default_when_only_gpt_is_connected", ManagedFixture::PaDefault); }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    PaDefault,
     SkillToggle,
     CustomProvider,
     CustomProviderFolderless,
@@ -323,6 +327,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name == "manager_plans_before_queued_channel_chat" { fs::write(root.path().join("planning-chat-case"),"1").unwrap(); }
     let agent = root.path().join("empty-pi-agent");
     fs::create_dir(&agent).unwrap();
+    if scenario == ManagedFixture::PaDefault {
+        fs::write(agent.join("settings.json"),json!({"defaultProvider":"openai-codex","defaultModel":"fixture-alt"}).to_string()).unwrap();
+    }
     let claude = root.path().join("fixture-claude-auth");
     fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
@@ -407,14 +414,15 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
             r#"
 import {{existsSync,writeFileSync}} from 'node:fs';
 export default pi => {{
-  for (const id of ['openai-codex','claude-code-cli','fixture-provider']) pi.registerProvider(id,{{
+  for (const id of {provider_ids}) pi.registerProvider(id,{{
     baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'fixture-local',api:'openai-completions',
     models:['fixture-chat','fixture-alt'].map(id=>({{id,name:id,reasoning:false,input:['text'],
       cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}))
   }});
 {fixture_gate}
 }};
-"#
+"#,
+            provider_ids=if scenario==ManagedFixture::PaDefault { "['openai-codex']" } else { "['openai-codex','claude-code-cli','fixture-provider']" }
         ),
     )
     .unwrap();
@@ -442,6 +450,7 @@ export default pi => {{
                     if latest.contains("skill-after") {assert!(!system.contains("fixture-skill"),"Disabled skill remained in Pi prompt: {system}");}
                     return fixture_completion(messages.len(),None,if latest.contains("skill-before") {"First skill turn done."} else if latest.contains("skill-restored") {"Restored skill turn done."} else {"Second skill turn done."}).into_response();
                 }
+                if scenario==ManagedFixture::PaDefault { return fixture_completion(messages.len(),None,"PA default answered.").into_response(); }
                 if scenario==ManagedFixture::CustomProviderFolderless {
                     return fixture_completion(messages.len(),None,"Third provider completed." ).into_response();
                 }
@@ -1018,6 +1027,28 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(rel
         outside_lane_fixture(&router,root).await;
         server.abort();
         return;
+    }
+    if scenario == ManagedFixture::PaDefault {
+        let pa=request(&router,"/api/pa",None).await;
+        let id=pa["chatId"].as_str().unwrap();
+        let state=request(&router,"/api/state",None).await;
+        let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==id).unwrap();
+        assert!(matches!(chat["model"].as_str(),Some("GPT"|"openai-codex")),"PA chose an unavailable provider: {chat}");
+        assert_eq!(chat["model_id"],"fixture-alt","PA must use Pi's configured default model: {chat}");
+        let ordinary=request(&router,"/api/chats",Some(json!({}))).await;
+        let explicit=request(&router,"/api/chats",Some(json!({"model":"GPT","model_id":"fixture-chat"}))).await;
+        let current=request(&router,"/api/state",None).await;
+        let chats=current["chats"].as_array().unwrap();
+        assert_eq!(chats.iter().find(|chat|chat["id"]==ordinary["id"]).unwrap()["model_id"],"fixture-alt");
+        assert_eq!(chats.iter().find(|chat|chat["id"]==explicit["id"]).unwrap()["model_id"],"fixture-chat");
+        request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Hello PA","chat_model":chat["model"],"run_model":chat["model"],"auto":false,"manual":false}))).await;
+        tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==id).unwrap();
+            if chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="PA default answered.") {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("PA did not answer through Pi's available model");
+        server.abort();return;
     }
     if scenario == ManagedFixture::PaStatus {
         let folder=root.join("pa-status-project");
