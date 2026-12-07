@@ -318,7 +318,8 @@ pub(crate) fn apply(
             Ok(("team", tid))
         }
         "approve_plan" => {
-            if team["state"] != "awaiting_approval"
+            if !(team["state"] == "awaiting_approval"
+                || (team["source"]["kind"] == "conversation" && team["state"] == "active" && team["plan"]["approved"] == false))
                 || !c["planRevision"].is_u64()
                 || team["plan"]["revision"] != c["planRevision"]
             {

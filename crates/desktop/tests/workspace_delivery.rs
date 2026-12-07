@@ -136,8 +136,14 @@ fn existing_pi_chat_becomes_team_manager_without_losing_history() {
     run_managed_chat_fixture("existing_pi_chat_becomes_team_manager_without_losing_history", ManagedFixture::TeamAdopt);
 }
 
+#[test]
+fn manager_plan_mode_requires_approval_before_dispatch() {
+    run_managed_chat_fixture("manager_plan_mode_requires_approval_before_dispatch", ManagedFixture::ManagerPlan);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    ManagerPlan,
     TeamAdopt,
     ModelChoice,
     TeamConcurrent,
@@ -235,12 +241,20 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario == ManagedFixture::ManagerPlan && !assignment && latest.contains("Build a hello world") {
+                        if !invoked("team_action") {
+                            return fixture_completion(messages.len(),Some(("team_action",json!({"operation":"assign","laneId":"unused","taskId":"unused"}))),"").into_response();
+                        }
+                        if !invoked("team_pull") {
+                            return fixture_completion(messages.len(),Some(("team_pull",json!({"input":{"action":"push"}}))),"").into_response();
+                        }
+                    }
                     if scenario == ManagedFixture::TeamAdopt && latest.contains("Before joining the team") {
                         return fixture_completion(messages.len(),None,"The original chat is intact.").into_response();
                     }
@@ -428,6 +442,11 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::ManagerPlan {
+        manager_plan_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::TeamAdopt {
         adopt_manager_fixture(&router,root).await;
         server.abort();
@@ -1315,6 +1334,52 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(tools.len(),2);
     assert!(tools.iter().all(|row|row["error"]==true),"{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+async fn manager_plan_fixture(router: &Router, root: &std::path::Path) {
+    let folder=root.join("manager-plan-project");
+    fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project=project["id"].as_str().unwrap();
+    let url=format!("/api/v1/projects/{project}/teams");
+    let commands=format!("{url}/commands");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"]=json!({"kind":"conversation"});
+    spec["jobs"]=json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["environment"]=json!("project");
+    spec["lanes"][0]["mode"]=json!("allow_all");
+    let created=request(router,&commands,Some(json!({"requestId":"plan-mode-new","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec}}))).await;
+    let team_id=created["teamId"].as_str().unwrap();
+    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
+        tokio::time::timeout(Duration::from_secs(60),async {
+            loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}
+                tokio::time::sleep(Duration::from_millis(100)).await;}
+        }).await.expect("manager plan fixture timed out")
+    }
+    let team=wait_team(router,&url,|team|team["manager"]["id"].is_string()).await;
+    request(router,&format!("/api/chats/{team_id}"),Some(json!({"action":"mode","mode":"plan_first"}))).await;
+    request(router,&commands,Some(json!({"requestId":"plan-mode-build","teamId":team_id,"revision":team["revision"],
+        "command":{"kind":"message","to":"team","text":"Build a hello world page."}}))).await;
+    let proposal=wait_team(router,&url,|team|team["plan"].is_object()).await;
+    assert_eq!(proposal["state"],"awaiting_approval","{proposal}");
+    assert_eq!(proposal["plan"]["approval"],"pending");
+    assert!(proposal["tasks"].as_array().unwrap().is_empty());
+    assert!(!folder.join("hello-world.html").exists());
+    let history=request(router,&format!("/api/v1/projects/{project}/sessions/{team_id}"),None).await;
+    for tool in ["team_action","team_pull"] {
+        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]==tool && entry["error"]==true),"{history}");
+    }
+    let task=proposal["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
+    fs::write(root.join("approved-task"),task).unwrap();
+    request(router,&commands,Some(json!({"requestId":"approve-plan-mode","teamId":team_id,"revision":proposal["revision"],
+        "command":{"kind":"approve_plan","planRevision":proposal["plan"]["revision"]}}))).await;
+    wait_team(router,&url,|team|team["tasks"].as_array().is_some_and(|tasks|tasks.iter().any(|task|task["state"]=="ready_for_review"))).await;
+    assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
 }
 
 async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {

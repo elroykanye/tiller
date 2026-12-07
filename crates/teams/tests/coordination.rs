@@ -55,7 +55,7 @@ fn conversation_team_starts_without_goal_or_plan_gate() {
         lane_id: None, session_id: "manager".into(), model: Model { provider: "test".into(), id: "fixture".into() }, cwd: "/project".into(),
     }, 1_800_000_000_000).unwrap();
     store.record("project", id, "plan-from-chat", RuntimeEvent::Plan {
-        generation: 0, session_id: "manager".into(), entry_id: "entry-one".into(), text: "Build the page".into(),
+        generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-one".into(), text: "Build the page".into(),
         tasks: vec![PlanTask { title: "Write the page".into(), lane_id: None, source_ref: None }],
     }, 1_800_000_000_000).unwrap();
     let board = store.snapshot("project").unwrap();
@@ -65,12 +65,39 @@ fn conversation_team_starts_without_goal_or_plan_gate() {
     assert_eq!(team["tasks"][0]["planEntryId"], "entry-one");
     assert_eq!(team["plan"]["approval"], "automatic");
     store.record("project", id, "second-plan", RuntimeEvent::Plan {
-        generation: 0, session_id: "manager".into(), entry_id: "entry-two".into(), text: "Add a second task".into(),
+        generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-two".into(), text: "Add a second task".into(),
         tasks: vec![PlanTask { title: "Add a footer".into(), lane_id: None, source_ref: None }],
     }, 1_800_000_000_001).unwrap();
     let updated = store.snapshot("project").unwrap();
     assert_eq!(updated["teams"][0]["tasks"][0]["planEntryId"], "entry-one");
     assert_eq!(updated["teams"][0]["tasks"][1]["planEntryId"], "entry-two");
+}
+
+#[test]
+fn a_pending_conversation_plan_does_not_stop_existing_work() {
+    let dir=tempfile::tempdir().unwrap();
+    let store=Store::open(dir.path()).unwrap();
+    let mut spec=starter(&store,"project","two");
+    spec["source"]=json!({"kind":"conversation"});
+    let created=command(&store,"create-plan-mode",None,None,json!({"kind":"create","spec":spec})).unwrap();
+    let team=created["teamId"].as_str().unwrap();
+    let clock=1_800_000_000_000;
+    store.record("project",team,"manager",RuntimeEvent::SessionReady {lane_id:None,session_id:team.into(),
+        model:Model{provider:"test".into(),id:"fixture".into()},cwd:"/project".into()},clock).unwrap();
+    let plan=|entry:&str,approval_required:bool| RuntimeEvent::Plan {generation:0,approval_required,
+        session_id:team.into(),entry_id:entry.into(),text:entry.into(),
+        tasks:vec![PlanTask{title:entry.into(),lane_id:None,source_ref:None}]};
+    store.record("project",team,"first",plan("first",false),clock).unwrap();
+    store.record("project",team,"second",plan("second",true),clock).unwrap();
+    let pending=store.team("project",team).unwrap();
+    assert_eq!(pending["state"],"active");
+    assert_eq!(pending["tasks"].as_array().unwrap().len(),1);
+    assert_eq!(pending["plan"]["approval"],"pending");
+    command(&store,"approve-second",Some(team),pending["revision"].as_u64(),
+        json!({"kind":"approve_plan","planRevision":pending["plan"]["revision"]})).unwrap();
+    let approved=store.team("project",team).unwrap();
+    assert_eq!(approved["tasks"].as_array().unwrap().len(),2);
+    assert_eq!(approved["tasks"][1]["planEntryId"],"second");
 }
 #[test]
 fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
@@ -181,6 +208,7 @@ fn lanes_run_concurrently_without_sharing_a_slot() {
             "plan",
             RuntimeEvent::Plan {
                 generation: 0,
+                approval_required: false,
                 session_id: "session-0".into(),
                 entry_id: "entry".into(),
                 text: "Two independent tasks".into(),
@@ -619,6 +647,7 @@ fn a_plan_generated_before_a_lane_scope_change_cannot_enter_review() {
     .unwrap();
     let propose = |generation| RuntimeEvent::Plan {
         generation,
+        approval_required: false,
         session_id: team.into(),
         entry_id: "entry".into(),
         text: "Draft".into(),

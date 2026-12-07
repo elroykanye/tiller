@@ -1854,6 +1854,14 @@ pub(super) async fn native(
     let reg = app.engine.native_registry();
     let (binding, team) = member(app, session)?;
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+    if binding.lane.is_none()
+        && app.data.lock().await.chats.iter().find(|chat| chat.id == session)
+            .is_some_and(|chat| chat.mode == tiller_core::ChatMode::Plan)
+        && ((operation == "team_action" && matches!(args["operation"].as_str(),Some("assign"|"move")))
+            || (operation == "team_pull" && args["input"]["action"] != "check"))
+    {
+        return Err("Plan mode cannot dispatch work or publish changes. Ask the operator to approve the plan or change modes.".into());
+    }
     if !matches!(
         operation,
         "team_usage" | "team_status" | "team_finish" | "team_boundary" | "team_request" | "team_reply" | "team_stream"
@@ -2263,7 +2271,8 @@ pub(super) async fn native(
         "team_status" => team_status(&team, binding.lane.as_deref(), args),
         "team_plan" if binding.lane.is_none() => {
             let key = plan_key(&team);
-            let conversational = team["source"]["kind"] == "conversation" && team["state"] == "active";
+            let conversational = team["source"]["kind"] == "conversation"
+                && matches!(team["state"].as_str(), Some("active" | "awaiting_approval"));
             if !conversational && active_delivery.is_none_or(|event| {
                 event["details"]["key"] != key || event["details"]["source"] != "service"
             }) {
@@ -2282,6 +2291,8 @@ pub(super) async fn native(
                 &format!("plan-{request_id}"),
                 tiller_teams::RuntimeEvent::Plan {
                     generation: team["planGeneration"].as_u64().unwrap_or(0),
+                    approval_required: app.data.lock().await.chats.iter().find(|chat| chat.id == session)
+                        .is_some_and(|chat| chat.mode == tiller_core::ChatMode::Plan),
                     session_id: session.into(),
                     entry_id: entry.into(),
                     text: body.into(),

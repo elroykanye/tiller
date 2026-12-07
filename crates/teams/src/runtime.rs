@@ -82,6 +82,8 @@ pub enum RuntimeEvent {
     Plan {
         #[serde(default)]
         generation: u64,
+        #[serde(default)]
+        approval_required: bool,
         session_id: String,
         entry_id: String,
         text: String,
@@ -595,6 +597,7 @@ pub(crate) fn apply(
         }
         RuntimeEvent::Plan {
             generation,
+            approval_required,
             session_id,
             entry_id,
             text: body,
@@ -605,7 +608,8 @@ pub(crate) fn apply(
                     "Planning inputs changed. Answer the current plan request.",
                 ));
             }
-            let conversational = team["source"]["kind"] == "conversation" && team["state"] == "active";
+            let conversational = team["source"]["kind"] == "conversation"
+                && matches!(team["state"].as_str(), Some("active" | "awaiting_approval"));
             if team["manager"]["id"] != session_id
                 || !(conversational || matches!(team["state"].as_str(), Some("planning" | "awaiting_approval")))
             {
@@ -645,9 +649,12 @@ pub(crate) fn apply(
                 proposed.push(task);
             }
             let revision = team["plan"]["revision"].as_u64().unwrap_or(0) + 1;
-            if conversational { team["tasks"].as_array_mut().unwrap().extend(proposed.clone()); }
-            team["plan"] = json!({"revision":revision,"text":body,"approved":conversational,"approval":if conversational {"automatic"}else{"pending"},"entryId":entry_id,"proposedTasks":proposed});
-            if !conversational { team["state"] = json!("awaiting_approval"); }
+            let automatic = conversational && !approval_required;
+            if automatic { team["tasks"].as_array_mut().unwrap().extend(proposed.clone()); }
+            team["plan"] = json!({"revision":revision,"text":body,"approved":automatic,"approval":if automatic {"automatic"}else{"pending"},"entryId":entry_id,"proposedTasks":proposed});
+            if !automatic && (!conversational || team["tasks"].as_array().is_none_or(Vec::is_empty)) {
+                team["state"] = json!("awaiting_approval");
+            } else if automatic { team["state"] = json!("active"); }
             team["manager"]["entryId"] = json!(entry_id);
             note(team, &session_id, "team", &body, at, None);
             Ok(("plan", session_id))
