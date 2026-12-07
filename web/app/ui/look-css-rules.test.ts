@@ -26,3 +26,15 @@ describe('old rules never undo Mantine (plan 2a)', () => {
     for (const r of resets) expect(r).toMatch(/button:not\(\[class\*='mantine-'\]\)/);
   });
 });
+
+describe('pane dividers (Manager on f2193c1: the side divider drew double at x≈995)', () => {
+  it('the side panel inside its pane draws no border beside the divider', () => {
+    expect(ruleFor(css('frame.module.css'), '.right')).not.toMatch(/border/);
+  });
+  it('the divider stays a 1px hairline on hover and drag, never a thicker ring', () => {
+    const rule = ruleFor(css('frame.module.css'), '.divider:hover');
+    expect(rule).toMatch(/background:\s*var\(--teal\)/);
+    expect(rule).not.toMatch(/box-shadow|outline:\s*[1-9]/);
+    expect(ruleFor(css('frame.module.css'), '.divider')).toMatch(/width:\s*1px/);
+  });
+});

@@ -33,7 +33,7 @@ import { SessionNavigator } from './session-navigator';
 import { WorkspaceSwitcher, useWorkspacePreference, type WorkspaceKind } from './workspace-switcher';
 import { StudentDesk } from './student-desk';
 import { ResearchDesk } from './research-desk';
-import type { Conversation, PermissionMode } from './conversation';
+import { PERMISSION_MODES, type Conversation, type PermissionMode } from './conversation';
 const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 
 export { Kbd, StateSymbol, TillerMark };
@@ -134,7 +134,7 @@ const NO_ROUTES: ChatRoutes = {};
 /** The projects the chip switches between, and what to do when one is picked or added. */
 export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects }: {
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null }: {
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
@@ -143,6 +143,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   /** The registered projects and the open one, for the project chip, Add project and the command menu. */
   projects?: ProjectChoice;
   team?: TeamData | null;
+  /** The bundled Pi version the engine reports (GET /api/settings/pi); omitted from the footer when unknown. */
+  piVersion?: string | null;
 }) {
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
@@ -314,8 +316,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       .finally(() => { commentsInFlight.current = false; setSendingComments(false); });
   };
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
-  // The tab counts the files the body lists, from the same read; blank until the session is read.
+  // The tab counts the files the body lists, from the same read; blank until the session is read, 0 once it is.
+  // The prototype's draft count needs review comments, which do not exist yet, so it is omitted rather than shown as 0.
+  const changesRead = !!current && !!changes[current.id];
   const changed = taskChanges.files.length;
+  const chatNow = current ? chats[current.id] : undefined;
+  const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
+  const laneModel = current ? [current.lane, chatNow?.model].filter(Boolean).join(' · ') : '';
+  const lineCounts = current && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : null;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
@@ -460,6 +468,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               </section>
             ))}
           </ScrollArea>
+          <Group className={classes.sideFoot} justify="space-between" wrap="nowrap" role="note" aria-label="Task totals">
+            <Text span size="xs">{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</Text>
+            {piVersion && <Text span size="xs" ff="monospace">Pi {piVersion}</Text>}
+          </Group>
         </nav>
         </Panel>
         <Separator className={classes.divider} aria-label="Resize the task list" />
@@ -497,16 +509,18 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <>
                 <div className={classes.mainHead}>
                   <Title order={1} className={classes.headline}>{current.title}</Title>
-                  <Group gap={6} mb={10}>
+                  <Group gap={6} mb={10} role="group" aria-label="Task details">
                     <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
-                    {current.lane && <Badge {...CHIP}>{current.lane}</Badge>}
+                    {laneModel && <Badge {...CHIP}>{laneModel}</Badge>}
                     {current.branch && <Badge {...CHIP} leftSection={<GitBranch size={13} aria-hidden="true" />}>{current.branch}</Badge>}
+                    {modeLabel && <Badge {...CHIP}>{modeLabel}</Badge>}
+                    {lineCounts && <Badge {...CHIP} ff="monospace">+{lineCounts.added} −{lineCounts.removed}</Badge>}
                   </Group>
                   <Tabs id="task-views" value={view} onChange={(v) => v && setView(v as View)} variant="default" classNames={{ list: classes.tabs, tab: classes.tab }}>
                     <Tabs.List aria-label="Task views">
                       <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
                       <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
-                        rightSection={changed > 0 || currentComments.some((comment) => !comment.sent) ? <Group gap={4}>{changed > 0 && <Badge size="xs" variant="outline" color="gray">{changed}</Badge>}{currentComments.some((comment) => !comment.sent) && <Badge size="xs" variant="outline" color="gray">{currentComments.filter((comment) => !comment.sent).length} draft</Badge>}</Group> : undefined}>Changes</Tabs.Tab>
+                        rightSection={changesRead || currentComments.some((comment) => !comment.sent) ? <Group gap={4}>{changesRead && <Badge size="xs" variant="outline" color="gray">{changed}</Badge>}{currentComments.some((comment) => !comment.sent) && <Badge size="xs" variant="outline" color="gray">{currentComments.filter((comment) => !comment.sent).length} draft</Badge>}</Group> : undefined}>Changes</Tabs.Tab>
                       {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
                     </Tabs.List>
                   </Tabs>
@@ -584,7 +598,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 </>
               ) : panel === 'changes' && current && applied
                 ? <p className="c-meta">{applied}</p>
-                : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
+                : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
                 : panel === 'integrations' ? <IntegrationsPanel />
                 : panel === 'usage' ? <UsagePanel />
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
@@ -607,12 +621,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       <footer className={classes.status} role="contentinfo">
         {workspace.sample && <Text span size="xs" c="dimmed">Sample data</Text>}
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
-        {current?.branch && <Text span size="xs"><GitBranch size={12} aria-hidden="true" /> {current.branch}</Text>}
-        {applied && <Text span size="xs">{applied}</Text>}
+        {current?.branch && <Text span size="xs" aria-label={`Branch ${current.branch}`}><GitBranch size={12} aria-hidden="true" /> {current.branch}</Text>}
+        {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${lineCounts.added + lineCounts.removed} lines changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
+          <Text span size="xs">{applied}</Text></UnstyledButton>}
         <Group gap={14} ml="auto" wrap="nowrap">
           {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
           <Text span size="xs">{running} running</Text>
+          {chatNow?.contextPercent != null && <Text span size="xs">Context {chatNow.contextPercent}%</Text>}
           {workspace.spendToday && <Text span size="xs">Today {workspace.spendToday}</Text>}
+          {modeLabel && <Text span size="xs">{modeLabel}</Text>}
         </Group>
       </footer>
 

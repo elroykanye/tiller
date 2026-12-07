@@ -53,3 +53,18 @@ it('opens the live team board from the Board button', async () => {
   await user.click(screen.getByRole('button', { name: /^Board/ }));
   expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
 });
+
+describe('the Pi version in the live app', () => {
+  it('shows the version the engine reports in the sidebar footer', async () => {
+    render(<LiveCalm project="pi-workbench" client={client({ piVersion: vi.fn(async () => '0.74.0') })} pollMs={0} />);
+    const nav = await screen.findByRole('navigation', { name: 'Tasks' });
+    expect(await within(nav).findByText('Pi 0.74.0')).toBeInTheDocument();
+  });
+
+  it('shows no version when the read fails', async () => {
+    render(<LiveCalm project="pi-workbench" client={client({ piVersion: vi.fn(async () => { throw new Error('down'); }) })} pollMs={0} />);
+    const nav = await screen.findByRole('navigation', { name: 'Tasks' });
+    await within(nav).findByRole('button', { name: /Fix session restore/ });
+    expect(within(nav).getByRole('note', { name: 'Task totals' })).not.toHaveTextContent(/Pi/);
+  });
+});

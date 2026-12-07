@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
+import { RingProgress } from '@mantine/core';
 import { Kbd } from './frame-parts';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean };
@@ -186,6 +187,10 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             ) : <span className="c-chip c-chip-mode">{policy ? label(policy.mode) : 'Permission not reported'}</span>}
             <span className="c-chip">{conversation.model ?? 'Model not reported'}</span>
             <span className="c-crow-fill" />
+            {conversation.contextPercent != null && (
+              <RingProgress size={22} thickness={3} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
+                sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
+            )}
             <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}

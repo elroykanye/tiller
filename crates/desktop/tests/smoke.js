@@ -301,6 +301,20 @@ async function soloTask() {
   await waitFor(() => [...main.querySelectorAll('.c-crow .c-chip')].some(c => c.textContent === recorded || c.textContent.startsWith(recorded + ', handed over from')),
     `The solo conversation does not name the run's model ${recorded}: ${[...main.querySelectorAll('.c-crow .c-chip')].map(c => c.textContent).join(' | ')}`);
   trace(`Solo conversation names the run's own model "${recorded}"`);
+  // Step 4 fold-ins: the header chip names the run's model, the sidebar footer counts the tasks and names the Pi version
+  // the engine reports, and the side panel divider is one 1px line with no pane border beside it.
+  const details = main.querySelector('[role="group"][aria-label="Task details"]');
+  await waitFor(() => [...details.children].some(c => c.textContent.endsWith(recorded)), 'The task header has no chip naming ' + recorded + ': ' + details.textContent);
+  const foot = document.querySelector('nav[aria-label="Tasks"] [role="note"][aria-label="Task totals"]');
+  const rows = document.querySelectorAll('nav[aria-label="Tasks"] [data-task]').length;
+  const pi = (await (await fetch('/api/settings/pi')).json()).version ?? null;
+  await waitFor(() => new RegExp(`^\\d+ running · ${rows} tasks?${pi ? 'Pi ' + pi.replace(/\./g, '\\.') : ''}$`).test(foot.textContent),
+    `The sidebar footer does not count ${rows} tasks${pi ? ' and name Pi ' + pi : ''}: ${foot.textContent}`);
+  const sideDivider = document.querySelector('[role="separator"][aria-label="Resize the side panel"]');
+  const aside = document.querySelector('aside[aria-label="Side panel"]');
+  if (Math.round(sideDivider.getBoundingClientRect().width) !== 1 || getComputedStyle(aside).borderLeftWidth !== '0px')
+    throw Error(`The side panel divider is not a single 1px line: separator ${sideDivider.getBoundingClientRect().width}px, panel border ${getComputedStyle(aside).borderLeftWidth}`);
+  trace(`Header chip names ${recorded}; footer reads "${foot.textContent}" (Pi version from the engine: ${pi ?? 'none'}); side divider is one 1px line`);
   const box = main.querySelector('textarea[aria-label="Message"]');
   inputValue(box, 'Also add a title line.');
   await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');
