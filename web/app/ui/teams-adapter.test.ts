@@ -245,11 +245,19 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
   });
   const snapshot = (...s: SoloTask[]) => ({ cursor: 1, teams: [], templates: [], soloTasks: s }) as Snapshot;
 
+  it('uses only a native session identity supplied by the engine for a solo task', () => {
+    const result = read('a', 'did a', 'a.txt');
+    result.nativeSession = { projectId: 'p1', sessionId: 'native-a' };
+    const conv = soloConversations(snapshot(solo('a')), { a: result });
+    expect(conv.a.nativeSession).toEqual({ projectId: 'p1', sessionId: 'native-a' });
+  });
+
   it('shows each solo run only its own messages', () => {
     const conv = soloConversations(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(conv.a.entries.map((e) => [e.kind, (e as { text: string }).text])).toEqual([['you', 'Do a'], ['say', 'did a']]);
     expect(conv.b.entries.map((e) => (e as { text: string }).text)).toEqual(['Do b', 'did b']);
     expect(conv.a.running).toBe(true);
+    expect(conv.a.nativeSession).toBeNull();
   });
 
   it('names the model the engine recorded on the run, and the model it was handed over from (audit #13)', () => {

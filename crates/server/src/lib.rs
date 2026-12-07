@@ -707,13 +707,24 @@ async fn project_run_conversation(
         .iter()
         .map(|m| json!({"speaker": m.speaker, "text": m.text, "runId": m.run_id}))
         .collect();
+    // A chat ID is not necessarily a Pi session ID. Only expose the mapping
+    // when the native registry confirms both the session and its project root.
+    let session_id = chat.reply_session.as_deref().unwrap_or(&chat.id);
+    let native_session = data.projects.iter().find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
+        .and_then(|item| {
+            let root = std::path::PathBuf::from(&item.root);
+            if !root.canonicalize().is_ok_and(|resolved| resolved == root) { return None; }
+            app.engine.native_registry().get(session_id).ok()
+                .filter(|session| session.cwd == root)
+                .map(|_| json!({"projectId":project,"sessionId":session_id}))
+        });
     let review = run
         .review_receipt
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
     Ok(Json(json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
-        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages,
+        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
     })))
 }
 
@@ -7109,5 +7120,39 @@ mod research_desk_route_tests {
         assert_eq!(book["practice_history"][0]["answer"], "incorrect-answer");
         assert_eq!(book["practice_history"][0]["source"]["file"], "notes.txt");
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod solo_native_mapping_tests {
+    use super::*;
+    #[tokio::test]
+    async fn exposes_only_a_registry_verified_session_for_the_project() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let native = registry.create(project.path()).unwrap();
+        let foreign = registry.create(other.path()).unwrap();
+        let mut chat = new_chat("chat-one".into(), Some("p".into()));
+        chat.reply_session = Some(native.id.clone());
+        let mut other_chat = new_chat("chat-two".into(), Some("p".into()));
+        other_chat.reply_session = Some(foreign.id);
+        let data = Workbench {
+            projects: vec![Project { id: "p".into(), name: "P".into(), root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
+                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
+            chats: vec![chat, other_chat],
+            runs: vec![Run { id: "r1".into(), project_id: Some("p".into()), chat_id: "chat-one".into(), status: "Completed".into(), ..Run::default() },
+                Run { id: "r2".into(), project_id: Some("p".into()), chat_id: "chat-two".into(), status: "Completed".into(), ..Run::default() }],
+            ..Workbench::default()
+        };
+        store(&runtime.path().join("state.json"), &data).unwrap();
+        let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
+        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
+        let Json(found) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r1".into())), headers.clone()).await.unwrap();
+        assert_eq!(found["nativeSession"], json!({"projectId":"p","sessionId":native.id}));
+        let Json(unrelated) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r2".into())), headers).await.unwrap();
+        assert!(unrelated["nativeSession"].is_null());
     }
 }

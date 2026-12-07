@@ -54,7 +54,7 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
       ? { kind: 'you', id: `${solo.id}:${i}`, text: m.text }
       : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text });
     const model = read.runModel ? (read.fallbackFrom ? `${read.runModel}, handed over from ${read.fallbackFrom}` : read.runModel) : null;
-    out[solo.id] = { running: SOLO[read.status] === 'running', policy: null, contextPercent: null, entries, model };
+    out[solo.id] = { running: SOLO[read.status] === 'running', policy: null, contextPercent: null, entries, model, nativeSession: read.nativeSession ?? null };
   }
   return out;
 }
