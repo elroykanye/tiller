@@ -218,6 +218,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
   const [mainMode, setMainMode] = useState<'task' | 'board' | 'sessions'>('task');
+  const sideViewport = useRef<HTMLDivElement>(null);
+  // Opening the board brings the team block (TEAM · name, Close board) back into view: a task clicked lower down leaves the list scrolled past it.
+  useEffect(() => { if (mainMode === 'board' && sideViewport.current) sideViewport.current.scrollTop = 0; }, [mainMode]);
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
@@ -626,7 +629,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           </div>
-          <ScrollArea className={classes.sideList} type="scroll" scrollbars="y" scrollbarSize={6}>
+          <ScrollArea className={classes.sideList} type="scroll" scrollbars="y" scrollbarSize={6} viewportRef={sideViewport}>
             {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
             {team && (
               <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}

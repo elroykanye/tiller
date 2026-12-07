@@ -17,6 +17,18 @@ const openBoard = async (routes = {}) => {
 };
 
 describe('the board in the frame', () => {
+  it('scrolls the task list back to the team block when the board opens', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    const nav = screen.getByRole('navigation', { name: 'Tasks' });
+    const viewport = nav.querySelector<HTMLElement>('.mantine-ScrollArea-viewport')!;
+    let top = 0;
+    Object.defineProperty(viewport, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    viewport.scrollTop = 240;
+    await user.click(screen.getByRole('button', { name: /^Board/ }));
+    expect(viewport.scrollTop).toBe(0);
+  });
+
   it('opens the team board in the main pane from the Board button, and goes back to the task', async () => {
     const user = await openBoard();
     const main = screen.getByRole('main');
