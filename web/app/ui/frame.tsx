@@ -676,7 +676,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     <Tabs.List aria-label="Task views">
                       <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
                       <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
-                        rightSection={changesRead || currentComments.some((comment) => !comment.sent) ? <Group gap={4}>{changesRead && <Badge size="xs" variant="outline" color="gray">{changed}</Badge>}{currentComments.some((comment) => !comment.sent) && <Badge size="xs" variant="outline" color="gray">{currentComments.filter((comment) => !comment.sent).length} draft</Badge>}</Group> : undefined}>Changes</Tabs.Tab>
+                        rightSection={changesRead || currentComments.some((comment) => !comment.sent) ? <span className={classes.counts} data-counts="true">{changesRead && <span className={classes.n}>{changed}</span>}{currentComments.some((comment) => !comment.sent) && <span className={classes.n} data-tone="warn">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</span> : undefined}>Changes</Tabs.Tab>
                       {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
                     </Tabs.List>
                   </Tabs>

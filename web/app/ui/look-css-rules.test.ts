@@ -100,8 +100,15 @@ describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "
     expect(ruleFor(css('look.css'), '.c-card-foot .c-btn')).toMatch(/white-space:\s*nowrap/);
     expect(ruleFor(css('look.css'), '.c-card-foot')).toMatch(/flex-wrap:\s*wrap/);
   });
-  it('never squeezes a tab badge to an empty circle', () => {
-    expect(ruleFor(css('frame.module.css'), '.tab :global(.mantine-Badge-root)')).toMatch(/flex:\s*none/);
+  it('never squeezes a tab count to an empty circle or wraps it under the tab label (run 5 frame 181)', () => {
+    const counts = ruleFor(css('frame.module.css'), '.counts');
+    expect(counts).toMatch(/display:\s*inline-flex/);
+    expect(counts).toMatch(/flex:\s*none/);
+    expect(counts).toMatch(/white-space:\s*nowrap/);
+    const n = ruleFor(css('frame.module.css'), '.n');
+    expect(n).toMatch(/font:\s*11px/);
+    expect(n).toMatch(/padding:\s*1px 5px/);
+    expect(n).toMatch(/flex:\s*none/);
   });
 });
 

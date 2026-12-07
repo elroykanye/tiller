@@ -51,6 +51,16 @@ describe('the Changes tab count and the side panel reason', () => {
     expect(tab(/Changes/)).toHaveTextContent(/Changes\s*0$/);
   });
 
+  it('draws the counts as the prototype .views .n chips on the tab line, never as Mantine badges that wrap (run 5 frame 181)', () => {
+    render(<CalmFrame workspace={ws} changes={{ a: { files: [{ path: 'a.ts', status: 'modified' }, { path: 'b.ts', status: 'added' }] as never } }} />);
+    const t = tab(/Changes/);
+    expect(t.querySelector('.mantine-Badge-root')).toBeNull();
+    const counts = t.querySelector('[data-counts="true"]');
+    expect(counts).not.toBeNull();
+    expect([...counts!.children].map((c) => c.textContent)).toEqual(['2']);
+    for (const c of counts!.children) expect(c.textContent?.trim()).not.toBe('');
+  });
+
   it('shows no count before the session has been read', () => {
     render(<CalmFrame workspace={ws} />);
     expect(tab(/Changes/)).toHaveTextContent(/Changes$/);
