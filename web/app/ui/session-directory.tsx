@@ -7,7 +7,7 @@ type Session = { id: string; title: string; role: string; model: string; busy: b
 type Mail = { id: string; from: string; to: string; question: string; status: string; reply?: string | null; at: number };
 type Snapshot = { sessions: Session[]; hold: string | null };
 
-export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void }) {
+export function SessionDirectory({ onOpen }: { onOpen: (session: string, project: string, title: string) => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [mail, setMail] = useState<Mail[] | null>(null);
   const [project, setProject] = useState('');
@@ -67,7 +67,7 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void
     {error && <p role="alert" className="c-meta">{error}</p>}{pollError && <p role="alert" className="c-meta">Live updates paused: {pollError}</p>}{!snapshot && !error && <p className="c-meta">Reading sessions…</p>}
     {snapshot?.hold && <p className="c-meta">{snapshot.hold}</p>}
     {snapshot && sessions.length === 0 && <p className="c-meta">No matching Pi sessions.</p>}
-    <ul>{sessions.map((item) => <li key={item.id}><button className="c-btn" type="button" onClick={() => onOpen(item.id)}>{item.title}</button> · {item.role} · {item.model} · {item.archived ? 'Archived · ' : ''}{item.activity?.state ?? (item.busy ? 'busy' : 'idle')}{typeof item.activity?.task === 'string' ? ` · ${item.activity.task}` : ''}{item.cwd && <div className="c-meta">{item.cwd}</div>}</li>)}</ul>
+    <ul>{sessions.map((item) => <li key={item.id}><button className="c-btn" type="button" onClick={() => onOpen(item.id, item.project_id ?? 'no-project', item.title)}>{item.title}</button> · {item.role} · {item.model} · {item.archived ? 'Archived · ' : ''}{item.activity?.state ?? (item.busy ? 'busy' : 'idle')}{typeof item.activity?.task === 'string' ? ` · ${item.activity.task}` : ''}{item.cwd && <div className="c-meta">{item.cwd}</div>}</li>)}</ul>
     <h2>Ask another session</h2>
     <label>From <select className="c-field" value={sender} disabled={sending} onChange={(event) => { setSender(event.target.value); setRecipient(''); }}><option value="">Choose session</option>{snapshot?.sessions.filter((item) => !item.archived && item.project_id).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
     <label>To <select className="c-field" value={recipient} disabled={sending || !sender} onChange={(event) => setRecipient(event.target.value)}><option value="">Choose session</option>{snapshot?.sessions.filter((item) => !item.archived && item.id !== sender && item.project_id && item.project_id === snapshot.sessions.find((source) => source.id === sender)?.project_id).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
@@ -76,7 +76,7 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void
     <h2>Session messages</h2><label>Project <select className="c-field" value={project} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((id) => <option key={id} value={id}>{snapshot?.sessions.find((item) => item.project_id === id)?.cwd ?? id}</option>)}</select></label>
     {project && mail === null && !error && <p className="c-meta">Reading messages…</p>}
     {mail?.length === 0 && <p className="c-meta">No messages in this project.</p>}
-    {mail?.map((message) => <article key={message.id}><p><button className="c-btn" type="button" onClick={() => onOpen(message.from)}>{title(message.from)}</button> → <button className="c-btn" type="button" onClick={() => onOpen(message.to)}>{title(message.to)}</button> · {message.status}</p>
+    {mail?.map((message) => <article key={message.id}><p><button className="c-btn" type="button" onClick={() => onOpen(message.from, project || 'no-project', title(message.from))}>{title(message.from)}</button> → <button className="c-btn" type="button" onClick={() => onOpen(message.to, project || 'no-project', title(message.to))}>{title(message.to)}</button> · {message.status}</p>
       <p>{message.question}</p>{message.reply && <blockquote>{message.reply}</blockquote>}
     </article>)}
   </section>;
