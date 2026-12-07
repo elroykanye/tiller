@@ -27,3 +27,20 @@ describe('branch and applied edits', () => {
     expect(screen.getByRole('contentinfo')).not.toHaveTextContent('lines changed');
   });
 });
+
+// Tour 144 (Manager, 7 Dec): a lane's branch is tiller/lane-<uuid>, and its chip wrapped the task details onto a second row
+// (the tabs sat 30 px low). The chip is held to a width, its label ends in an ellipsis, and the full name shows on hover.
+describe('a long branch in the task details', () => {
+  const lane = 'tiller/lane-d4c97d04-591d-430b-993a-87909e6a56d8';
+  const long: CalmWorkspace = { ...ws, tasks: [{ ...ws.tasks[0], branch: lane }] };
+  it('keeps the chip to a set width and shows the full name on hover', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame opensOn="task" workspace={long} />);
+    const details = screen.getByRole('group', { name: 'Task details' });
+    const label = within(details).getByText(lane);
+    const chip = label.closest('.mantine-Badge-root') as HTMLElement;
+    expect(chip.className).toMatch(/chipBranch/);
+    await user.hover(chip);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(lane);
+  });
+});

@@ -178,8 +178,10 @@
       const text = `"${el.textContent.trim().slice(0, 40)}" in ${where(el)}`;
       // The prototype truncates task subtitles and titles, lane names, channel authors and the search label with an ellipsis
       // by design (.task .t1/.t2, .lrow .t1, .lh .nm, .msg .w, .search .sl), and the status bar's branch gives way first at 900
-      // (frame 152); those are not flagged (triage, 7 Dec).
-      const designed = el.closest('nav[aria-label="Tasks"] button, .c-lname, .c-msg-w, footer [aria-label^="Branch "]') || /search/i.test(el.className || '');
+      // (frame 152); those are not flagged (triage, 7 Dec). The task details' branch chip (a lane's tiller/lane-<uuid>, frame
+      // 144) and the terminal's folder (frame 068) end in an ellipsis by decision and carry the full text as their tooltip
+      // (Manager, 7 Dec: item 144).
+      const designed = el.closest('nav[aria-label="Tasks"] button, .c-lname, .c-msg-w, footer [aria-label^="Branch "], .c-branch-chip, .c-term-cwd') || /search/i.test(el.className || '');
       if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && /(hidden|clip)/.test(s.overflowX)) { if (s.textOverflow !== 'ellipsis') hard.push(text); else if (!designed) soft.push(text); }
       else if (!scrollable(el) && (r.right > innerWidth + 1 || r.left < -1)) hard.push(text + ' (outside the window)');
       else if (!scrollable(el)) { const c = clipRect(el); if (r.right > c.right + 2 || r.left < c.left - 2) hard.push(text + ' (cut off by its container)'); }

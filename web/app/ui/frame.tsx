@@ -858,7 +858,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   <Group gap={6} mb={10} role="group" aria-label="Task details">
                     <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
                     {laneModel && <Badge {...CHIP}>{laneModel}</Badge>}
-                    {(current.where || current.branch) && <Badge {...CHIP} leftSection={<GitBranch size={13} aria-hidden="true" />}>{[current.where, current.branch].filter(Boolean).join(' · ')}</Badge>}
+                    {/* A lane branch is tiller/lane-<uuid>: the chip is held to a width (frame.module.css .chipBranch) so the
+                        details stay one row (tour 144), and the full name is on hover. */}
+                    {(current.where || current.branch) && (() => {
+                      const where = [current.where, current.branch].filter(Boolean).join(' · ');
+                      return <Tooltip label={where} openDelay={300}><Badge {...CHIP} className={`${classes.chip} ${classes.chipBranch} c-branch-chip`} leftSection={<GitBranch size={13} aria-hidden="true" />}>{where}</Badge></Tooltip>;
+                    })()}
                     {modeLabel && <Badge {...CHIP} leftSection={<span className={`c-dot c-dot-${chatNow?.policy?.mode}`} aria-hidden="true" />}>{modeLabel}</Badge>}
                     {lineCounts && <Badge {...CHIP} ff="monospace">+{lineCounts.added} −{lineCounts.removed}</Badge>}
                   </Group>
