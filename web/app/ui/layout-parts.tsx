@@ -1,7 +1,7 @@
 // The layout primitives every screen builds from (Manager, 7 Dec), so one row, header, toolbar, empty state and section
 // list looks and measures the same everywhere. Sizes are the prototype's (spec/prototype-geometry.json).
 import { Fragment, useId, type ReactNode } from 'react';
-import classes from './layout.module.css';
+import classes from './layout-parts.module.css';
 
 /** A settings or form row: the label (and an optional hint) on the left, the control in a fixed-width column. */
 export function FormRow({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {

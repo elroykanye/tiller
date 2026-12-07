@@ -2,7 +2,7 @@
 // these, with the prototype's measurements as theme tokens, instead of ad-hoc flex.
 import { describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
-import { EmptyState, FormRow, PanelHeader, SectionList, Toolbar } from './layout';
+import { EmptyState, FormRow, PanelHeader, SectionList, Toolbar } from './layout-parts';
 import { theme } from './theme';
 
 describe('the theme tokens', () => {

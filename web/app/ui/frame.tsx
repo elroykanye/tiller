@@ -10,7 +10,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { ActionIcon, Badge, Box, Button, Group, Progress, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
-import { EmptyState } from './layout';
+import { EmptyState } from './layout-parts';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
