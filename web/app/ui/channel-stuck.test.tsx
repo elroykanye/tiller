@@ -14,7 +14,7 @@ const failed = (key: string, at: string): Letter => ({ id: `p-${key}`, from: 'se
   text: `Manager received ${key} and exited without proposing a plan. Open the manager conversation or request a fresh plan.` });
 const planning = (): Team => {
   const t = structuredClone(mockSnapshot.teams[0]);
-  t.state = 'planning'; t.plan = null;
+  t.state = 'planning'; t.plan = null; t.planningStopped = true;
   t.channel = [failed('team-plan', '2026-12-07T09:00:00Z'), failed('team-plan-6', '2026-12-07T10:00:00Z'), failed('team-plan-10', '2026-12-07T11:00:00Z')];
   return t;
 };
@@ -36,6 +36,18 @@ describe('a Manager that stopped before proposing a plan', () => {
     expect(dispatch).toHaveBeenCalledWith({ kind: 'retry_plan' });
     await userEvent.click(within(banner).getByRole('button', { name: 'Open Manager conversation' }));
     expect(onOpenManager).toHaveBeenCalledTimes(1);
+  });
+
+  // GPT 699bb00: the engine parks a failed plan once (team.planningStopped) and retry_plan clears it; the banner follows
+  // that flag, not the wording of a channel letter.
+  it('shows the banner from the engine’s parked flag, and none while the engine is still planning', () => {
+    const parked = planning(); parked.channel = [];
+    const { unmount } = render(<TeamChannel team={parked} dispatch={vi.fn()} />);
+    expect(screen.getByRole('alert', { name: 'Planning stopped' })).toBeInTheDocument();
+    unmount();
+    const retried = planning(); retried.planningStopped = false;
+    render(<TeamChannel team={retried} dispatch={vi.fn()} />);
+    expect(screen.queryByRole('alert', { name: 'Planning stopped' })).toBeNull();
   });
 
   it('has no banner once a plan is proposed, or when the team is not planning', () => {

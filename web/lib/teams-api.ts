@@ -40,6 +40,8 @@ export interface Template { id: Id; name: string; builtin?: boolean; spec: TeamS
 export interface Session {
   projectId?: Id; id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
   entryId: Id | null; lastError: string | null;
+  /** The Manager only (teams.rs, 699bb00): a wake is queued for it, so it is "starting". */
+  wakePending?: boolean;
 }
 export interface Budget { day: string; used: number; limit: number; estimated: boolean }
 export interface Lane extends LaneSpec {
@@ -84,6 +86,8 @@ export interface Team {
   plan: { revision: number; text: string; approved: boolean; entryId?: Id; proposedTasks?: Task[] } | null;
   pullActions?: TeamPullAction[];
   tasks: Task[]; inbox: InboxItem[]; channel: Letter[];
+  /** The engine parked a failed plan (runtime.rs PlanningFailed, 699bb00): planning waits until retry_plan clears it. */
+  planningStopped?: boolean;
 }
 export type Command =
   | { kind: 'create'; spec: TeamSpec }

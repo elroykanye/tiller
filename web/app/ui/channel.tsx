@@ -105,7 +105,9 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
   const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l)) });
   const plan = team.plan && !team.plan.approved ? team.plan : null;
-  const planStopped = team.state === 'planning' && !team.plan && team.channel.some(isPlanStop);
+  // The engine's own parked flag (runtime.rs PlanningFailed, 699bb00), set once per failed plan and cleared by retry_plan;
+  // its failure letter is shown by this banner instead of as a row.
+  const planStopped = team.state === 'planning' && !team.plan && team.planningStopped === true;
   const sending = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLOListElement>(null);
