@@ -523,7 +523,13 @@ async function tourWalk() {
   const sheet = anyDialog();
   if (sheet) {
     const options = [...sheet.querySelectorAll('input[type="radio"]')].map(i => i.labels?.[0]?.textContent.trim()).filter(Boolean);
-    for (const opt of options) await T.step(`New task option ${opt}`, () => T.click(radioLabel(anyDialog(), opt)), () => anyDialog(), { mayNotChange: true });
+    // One choice can hide another (In a team hides Subscription): an option that is not on screen is reached by putting
+    // back the choices the sheet opened with, the way a person would, never skipped.
+    const initial = [...sheet.querySelectorAll('input[type="radio"]:checked')].map(i => i.labels?.[0]?.textContent.trim()).filter(Boolean);
+    for (const opt of options) await T.step(`New task option ${opt}`, async () => {
+      if (!radioLabel(anyDialog(), opt)) for (const o of initial) { const l = radioLabel(anyDialog(), o); if (l) await T.click(l); }
+      return T.click(radioLabel(anyDialog(), opt));
+    }, () => anyDialog(), { mayNotChange: true });
     for (const select of [...sheet.querySelectorAll('select, [role="combobox"]')].slice(0, 4)) {
       await T.step(`New task ${select.getAttribute('aria-label') || 'menu'}`, () => T.click(select), () => anyDialog(), { mayNotChange: true });
       await T.key('Escape');
@@ -547,11 +553,14 @@ async function tourWalk() {
   await T.step('Board', () => T.click(T.startsWith('Board')), () => q('main'), { prototype: 'board' });
   const approve = T.startsWith('Approve', q('main'));
   if (approve) await T.step('approve the plan', () => T.click(approve), () => q('main'));
-  const lanes = [...document.querySelectorAll('main [data-lane]')].map(l => l.getAttribute('data-lane')).slice(0, 3);
-  if (!lanes.length) await T.step('board lanes', null, () => q('main [data-lane]'));
+  // A board lane is a section named "Lane <name>"; its name button opens the lane panel ("Lane <name> settings").
+  const laneSel = 'main section[aria-label^="Lane "]';
+  const lanes = [...document.querySelectorAll(laneSel)].map(l => l.getAttribute('aria-label').slice(5)).slice(0, 3);
+  if (!lanes.length) await T.step('board lanes', null, () => q(laneSel));
   for (const lane of lanes) {
-    await T.step(`lane ${lane}`, () => T.click(document.querySelector(`main [data-lane="${CSS.escape(lane)}"] button, main [data-lane="${CSS.escape(lane)}"]`)), () => side(), { prototype: 'lane-panel' });
-    const stop = T.startsWith('Stop', side());
+    const panel = () => q(`aside[aria-label="Lane ${CSS.escape(lane)} settings"]`);
+    await T.step(`lane ${lane}`, () => T.click(q(`main section[aria-label="Lane ${CSS.escape(lane)}"] button`)), panel, { prototype: 'lane-panel' });
+    const stop = T.startsWith('Stop', panel() || side());
     if (stop) { await T.step(`lane ${lane} stop menu`, () => T.click(stop), () => q('[role="menu"]') || anyDialog() || side()); await closeDialogs(); }
   }
   for (const item of [...document.querySelectorAll('main [data-inbox] button, main [aria-label="Waiting on you"] button')].slice(0, 4)) {
