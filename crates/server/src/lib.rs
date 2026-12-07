@@ -232,6 +232,14 @@ fn provider_namespace(provider: &str) -> &str {
     match provider { "GPT" => "openai-codex", "Claude" => "claude-code-cli", other => other }
 }
 
+#[derive(Deserialize)]
+struct JiraBoardQuery { jql: String, next: Option<String> }
+async fn jira_board(State(app): State<Arc<App>>, Query(query): Query<JiraBoardQuery>) -> ResultJson {
+    let board=app.integrations.jira_board(&query.jql,query.next.as_deref()).await
+        .map_err(|reason|error(StatusCode::BAD_REQUEST,reason))?;
+    Ok(Json(board))
+}
+
 async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
     let reference = app.engine.bundled_settings_reference();
     Json(json!({
@@ -7217,6 +7225,7 @@ impl Runner {
             )
             .route("/api/projects/{id}/image", get(image))
             .route("/api/integrations", get(integration_status))
+            .route("/api/integrations/jira/board", get(jira_board))
             .route("/api/connectors/scripts",get(script_connectors::scripts).post(script_connectors::save_script))
             .route("/api/connectors/scripts/{name}",axum::routing::delete(script_connectors::delete_script))
             .route("/api/keys",get(script_connectors::keys))

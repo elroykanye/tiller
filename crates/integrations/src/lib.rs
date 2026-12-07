@@ -3,6 +3,7 @@ mod confluence;
 mod github;
 mod github_actions;
 mod jira;
+mod jira_board;
 pub mod mobile;
 pub mod npm_registry;
 mod outbound;
