@@ -1,6 +1,6 @@
 // Runs inside the desktop WebKit view against the real in-process routes. The app is one page at /: it opens with no
-// project, adds one through the Add project sheet and the native folder chooser, then drives every side panel (Files,
-// Search, Changes, Terminal, Integrations), Settings, a project switch and the dark theme. FRAME <name> saves a frame
+// project, adds one through the Add project sheet and the native folder chooser, then drives the side panels (Files,
+// Search, Changes, Terminal; the five still being built show their slot), Integrations in Settings, a project switch and the dark theme. FRAME <name> saves a frame
 // when TILLER_NATIVE_FRAMES is set. It shares one init script with teams-walk.js, whose trace() it uses.
 const waitFor = async (read, description, attempts = 100) => {
   for (let i = 0; i < attempts; i++) {
@@ -185,14 +185,35 @@ async function calmSmoke() {
   await openPanel('Changes');
   await shot('changes-light');
 
-  panel = await openPanel('Integrations');
+  // The five panels whose content the in-task stream builds open as a plain slot that says so.
+  for (const label of ['Comments', 'History', 'Context', 'Usage', 'Preview']) {
+    const slot = await openPanel(label);
+    if (!slot.textContent.includes('Coming in this build.')) throw Error(label + ' does not say it is coming in this build: ' + slot.textContent.slice(0, 120));
+  }
+  trace('Comments, History, Context, Usage and Preview open as slots that say they are coming in this build');
+  // Panel names beside the rail icons: a real click shows them, and the choice is kept under tiller.railNames.
+  await realClick(named(document, 'button', 'Show panel names'), 'Show panel names on the rail');
+  await waitFor(() => named(document, 'button', 'Hide panel names') && panelButton('Usage')?.textContent === 'Usage', 'The rail did not show its panel names');
+  if (localStorage.getItem('tiller.railNames') !== 'true') throw Error('The panel names choice was not kept: ' + localStorage.getItem('tiller.railNames'));
+  await shot('rail-names-light');
+  await realClick(named(document, 'button', 'Hide panel names'), 'Hide panel names on the rail');
+  await waitFor(() => named(document, 'button', 'Show panel names') && panelButton('Usage')?.textContent === '', 'The rail did not hide its panel names');
+  trace('Rail panel names shown and hidden with real clicks; the choice is kept under tiller.railNames');
+
+  // Integrations moved from the rail to Settings (plan 3.7).
+  settingsButton().click();
+  const intoSettings = await waitFor(() => sheet('Settings'), 'Settings did not open for Integrations');
+  [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Integrations').click();
+  panel = await waitFor(() => intoSettings.querySelector('[role="tabpanel"][aria-label="Integrations"]'), 'Settings has no Integrations section');
   const groups = await waitFor(() => {
     const g = [...panel.querySelectorAll('[role="group"]')].map(e => e.getAttribute('aria-label'));
     return g.length === 4 && g;
   }, 'Integrations did not read GitHub, Slack, Jira and Gmail', 200);
   if (groups.join() !== 'GitHub,Slack,Jira,Gmail') throw Error('Integrations listed ' + groups.join());
-  trace('Integrations read ' + [...panel.querySelectorAll('[role="group"]')].map(g => g.textContent).join(' | '));
+  trace('Integrations (in Settings) read ' + [...panel.querySelectorAll('[role="group"]')].map(g => g.textContent).join(' | '));
   await shot('integrations-light');
+  named(intoSettings, 'button', 'Close').click();
+  await waitFor(() => !sheet('Settings'), 'Settings did not close after Integrations');
 
   settingsButton().click();
   const settings = await waitFor(() => sheet('Settings'), 'Settings did not open');
@@ -227,7 +248,7 @@ async function calmSmoke() {
     'The dark theme did not apply through Mantine: ' + document.documentElement.getAttribute('data-mantine-color-scheme'));
   if (localStorage.getItem('tiller.theme') !== 'dark') throw Error('The dark theme was not kept under tiller.theme: ' + localStorage.getItem('tiller.theme'));
   trace('Switch to Dark (real click) set Mantine\'s colour scheme to dark and kept it under tiller.theme');
-  for (const label of ['Files', 'Search', 'Changes', 'Terminal', 'Integrations']) {
+  for (const label of ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview']) {
     await openPanel(label);
     await shot(label.toLowerCase() + '-dark');
   }

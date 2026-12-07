@@ -2,10 +2,11 @@
 // The Calm frame (DESIGN.md, Layout): a 42px title bar, the workspace (sidebar, main pane, side panel with its icon strip)
 // and a 26px status bar, built on Mantine (plan 2a). Light and Dark are Mantine's colour scheme; the three panes resize
 // and remember their sizes.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Bell, Blocks, ChevronDown, Code2, FileStack, Folder, GitBranch, Kanban, MessageSquare, Moon, Plus, Search, SlidersHorizontal, Sun,
-  SquareTerminal, X } from 'lucide-react';
+  Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon,
+  PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
+import { useLocalStorage } from '@mantine/hooks';
 import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
@@ -19,7 +20,7 @@ import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
 import { AddProjectForm } from './add-project';
-import { FilesPanel, IntegrationsPanel, SearchPanel, TerminalPanel } from './panels';
+import { FilesPanel, SearchPanel, TerminalPanel } from './panels';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
@@ -32,14 +33,20 @@ type View = 'chat' | 'changes' | 'code';
 type Overlay = null | 'palette' | 'newtask' | 'settings' | 'newteam' | 'teamsettings' | 'addproject' | 'projects' | 'needs';
 
 
-/** The side panels: each reads the engine for the open project. */
+// The prototype's nine panels, in its order; a separator comes before Context. Integrations lives in Settings.
 export const PANELS = [
   { key: 'files', label: 'Files', icon: Folder },
   { key: 'search', label: 'Search', icon: Search },
   { key: 'changes', label: 'Changes', icon: GitBranch },
+  { key: 'comments', label: 'Comments', icon: MessageSquareText },
+  { key: 'history', label: 'History', icon: History },
   { key: 'term', label: 'Terminal', icon: SquareTerminal },
-  { key: 'integrations', label: 'Integrations', icon: Blocks },
+  { key: 'context', label: 'Context', icon: Gauge },
+  { key: 'usage', label: 'Usage', icon: ChartColumn },
+  { key: 'preview', label: 'Preview', icon: Globe },
 ] as const;
+/** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
+const COMING: ReadonlySet<string> = new Set(['comments', 'history', 'context', 'usage', 'preview']);
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
@@ -267,7 +274,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     ] : []),
     { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
     { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
-    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { setPanel(p.key); setBoardPanel(true); } })),
+    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => showPanel(p.key) })),
     ...(projects ? [
       { id: 'addproject', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') },
       ...projects.list.filter((p) => p.id !== projects.current).map((p) => ({ id: `project:${p.id}`, label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
@@ -285,21 +292,37 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
   const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
+  // Open a panel in the side, also on the board (a status-bar item or the command menu).
+  const showPanel = (key: PanelKey) => { setPanel(key); setBoardPanel(true); setLaneId(null); };
+  // Names beside the rail icons, remembered across restarts.
+  const [railNames, setRailNames] = useLocalStorage<boolean>({ key: 'tiller.railNames', defaultValue: false, getInitialValueInEffect: false });
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
   const sideOpen = lanePanelShown || panelShown;
   // Pane sizes are kept per arrangement (with or without the side panel) and survive a restart.
   const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: sideOpen ? ['side', 'main', 'right'] : ['side', 'main'] });
   // The icon rail; each hint is drawn in the page by Mantine, never as a native tooltip window.
   const rail = (
-    <div className={classes.strip} role="toolbar" aria-label="Panels" aria-orientation="vertical">
+    <div className={classes.strip} role="toolbar" aria-label="Panels" aria-orientation="vertical" data-names={railNames ? 'true' : 'false'}>
       {PANELS.map((p) => (
-        <Tooltip key={p.key} label={p.label} position="left">
-          <ActionIcon variant="subtle" color="gray" size={32} className={classes.railButton} aria-label={p.label}
-            aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
-            <p.icon size={16} aria-hidden="true" />
-          </ActionIcon>
-        </Tooltip>
+        <Fragment key={p.key}>
+          {p.key === 'context' && <div className={classes.railSep} role="separator" aria-orientation="horizontal" />}
+          {railNames ? (
+            <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" className={classes.railNamed} data-panel={p.key} aria-label={p.label}
+              aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)} leftSection={<p.icon size={16} aria-hidden="true" />}>{p.label}</Button>
+          ) : (
+            <Tooltip key={p.key} label={p.label} position="left">
+              <ActionIcon variant="subtle" color="gray" size={32} className={classes.railButton} data-panel={p.key} aria-label={p.label}
+                aria-pressed={panelShown && panel === p.key} onClick={() => pickPanel(p.key)}>
+                <p.icon size={16} aria-hidden="true" />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Fragment>
       ))}
+      <ActionIcon variant="subtle" color="gray" size={32} className={`${classes.railButton} ${classes.railToggle}`} aria-label={railNames ? 'Hide panel names' : 'Show panel names'}
+        onClick={() => setRailNames(!railNames)}>
+        {railNames ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />}
+      </ActionIcon>
     </div>
   );
 
@@ -479,7 +502,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   ) : panel === 'changes' && current && applied
                     ? <p className="c-meta">{applied}</p>
                     : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
-                    : panel === 'integrations' ? <IntegrationsPanel />
+                    : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
                     : !projectId ? <p className="c-meta">Add a project first.</p>
                     : panel === 'files' ? <FilesPanel key={projectId} project={projectId} open={openPath} />
                     : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path) => { setOpenPath(path); setPanel('files'); }} />
@@ -498,14 +521,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       <footer className={classes.status} role="contentinfo">
         {workspace.sample && <Text span size="xs" c="dimmed">Sample data</Text>}
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
-        {current?.branch && <Text span size="xs" aria-label={`Branch ${current.branch}`}><GitBranch size={12} aria-hidden="true" /> {current.branch}</Text>}
+        {current?.branch && <UnstyledButton className={classes.statusItem} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
+          <GitBranch size={12} aria-hidden="true" /> {current.branch}</UnstyledButton>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${lineCounts.added + lineCounts.removed} lines changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
           <Text span size="xs">{applied}</Text></UnstyledButton>}
         <Group gap={14} ml="auto" wrap="nowrap">
           {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
           <Text span size="xs">{running} running</Text>
-          {chatNow?.contextPercent != null && <Text span size="xs">Context {chatNow.contextPercent}%</Text>}
-          {workspace.spendToday && <Text span size="xs">Today {workspace.spendToday}</Text>}
+          {chatNow?.contextPercent != null && <UnstyledButton className={classes.statusItem} aria-label={`Context ${chatNow.contextPercent}%`} onClick={() => showPanel('context')}>Context {chatNow.contextPercent}%</UnstyledButton>}
+          {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
           {modeLabel && <Text span size="xs">{modeLabel}</Text>}
         </Group>
       </footer>

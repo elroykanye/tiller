@@ -134,7 +134,8 @@ describe('the Calm frame', () => {
   it('has exactly the panels that read the engine, each opening in the side, and Settings sections that stay in the app', async () => {
     const { user } = setup();
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
-    expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Files', 'Search', 'Changes', 'Terminal', 'Integrations']);
+    expect(within(strip).getAllByRole('button').filter((b) => b.hasAttribute('data-panel')).map((b) => b.getAttribute('aria-label')))
+      .toEqual(['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview']);
     const side = screen.getByRole('complementary', { name: 'Side panel' });
     for (const name of ['Files', 'Search', 'Terminal']) {
       await user.click(within(strip).getByRole('button', { name }));
@@ -143,7 +144,7 @@ describe('the Calm frame', () => {
     }
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
-    expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Permissions', 'Accounts', 'Appearance', 'Keyboard']);
+    expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Permissions', 'Accounts', 'Integrations', 'Appearance', 'Keyboard']);
   });
 
   it('jumps to the nth task with Ctrl and a digit', async () => {

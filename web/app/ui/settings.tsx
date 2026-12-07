@@ -4,9 +4,10 @@
 import { Fragment, useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
+import { IntegrationsPanel } from './panels';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts'] },
+  { label: 'Pi', sections: ['Models', 'Permissions', 'Accounts', 'Integrations'] },
   { label: 'Tiller', sections: ['Appearance', 'Keyboard'] },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][number];
@@ -135,6 +136,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
+        {/* Moved from the rail (plan 3.7): the prototype keeps integrations under Settings. */}
+        {section === 'Integrations' && <IntegrationsPanel />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
         {section === 'Appearance' && (
