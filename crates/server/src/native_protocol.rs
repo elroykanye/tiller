@@ -1074,7 +1074,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let mail=fs::read(registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(format!("{key}.json"))).map_err(|_|"Missing original envelope")?;
             let original:Value=serde_json::from_slice(&mail).map_err(|_|"Invalid original envelope")?;
             let target=original["source"].as_str().ok_or("Missing sending session")?;
-            if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)) {return Err("Invalid reply destination".into());}
+            if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)
+                && !super::teams::cross_project_assignment_reply(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
             let body=text("reply")?;
             let completed = !turn_denied && args["aborted"] == false
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")

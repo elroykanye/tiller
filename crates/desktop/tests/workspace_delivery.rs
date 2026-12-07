@@ -1688,6 +1688,17 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.expect("both Pi lanes did not finish");
+    let settled=wait_team(router,&url,|team|team["tasks"].as_array().unwrap().iter().all(|task|task["state"]=="ready_for_review")).await;
+    let cross_session=settled["lanes"].as_array().unwrap().iter().find(|lane|lane["projectId"]==other_id).unwrap()["session"]["id"].as_str().unwrap();
+    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(!registry.worktree_peers(cross_session,team_id),"team messaging must not grant cross-project filesystem access");
+    tokio::time::timeout(Duration::from_secs(30),async {
+        loop {
+            let history=request(router,&format!("/api/v1/projects/{project}/sessions/{team_id}"),None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["origin"]==cross_session && entry["delivery_key"].as_str().is_some_and(|key|key.starts_with("result:peer:"))) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("cross-project lane did not report its settlement to the manager");
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());

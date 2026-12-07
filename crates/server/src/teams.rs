@@ -336,6 +336,20 @@ mod channel_reply_tests {
     use super::*;
 
     #[test]
+    fn cross_project_reply_requires_the_exact_live_team_assignment() {
+        let binding=Binding{environment:Some("project".into()),docker_image:None,project:"project".into(),team:"team".into(),lane:Some("lane".into())};
+        let team=json!({"manager":{"id":"manager"},"tasks":[{"id":"task","laneId":"lane","claim":"claim","state":"running","planEntryId":"origin"}]});
+        let mail=json!({"source":"manager","target":"worker","origin_entry":"origin","delivery":{"teamId":"team","teamTaskId":"task","assignment":true}});
+        assert!(cross_project_assignment_matches(&binding,&team,"worker","manager","peer:claim",&mail));
+        assert!(!cross_project_assignment_matches(&binding,&team,"worker","other","peer:claim",&mail));
+        assert!(!cross_project_assignment_matches(&binding,&team,"worker","manager","peer:other",&mail));
+        let mut changed=mail.clone(); changed["delivery"]["teamTaskId"]=json!("other");
+        assert!(!cross_project_assignment_matches(&binding,&team,"worker","manager","peer:claim",&changed));
+        let mut changed=mail; changed["origin_entry"]=json!("other");
+        assert!(!cross_project_assignment_matches(&binding,&team,"worker","manager","peer:claim",&changed));
+    }
+
+    #[test]
     fn team_git_writes_follow_the_live_mode_and_command_rule() {
         assert!(!team_git_review("allow_all","manager").unwrap());
         assert!(team_git_review("allow_all","ask").unwrap());
@@ -1452,6 +1466,22 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
         return Err("This manager is no longer registered with the team".into());
     }
     Ok((binding, team))
+}
+
+/// A cross-project reply is allowed only for the active assignment in this
+/// team; this does not create a filesystem or general messaging grant.
+pub(super) fn cross_project_assignment_reply(app:&App,source:&str,target:&str,key:&str,mail:&Value)->bool {
+    let Ok((binding,team))=member(app,source) else {return false};
+    cross_project_assignment_matches(&binding,&team,source,target,key,mail)
+}
+fn cross_project_assignment_matches(binding:&Binding,team:&Value,source:&str,target:&str,key:&str,mail:&Value)->bool {
+    let Some(lane)=binding.lane.as_deref() else {return false};
+    if team["manager"]["id"]!=target || mail["source"]!=target || mail["target"]!=source
+        || mail["delivery"]["teamId"]!=binding.team || mail["delivery"]["assignment"]!=true {return false;}
+    let Some(claim)=key.strip_prefix("peer:") else {return false};
+    team["tasks"].as_array().into_iter().flatten().any(|task|
+        task["id"]==mail["delivery"]["teamTaskId"] && task["laneId"]==lane && task["claim"]==claim
+            && task["state"]=="running" && task_origin(team,task)==&mail["origin_entry"])
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
