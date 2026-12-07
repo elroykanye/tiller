@@ -62,7 +62,7 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
     }
     const body = action === 'rename' ? { action, source: selected?.path, destination: path } : { action, path };
     setBusy(true); setError(null);
-    try { await request(`projects/${encodeURIComponent(project)}/tree`, body); setAction(null); setSelected(null); setRound((value) => value + 1); onChanged?.(); }
+    try { await request(`projects/${encodeURIComponent(project)}/tree`, body); if (action === 'create_file') onOpen(path); setAction(null); setSelected(null); setRound((value) => value + 1); onChanged?.(); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); if (action === 'delete') { setRound((value) => value + 1); onChanged?.(); } }
     finally { setBusy(false); }
   };

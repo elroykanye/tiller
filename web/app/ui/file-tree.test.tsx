@@ -25,12 +25,14 @@ it('makes every entry accessible in a large folder', async () => {
 
 it('creates a file and refreshes the tree', async () => {
   vi.mocked(request).mockReset().mockResolvedValueOnce({ entries: [] }).mockResolvedValueOnce({}).mockResolvedValueOnce({ entries: [{ path: 'hello.txt', kind: 'file' }] });
-  render(<FileTree project="p" onOpen={() => {}} />);
+  const open = vi.fn();
+  render(<FileTree project="p" onOpen={open} />);
   fireEvent.click(await screen.findByRole('button', { name: 'New file' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'File path' }), { target: { value: 'hello.txt' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create file' }));
   expect(await screen.findByRole('button', { name: 'hello.txt' })).toBeInTheDocument();
   expect(request).toHaveBeenCalledWith('projects/p/tree', { action: 'create_file', path: 'hello.txt' });
+  expect(open).toHaveBeenCalledWith('hello.txt');
 });
 
 it('blocks renaming an item when an open editor needs to be closed', async () => {
