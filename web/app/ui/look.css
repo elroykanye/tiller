@@ -141,8 +141,12 @@ body { margin: 0; }
 .c-rem { color: var(--ink-3); font-family: var(--mono); }
 .c-plan { margin: 0; padding: 10px 12px 10px 32px; font-size: 13px; line-height: 1.7; color: var(--ink); }
 
-.c-diff { font-family: var(--mono); font-size: 12px; line-height: 1.65; overflow-x: auto; }
-.c-diff-line { display: grid; grid-template-columns: 38px 38px 16px 1fr; }
+.c-diff { /* Lines scroll sideways (prototype .diff). overflow-x alone would make overflow-y auto too, so a line's gutter
+     button could raise a vertical scrollbar in a card that fits; the card is as tall as its lines. */ font-family: var(--mono); font-size: 12px; line-height: 1.65; overflow-x: auto; overflow-y: hidden; }
+.c-diff::-webkit-scrollbar { /* A classic scrollbar under the lines, so a cut-off line visibly scrolls (WebKitGTK overlays hide it). */ height: 8px; }
+.c-diff::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+.c-diff::-webkit-scrollbar-track { background: transparent; }
+.c-diff-line { /* A line and its colour band run to the end of the longest line. */ display: grid; grid-template-columns: 38px 38px 16px 1fr; width: max-content; min-width: 100%; }
 .c-diff-n { color: var(--ink-3); text-align: right; padding-right: 8px; user-select: none; opacity: .8; }
 .c-diff-sign { color: var(--ink-3); user-select: none; }
 .c-diff-text { white-space: pre; color: var(--ink); }

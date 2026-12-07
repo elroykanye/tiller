@@ -90,6 +90,23 @@ describe('Settings fits the window (tour run 3: sections taller than the window,
   });
 });
 
+describe('the diff card scrolls only sideways, with a scrollbar you can see (Manager, run 5 frames 045 and 181)', () => {
+  it('never scrolls a diff vertically inside its card: the card is as tall as its lines', () => {
+    const rule = ruleFor(css('look.css'), '.c-diff');
+    expect(rule).toMatch(/overflow-x:\s*auto/);
+    expect(rule).toMatch(/overflow-y:\s*hidden/);
+  });
+  it('draws a classic horizontal scrollbar under a diff whose lines are wider than the card', () => {
+    expect(ruleFor(css('look.css'), '.c-diff::-webkit-scrollbar')).toMatch(/height:\s*(8|9|10)px/);
+    expect(ruleFor(css('look.css'), '.c-diff::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--line-strong\)/);
+  });
+  it('runs each line and its colour band to the end of the longest line, not the card edge', () => {
+    const rule = ruleFor(css('look.css'), '.c-diff-line');
+    expect(rule).toMatch(/width:\s*max-content/);
+    expect(rule).toMatch(/min-width:\s*100%/);
+  });
+});
+
 describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "ex", Return wrapped to 4 lines, empty tab badge)', () => {
   it('keeps the diff column at least 360px wide, and stacks the files above it when the task pane is narrower', () => {
     expect(ruleFor(css('look.css'), '.c-review')).toMatch(/grid-template-columns:\s*minmax\(0,\s*180px\)\s+minmax\(360px,\s*1fr\)/);
