@@ -390,23 +390,33 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
-    let _acceptance_guard = if request.command["kind"] == "review_task" && request.command["accepted"] == true {
+    let direct_accept=request.command["kind"] == "review_task" && request.command["accepted"] == true;
+    let decision_accept=request.command["kind"] == "answer" && request.command["choiceId"] == "accept";
+    let _acceptance_guard = if direct_accept || decision_accept {
         let guard=app.release_push.lock().await;
         let retry=request.clone();
         let pid=project.clone();
         let Json(replayed)=read(&app,&project,move |store|store.replay(&pid,&retry).map(|receipt|json!({"receipt":receipt}))).await?;
         if !replayed["receipt"].is_null() {return Ok(Json(replayed["receipt"].clone()));}
         let team_id=request.team_id.clone().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a team."))?;
-        let task_id=request.command["taskId"].as_str().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a task."))?.to_owned();
         let pid=project.clone();
         let Json(team)=read(&app,&project,move |store|store.team(&pid,&team_id)).await?;
-        let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id)
-            .ok_or_else(||error(StatusCode::NOT_FOUND,"Task not found."))?;
-        if task["state"]!="ready_for_review" || request.command["entryId"]!=task["checkpoint"]["entryId"]
-            || !request.command["entryId"].is_string()
-        {return Err(error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."));}
-        team_pulls::verify_task_acceptance(&app,task).await?;
-        Some(guard)
+        let target=if direct_accept {
+            Some((request.command["taskId"].as_str().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a task."))?,
+                request.command["entryId"].as_str().ok_or_else(||error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."))?))
+        }else {
+            team["inbox"].as_array().into_iter().flatten().find(|item|item["id"]==request.command["itemId"] && item["kind"]=="task_review")
+                .and_then(|item|Some((item["taskId"].as_str()?,item["checkpointEntryId"].as_str()?)))
+        };
+        if let Some((task_id,entry))=target {
+            let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id)
+                .ok_or_else(||error(StatusCode::NOT_FOUND,"Task not found."))?;
+            if task["state"]!="ready_for_review" || task["checkpoint"]["entryId"]!=entry {
+                return Err(error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."));
+            }
+            team_pulls::verify_task_acceptance(&app,task).await?;
+            Some(guard)
+        } else {None}
     } else {None};
     let project_choices: Vec<Value> = match request.command["kind"].as_str() {
         Some("create") => request.command["spec"]["lanes"].as_array().into_iter().flatten()
@@ -1227,6 +1237,20 @@ fn deadline_reminders(team: &Value, now: i64) -> Vec<(String,String)> {
 
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
+    if matches!(t["state"].as_str(),Some("active"|"paused")) && let Some(manager)=t["manager"]["id"].as_str() {
+        let data=app.data.lock().await;
+        let needs_human=data.chats.iter().find(|chat|chat.id==manager && !chat.archived)
+            .is_some_and(|chat|chat.mode!=tiller_core::ChatMode::FullAuto);
+        if needs_human {
+            for task in t["tasks"].as_array().into_iter().flatten().filter(|task|task["state"]=="ready_for_review") {
+                let (Some(task_id),Some(entry))=(task["id"].as_str(),task["checkpoint"]["entryId"].as_str()) else {continue};
+                if t["inbox"].as_array().into_iter().flatten().any(|item|item["kind"]=="task_review" && item["taskId"]==task_id && item["checkpointEntryId"]==entry) {continue;}
+                let key=format!("needs-review-{:x}",Sha256::digest(format!("{task_id}/{entry}").as_bytes()));
+                record(app,&project.id,team,&key,tiller_teams::RuntimeEvent::NeedsReview {manager_id:manager.into(),task_id:task_id.into(),checkpoint_entry:entry.into()})?;
+                operations::alert(app,"A team task is ready for your review.");
+            }
+        }
+    }
     for l in t["lanes"].as_array().unwrap() {
         let Some(epoch) = l["mailSlot"]["epoch"].as_str() else {
             continue;

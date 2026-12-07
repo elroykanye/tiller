@@ -127,6 +127,11 @@ fn full_auto_manager_accepts_only_after_real_pi_review_and_gate() {
 }
 
 #[test]
+fn edit_auto_team_requests_human_review_after_real_pi_work() {
+    run_managed_chat_fixture("edit_auto_team_requests_human_review_after_real_pi_work", ManagedFixture::TeamHumanReview);
+}
+
+#[test]
 fn projectless_task_runs_in_real_pi_without_fixture_files() {
     run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
 }
@@ -163,6 +168,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamHumanReview,
     TeamAutoReview,
     TeamGit,
     TeamBudget,
@@ -265,7 +271,7 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
@@ -348,7 +354,7 @@ export default pi => {{
                         let usage=json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}});
                         return (headers,body.replace("data: [DONE]",&format!("data: {usage}\n\ndata: [DONE]"))).into_response();
                     }
-                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
+                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
                     if scenario == ManagedFixture::TeamAdopt && !assignment && latest.contains("Hello lane") {
@@ -356,9 +362,9 @@ export default pi => {{
                     }
                     let tool = if assignment && !invoked("write") {
                         Some(("write",json!({"path":"hello-world.html","content":PAGE})))
-                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) && assignment && !invoked("git_stage") {
+                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview) && assignment && !invoked("git_stage") {
                         Some(("git_stage",json!({"paths":["hello-world.html"]})))
-                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) && assignment && !invoked("git_commit") {
+                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview) && assignment && !invoked("git_commit") {
                         Some(("git_commit",json!({"paths":["hello-world.html"],"message":"Add hello world","author_name":"Fixture","author_email":"fixture@example.invalid"})))
                     } else if assignment && !invoked("team_finish") {
                         let path = dossier.join("approved-task");
@@ -366,7 +372,7 @@ export default pi => {{
                         let task=fs::read_to_string(path).unwrap();
                         Some(("team_finish",json!({"taskId":task,"outcome":if scenario==ManagedFixture::TeamChat {"complete"} else {"ready_for_review"},"summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
-                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) {json!("FIXTURE-1")} else {Value::Null}}]})))
+                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview) {json!("FIXTURE-1")} else {Value::Null}}]})))
                     } else {None};
                     if scenario == ManagedFixture::Team && tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
                         return delayed_team_reply(dossier.join("release-team-stream"));
@@ -712,8 +718,8 @@ export default pi => {{
         server.abort();
         return;
     }
-    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview) {
-        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget,matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview),scenario==ManagedFixture::TeamAutoReview).await;
+    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview) {
+        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget,matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview),scenario==ManagedFixture::TeamAutoReview,scenario==ManagedFixture::TeamHumanReview).await;
         server.abort();
         return;
     }
@@ -1732,7 +1738,7 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     }).await.expect("Pi did not record both denied and allowed writes");
 }
 
-async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool, git: bool, automatic: bool) {
+async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool, git: bool, automatic: bool, human_review: bool) {
     let folder = root.join("conversation-project");
     fs::create_dir(&folder).unwrap();
     if git {
@@ -1791,7 +1797,7 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     }
     let chatted = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager.")).await;
     assert!(chatted["tasks"].as_array().unwrap().is_empty());
-    request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":"allow_all"}))).await;
+    request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":if human_review {"allow_edits"}else{"allow_all"}}))).await;
     say(router,&url,&commands,team_id,"build","Build a simple hello world page.").await;
     let planned = wait_team(router,&url,|team|!team["tasks"].as_array().unwrap().is_empty()).await;
     assert_eq!(planned["state"],"active");
@@ -1804,6 +1810,10 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         return;
     }
     let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
+    let decision=if human_review {
+        let with_decision=tokio::time::timeout(Duration::from_secs(20),wait_team(router,&url,|team|team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="task_review" && item["status"]=="pending"))).await.expect("edit auto did not create a human review decision");
+        Some(with_decision["inbox"].as_array().unwrap().iter().find(|item|item["kind"]=="task_review").unwrap()["id"].clone())
+    }else{None};
     assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(), PAGE);
     assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
     if git {
@@ -1816,6 +1826,11 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
             "kind":"review_task","taskId":done["tasks"][0]["id"],"entryId":done["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }}))).await;
         assert_eq!(status,StatusCode::CONFLICT,"Acceptance without independent proof must be blocked: {body}");
+        if let Some(decision)=&decision {
+            let current=request(router,&url,None).await["teams"][0].clone();
+            let (status,_) = call(router,&commands,Some(json!({"requestId":"decision-without-proof","teamId":team_id,"revision":current["revision"],"command":{"kind":"answer","itemId":decision,"choiceId":"accept"}}))).await;
+            assert_eq!(status,StatusCode::CONFLICT,"a decision cannot bypass the proof gate");
+        }
     }
     if !git {
         for args in [vec!["init","-q"],vec!["add","hello-world.html"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]] {
@@ -1857,6 +1872,12 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
             assert_eq!(record["by"],"manager");
             assert_eq!(record["acceptedBySessionId"],manager);
             assert!(record["acceptanceEntryId"].is_string());
+            return;
+        }
+        if let Some(decision)=decision {
+            request(router,&commands,Some(json!({"requestId":"decision-with-proof","teamId":team_id,"revision":latest["revision"],"command":{"kind":"answer","itemId":decision,"choiceId":"accept"}}))).await;
+            let accepted=wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete").await;
+            assert_eq!(accepted["inbox"].as_array().unwrap().iter().find(|item|item["id"]==decision).unwrap()["status"],"answered");
             return;
         }
         let acceptance=json!({"requestId":"accept-with-proof","teamId":team_id,"revision":latest["revision"],"command":{

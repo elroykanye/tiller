@@ -580,6 +580,11 @@ pub(crate) fn apply(
             } else {
                 "Returned by operator for further work"
             });
+            let reviewed_entry=task["checkpoint"]["entryId"].clone();
+            for item in team["inbox"].as_array_mut().into_iter().flatten().filter(|item|
+                item["kind"]=="task_review" && item["taskId"]==key && item["checkpointEntryId"]==reviewed_entry && item["status"]=="pending") {
+                item["status"]=json!("expired");
+            }
             Ok(("task", key.to_owned()))
         }
         "move_task" => {
@@ -749,6 +754,12 @@ pub(crate) fn apply(
                 return Ok(("inbox", key.into()));
             }
             if is_budget { return Ok(("inbox", key.into())); }
+            if item["kind"] == "task_review" {
+                let review=json!({"kind":"review_task","taskId":item["taskId"],"entryId":item["checkpointEntryId"],
+                    "accepted":choice=="accept","note":c["note"]});
+                apply(team,&review,ms,at)?;
+                return Ok(("inbox",key.into()));
+            }
             if let Some(pull_id) = item["pullActionId"].as_str().map(str::to_owned) {
                 let action = find(team, "pullActions", &pull_id)?;
                 if action["status"] != "awaiting_approval" || action["decisionId"] != key {

@@ -133,6 +133,11 @@ pub enum RuntimeEvent {
         checkpoint_entry: String,
         note: String,
     },
+    NeedsReview {
+        manager_id: String,
+        task_id: String,
+        checkpoint_entry: String,
+    },
     TaskEvidence {
         task_id: String,
         lane_id: String,
@@ -850,6 +855,25 @@ pub(crate) fn apply(
             action["result"] = result;
             Ok(("task", action["taskId"].as_str().unwrap().into()))
         }
+        RuntimeEvent::NeedsReview { manager_id, task_id, checkpoint_entry } => {
+            if team["manager"]["id"] != manager_id {return Err(conflict("The team manager changed"));}
+            let task=find(team,"tasks",&task_id)?.clone();
+            if task["state"]!="ready_for_review" || task["checkpoint"]["entryId"]!=checkpoint_entry {
+                return Err(conflict("The task checkpoint changed"));
+            }
+            if team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="task_review" && item["taskId"]==task_id && item["checkpointEntryId"]==checkpoint_entry && item["status"]=="pending") {
+                return Ok(("task",task_id));
+            }
+            let decision=id();
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":decision,"kind":"task_review","status":"pending","at":at,
+                "sessionId":manager_id,"entryId":null,"taskId":task_id,"laneId":task["laneId"],
+                "checkpointEntryId":checkpoint_entry,"checkpointSessionId":task["checkpoint"]["sessionId"],
+                "title":format!("Review {}",task["title"].as_str().unwrap_or("team task")),
+                "proposed":"Accept the verified task or return it for more work.",
+                "tried":"The lane finished and recorded its checkpoint.","recommendation":"Inspect the gate and independent review before accepting.",
+                "choices":[{"id":"accept","label":"Accept verified work"},{"id":"return","label":"Return for changes"}]}));
+            Ok(("inbox",decision))
+        }
         RuntimeEvent::ManagerReview { session_id, entry_id, task_id, checkpoint_entry, note: review_note } => {
             if team["state"] != "active" || team["manager"]["id"] != session_id
                 || !text(&entry_id,128) || !text(&review_note,4000)
@@ -1158,6 +1182,22 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn human_review_decision_is_unique_and_can_return_the_exact_checkpoint() {
+        let mut team=json!({"id":"team","state":"active","manager":{"id":"mgr"},"limits":{"timezone":"UTC"},"budget":{},"inbox":[],"channel":[],
+            "lanes":[{"id":"lane","budget":{}}],"tasks":[{"id":"task","title":"Page","state":"ready_for_review","laneId":"lane","checkpoint":{"entryId":"leaf","sessionId":"worker","claim":"claim","commit":"head"}}]});
+        let event=||RuntimeEvent::NeedsReview{manager_id:"mgr".into(),task_id:"task".into(),checkpoint_entry:"leaf".into()};
+        apply(&mut team,event(),0,"now").unwrap();
+        apply(&mut team,event(),0,"now").unwrap();
+        assert_eq!(team["inbox"].as_array().unwrap().len(),1);
+        let decision=team["inbox"][0]["id"].clone();
+        crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"return","note":"Fix the heading"}),0,"now").unwrap();
+        assert_eq!(team["tasks"][0]["state"],"queued");
+        assert_eq!(team["tasks"][0]["reviews"][0]["entryId"],"leaf");
+        assert_eq!(team["inbox"][0]["status"],"answered");
+        assert!(apply(&mut team,event(),0,"now").is_err());
+    }
 
     #[test]
     fn switching_to_a_smaller_model_cannot_bypass_the_team_budget() {
