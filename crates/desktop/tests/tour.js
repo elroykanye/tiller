@@ -462,7 +462,7 @@ async function tourWalk() {
     await T.step('open the multi-file task', () => T.click(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(multi)}"]`)), () => q('main'), { mayNotChange: true });
     await T.step('its Changes', () => T.click(tab('Changes')), () => q('[role="tabpanel"][aria-label="Changes"]'), { mayNotChange: true, prototype: 'task-changes' });
     await T.step('comment on a line', async () => {
-      const line = await T.waitFor(() => T.startsWith('Comment on line', q('main')) || q('main [data-line] button, main [aria-label^="Add a comment"]'));
+      const line = await T.waitFor(() => T.startsWith('Comment on ', q('main')));
       if (!line) throw Error('the diff offers no way to comment on a line');
       return T.click(line);
     }, () => q('main textarea'));
@@ -507,7 +507,7 @@ async function tourWalk() {
     return T.openKeepingSide(hit, 'course.md', 'Lavender grows');
   }, () => T.editor('course.md', 'Lavender grows'));
   await T.step('Ctrl K', () => T.key('ctrl+k'), () => anyDialog(), { prototype: 'palette' });
-  await T.step('Ctrl K search', () => T.type('math'), () => anyDialog());
+  await T.step('Ctrl K search', () => T.type('math'), () => [...(anyDialog()?.querySelectorAll('[role="option"]') ?? [])].find(o => T.visible(o) && /math/i.test(o.textContent)) || null);
   await T.step('Ctrl K open', () => T.key('Return'), () => q('main'));
   await closeDialogs();
 

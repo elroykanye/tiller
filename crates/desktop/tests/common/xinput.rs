@@ -17,8 +17,18 @@ pub fn real_move(x: i32, y: i32) {
     }
 }
 
-/// Type printable ASCII and Enter through XTest on the private test display.
+/// Type printable ASCII and Enter through XTest on the private test display (a shell command: the smoke's terminal).
 pub fn real_type(text: &str) {
+    type_keys(text, true);
+}
+
+/// Type exactly the text, with no Enter after it: a field the walk confirms as a step of its own (the tour's Ctrl K search,
+/// where a trailing Enter ran the first match before the step that presses Enter).
+pub fn real_type_text(text: &str) {
+    type_keys(text, false);
+}
+
+fn type_keys(text: &str, enter: bool) {
     use std::ffi::CString;
     use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
     let xlib = Xlib::open().expect("libX11 for real keyboard input");
@@ -26,7 +36,7 @@ pub fn real_type(text: &str) {
     unsafe {
         let display = (xlib.XOpenDisplay)(std::ptr::null());
         assert!(!display.is_null(), "real keyboard input needs an X11 display");
-        for ch in text.chars().chain(std::iter::once('\n')) {
+        for ch in text.chars().chain(enter.then_some('\n')) {
             let (name, shift) = key_name(ch);
             let keysym = (xlib.XStringToKeysym)(CString::new(name).unwrap().as_ptr());
             let keycode = (xlib.XKeysymToKeycode)(display, keysym);

@@ -19,7 +19,7 @@ use tokio::runtime::Runtime;
 use wry::{WebContext, WebViewBuilderExtUnix};
 #[path = "common/xinput.rs"]
 mod xinput;
-use xinput::{real_click, real_drag, real_key, real_move, real_type};
+use xinput::{real_click, real_drag, real_key, real_move, real_type_text};
 
 fn main() {
     // The fixture's own logic is checked first, with no display needed, so `cargo test --test native-tour` proves it.
@@ -315,7 +315,7 @@ fn tour(folder: &Path, out: &Path) {
                 std::thread::spawn(move || real_drag(left + p[0], top + p[1], left + p[2], top + p[3]));
             } else if let Some(text) = body.strip_prefix("TYPE ") {
                 let text = text.to_owned();
-                std::thread::spawn(move || real_type(&text));
+                std::thread::spawn(move || real_type_text(&text));
             } else if let Some(chord) = body.strip_prefix("KEY ") {
                 let chord = chord.to_owned();
                 std::thread::spawn(move || real_key(&chord));
