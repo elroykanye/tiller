@@ -175,11 +175,12 @@ export function TeamWizard(props: TeamWizardProps) {
 
   const authTable = () => (
     <>
-      <table className="c-au"><tbody>
+      {/* Laid out as a grid (look-team.css), so the roles keep the table semantics the display change would drop. */}
+      <table className="c-au" role="table" aria-label="Who decides"><tbody role="rowgroup">
         {AUTH.map((r) => (
-          <tr key={r.k}>
-            <td>{r.label}{r.detail && <small>{r.detail}</small>}</td>
-            <td>
+          <tr key={r.k} role="row">
+            <td role="cell">{r.label}{r.detail && <small>{r.detail}</small>}</td>
+            <td role="cell">
               <div className="c-seg" role="radiogroup" aria-label={r.label}>
                 {(['manager', 'ask', 'never'] as Authority[]).map((v) => (
                   <button key={v} type="button" role="radio" className="c-seg-opt" data-auth={v} aria-checked={w.rules[r.k] === v}

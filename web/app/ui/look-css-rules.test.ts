@@ -278,6 +278,14 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   });
 });
 
+describe('Who decides (wizard step 4, prototype .au)', () => {
+  it('draws each choice control at the prototype 236px and lays the rows out as grids, so no row rounds to a whole pixel', () => {
+    expect(ruleFor(css('look-team.css'), '.c-au .c-seg')).toMatch(/width:\s*236px/);
+    expect(ruleFor(css('look-team.css'), '.c-au tr')).toMatch(/display:\s*grid/);
+    expect(ruleFor(css('look-team.css'), '.c-au tr')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) 244px/);
+  });
+});
+
 describe('Records (Manager review of frames 061 and 217)', () => {
   it('scrolls a long ledger inside the window instead of running past it', () => {
     const rule = ruleFor(css('look.css'), '.c-records > .c-records-list');

@@ -49,7 +49,8 @@ export const AUTH: { k: Rule; label: string; detail: string; lock?: Authority[] 
   { k: 'move', label: 'Move tasks between lanes', detail: '' },
   { k: 'cmd', label: 'Allow a command the lane’s rules don’t cover', detail: 'for example npm install ics' },
   { k: 'pr', label: 'Push a branch and open a pull request', detail: '' },
-  { k: 'merge', label: 'Merge a pull request', detail: 'after tests pass and the review agent signs off' },
+  // Merging always needs you, in every mode (TILLER-SPEC-0.1.0 [11]): neither the manager nor a blanket Never decides it.
+  { k: 'merge', label: 'Merge a pull request', detail: 'after tests pass and the review agent signs off', lock: ['manager', 'never'] },
   { k: 'live', label: 'Write to a shared store or live infrastructure', detail: 'databases, Kubernetes, Redis, Keycloak', lock: ['manager'] },
   { k: 'msg', label: 'Message a person', detail: 'Slack, email, a Jira comment', lock: ['manager'] },
   { k: 'product', label: 'Make a product decision', detail: 'anything that changes what a customer sees' },

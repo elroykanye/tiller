@@ -74,6 +74,12 @@ describe('New team', () => {
     await userEvent.click(within(cmd).getByRole('radio', { name: 'Manager' }));
     const live = screen.getByRole('radiogroup', { name: 'Write to a shared store or live infrastructure' });
     expect((within(live).getByRole('radio', { name: 'Manager' }) as HTMLButtonElement).disabled).toBe(true);
+    // Merging always needs you, in every mode (spec [11]): Ask me is the only choice the row allows.
+    const merge = screen.getByRole('radiogroup', { name: 'Merge a pull request' });
+    expect(within(merge).getByRole('radio', { name: 'Ask me' })).toHaveAttribute('aria-checked', 'true');
+    expect((within(merge).getByRole('radio', { name: 'Manager' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(merge).getByRole('radio', { name: 'Never' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('table', { name: 'Who decides' })).toBeInTheDocument();
     expect(screen.getByText(/Enforced by Tiller, not by the manager’s prompt/)).toBeTruthy();
     await next();
     expect(screen.queryByRole('radiogroup', { name: 'Lanes running at once' })).toBeNull();

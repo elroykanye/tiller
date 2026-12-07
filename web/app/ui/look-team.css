@@ -162,9 +162,11 @@ button.c-lname:hover { color: var(--teal); }
 .c-lt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .c-lt th { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); font-weight: 500; text-align: left; padding: 0 6px 6px; }
 .c-lt td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
-.c-au { width: 100%; border-collapse: collapse; }
-.c-au td { padding: 7px 4px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-2); vertical-align: middle; }
-.c-au td:last-child { width: 236px; }
+.c-au, .c-au tbody { /* Who decides (prototype .au). Rows are grids, not table rows: the desktop's table layout rounds each row to
+  a whole pixel (51 against the prototype's 51.4), which drifts the rows down the list. */ display: block; width: 100%; }
+.c-au tr { display: grid; grid-template-columns: minmax(0, 1fr) 244px; border-top: 1px solid var(--line); }
+.c-au td { display: flex; flex-direction: column; justify-content: center; padding: 7px 4px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
+.c-au .c-seg { /* prototype .au .seg: the control itself is 236px; its cell adds 4px each side. */ width: 236px; box-sizing: border-box; }
 .c-au small { display: block; color: var(--ink-3); font-size: 11px; }
 .c-au [data-auth='manager'][aria-checked='true'] { background: var(--teal-soft); color: var(--teal); }
 .c-au [data-auth='ask'][aria-checked='true'] { background: var(--orange-soft); color: var(--orange); }
