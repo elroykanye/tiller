@@ -116,8 +116,14 @@ fn project_run_permissions_enforce_real_pi_tools() {
     run_managed_chat_fixture("project_run_permissions_enforce_real_pi_tools", ManagedFixture::RunPermissions);
 }
 
+#[test]
+fn lane_mode_changes_take_effect_during_real_pi_turn() {
+    run_managed_chat_fixture("lane_mode_changes_take_effect_during_real_pi_turn", ManagedFixture::TeamModes);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamModes,
     RunPermissions,
     Projectless,
     Team,
@@ -211,12 +217,22 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if scenario == ManagedFixture::Team || scenario == ManagedFixture::TeamChat {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario == ManagedFixture::TeamModes && assignment {
+                        let writes = messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
+                            .filter(|call|call["function"]["name"]=="write").count();
+                        if writes < 2 {
+                            fs::write(dossier.join(format!("lane-mode-wait-{writes}")), "ready").unwrap();
+                            let release=dossier.join(format!("lane-mode-release-{writes}"));
+                            while !release.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+                            return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
+                        }
+                    }
                     if scenario == ManagedFixture::TeamChat && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
@@ -360,6 +376,11 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::TeamModes {
+        lane_mode_fixture(&router, root).await;
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::RunPermissions {
         for mode in ["plan_first", "allow_edits", "allow_all"] {
             let folder = root.join(format!("permission-{mode}"));
@@ -1143,6 +1164,67 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(tools.len(),2);
     assert!(tools.iter().all(|row|row["error"]==true),"{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+}
+
+async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("live-mode-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("allow_edits");
+    spec["lanes"][0]["environment"] = json!("project");
+    let created = request(router, &commands, Some(json!({"requestId":"mode-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
+        tokio::time::timeout(Duration::from_secs(90),async {
+            loop {
+                let team=request(router,url,None).await["teams"][0].clone();
+                if predicate(&team) {return team;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("lane mode fixture did not reach its next state")
+    }
+    let team=wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
+    request(router,&commands,Some(json!({"requestId":"mode-build","teamId":team_id,"revision":team["revision"],
+        "command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+    let planned=wait_team(router,&url,|team|team["tasks"].as_array().is_some_and(|tasks|!tasks.is_empty())).await;
+    fs::write(root.join("approved-task"),planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
+    for (step,mode) in [(0,"plan_first"),(1,"allow_all")] {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !root.join(format!("lane-mode-wait-{step}")).exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+        let current=wait_team(router,&url,|team|team["lanes"][0]["state"]=="running").await;
+        let lane=current["lanes"][0]["id"].as_str().unwrap();
+        request(router,&commands,Some(json!({"requestId":format!("mode-{step}"),"teamId":team_id,"revision":current["revision"],
+            "command":{"kind":"edit_lane","laneId":lane,"changes":{"mode":mode}}}))).await;
+        if step==1 {assert!(!folder.join("hello-world.html").exists(), "plan mode allowed a write");}
+        fs::write(root.join(format!("lane-mode-release-{step}")),"go").unwrap();
+    }
+    let current=wait_team(router,&url,|team|team["lanes"][0]["session"]["id"].is_string()).await;
+    let session=current["lanes"][0]["session"]["id"].as_str().unwrap();
+    let route=format!("/api/v1/projects/{project}/sessions/{session}");
+    tokio::time::timeout(Duration::from_secs(60),async {
+        loop {
+            let history=request(router,&route,None).await;
+            let writes=history["entries"].as_array().unwrap().iter().filter(|entry|entry["tool"]=="write").collect::<Vec<_>>();
+            if writes.iter().any(|entry|entry["error"]==true) && writes.iter().any(|entry|entry["error"]==false) {
+                assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("Pi did not record both denied and allowed writes");
 }
 
 async fn conversational_team_fixture(router: &Router, root: &std::path::Path) {

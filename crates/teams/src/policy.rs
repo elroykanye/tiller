@@ -40,7 +40,7 @@ impl Default for Rules {
                 (Routine, Manager),
                 (Next, Manager),
                 (Move, Manager),
-                (Cmd, Ask),
+                (Cmd, Manager),
                 (Pr, Manager),
                 (Merge, Ask),
                 (Live, Ask),

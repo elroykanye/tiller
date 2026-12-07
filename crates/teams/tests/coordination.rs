@@ -252,6 +252,10 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
             .unwrap(),
         first
     );
+    let current = store.team("project", team).unwrap();
+    command(&store, "change-running-mode", Some(team), current["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"mode":"plan_first"}})).unwrap();
+    assert_eq!(store.team("project", team).unwrap()["lanes"][0]["mode"], "plan_first");
     assert!(matches!(
         store.record("project", team, "claim1", claim(1), clock),
         Err(Error::Conflict(_))

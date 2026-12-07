@@ -167,7 +167,7 @@ export default function nativeOwner(pi) {
   pi.on('session_before_fork',()=>({cancel:true}));
   pi.on('tool_call',async(event,ctx)=>{
     try {
-    let reviewRequired=false, commandReview=false;
+    let reviewRequired=false, commandReview=false, autoEdits=false;
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
@@ -176,6 +176,7 @@ export default function nativeOwner(pi) {
         const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
         commandReview=authorization.command_review_required===true;
+        autoEdits=authorization.auto_edits===true;
         grant=authorization.root;
         if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
           commandRoots.set(event.toolCallId,authorization.command_roots);
@@ -219,7 +220,7 @@ export default function nativeOwner(pi) {
     const body=lines?.slice(lines.findIndex(line=>line.startsWith('@@'))+1);
     const counts=body&&original!==content?{added:body.filter(line=>line.startsWith('+')).length,removed:body.filter(line=>line.startsWith('-')).length}:undefined;
     const effect={path:full,root:writeRoot,grant,hash:digest(content),display:path,counts,patch:diff && Buffer.byteLength(diff)<=65536 ? diff:undefined};
-    if(!reviewRequired&&process.env.TILLER_NATIVE_EDIT_MODE!=='review'){expected.set(event.toolCallId,effect);return;}
+    if(!reviewRequired&&((autoEdits&&process.env.TILLER_NATIVE_SURFACE!=='terminal')||process.env.TILLER_NATIVE_EDIT_MODE!=='review')){expected.set(event.toolCallId,effect);return;}
     const entry=ctx.sessionManager.getLeafId();
     if(!entry)return {block:true,reason:'A native history entry is required to request an edit.'};
     const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,

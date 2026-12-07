@@ -399,11 +399,33 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
+    let target = if request.command["kind"] == "edit_lane" && request.command["changes"]["mode"].is_string() {
+        request.team_id.clone().zip(request.command["laneId"].as_str().map(str::to_owned))
+    } else { None };
     let id = project.clone();
-    read(&app, &project, move |store| {
+    let response = read(&app, &project, move |store| {
         store.execute(&id, &request, evidence_now() as i64)
     })
-    .await
+    .await?;
+    if let Some((team, lane)) = target {
+        let pid = project.clone();
+        let Json(snapshot) = read(&app, &project, move |store| store.team(&pid, &team)).await?;
+        if let Some(session) = snapshot["lanes"].as_array().into_iter().flatten()
+            .find(|entry| entry["id"] == lane).and_then(|entry| entry["session"]["id"].as_str())
+        {
+            let path = app.engine.native_registry().directory(session)
+                .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.join("allowed-tools.json");
+            let mut tools: Vec<String> = serde_json::from_slice(&fs::read(&path)
+                .map_err(|_| error(StatusCode::CONFLICT, "Permission changed, but Pi's tool profile could not be read. Restart the lane."))?)
+                .map_err(|_| error(StatusCode::CONFLICT, "Permission changed, but Pi's tool profile is invalid. Restart the lane."))?;
+            for tool in ["edit", "write"] {
+                if !tools.iter().any(|name| name == tool) { tools.push(tool.into()); }
+            }
+            continuity::atomic(&path, &serde_json::to_vec(&tools).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
+                .map_err(|_| error(StatusCode::CONFLICT, "Permission changed, but Pi's tool profile could not be updated. Restart the lane."))?;
+        }
+    }
+    Ok(response)
 }
 
 #[derive(serde::Serialize, Deserialize)]
@@ -648,11 +670,11 @@ async fn bind(
             "continue_lane",
             "team_handover",
         ]);
-        if lane.is_some_and(|l| l["mode"] != "plan_first") {
-            tools.extend(["edit", "write"]);
-            if environment != "docker" {
-                tools.push("git_inspect");
-            }
+        // Keep tools offered across mode changes; the live tool_call gate below
+        // enforces the lane's current permission before every operation.
+        tools.extend(["edit", "write"]);
+        if environment != "docker" {
+            tools.push("git_inspect");
         }
     }
     for (name, contents) in [
@@ -1359,6 +1381,9 @@ pub(super) fn effect(
             return Ok(Some(json!({"allowed":true,"command_roots":[]})));
         }
         if tool == "bash" {
+            if lane["mode"] == "plan_first" {
+                return Err("Plan mode does not allow command execution.".into());
+            }
             if input["image"].as_str() != binding.docker_image.as_deref()
                 || (lane["environment"] == "docker" && input["image"] != lane["dockerImage"])
             {
@@ -1368,7 +1393,8 @@ pub(super) fn effect(
                 );
             }
             match team["rules"]["cmd"].as_str() {
-                Some("manager") => {}
+                Some("manager") => return Ok(Some(json!({"allowed":true,
+                    "command_review_required":lane["mode"]=="allow_edits"}))),
                 Some("ask") => {
                     let command = input["command"]
                         .as_str()
@@ -1403,7 +1429,8 @@ pub(super) fn effect(
                 return Err("This team assignment cannot edit that path".into());
             }
             return Ok(Some(
-                json!({"allowed":true,"review_required":lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask"}),
+                json!({"allowed":true,"review_required":lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask",
+                    "auto_edits":matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits")) && team["rules"]["routine"]=="manager"}),
             ));
         }
     }
