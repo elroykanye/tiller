@@ -364,3 +364,6 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-records-list > li { padding-bottom: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .c-records-note { /* A handover note keeps its own line breaks. */ margin: 4px 0 0; white-space: pre-wrap; }
 .c-records-rules { width: 100%; resize: vertical; }
+.c-connectors { /* Settings, Connectors (row 6): accounts, your script connectors, keys and the ticket board, one under another. */ display: grid; gap: 20px; }
+.c-connectors section { display: grid; gap: 8px; align-content: start; }
+.c-conn-list { list-style: none; margin: 0; padding: 0; }

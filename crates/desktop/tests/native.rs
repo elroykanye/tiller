@@ -1,5 +1,5 @@
 // The native desktop smoke: the real window, the real WebKit view and the in-process engine, driven by smoke.js (the
-// app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Integrations, Settings, a
+// app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings, a
 // project switch and the dark theme) or by teams-walk.js (TILLER_VERIFY_TEAMS=1, the Calm teams contract C1 to C17).
 use gtk::{gdk::prelude::WindowExtManual, prelude::*};
 use std::{cell::RefCell, fs, process::Command, rc::Rc, time::Duration};
@@ -214,7 +214,7 @@ fn smoke(folder: &std::path::Path) {
         let root = folder.canonicalize().unwrap();
         assert!(roots.iter().any(|r| std::path::Path::new(r) == root), "{} was not registered: {roots:?}", root.display());
     }
-    println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Integrations, Settings with the bundled Pi, project switch and dark theme passed.");
+    println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings with the bundled Pi, project switch and dark theme passed.");
 }
 
 /// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".

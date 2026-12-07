@@ -1,6 +1,6 @@
 'use client';
 // The side panels that read the engine: the project's files with a file view, search in file contents, one-shot
-// terminal commands in the project folder, and the integrations teams use (GitHub, Slack, Jira, Gmail).
+// terminal commands in the project folder. The accounts teams use are in Settings, Connectors (connectors.tsx).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
@@ -145,56 +145,6 @@ export function TerminalPanel({ project }: { project: string }) {
         <input className="c-field" aria-label="Command" placeholder="git status" autoComplete="off" value={command} maxLength={1024} onChange={(e) => setCommand(e.target.value)} />
         <Button variant="default" type="submit" disabled={busy || !command.trim()}>Run</Button>
       </form>
-    </>
-  );
-}
-
-type Tool = 'github' | 'slack' | 'jira' | 'gmail';
-type Status = { available: boolean; connected: boolean; pending: boolean; url?: string | null; error?: string | null };
-const TOOLS: [Tool, string][] = [['github', 'GitHub'], ['slack', 'Slack'], ['jira', 'Jira'], ['gmail', 'Gmail']];
-
-/** The accounts teams use. Connecting opens the provider's sign-in; the panel follows it until it connects. */
-export function IntegrationsPanel() {
-  const [status, setStatus] = useState<Partial<Record<Tool, Status>> | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const read = useCallback(() => request<Partial<Record<Tool, Status>>>('integrations')
-    .then((s) => { setStatus(s); setProblem(null); })
-    .catch((e: unknown) => setProblem(message(e))), []);
-  useEffect(() => { void read(); }, [read]);
-  const waiting = TOOLS.some(([t]) => status?.[t]?.pending);
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => void read(), 1500);
-    return () => clearInterval(timer);
-  }, [waiting, read]);
-  const act = async (tool: Tool, action: 'start' | 'disconnect' | 'cancel') => {
-    try {
-      const { status: next } = await request<{ status: Status }>(`integrations/${tool}`, { action });
-      setStatus((s) => ({ ...s, [tool]: next }));
-      if (action === 'start' && next.url && window.location.protocol === 'tiller:') {
-        await request('desktop/open-sign-in', { url: next.url }, { 'x-tiller-desktop': 'open-sign-in' });
-      }
-    } catch (e) { setProblem(message(e)); }
-  };
-  if (!status) return problem ? <Problem text={problem} /> : <p className="c-meta">Reading the integrations…</p>;
-  return (
-    <>
-      {TOOLS.map(([tool, name]) => {
-        const s = status[tool];
-        return (
-          <div key={tool} role="group" aria-label={name} className="c-palette-item">
-            <span><b>{name}</b>{s?.error && <span className="c-meta"> · {s.error}</span>}</span>
-            {!s?.available ? <span className="c-meta">Not available in this build</span>
-              : s.connected ? <span className="c-crow">Connected <Button variant="default" type="button" onClick={() => void act(tool, 'disconnect')}>Disconnect {name}</Button></span>
-                : s.pending ? <Button variant="default" type="button" onClick={() => void act(tool, 'cancel')}>Cancel</Button>
-                  : <Button variant="default" type="button" onClick={() => void act(tool, 'start')}>Connect {name}</Button>}
-          </div>
-        );
-      })}
-      {TOOLS.map(([tool, name]) => status[tool]?.pending && status[tool]?.url && (
-        <p key={tool} className="c-meta"><a href={status[tool]!.url!} target="_blank" rel="noreferrer">Continue connecting {name} in your browser</a></p>
-      ))}
-      {problem && <Problem text={problem} />}
     </>
   );
 }

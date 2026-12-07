@@ -94,14 +94,14 @@ describe('the status bar opens its panels', () => {
   });
 });
 
-describe('Integrations lives in Settings', () => {
-  it('has an Integrations section in Settings', async () => {
+describe('Connectors (once Integrations) live in Settings', () => {
+  it('has a Connectors section in Settings', async () => {
     const user = userEvent.setup();
     render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
-    await user.click(within(settings).getByRole('tab', { name: 'Integrations' }));
-    expect(within(settings).getByRole('tabpanel', { name: 'Integrations' })).toBeInTheDocument();
+    await user.click(within(settings).getByRole('tab', { name: 'Connectors' }));
+    expect(within(settings).getByRole('tabpanel', { name: 'Connectors' })).toBeInTheDocument();
   });
 });
 

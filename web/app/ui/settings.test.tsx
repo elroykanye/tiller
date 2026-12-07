@@ -28,7 +28,7 @@ describe('Settings sections', () => {
     expect(SETTINGS_GROUPS).toEqual([
       { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions'] },
       { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
-      { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Integrations'] },
+      { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
       { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
       { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Workspace backup', 'Diagnostics'] },
     ]);

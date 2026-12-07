@@ -1,8 +1,8 @@
-// The side panels that read the engine for the open project: Files, Search, Terminal and Integrations.
+// The side panels that read the engine for the open project: Files, Search and Terminal (the accounts moved to connectors.test.tsx).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
-import { FilesPanel, IntegrationsPanel, SearchPanel, TerminalPanel } from './panels';
+import { FilesPanel, SearchPanel, TerminalPanel } from './panels';
 
 type Handler = (url: string, init?: RequestInit) => unknown;
 const calls: { url: string; method: string; body?: unknown }[] = [];
@@ -96,39 +96,6 @@ describe('Terminal', () => {
     render(<TerminalPanel project="p1" />);
     await user.type(screen.getByRole('textbox', { name: 'Command' }), 'pwd{Enter}');
     expect(await screen.findByText('Use the local Tiller UI.')).toBeInTheDocument();
-  });
-});
-
-describe('Integrations', () => {
-  const status = (over: object = {}) => ({ available: true, connected: false, pending: false, ...over });
-  it('lists GitHub, Slack, Jira and Gmail with their state, and connects and disconnects them', async () => {
-    let github = status({ connected: true });
-    serve((url, init) => {
-      if (url === '/api/integrations') return { github, slack: status(), jira: status({ error: 'Token expired' }), gmail: status({ available: false }), linear: status({ available: false }) };
-      if (url === '/api/integrations/slack') return { status: status({ pending: true, url: 'https://slack.com/oauth' }) };
-      if (url === '/api/integrations/github' && init?.method === 'POST') { github = status(); return { status: github }; }
-      return undefined;
-    });
-    const user = userEvent.setup();
-    render(<IntegrationsPanel />);
-    const rows = await screen.findAllByRole('group');
-    expect(rows.map((r) => r.getAttribute('aria-label'))).toEqual(['GitHub', 'Slack', 'Jira', 'Gmail']);
-    expect(rows[0]).toHaveTextContent('Connected');
-    expect(rows[2]).toHaveTextContent('Token expired');
-    expect(rows[3]).toHaveTextContent('Not available in this build');
-    expect(within(rows[3]).queryByRole('button')).not.toBeInTheDocument();
-    await user.click(within(rows[1]).getByRole('button', { name: 'Connect Slack' }));
-    expect(calls.find((c) => c.url === '/api/integrations/slack')?.body).toEqual({ action: 'start' });
-    expect(await screen.findByRole('link', { name: 'Continue connecting Slack in your browser' })).toHaveAttribute('href', 'https://slack.com/oauth');
-    await user.click(within(screen.getByRole('group', { name: 'GitHub' })).getByRole('button', { name: 'Disconnect GitHub' }));
-    expect(calls.find((c) => c.url === '/api/integrations/github')?.body).toEqual({ action: 'disconnect' });
-    await waitFor(() => expect(within(screen.getByRole('group', { name: 'GitHub' })).getByRole('button', { name: 'Connect GitHub' })).toBeInTheDocument());
-  });
-
-  it('shows the engine’s reason when integrations cannot be read', async () => {
-    serve(() => new Error('Keyring locked'));
-    render(<IntegrationsPanel />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Keyring locked');
   });
 });
 

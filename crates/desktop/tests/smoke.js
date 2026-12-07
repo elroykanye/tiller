@@ -1,6 +1,6 @@
 // Runs inside the desktop WebKit view against the real in-process routes. The app is one page at /: it opens with no
 // project, adds one through the Add project sheet and the native folder chooser, then drives the side panels (Files,
-// Search, Changes, Terminal; the five still being built show their slot), Integrations in Settings, a project switch and the dark theme. FRAME <name> saves a frame
+// Search, Changes, Terminal; the five still being built show their slot), Connectors in Settings, a project switch and the dark theme. FRAME <name> saves a frame
 // when TILLER_NATIVE_FRAMES is set. It shares one init script with teams-walk.js, whose trace() it uses.
 const waitFor = async (read, description, attempts = 100) => {
   for (let i = 0; i < attempts; i++) {
@@ -252,20 +252,27 @@ async function calmSmoke() {
   await waitFor(() => named(document, 'button', 'Show panel names') && panelButton('Usage')?.textContent === '', 'The rail did not hide its panel names');
   trace('Rail panel names shown and hidden with real clicks; the choice is kept under tiller.railNames');
 
-  // Integrations moved from the rail to Settings (plan 3.7).
+  // Integrations moved from the rail to Settings (plan 3.7) and became Connectors (row 6): every account the engine
+  // connects, in its order, with the script connectors, keys and ticket board shown disabled with their reasons.
   settingsButton().click();
-  const intoSettings = await waitFor(() => sheet('Settings'), 'Settings did not open for Integrations');
-  [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Integrations').click();
-  panel = await waitFor(() => intoSettings.querySelector('[role="tabpanel"][aria-label="Integrations"]'), 'Settings has no Integrations section');
-  const groups = await waitFor(() => {
-    const g = [...panel.querySelectorAll('[role="group"]')].map(e => e.getAttribute('aria-label'));
-    return g.length === 4 && g;
-  }, 'Integrations did not read GitHub, Slack, Jira and Gmail', 200);
-  if (groups.join() !== 'GitHub,Slack,Jira,Gmail') throw Error('Integrations listed ' + groups.join());
-  trace('Integrations (in Settings) read ' + [...panel.querySelectorAll('[role="group"]')].map(g => g.textContent).join(' | '));
-  await shot('integrations-light');
+  const intoSettings = await waitFor(() => sheet('Settings'), 'Settings did not open for Connectors');
+  [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Connectors').click();
+  panel = await waitFor(() => intoSettings.querySelector('[role="tabpanel"][aria-label="Connectors"]'), 'Settings has no Connectors section');
+  const accounts = await waitFor(() => {
+    const a = [...panel.querySelectorAll('ul[aria-label="Accounts"] > li')].map(e => e.getAttribute('aria-label'));
+    return a.length >= 9 && a;
+  }, 'Connectors did not read the engine\'s accounts', 200);
+  const expected = 'GitHub,Slack,Jira,Gmail,Google Calendar,Linear,Figma,Confluence,Bitbucket';
+  if (accounts.slice(0, 9).join() !== expected) throw Error('Connectors listed ' + accounts.join());
+  for (const [region, field] of [['Your script connectors', 'Command'], ['Keys', 'Key value']]) {
+    const sec = [...panel.querySelectorAll('section')].find(x => x.querySelector('h3')?.textContent === region);
+    const input = sec && [...sec.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent === field);
+    if (!input || !input.disabled) throw Error(`Connectors: ${region} ${field} is not shown disabled`);
+  }
+  trace('Connectors (in Settings) read ' + [...panel.querySelectorAll('ul[aria-label="Accounts"] > li')].map(g => g.textContent).join(' | ') + '; script connectors and keys disabled with the reason');
+  await shot('connectors-light');
   named(intoSettings, 'button', 'Close').click();
-  await waitFor(() => !sheet('Settings'), 'Settings did not close after Integrations');
+  await waitFor(() => !sheet('Settings'), 'Settings did not close after Connectors');
 
   settingsButton().click();
   const settings = await waitFor(() => sheet('Settings'), 'Settings did not open');
