@@ -417,6 +417,7 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
 struct ChatOptions {
     native_session: Option<String>,
     model: Option<String>,
+    model_id: Option<String>,
     project_id: Option<String>,
 }
 
@@ -426,7 +427,6 @@ async fn create_chat(
     options: Option<Json<ChatOptions>>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let mut data = app.data.lock().await;
     let options = options.map(|Json(input)| input).unwrap_or_default();
     if options
         .model
@@ -435,6 +435,13 @@ async fn create_chat(
     {
         return Err(error(StatusCode::BAD_REQUEST, "Choose GPT or Claude."));
     }
+    if let Some(id) = options.model_id.as_deref() {
+        validate_pi_model(&app, options.model.as_deref().unwrap_or("Claude"), id).await?;
+        if !app.engine.has_native_runtime() {
+            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "A managed Pi session is required to select a model."));
+        }
+    }
+    let mut data = app.data.lock().await;
     let project_id = options.project_id;
     if project_id
         .as_ref()
@@ -463,6 +470,9 @@ async fn create_chat(
             .bind_project(&session.id, &project.id)
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         if data.chats.iter().any(|c| c.id == session.id) {
+            if options.model_id.is_some() {
+                return Err(error(StatusCode::CONFLICT, "Choose the model on the existing chat."));
+            }
             return Ok(Json(json!({"id":session.id})));
         }
         session.id
@@ -481,6 +491,15 @@ async fn create_chat(
     let mut chat = new_chat(id.clone(), project_id);
     if let Some(provider) = options.model {
         chat.model = provider;
+    }
+    if let Some(model_id) = options.model_id {
+        let directory = app.engine.native_registry().directory(&id)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        let bytes = serde_json::to_vec(&(&chat.model, &model_id))
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        continuity::atomic(&directory.join("agent-model.json"), &bytes)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        chat.model_id = Some(model_id);
     }
     data.chats.push(chat);
     if let Err(error) = save(&app, &mut data) {
@@ -518,6 +537,7 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
 struct ProjectRunInput {
     task: String,
     model: String,
+    model_id: Option<String>,
     permission: Option<tiller_core::ChatMode>,
     mode: Option<String>,
     review_model: Option<String>,
@@ -532,11 +552,15 @@ struct ProjectRunInput {
 struct StartTaskInput {
     task: String,
     model: String,
+    model_id: Option<String>,
     project: Option<String>,
     permission: Option<tiller_core::ChatMode>,
 }
 
 fn normalize_run_permission(app: &App, input: &mut ProjectRunInput) -> Result<(), (StatusCode, Json<Value>)> {
+    if input.model_id.is_some() && input.permission.is_none() {
+        input.permission = Some(tiller_core::ChatMode::default());
+    }
     if input.permission.is_some() {
         if !app.engine.has_native_runtime() {
             return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is required to enforce chat permissions."));
@@ -558,7 +582,7 @@ async fn start_task(
     origin(&app, &headers)?;
     if let Some(project) = input.project {
         return create_project_run(State(app), Path(project), headers, Json(ProjectRunInput {
-            task: input.task, model: input.model, permission: input.permission, mode: None, review_model: None,
+            task: input.task, model: input.model, model_id: input.model_id, permission: input.permission, mode: None, review_model: None,
             base_revision: None, delivery: None, preview_version: None, integration_records: vec![],
         })).await;
     }
@@ -569,7 +593,7 @@ async fn start_task(
         return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is not available to start this chat."));
     }
     let Json(created) = create_chat(State(Arc::clone(&app)), headers.clone(), Some(Json(ChatOptions {
-        native_session: None, model: Some(input.model.clone()), project_id: None,
+        native_session: None, model: Some(input.model.clone()), model_id: input.model_id.clone(), project_id: None,
     }))).await?;
     let id = created["id"].as_str().ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not create the Pi chat."))?.to_owned();
     if let Some(mode) = input.permission {
@@ -580,7 +604,7 @@ async fn start_task(
         auto: false, manual: false, mode: None, review_model: None, references: vec![],
         request_id: None, resume_live_input: false, delivery: None, context_version: None,
     }, false).await?;
-    Ok(Json(json!({"chatId":id,"runId":null,"permission":input.permission.unwrap_or_default()})))
+    Ok(Json(json!({"chatId":id,"runId":null,"modelId":input.model_id,"permission":input.permission.unwrap_or_default()})))
 }
 
 async fn resolve_project_run(
@@ -727,7 +751,7 @@ async fn prepared_project_prompt(
         run_inputs::workspace_prompt(mode, input.task.trim(), &paths, &context)
     };
     let binding = json!({"project_id":project_id,"folder":root.to_string_lossy(),"base_revision":revision,
-        "model":input.model,"mode":mode,"permission":input.permission,"review_model":input.review_model,"delivery":input.delivery,"verification":verification,"prompt":prompt});
+        "model":input.model,"model_id":input.model_id,"mode":mode,"permission":input.permission,"review_model":input.review_model,"delivery":input.delivery,"verification":verification,"prompt":prompt});
     let version = run_inputs::digest(&binding.to_string());
     Ok((prompt, version))
 }
@@ -740,6 +764,7 @@ async fn preview_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     normalize_run_permission(&app, &mut input)?;
+    if let Some(model_id) = input.model_id.as_deref() { validate_pi_model(&app, &input.model, model_id).await?; }
     let (root, revision) = resolve_project_run(&app, &id, &input).await?;
     let verification = {
         let data = app.data.lock().await;
@@ -841,6 +866,7 @@ async fn create_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     normalize_run_permission(&app, &mut input)?;
+    if let Some(model_id) = input.model_id.as_deref() { validate_pi_model(&app, &input.model, model_id).await?; }
     let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
     let base_branch = project::starting_branch(&root, base_revision.as_deref()).await;
     let task = input.task.trim();
@@ -902,6 +928,15 @@ async fn create_project_run(
     let run_id = Uuid::new_v4().to_string();
     let mut chat = new_chat(chat_id.clone(), Some(id.clone()));
     if let Some(permission) = input.permission { chat.mode = permission; }
+    if let Some(model_id) = input.model_id.as_deref() {
+        let directory = app.engine.native_registry().directory(&chat_id)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        let bytes = serde_json::to_vec(&(&input.model, model_id))
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        continuity::atomic(&directory.join("agent-model.json"), &bytes)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        chat.model_id = Some(model_id.into());
+    }
     chat.title = task
         .lines()
         .next()
@@ -958,7 +993,7 @@ async fn create_project_run(
     }
     drop(data);
     schedule(app).await;
-    Ok(Json(json!({"runId":run_id,"chatId":chat_id,"permission":input.permission})))
+    Ok(Json(json!({"runId":run_id,"chatId":chat_id,"modelId":input.model_id,"permission":input.permission})))
 }
 
 #[derive(Deserialize)]
@@ -1141,7 +1176,7 @@ enum ChatAction {
     Archive { archived: bool },
 }
 
-async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) -> ResultJson {
+async fn validate_pi_model(app: &App, provider: &str, model_id: &str) -> Result<(), (StatusCode, Json<Value>)> {
     if !model(provider) || model_id.is_empty() || model_id.len() > 160
         || !model_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
     {
@@ -1153,6 +1188,11 @@ async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) 
     if !choices.iter().any(|choice| choice == model_id) {
         return Err(error(StatusCode::BAD_REQUEST, "Pi does not list this model for the selected provider."));
     }
+    Ok(())
+}
+
+async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) -> ResultJson {
+    validate_pi_model(app, provider, model_id).await?;
     let registry = app.engine.native_registry();
     let directory = registry.directory(id).map_err(|_| error(StatusCode::CONFLICT, "Choose a managed Pi chat."))?;
     if directory.join("team-binding.json").exists() {
@@ -7644,7 +7684,7 @@ mod run_base_branch_tests {
         let occupied = tokio::spawn(std::future::pending::<()>());
         runner.app.jobs.lock().await.insert("fixture-occupied".into(), RunJob { abort: occupied.abort_handle(), project: Some("p".into()) });
         let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
-        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), permission: None, mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
+        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), model_id: None, permission: None, mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
         let Json(first) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
         let id = first["runId"].as_str().unwrap().to_owned();
         let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers.clone()).await.unwrap();

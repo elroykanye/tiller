@@ -15,8 +15,8 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `POST /api/verification/preflight` | Local Git `path`, optional `revision`, and optional `command`. Returns the resolved commit, sandbox and runtime readiness, and matching presets. |
 | `POST /api/projects` | Register or update a Git `path` with optional `check`, `verification_setup`, and `verification_runtimes` version pins. |
 | `POST /api/projects/{id}` | `rename` with `name`, `relocate` with `path`, `archive` with `archived`, `move` with `direction`, or `routing` with a `routing` object containing `switch_on_limit` and optional `token_budget` |
-| `POST /api/projects/{id}/runs` | `task`, `model`, optional work `mode`, `review_model`, `base_revision`, and `permission` (`allow_all`, `allow_edits`, or `plan_first`). Supplying `permission` binds a managed Pi chat and direct project delivery; the response reports the applied permission. |
-| `POST /api/runs` | `task`, `model`, optional `project` and `permission`. With a project, starts a project run; without one, starts a managed Pi chat and returns `chatId` with `runId: null`. No project files are created. |
+| `POST /api/projects/{id}/runs` | `task`, `model`, optional Pi `model_id`, work `mode`, `review_model`, `base_revision`, and `permission` (`allow_all`, `allow_edits`, or `plan_first`). Supplying `permission` or `model_id` binds a managed Pi chat and direct project delivery; the response reports the selected model and applied permission. |
+| `POST /api/runs` | `task`, `model`, optional `model_id`, `project` and `permission`. With a project, starts a project run; without one, starts a managed Pi chat and returns `chatId` with `runId: null`. No project files are created. |
 | `GET /api/projects/{id}/git` | Current branch, commit, branches, and working-folder changes |
 | `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |
 | `GET /api/projects/{id}/files` | Lists up to 4,000 paths with `truncated` and `incomplete` flags. Use the folder tree for complete browsing. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
@@ -36,7 +36,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/projects/{id}/image` | Image data for `path`, with optional `run_id` to use the run's checkout. |
 | `GET /api/integrations` | Connection status for supported services |
 | `POST /api/integrations/{tool}` | `start` browser authorization, `list` read-only items, or `disconnect` a service |
-| `POST /api/chats` | Optional `project_id`. With managed Pi available, omitting it starts a chat without a project. |
+| `POST /api/chats` | Optional `project_id`, `model` and Pi-listed `model_id`. With managed Pi available, omitting the project starts a chat without a project. |
 | `POST /api/chats/{id}` | `rename` with `title`, `pin` with `pinned`, `archive` with `archived`, `mode` with `allow_all`, `allow_edits`, or `plan_first`, or `model` with `provider` (`GPT` or `Claude`) and a Pi-listed `model_id`. Model changes apply on the next turn; mode changes apply to subsequent Pi tool calls, including during a turn. Team model and lane mode changes use team or lane settings. |
 | `POST /api/chats/{id}/messages` | `text`, `chat_model`, `run_model`, `auto`, `manual`, optional `mode`, `review_model`, project file `references`, and an optional `request_id` with 32 hex digits for idempotent submissions |
 | `POST /api/chats/{id}/context/preview` | Preview the text Tiller will pass to Pi for `text`, `model`, and optional `references`. Pass the returned `version` as `context_version` with `auto: false` and `manual: false` when sending the reviewed draft. |

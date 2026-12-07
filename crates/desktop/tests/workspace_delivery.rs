@@ -497,9 +497,10 @@ export default pi => {{
             let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
             let project = project["id"].as_str().unwrap();
             let started = request(&router, &format!("/api/projects/{project}/runs"), Some(json!({
-                "task":"PERMISSION_FIXTURE", "model":"GPT", "permission":mode
+                "task":"PERMISSION_FIXTURE", "model":"GPT", "model_id":"fixture-alt", "permission":mode
             }))).await;
             assert_eq!(started["permission"], mode);
+            assert_eq!(started["modelId"], "fixture-alt");
             let run = started["runId"].as_str().unwrap();
             let chat = started["chatId"].as_str().unwrap();
             let session = format!("/api/v1/projects/{project}/sessions/{chat}");
@@ -527,22 +528,32 @@ export default pi => {{
                 }
             }).await.unwrap();
             assert_eq!(folder.join("permission-fixture.txt").exists(), mode != "plan_first");
+            let history = request(&router, &session, None).await;
+            assert!(history["entries"].as_array().unwrap().iter().any(|entry|
+                entry["role"] == "assistant" && entry["model"] == "fixture-alt"), "{history}");
             if mode == "allow_edits" { assert!(denied, "Edit auto did not ask about the command"); }
         }
         server.abort();
         return;
     }
     if scenario == ManagedFixture::Projectless {
+        let (invalid,_) = call(&router,"/api/runs",Some(json!({
+            "task":"Explain a topic", "model":"GPT", "model_id":"not-in-pi"
+        }))).await;
+        assert_eq!(invalid,StatusCode::BAD_REQUEST);
+        assert!(request(&router,"/api/state",None).await["chats"].as_array().unwrap().is_empty());
         let started = request(&router, "/api/runs", Some(json!({
-            "task":"Complete the independent session fixture", "model":"GPT"
+            "task":"Complete the independent session fixture", "model":"GPT", "model_id":"fixture-alt"
         }))).await;
         let chat = started["chatId"].as_str().unwrap();
         assert!(started["runId"].is_null());
+        assert_eq!(started["modelId"],"fixture-alt");
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let state = request(&router, "/api/state", None).await;
                 let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
                 if row["busy"] == false {
+                    assert_eq!(row["model_id"],"fixture-alt");
                     assert!(row["messages"].as_array().unwrap().iter().any(|message|
                         message["text"] == "Independent session finished."), "{row}");
                     assert!(state["runs"].as_array().unwrap().is_empty());
@@ -551,6 +562,12 @@ export default pi => {{
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }).await.unwrap();
+        let history_dir=state.join("native-v1").join(chat);
+        let history=fs::read_dir(history_dir).unwrap().flatten().find(|entry|
+            entry.path().extension().is_some_and(|ext|ext=="jsonl")).unwrap();
+        let entries=fs::read_to_string(history.path()).unwrap();
+        assert!(entries.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
+            .any(|entry|entry["message"]["role"]=="assistant" && entry["message"]["model"]=="fixture-alt"));
         assert!(!state.join("no-project/calendar.mjs").exists());
         server.abort();
         return;
