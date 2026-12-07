@@ -343,7 +343,15 @@ pub(crate) fn apply(
         "add_lane" => {
             let s: LaneSpec = serde_json::from_value(c["spec"].clone())?;
             s.validate().map_err(Error::Invalid)?;
-            let l = lane(&s, ms, team["limits"]["timezone"].as_str().unwrap())?;
+            let mut l = lane(&s, ms, team["limits"]["timezone"].as_str().unwrap())?;
+            if let Some(session) = c.get("chatSession") {
+                let session = session.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .ok_or_else(|| invalid("Choose a valid Pi chat"))?;
+                if s.environment != crate::Environment::Project {
+                    return Err(invalid("An existing project chat joins a lane in its current folder"));
+                }
+                l["nextSessionId"] = json!(session.to_string());
+            }
             let key = l["id"].as_str().unwrap().to_owned();
             team["lanes"].as_array_mut().unwrap().push(l);
             spec(team)?;

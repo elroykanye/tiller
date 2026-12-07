@@ -29,7 +29,7 @@ impl From<serde_json::Error> for Error {
         Self::Invalid(e.to_string())
     }
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub request_id: String,
@@ -152,6 +152,19 @@ impl Store {
         let c = Connection::open(&self.path)?;
         c.busy_timeout(Duration::from_secs(5))?;
         Ok(c)
+    }
+    /// Read a desktop command receipt without repeating its side effects.
+    pub fn replay(&self, project: &str, input: &Request) -> Result<Option<Value>> {
+        let key = format!("desktop:{}", input.request_id);
+        let result: Option<(String,String)> = self.connection()?.query_row(
+            "SELECT payload,result FROM receipts WHERE project=?1 AND request=?2",
+            params![project,key], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional()?;
+        match result {
+            Some((payload, receipt)) if payload == serde_json::to_string(input)? => Ok(Some(serde_json::from_str(&receipt)?)),
+            Some(_) => Err(Error::Conflict("Request ID was already used for another command".into())),
+            None => Ok(None),
+        }
     }
     pub fn team_keys(&self) -> Result<Vec<(String, String)>> {
         let c = self.connection()?;

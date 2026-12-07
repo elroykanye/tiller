@@ -272,6 +272,9 @@ export default pi => {{
                     if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
+                    if scenario == ManagedFixture::TeamAdopt && !assignment && latest.contains("Hello lane") {
+                        return fixture_completion(messages.len(),None,"Hello from the existing lane.").into_response();
+                    }
                     let tool = if assignment && !invoked("write") {
                         Some(("write",json!({"path":"hello-world.html","content":PAGE})))
                     } else if assignment && !invoked("team_finish") {
@@ -1337,8 +1340,9 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
         "command":{"kind":"create","spec":spec,"managerSession":"00000000-0000-4000-8000-000000000000"}}))).await;
     assert_eq!(missing,StatusCode::NOT_FOUND);
     assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty());
-    let created=request(router,&commands,Some(json!({"requestId":"adopt-manager","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":spec,"managerSession":chat}}))).await;
+    let manager_request=json!({"requestId":"adopt-manager","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":chat}});
+    let created=request(router,&commands,Some(manager_request.clone())).await;
     assert_eq!(created["teamId"],chat);
     let ready=tokio::time::timeout(Duration::from_secs(45),async {
         loop {
@@ -1347,6 +1351,7 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.unwrap();
+    assert_eq!(request(router,&commands,Some(manager_request)).await,created);
     let (duplicate,_) = call(router,&commands,Some(json!({"requestId":"adopt-twice","teamId":null,"revision":null,
         "command":{"kind":"create","spec":spec,"managerSession":chat}}))).await;
     assert_eq!(duplicate,StatusCode::CONFLICT);
@@ -1362,6 +1367,57 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
     let history=request(router,&history_route,None).await;
     assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
     assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager."));
+    let lane_chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":"Claude"}))).await;
+    let lane_chat=lane_chat["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{lane_chat}/messages"),Some(json!({
+        "text":"Before joining the team", "chat_model":"Claude", "run_model":"Claude", "auto":false,"manual":false
+    }))).await;
+    let lane_history=format!("/api/v1/projects/{project}/sessions/{lane_chat}");
+    tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let history=request(router,&lane_history,None).await;
+            let state=request(router,"/api/state",None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact.")
+                && state["chats"].as_array().unwrap().iter().any(|row|row["id"]==lane_chat && row["busy"]==false) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let board=request(router,&url,None).await;
+    let current=&board["teams"][0];
+    let mut lane=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"]["lanes"][0].clone();
+    lane["name"]=json!("Existing lane");
+    lane["environment"]=json!("project");
+    lane["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    let lane_request=json!({"requestId":"adopt-lane","teamId":chat,"revision":current["revision"],
+        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}});
+    let lane_receipt=request(router,&commands,Some(lane_request.clone())).await;
+    let (duplicate,_) = call(router,&commands,Some(json!({"requestId":"adopt-lane-twice","teamId":chat,"revision":lane_receipt["revision"],
+        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}}))).await;
+    assert_eq!(duplicate,StatusCode::CONFLICT);
+    let after=request(router,&url,None).await;
+    let added=after["teams"][0]["lanes"].as_array().unwrap().iter().find(|lane|lane["name"]=="Existing lane").unwrap();
+    assert!(added["nextSessionId"]==lane_chat || added["session"]["id"]==lane_chat,"{added}");
+    let lane_id=added["id"].as_str().unwrap().to_owned();
+    let ready=tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let team=request(router,&url,None).await["teams"][0].clone();
+            if team["lanes"].as_array().unwrap().iter().any(|lane|lane["id"]==lane_id && lane["session"]["id"]==lane_chat) {break team;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(request(router,&commands,Some(lane_request)).await,lane_receipt);
+    request(router,&commands,Some(json!({"requestId":"adopt-lane-hello","teamId":chat,"revision":ready["revision"],
+        "command":{"kind":"message","to":lane_id,"text":"Hello lane"}}))).await;
+    tokio::time::timeout(Duration::from_secs(45),async {
+        loop {
+            let team=request(router,&url,None).await["teams"][0].clone();
+            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from the existing lane.") {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let history=request(router,&lane_history,None).await;
+    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
+    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from the existing lane."));
 }
 
 async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {

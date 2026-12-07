@@ -379,17 +379,37 @@ pub(super) async fn command(
             "Remove protected content before submitting to the team",
         ));
     }
-    if let Some(value) = request.command.get("managerSession") {
-        if request.command["kind"] != "create" {
-            return Err(error(StatusCode::BAD_REQUEST, "A manager session can only be selected when creating a team."));
-        }
-        let session = value.as_str().filter(|id| Uuid::parse_str(id).is_ok())
-            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a valid Pi chat."))?;
+    if (request.command["kind"] == "create" && request.command.get("chatSession").is_some())
+        || (request.command["kind"] == "add_lane" && request.command.get("managerSession").is_some())
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "Use managerSession for a team manager or chatSession for a lane."));
+    }
+    let adopted = match request.command["kind"].as_str() {
+        Some("create") => request.command.get("managerSession"),
+        Some("add_lane") => request.command.get("chatSession"),
+        _ if request.command.get("managerSession").is_some() || request.command.get("chatSession").is_some() =>
+            return Err(error(StatusCode::BAD_REQUEST, "Choose an existing chat when creating a team or adding a lane.")),
+        _ => None,
+    }.map(|value| value.as_str().filter(|id| Uuid::parse_str(id).is_ok()).map(str::to_owned)
+        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a valid Pi chat."))).transpose()?;
+    if adopted.is_some() {
+        let retry = request.clone();
+        let pid = project.clone();
+        let Json(result) = read(&app, &project, move |store| store.replay(&pid, &retry).map(|receipt| json!({"receipt":receipt}))).await?;
+        if !result["receipt"].is_null() { return Ok(Json(result["receipt"].clone())); }
+    }
+    let _adoption_guard = if let Some(session) = adopted.as_deref() {
         let registry = app.engine.native_registry();
         let native = registry.get(session).map_err(|_| error(StatusCode::NOT_FOUND, "Pi chat not found."))?;
         let directory = registry.directory(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        let guard = fs::File::options().read(true).write(true).create(true).truncate(false)
+            .open(directory.join("adoption.lock")).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        guard.try_lock().map_err(|_| error(StatusCode::CONFLICT, "Another team is attaching this chat."))?;
         if directory.join("team-binding.json").exists() {
             return Err(error(StatusCode::CONFLICT, "This chat already belongs to a team."));
+        }
+        if request.command["kind"] == "add_lane" && request.command["spec"]["environment"] != "project" {
+            return Err(error(StatusCode::BAD_REQUEST, "An existing chat joins the lane in its current project folder."));
         }
         {
             let data = app.data.lock().await;
@@ -410,12 +430,25 @@ pub(super) async fn command(
             request_model_reload(&registry, session, &owner)
                 .map_err(|e| error(StatusCode::CONFLICT, e))?;
         }
-    }
+        Some(guard)
+    } else { None };
     let target = if request.command["kind"] == "edit_lane" && request.command["changes"]["mode"].is_string() {
         request.team_id.clone().zip(request.command["laneId"].as_str().map(str::to_owned))
     } else { None };
     let id = project.clone();
+    let check_session = adopted.clone();
     let response = read(&app, &project, move |store| {
+        if let Some(session) = check_session {
+            for (pid, tid) in store.team_keys()? {
+                let team = store.team(&pid, &tid)?;
+                if tid == session || team["manager"]["id"] == session
+                    || team["lanes"].as_array().into_iter().flatten().any(|lane|
+                        lane["nextSessionId"] == session || lane["session"]["id"] == session)
+                {
+                    return Err(Error::Conflict("This chat already belongs to a team or is being attached.".into()));
+                }
+            }
+        }
         store.execute(&id, &request, evidence_now() as i64)
     })
     .await?;
@@ -2232,9 +2265,13 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                 || expected.is_err()
                 || l["rebind"] == true
             {
-                if let Some(session) = session
+                if let Some(session) = session.or_else(|| l["nextSessionId"].as_str())
+                    && reg.get(session).is_ok()
                     && let Some(owner) = reg.owner(session).map_err(|e| e.to_string())?
                 {
+                    if !matches!(owner["surface"].as_str(), Some("desktop" | "headless")) {
+                        return Err("Close the terminal Pi writer before attaching this lane.".into());
+                    }
                     request_model_reload(&reg, session, &owner)?;
                     continue;
                 }
