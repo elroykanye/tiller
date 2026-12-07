@@ -79,6 +79,7 @@ pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value
     Ok(before)
 }
 fn reset_plan(team: &mut Value) {
+    team["planningStopped"] = json!(false);
     team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
     let state = if team["source"]["kind"] == "conversation" { "active" } else { "planning" };
     if team["state"] == "paused" {

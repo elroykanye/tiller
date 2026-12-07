@@ -125,6 +125,7 @@ pub enum RuntimeEvent {
         confirmed: bool,
         result: Value,
     },
+    PlanningFailed { generation: u64, session_id: String, key: String },
     ManagerAction {
         session_id: String,
         entry_id: String,
@@ -664,6 +665,16 @@ pub(crate) fn apply(
             *slot = json!({"id":session_id,"model":model,"cwd":cwd,"status":"idle","entryId":entry,"lastError":null});
             Ok(("session", session_id))
         }
+        RuntimeEvent::PlanningFailed {generation,session_id,key} => {
+            if team["state"] != "planning" || team["manager"]["id"] != session_id || team["planGeneration"].as_u64().unwrap_or(0)!=generation { return Err(conflict("Planning request changed")); }
+            if team["planningStopped"] == true { return Ok(("team",session_id)); }
+            let reason=format!("Manager received {key} and exited without proposing a plan. Open the manager conversation or request a fresh plan.");
+            team["planningStopped"] = json!(true);
+            team["manager"]["lastError"] = json!(reason);
+            note(team,"service","team",&reason,at,None);
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            Ok(("team",session_id))
+        }
         RuntimeEvent::Plan {
             generation,
             approval_required,
@@ -725,6 +736,7 @@ pub(crate) fn apply(
             let revision = team["plan"]["revision"].as_u64().unwrap_or(0) + 1;
             let automatic = conversational && !approval_required;
             if automatic { team["tasks"].as_array_mut().unwrap().extend(proposed.clone()); }
+            team["planningStopped"] = json!(false);
             team["plan"] = json!({"revision":revision,"text":body,"approved":automatic,"approval":if automatic {"automatic"}else{"pending"},"entryId":entry_id,"proposedTasks":proposed});
             if !automatic && (!conversational || team["tasks"].as_array().is_none_or(Vec::is_empty)) {
                 team["state"] = json!("awaiting_approval");
@@ -1533,5 +1545,23 @@ mod fallback_tests {
             assert_eq!(task["checkpoint"]["entryId"], "entry");
             assert!(task["claim"].is_null());
         }
+    }
+}
+
+#[cfg(test)]
+mod manager_defect_tests {
+    use super::*;
+    #[test]
+    fn failed_planning_parks_once_and_retry_clears_it() {
+        let mut team=json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"channel":[],"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null}});
+        let event=||RuntimeEvent::PlanningFailed {generation:7,session_id:"team".into(),key:"team-plan-7".into()};
+        apply(&mut team,event(),0,"now").unwrap();
+        assert_eq!(team["planningStopped"],true);
+        assert_eq!(team["channel"].as_array().unwrap().len(),1);
+        apply(&mut team,event(),0,"now").unwrap();
+        assert_eq!(team["channel"].as_array().unwrap().len(),1);
+        crate::commands::apply(&mut team,&json!({"kind":"retry_plan"}),0,"later").unwrap();
+        assert_ne!(team["planningStopped"],true);
+        assert_eq!(team["planGeneration"],8);
     }
 }

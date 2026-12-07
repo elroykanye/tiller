@@ -252,6 +252,12 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 }
 
 #[test]
+fn manager_parks_once_when_plan_turn_settles_without_plan() { run_managed_chat_fixture("manager_parks_once_when_plan_turn_settles_without_plan", ManagedFixture::Team); }
+
+#[test]
+fn manager_plans_before_queued_channel_chat() { run_managed_chat_fixture("manager_plans_before_queued_channel_chat", ManagedFixture::Team); }
+
+#[test]
 fn team_gate_success_is_offered_after_real_pi_work() { run_managed_chat_fixture("team_gate_success_is_offered_after_real_pi_work", ManagedFixture::TeamHumanReview); }
 #[test]
 fn team_gate_acceptance_succeeds_on_real_pi() { run_managed_chat_fixture("team_gate_acceptance_succeeds_on_real_pi", ManagedFixture::TeamAutoReview); }
@@ -313,6 +319,8 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     }
     let root = tempfile::tempdir().unwrap();
     if test_name.starts_with("team_gate_") { fs::write(root.path().join("gate-case"), test_name).unwrap(); }
+    if test_name == "manager_parks_once_when_plan_turn_settles_without_plan" { fs::write(root.path().join("planning-fail-case"),"1").unwrap(); }
+    if test_name == "manager_plans_before_queued_channel_chat" { fs::write(root.path().join("planning-chat-case"),"1").unwrap(); }
     let agent = root.path().join("empty-pi-agent");
     fs::create_dir(&agent).unwrap();
     let claude = root.path().join("fixture-claude-auth");
@@ -501,6 +509,9 @@ export default pi => {{
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario==ManagedFixture::Team && dossier.join("planning-fail-case").exists() && latest.contains("team-plan") {
+                        return fixture_completion(messages.len(),None,"I cannot propose a plan without a clear goal.").into_response();
+                    }
                     if scenario == ManagedFixture::TeamFailure && assignment {
                         return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"Fixture provider rejected lane request","type":"invalid_request_error"}}))).into_response();
                     }
@@ -762,9 +773,22 @@ export default pi => {{
     // provider can make an API request. The real Pi CLI still runs every turn.
     let cli = bundled.sdk.with_file_name("cli.js");
     fs::rename(&cli, cli.with_file_name("fixture-cli-original.js")).unwrap();
+    let barrier = if root.join("planning-chat-case").exists() { format!(r#"
+import {{existsSync,readdirSync,writeFileSync}} from 'node:fs';
+const base={}; const release={};
+if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(release)) {{
+  const until=Date.now()+20000;
+  while(Date.now()<until) {{
+    const dirs=existsSync(base)?readdirSync(base):[];
+    if(dirs.some(dir=>{{const mail=base+'/'+dir+'/mail'; if(!existsSync(mail))return false; const names=readdirSync(mail);return names.includes('team-plan.json') && names.some(name=>name.startsWith('team-letter-') && name.endsWith('.json'));}})) {{writeFileSync(release,'ready');break;}}
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }}
+  if(!existsSync(release))throw Error('planning and chat mail were not both queued');
+}}
+"#,json!(state.join("native-v1")),json!(root.join("planning-chat-release"))) } else { String::new() };
     fs::write(&cli, format!(
-        "if (process.argv.includes('openai-codex') || process.argv.includes('fixture-provider')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
-        json!(provider)
+        "{}\nif (process.argv.includes('openai-codex') || process.argv.includes('fixture-provider')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
+        barrier,json!(provider)
     )).unwrap();
     bundled.claude_bridge = provider;
     let assets = state.join("provider-assets");
@@ -2891,8 +2915,46 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         }
         panic!("{request_id} was refused five times against the latest revision");
     }
+    if root.join("planning-fail-case").exists() {
+        let stopped=wait_for(router,&url,|t|t["planningStopped"]==true && t["manager"]["status"]=="stopped").await;
+        assert_eq!(stopped["manager"]["status"],"stopped");
+        let failures=|t:&Value|t["channel"].as_array().unwrap().iter().filter(|row|row["from"]=="service" && row["text"].as_str().is_some_and(|text|text.contains("exited without proposing a plan"))).count();
+        assert_eq!(failures(&stopped),1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let again=request(router,&url,None).await["teams"][0].clone();
+        assert_eq!(failures(&again),1);
+        send_current(router,&url,&commands,again,json!({"kind":"retry_plan"}),"retry-plan",|t|t["planningStopped"]==true).await;
+        let next=request(router,&url,None).await["teams"][0].clone();
+        assert_ne!(next["planningStopped"],true);
+        assert_eq!(next["planGeneration"],1);
+        return;
+    }
+    if root.join("planning-chat-case").exists() {
+        let mut sent=false;
+        for _ in 0..20 {
+            let board=request(router,&url,None).await;
+            let current=&board["teams"][0];
+            assert_eq!(current["state"],"planning","chat must arrive while the plan is pending: {current}");
+            let (status,_) = call(router,&commands,Some(json!({"requestId":"early-chat","teamId":team,"revision":current["revision"],"command":{"kind":"message","to":"team","text":"Please keep me updated."}}))).await;
+            if status.is_success() {sent=true;break;}
+            assert_eq!(status,StatusCode::CONFLICT);
+        }
+        assert!(sent,"could not queue channel message during planning");
+    }
     let plan = wait_for(router, &url, |t| t["state"] == "awaiting_approval").await;
     assert_eq!(plan["id"], team, "the board shows the team this test created");
+    if root.join("planning-chat-case").exists() {
+        assert!(plan["channel"].as_array().unwrap().iter().any(|item|item["from"]=="human" && item["text"]=="Please keep me updated."));
+        assert!(plan["plan"]["entryId"].is_string());
+        assert!(root.join("planning-chat-release").exists(),"the test did not queue both mails before Pi started");
+        let history=request(router,&format!("/api/v1/projects/{}/sessions/{team}",project["id"].as_str().unwrap()),None).await;
+        let entries=history["entries"].as_array().unwrap();
+        let planned=entries.iter().position(|entry|entry["entry"]==plan["plan"]["entryId"]).expect("plan entry missing from Pi history");
+        if let Some(chat)=entries.iter().position(|entry|entry["delivery_key"].as_str().is_some_and(|key|key.starts_with("team-letter-"))) {
+            assert!(planned<chat,"the manager received channel chat before proposing the plan: {history}");
+        }
+
+    }
     let live = wait_for(router, &url, |t| t["channel"].as_array().unwrap().iter().any(|item|
         item["streaming"] == true && item["text"] == "Sub" && item["from"] == t["manager"]["id"])).await;
     assert!(live["channel"].as_array().unwrap().iter().any(|item| item["streaming"] == true && item["entryId"].is_null()));

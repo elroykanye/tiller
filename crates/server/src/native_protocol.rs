@@ -735,7 +735,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     if op.starts_with("team_"){
         if op=="team_contact" && turn_denied {return Err("A denied tool call requires a new human decision before contacting another manager".into());}
-        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"|"team_stream"){return Err("This writer has read-only access".into());}
+        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"|"team_stream"|"team_plan_settled"){return Err("This writer has read-only access".into());}
         return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
     }
     let session_mode = app.data.lock().await.chats.iter().find(|chat| &chat.id == source)
@@ -964,6 +964,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     if op == "delivery_gate" {
         if let Some(reason) = operations::held(app) {
             return Ok(json!({"allowed":false,"reason":reason}));
+        }
+        if let Some(key)=args["key"].as_str().filter(|k|*k=="team-plan" || k.strip_prefix("team-plan-").is_some_and(|n|!n.is_empty() && n.bytes().all(|b|b.is_ascii_digit()))) {
+            return super::teams::planning_gate(app,source,key);
         }
         if let Some(key)=args["key"].as_str().filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")){
             let id=key.strip_prefix("team-letter-").or_else(||key.strip_prefix("team-decision-")).unwrap();
