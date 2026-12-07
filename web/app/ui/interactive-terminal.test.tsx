@@ -36,3 +36,21 @@ describe('interactive terminal', () => {
     vi.unstubAllGlobals();
   });
 });
+
+it('does not attach an old project shell after switching projects during creation', async () => {
+  let complete: (value: unknown) => void = () => {};
+  const pending = new Promise((resolve) => { complete = resolve; });
+  vi.mocked(request).mockReset().mockImplementation(async (_path, data) => {
+    const action = (data as { action: string }).action;
+    if (action === 'new') return pending as never;
+    if (action === 'list') return { tabs: [] } as never;
+    throw new Error(`Unexpected ${action}`);
+  });
+  const { rerender } = render(<InteractiveTerminal project="old" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New terminal' }));
+  rerender(<InteractiveTerminal project="new" />);
+  complete({ id: 'old-shell', cwd: '/old', next: 0, bytes: '', active: true, more: false });
+  await waitFor(() => expect(request).toHaveBeenCalledWith('desktop/shell', { action: 'list', project_id: 'new' }, { 'x-tiller-desktop': 'shell' }));
+  expect(screen.getByText('Open a terminal in the project folder.')).toBeInTheDocument();
+  expect(request).not.toHaveBeenCalledWith('desktop/shell', expect.objectContaining({ action: 'attach', id: 'old-shell' }), expect.anything());
+});

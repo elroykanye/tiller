@@ -14,6 +14,7 @@ const call = <T,>(body: object) => request<T>('desktop/shell', body, headers);
 /** A persistent PTY owned by the desktop service, with output and input exchanged serially. */
 export function InteractiveTerminal({ project, runId = null }: { project: string; runId?: string | null }) {
   const host = useRef<HTMLDivElement>(null);
+  const generation = useRef(0);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -21,14 +22,18 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
   const [closing, setClosing] = useState<Tab | null>(null);
   const target = { project_id: project, run_id: runId };
 
-  const refresh = async () => {
+  const refresh = async (currentGeneration: number) => {
     const result = await call<{ tabs: Tab[] }>({ action: 'list', project_id: project });
     const matching = result.tabs.filter((tab) => tab.run_id === runId);
-    setTabs(matching);
+    if (generation.current === currentGeneration) setTabs(matching);
     return matching;
   };
   useEffect(() => {
     let active = true;
+    generation.current += 1;
+    setCreating(false);
+    setClosing(null);
+    setTabs([]);
     setSelected(null);
     setError(null);
     void call<{ tabs: Tab[] }>({ action: 'list', project_id: project }).then((result) => {
@@ -37,7 +42,7 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
       setTabs(matching);
       setSelected(matching[0]?.id ?? null);
     }).catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
-    return () => { active = false; };
+    return () => { active = false; generation.current += 1; };
   }, [project, runId]);
 
   useEffect(() => {
@@ -88,21 +93,23 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
   }, [project, runId, selected]);
 
   const add = async () => {
+    const currentGeneration = generation.current;
     setCreating(true); setError(null);
     try {
       const frame = await call<Frame>({ action: 'new', target, size: { cols: 100, rows: 30 } });
-      await refresh();
-      setSelected(frame.id);
-    } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
-    finally { setCreating(false); }
+      await refresh(currentGeneration);
+      if (generation.current === currentGeneration) setSelected(frame.id);
+    } catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { if (generation.current === currentGeneration) setCreating(false); }
   };
   const close = async (id: string) => {
+    const currentGeneration = generation.current;
     setClosing(null);
     try {
       await call({ action: 'close', id });
-      const remaining = await refresh();
-      if (selected === id) setSelected(remaining[0]?.id ?? null);
-    } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+      const remaining = await refresh(currentGeneration);
+      if (generation.current === currentGeneration && selected === id) setSelected(remaining[0]?.id ?? null);
+    } catch (problem) { if (generation.current === currentGeneration) setError(problem instanceof Error ? problem.message : String(problem)); }
   };
   return <section aria-label="Interactive terminal">
     <div className="c-crow" role="tablist" aria-label="Terminal tabs">
