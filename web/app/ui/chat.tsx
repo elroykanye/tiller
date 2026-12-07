@@ -134,6 +134,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const [sending, setSending] = useState(false);
   const [notSent, setNotSent] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
   const policy = conversation.policy ?? null;
   const label = (m: PermissionMode) => PERMISSION_MODES.find((x) => x.value === m)?.label ?? m;
   const canChange = !!policy && !!onModeChange && !modePending;
@@ -172,7 +173,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
         <div className="c-cbox">
-          <textarea aria-label="Message" value={text} rows={2}
+          <textarea ref={boxRef} aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
               : `${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : hasChanges ? 'Follow up, or ask about the changes' : 'Follow up'}  ·  @ to add context`}
             onChange={(ev) => setText(ev.target.value)}
@@ -188,9 +189,14 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               </button>
             ) : policy ? <span className="c-chip c-chip-mode">{label(policy.mode)}</span> : null}
             {conversation.model && <span className="c-chip">{conversation.model}</span>}
+            {onSend && (
+              // prototype "@ Context": starts a mention in the message, as typing @ does.
+              <button type="button" className="c-chip c-chip-mode" aria-label="Add context with @"
+                onClick={() => { setText(`${text}${text && !text.endsWith(' ') ? ' ' : ''}@`); boxRef.current?.focus(); }}>@ Context</button>
+            )}
             <span className="c-crow-fill" />
             {conversation.contextPercent != null && (
-              <RingProgress size={22} thickness={3} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
+              <RingProgress size={18} thickness={2.5} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
                 sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
             )}
             <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}

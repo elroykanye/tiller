@@ -56,8 +56,8 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
           </UnstyledButton>
         );
       })}
-      <UnstyledButton className={classes.task} onClick={onAddLane}>
-        <span className={classes.taskTitle}><Plus size={13} aria-hidden="true" className={classes.rowIcon} />Add lane</span>
+      <UnstyledButton className={`${classes.task} ${classes.addRow}`} onClick={onAddLane}>
+        <span className={classes.taskTitle}><Plus size={16} aria-hidden="true" className={classes.rowIcon} />Add lane</span>
       </UnstyledButton>
     </section>
   );

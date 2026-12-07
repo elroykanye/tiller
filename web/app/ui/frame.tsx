@@ -606,7 +606,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           </div>
-          <ScrollArea className={classes.sideList} type="hover" scrollbars="y" scrollbarSize={6}>
+          <ScrollArea className={classes.sideList} type="scroll" scrollbars="y" scrollbarSize={6}>
             {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
             {team && (
               <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
@@ -680,8 +680,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   <Group gap={6} mb={10} role="group" aria-label="Task details">
                     <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
                     {laneModel && <Badge {...CHIP}>{laneModel}</Badge>}
-                    {current.branch && <Badge {...CHIP} leftSection={<GitBranch size={13} aria-hidden="true" />}>{current.branch}</Badge>}
-                    {modeLabel && <Badge {...CHIP}>{modeLabel}</Badge>}
+                    {(current.where || current.branch) && <Badge {...CHIP} leftSection={<GitBranch size={13} aria-hidden="true" />}>{[current.where, current.branch].filter(Boolean).join(' · ')}</Badge>}
+                    {modeLabel && <Badge {...CHIP} leftSection={<span className={`c-dot c-dot-${chatNow?.policy?.mode}`} aria-hidden="true" />}>{modeLabel}</Badge>}
                     {lineCounts && <Badge {...CHIP} ff="monospace">+{lineCounts.added} −{lineCounts.removed}</Badge>}
                   </Group>
                   <Tabs id="task-views" value={view} onChange={(v) => v && setView(v as View)} variant="default" classNames={{ list: classes.tabs, tab: classes.tab }}>

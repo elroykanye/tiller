@@ -59,6 +59,9 @@
 .laneState[data-state='waiting'] { color: var(--orange); }
 .laneState[data-state='running'] { color: var(--ink); }
 .rowIcon { margin-right: 6px; flex: none; color: var(--ink-3); }
+.addRow .taskTitle { /* prototype .addl: a quiet 16px plus 7px from its word, both in ink-3. */ gap: 7px; color: var(--ink-3); }
+.addRow .rowIcon { margin-right: 0; }
+.addRow:hover .taskTitle, .addRow:hover .rowIcon { color: var(--teal); }
 
 .main { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--ground); }
 .mainHead { padding: 14px 22px 0; border-bottom: 1px solid var(--line); container-type: inline-size; }
@@ -68,7 +71,8 @@
 .chip :global(.c-sym) { margin-right: 6px; }
 .tabs { /* The task views (prototype .views): one row, 32px buttons with 12px sides, 2px apart. */ gap: 2px; flex-wrap: nowrap; }
 .tabs::before { display: none; }
-.tab { height: 32px; padding: 0 12px; font-size: 12.5px; color: var(--ink-3); border-bottom-width: 2px; white-space: nowrap; }
+.tab { /* prototype .views button: 13px, square, icon 7px from the word. */ height: 32px; padding: 0 12px; font-size: 13px; line-height: 1.55; border-radius: 0; color: var(--ink-3); border-bottom-width: 2px; white-space: nowrap; }
+.tab [data-position='left'] { margin-inline-end: 7px; }
 /* A narrow header drops the Code tab's key chip rather than wrapping a tab to a second row. */
 @container (max-width: 480px) {
   .tab kbd { display: none; }
