@@ -130,6 +130,9 @@
     const out = [];
     const m = document.body.innerText.match(PLACEHOLDER);
     if (m) out.push(`[text] placeholder text: ${[...new Set(m)].join(', ')}`);
+    // A count of one in the plural (run 4 item 6: "1 models").
+    const plural = document.body.innerText.match(/(?<![\d.,])1 (models|tasks|files|items|lanes|slots|lines|replies|comments|edits|cards|changes|hours|minutes|days|turns|runs|agents)\b/g);
+    if (plural) out.push(`[text] a count of one in the plural: ${[...new Set(plural)].join(', ')}`);
     const titled = [...document.querySelectorAll('[title]')].filter(e => !(e instanceof SVGElement) && e.tagName !== 'TITLE' && e.getAttribute('title'));
     if (titled.length) out.push(`[text] native title tooltip on: ${titled.slice(0, 4).map(label).join(' | ')}`);
     const hard = [], soft = [];
@@ -244,7 +247,10 @@
       const room = el.offsetHeight - el.clientHeight - parseFloat(st.borderTopWidth) - parseFloat(st.borderBottomWidth);
       if (room < 2) overlaid.push(where(el));
     }
+    // Selects at the 28px control height (prototype select: padding 5px 8px; run 4 frame 084: ~40px native boxes).
+    const tall = [...scope.querySelectorAll('select')].filter(visible).map(el => [el, Math.round(el.getBoundingClientRect().height)]).filter(([, h]) => h > 30);
     const out = [];
+    if (tall.length) out.push(`[geometry] ${tall.length} select(s) taller than the 28px control: ${tall.slice(0, 4).map(([el, h]) => `${label(el)} ${h}px`).join(' | ')}`);
     if (overlaid.length) out.push(`[geometry] ${overlaid.length} scrollbar(s) drawn over content: ${overlaid.slice(0, 4).join(' | ')}`);
     if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
     if (narrowDiffs.length) out.push(`[geometry] ${narrowDiffs.length} diff(s) narrower than 360px: ${narrowDiffs.map(([d, w]) => `${d.getAttribute('aria-label')} ${w}px`).join(' | ')}`);
