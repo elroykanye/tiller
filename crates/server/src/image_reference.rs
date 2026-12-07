@@ -85,6 +85,13 @@ fn dimensions(format: Format, image: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+pub(super) fn visual_image_details(path:&str,bytes:&[u8])->Option<(&'static str,u32,u32)> {
+    let format=format(path)?;
+    let (width,height)=dimensions(format,bytes)?;
+    if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {return None;}
+    Some((format.mime(),width,height))
+}
+
 pub struct ReviewedImage {
     bytes: Vec<u8>,
     format: Format,

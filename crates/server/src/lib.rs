@@ -38,6 +38,7 @@ mod session_schedules;
 mod teams;
 mod team_streams;
 mod team_pulls;
+mod team_visual;
 mod shell;
 mod verification;
 mod watchers;
@@ -6943,6 +6944,8 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))
                 .route("/api/v1/projects/{pid}/teams/jira-create-options",post(teams::jira_create_options))
                 .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",post(team_pulls::handle))
+                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual",get(team_visual::list).post(team_visual::attach))
+                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual/{id}",get(team_visual::view))
                 .route("/api/v1/command-center", get(native_sessions::overview))
                 .route(
                     "/api/v1/projects/{pid}/sessions/{id}/mail/{key}",

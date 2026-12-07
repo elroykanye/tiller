@@ -414,7 +414,8 @@ pub(super) async fn command(
         if !replayed["receipt"].is_null() {return Ok(Json(replayed["receipt"].clone()));}
         let team_id=request.team_id.clone().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a team."))?;
         let pid=project.clone();
-        let Json(team)=read(&app,&project,move |store|store.team(&pid,&team_id)).await?;
+        let lookup_team=team_id.clone();
+        let Json(team)=read(&app,&project,move |store|store.team(&pid,&lookup_team)).await?;
         let target=if direct_accept {
             Some((request.command["taskId"].as_str().ok_or_else(||error(StatusCode::BAD_REQUEST,"Choose a task."))?,
                 request.command["entryId"].as_str().ok_or_else(||error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."))?))
@@ -428,7 +429,7 @@ pub(super) async fn command(
             if task["state"]!="ready_for_review" || task["checkpoint"]["entryId"]!=entry {
                 return Err(error(StatusCode::CONFLICT,"Open the current task checkpoint before accepting it."));
             }
-            team_pulls::verify_task_acceptance(&app,task).await?;
+            team_pulls::verify_task_acceptance(&app,&team_id,task).await?;
             Some(guard)
         } else {None}
     } else {None};
@@ -2082,7 +2083,7 @@ pub(super) async fn native(
             let latest=store.team(&binding.project,&binding.team).map_err(|e|format!("{e:?}"))?;
             let task=latest["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id).ok_or("Task not found")?;
             if task["checkpoint"]["entryId"]!=checkpoint {return Err("The task checkpoint changed".into());}
-            team_pulls::verify_task_acceptance(app,task).await.map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("Verification failed").to_owned())?;
+            team_pulls::verify_task_acceptance(app,&binding.team,task).await.map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("Verification failed").to_owned())?;
             let data=app.data.lock().await;
             if !data.chats.iter().any(|chat|chat.id==session && !chat.archived && chat.mode==tiller_core::ChatMode::FullAuto) {
                 return Err("Only full auto lets the manager accept work. The operator must review it in the current mode.".into());
@@ -2740,6 +2741,9 @@ pub(super) async fn settled(
     let native = reg.get(source).map_err(|e| e.to_string())?;
     let history = reg.entries(source).map_err(|e| e.to_string())?;
     let changes = edit_counts(&history, entry, key);
+    let visual_required=verified_edits(&history,entry,key).is_some_and(|edits|edits.iter().any(|edit|
+        edit["message"]["details"]["verified"]["path"].as_str().and_then(|path|FsPath::new(path).extension()).and_then(|ext|ext.to_str())
+            .is_some_and(|ext|matches!(ext.to_ascii_lowercase().as_str(),"html"|"htm"|"tsx"|"jsx"|"vue"|"svelte"|"css"|"scss"|"less"|"svg"))));
     let (branch, commit) = tokio::join!(
         project::current_branch(&native.cwd),
         project::revision(&native.cwd, "HEAD")
@@ -2757,6 +2761,7 @@ pub(super) async fn settled(
             entry_id: entry.into(),
             branch,
             changes,
+            visual_required,
         },
     )?;
     let result = tiller_teams::RuntimeEvent::Settled {

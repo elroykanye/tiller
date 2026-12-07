@@ -1984,10 +1984,24 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         }).await.expect("cross-project reviewer did not report to its manager");
     }
     if git {
-        if !automatic {
-            let verdict=request(router,&format!("/api/projects/{}/verdict",review_project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
-            assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
-        }
+        let verdict=request(router,&format!("/api/projects/{}/verdict",review_project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
+        assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
+        let latest=request(router,&url,None).await["teams"][0].clone();
+        let (status,body)=call(router,&commands,Some(json!({"requestId":"accept-without-visual","teamId":team_id,"revision":latest["revision"],"command":{
+            "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
+        }}))).await;
+        assert_eq!(status,StatusCode::CONFLICT,"UI work requires visual evidence: {body}");
+        let screenshot=root.join("fixture-screenshot.png");
+        fs::write(&screenshot,include_bytes!("../../../docs/screenshots/developer.png")).unwrap();
+        let visual=request(router,&format!("{url}/{team_id}/tasks/{}/visual",latest["tasks"][0]["id"].as_str().unwrap()),Some(json!({"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"path":screenshot}))).await;
+        assert!(visual["sha256"].is_string(),"visual evidence has no fingerprint: {visual}");
+        let saved=root.join("tiller-state").join("team-visual").join(team_id).join(latest["tasks"][0]["id"].as_str().unwrap()).join(format!("{}.bin",visual["id"].as_str().unwrap()));
+        fs::write(&saved,b"altered").unwrap();
+        let (status,_)=call(router,&commands,Some(json!({"requestId":"accept-corrupt-visual","teamId":team_id,"revision":latest["revision"],"command":{
+            "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
+        }}))).await;
+        assert_eq!(status,StatusCode::CONFLICT,"corrupted visual evidence must not authorize acceptance");
+        fs::write(&saved,include_bytes!("../../../docs/screenshots/developer.png")).unwrap();
         let latest=request(router,&url,None).await["teams"][0].clone();
         if automatic {
             fs::write(root.join("auto-review-task"),latest["tasks"][0]["id"].as_str().unwrap()).unwrap();

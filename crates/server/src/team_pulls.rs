@@ -134,7 +134,10 @@ async fn passing_verdict(
 
 /// Check acceptance against the exact committed checkpoint and authoritative Pi review.
 /// The caller holds release_push so verdict and review evidence cannot change midway.
-pub(super) async fn verify_task_acceptance(app: &App, task: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+pub(super) async fn verify_task_acceptance(app: &App, team: &str, task: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+    if task["visualEvidenceRequired"] == true && !team_visual::has_evidence(app,team,task)? {
+        return Err(conflict("Attach a screenshot or video for this UI task before acceptance."));
+    }
     let point=&task["checkpoint"];
     let session=point["sessionId"].as_str().ok_or_else(||conflict("This task has no Pi checkpoint."))?;
     let commit=point["commit"].as_str().ok_or_else(||conflict("Commit the task before accepting it."))?;
@@ -278,6 +281,9 @@ async fn execute(
             ))
         }
         act => {
+            if matches!(act, Action::Open { .. } | Action::Merge { .. }) && task["visualEvidenceRequired"] == true && !team_visual::has_evidence(&app,&team_id,task)? {
+                return Err(conflict("Attach a screenshot or video for this UI task before publishing."));
+            }
             if !passed {
                 return Err(conflict(
                     "Run the ticket verdict for this checkout and commit before publishing.",

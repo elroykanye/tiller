@@ -505,6 +505,7 @@ pub(crate) fn apply(
         }
         "add_task" => {
             let title = field(c, "title", 8000)?;
+            if !c["visualEvidenceRequired"].is_null() && !c["visualEvidenceRequired"].is_boolean() {return Err(invalid("Visual evidence setting must be true or false"));}
             let key = id();
             if !c["sourceRef"].is_null()
                 && team["tasks"]
@@ -515,7 +516,7 @@ pub(crate) fn apply(
             {
                 return Err(conflict("Task source is already in this team"));
             }
-            team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"title":title,"sourceRef":c["sourceRef"],"laneId":null,"state":"backlog","checkpoint":null}));
+            team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"title":title,"sourceRef":c["sourceRef"],"visualEvidenceRequired":c["visualEvidenceRequired"].as_bool().unwrap_or(false),"laneId":null,"state":"backlog","checkpoint":null}));
             Ok(("task", key))
         }
         "review_task" => {

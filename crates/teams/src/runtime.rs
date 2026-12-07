@@ -18,6 +18,8 @@ pub struct PlanTask {
     pub definition_of_done: Vec<String>,
     #[serde(default)]
     pub deadline: Option<String>,
+    #[serde(default)]
+    pub visual_evidence_required: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(
@@ -146,6 +148,8 @@ pub enum RuntimeEvent {
         entry_id: String,
         branch: Option<String>,
         changes: Option<EditCounts>,
+        #[serde(default)]
+        visual_required: bool,
     },
     LaunchFailure {
         lane_id: Option<String>,
@@ -680,7 +684,7 @@ pub(crate) fn apply(
                     return Err(conflict("A plan task is already in the backlog"));
                 }
                 let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,
-                    "acceptanceCriteria":t.acceptance_criteria,"definitionOfDone":t.definition_of_done,"deadline":t.deadline,
+                    "acceptanceCriteria":t.acceptance_criteria,"definitionOfDone":t.definition_of_done,"deadline":t.deadline,"visualEvidenceRequired":t.visual_evidence_required,
                     "state":"backlog","checkpoint":null});
                 if conversational { task["planEntryId"] = json!(entry_id); }
                 proposed.push(task);
@@ -977,6 +981,7 @@ pub(crate) fn apply(
             entry_id,
             branch,
             changes,
+            visual_required,
         } => {
             if find(team, "lanes", &lane_id)?["session"]["id"] != session_id {
                 return Err(forbidden("Wrong lane for this evidence"));
@@ -986,6 +991,7 @@ pub(crate) fn apply(
                 return Err(conflict("Evidence belongs to another claim"));
             }
             task["changes"] = json!(changes);
+            if visual_required {task["visualEvidenceRequired"]=json!(true);}
             task["branch"] = json!(branch);
             task["evidenceEntryId"] = json!(entry_id);
             Ok(("task", task_id))
