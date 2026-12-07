@@ -70,3 +70,17 @@ it('keeps drafts when switching between native session tabs', async () => {
   fireEvent.click(screen.getByRole('tab', { name: 'GPT' }));
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Draft for GPT');
 });
+
+it('keeps an unfinished cross-session question when opening another session', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => {
+    if (path === 'v1/command-center') return { sessions: [{ id: 'a', title: 'GPT', role: 'Independent', model: 'GPT', busy: false, project_id: 'p' }], hold: null } as never;
+    if (path === 'v1/projects/p/sessions/a') return { version: 1, session: 'a', revision: 'r', state: 'idle', owner: null, context: null, approvals: [], held: [], entries: [] } as never;
+    throw new Error(`Unexpected ${path}`);
+  });
+  render(<SessionNavigator />);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Unfinished question' } });
+  fireEvent.click(screen.getByRole('button', { name: 'GPT' }));
+  await screen.findByRole('heading', { name: 'GPT' });
+  fireEvent.click(screen.getByRole('tab', { name: 'Directory' }));
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Unfinished question');
+});

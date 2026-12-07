@@ -6,7 +6,7 @@ import { MessageMarkdown } from './message-markdown';
 
 type Row = { id: string; parent?: string | null; kind: string; role?: string; label?: string | null; when?: string; text?: string; model?: string };
 type Tree = { rows: Row[]; count: number; truncated: boolean; leaf?: string | null; compaction?: { summary: string; tokens_before?: number; retained_count: number; retained_offset: number; retained: { id: string; speaker?: string; role: string; text?: string }[] } | null };
-export function PiHistory({ chat, project, nativeSession, onFork }: { chat?: string; project?: string; nativeSession?: { projectId: string; sessionId: string }; onFork?: (session: string) => void }) {
+export function PiHistory({ chat, project, nativeSession, onFork, requireNativeFork = false }: { chat?: string; project?: string; nativeSession?: { projectId: string; sessionId: string }; onFork?: (session: string) => void; requireNativeFork?: boolean }) {
   const [tree, setTree] = useState<Tree | null>(null);
   const [round, setRound] = useState(0);
   const [retainedOffset, setRetainedOffset] = useState(0);
@@ -27,9 +27,10 @@ export function PiHistory({ chat, project, nativeSession, onFork }: { chat?: str
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      const result = await request<{ chat?: { id: string } }>(historyPath, body);
+      const result = await request<{ chat?: { id: string; reply_session?: string } }>(historyPath, body);
       if (fork) {
         if (!result.chat?.id) throw new Error('Pi did not return the new chat.');
+        if (requireNativeFork && result.chat.reply_session !== result.chat.id) throw new Error('Fork created, but it cannot be opened as a native session. Find it in the chat list.');
         onFork?.(result.chat.id);
       } else setRound((value) => value + 1);
     } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }

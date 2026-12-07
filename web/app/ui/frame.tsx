@@ -25,6 +25,7 @@ import { CodeWorkspace } from './code-workspace';
 import { UsagePanel } from './usage-panel';
 import { PiContextPanel } from './pi-context-panel';
 import { PiHistory } from './pi-history';
+import { SessionNavigator } from './session-navigator';
 import type { Conversation, PermissionMode } from './conversation';
 const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 
@@ -167,7 +168,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
-  const [mainMode, setMainMode] = useState<'task' | 'board'>('task');
+  const [mainMode, setMainMode] = useState<'task' | 'board' | 'sessions'>('task');
+  const [sessionVisited, setSessionVisited] = useState(false);
+  const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
+  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -305,6 +309,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <Search size={15} aria-hidden="true" /><span className="c-search-label">Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
         </button>
         <div className="c-tb-right">
+          <button type="button" className="c-ib c-ib-text" aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }}><MessageSquare size={15} aria-hidden="true" /><span>Sessions</span></button>
           <button type="button" className="c-ib c-ib-text" aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}>
             <Kanban size={15} aria-hidden="true" /><span>Board</span></button>
@@ -345,7 +350,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </nav>
 
         <main className="c-main">
-          {mainMode === 'board' && team ? (
+          {mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
             <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
               dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
               onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
@@ -392,6 +397,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className="c-main-body" role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                 {view === 'chat' && chats[current.id] ? (
                   <ChatView conversation={chats[current.id]}
+                    draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })) }}
                     modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                     onModeChange={(next) => {
                       const policy = chats[current.id].policy;
@@ -422,7 +428,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             </>
           )}
           </>)}
-          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={view !== 'code' || !projectId || (mainMode === 'board' && !!team)}>
+          {sessionVisited && <div className="c-main-body" hidden={mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={mainMode === 'sessions'} /></div>}
+          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
             {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
             <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
           </div>}
@@ -453,7 +460,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
                 : panel === 'integrations' ? <IntegrationsPanel />
                 : panel === 'usage' ? <UsagePanel />
-                : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
+                : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
                 : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />

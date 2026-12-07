@@ -21,3 +21,13 @@ it('reads a team session through its project-owned native history route', async 
   expect(screen.getByText('Compaction is unavailable for this session in this view.')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Fork from this entry' })).toBeDisabled();
 });
+
+it('does not navigate a fork whose chat is not its registered native session', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ rows: [{ id: 'entry', kind: 'message', role: 'user' }], count: 1, truncated: false })
+    .mockResolvedValueOnce({ chat: { id: 'legacy-chat', reply_session: 'native-session' } });
+  const onFork = vi.fn();
+  render(<PiHistory chat="c" onFork={onFork} requireNativeFork />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Fork from this entry' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Fork created, but it cannot be opened as a native session');
+  expect(onFork).not.toHaveBeenCalled();
+});

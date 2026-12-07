@@ -19,7 +19,7 @@ export function SessionNavigator({ open, active = true }: { open?: Selection | n
       <button type="button" role="tab" aria-selected={selected === null} onClick={() => setSelected(null)}>Directory</button>
       {tabs.map((tab) => <button type="button" role="tab" key={`${tab.project}:${tab.id}`} aria-selected={selected === `${tab.project}:${tab.id}`} onClick={() => setSelected(`${tab.project}:${tab.id}`)}>{tab.title}</button>)}
     </div>
-    {selected === null && <SessionDirectory onOpen={(id, project, title) => choose({ id, project, title })} />}
+    <div hidden={selected !== null}><SessionDirectory active={active && selected === null} onOpen={(id, project, title) => choose({ id, project, title })} /></div>
     {tabs.map((tab) => <div key={`${tab.project}:${tab.id}`} hidden={selected !== `${tab.project}:${tab.id}`}>
       <NativeSessionView project={tab.project} session={tab.id} title={tab.title} active={active && selected === `${tab.project}:${tab.id}`} onBack={() => setSelected(null)} />
     </div>)}

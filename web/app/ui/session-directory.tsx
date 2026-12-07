@@ -7,7 +7,7 @@ type Session = { id: string; title: string; role: string; model: string; busy: b
 type Mail = { id: string; from: string; to: string; question: string; status: string; reply?: string | null; at: number };
 type Snapshot = { sessions: Session[]; hold: string | null };
 
-export function SessionDirectory({ onOpen }: { onOpen: (session: string, project: string, title: string) => void }) {
+export function SessionDirectory({ onOpen, active = true }: { onOpen: (session: string, project: string, title: string) => void; active?: boolean }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [mail, setMail] = useState<Mail[] | null>(null);
   const [project, setProject] = useState('');
@@ -20,22 +20,25 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string, project
   const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let live = true;
     setError(null);
-    void request<Snapshot>('v1/command-center').then((value) => { if (active) setSnapshot(value); })
-      .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
-    return () => { active = false; };
-  }, [round]);
+    void request<Snapshot>('v1/command-center').then((value) => { if (live) setSnapshot(value); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; };
+  }, [round, active]);
   useEffect(() => {
+    if (!active) return;
     if (!project) { setMail(null); return; }
-    let active = true;
+    let live = true;
     setMail(null);
-    void request<{ messages: Mail[] }>(`v1/projects/${encodeURIComponent(project)}/mail`).then((value) => { if (active) setMail(value.messages); })
-      .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
-    return () => { active = false; };
-  }, [project, round]);
+    void request<{ messages: Mail[] }>(`v1/projects/${encodeURIComponent(project)}/mail`).then((value) => { if (live) setMail(value.messages); })
+      .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
+    return () => { live = false; };
+  }, [project, round, active]);
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let live = true;
     let polling = false;
     setPollError(null);
     const timer = setInterval(() => {
@@ -44,12 +47,12 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string, project
       void Promise.all([
         request<Snapshot>('v1/command-center'),
         project ? request<{ messages: Mail[] }>(`v1/projects/${encodeURIComponent(project)}/mail`) : Promise.resolve(null),
-      ]).then(([value, messages]) => { if (active) { setSnapshot(value); if (messages) setMail(messages.messages); setPollError(null); } })
-        .catch((problem: unknown) => { if (active) setPollError(problem instanceof Error ? problem.message : String(problem)); })
+      ]).then(([value, messages]) => { if (live) { setSnapshot(value); if (messages) setMail(messages.messages); setPollError(null); } })
+        .catch((problem: unknown) => { if (live) setPollError(problem instanceof Error ? problem.message : String(problem)); })
         .finally(() => { polling = false; });
     }, 5000);
-    return () => { active = false; clearInterval(timer); };
-  }, [project]);
+    return () => { live = false; clearInterval(timer); };
+  }, [project, active]);
   const sessions = snapshot?.sessions.filter((item) => item.title.toLowerCase().includes(filter.toLowerCase())) ?? [];
   const projects = [...new Set(snapshot?.sessions.map((item) => item.project_id).filter((id): id is string => !!id) ?? [])];
   const send = async () => {

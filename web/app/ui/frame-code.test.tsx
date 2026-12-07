@@ -15,9 +15,10 @@ Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 const reads: string[] = [];
 function serve() {
   reads.length = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     reads.push(url);
-    const body = url === '/api/chats/chat1/context/history' ? { rows: [{ id: 'e1', kind: 'message', role: 'user', text: 'Hello' }], count: 1, truncated: false }
+    const fork = url === '/api/chats/chat1/context/history' && typeof init?.body === 'string' && JSON.parse(init.body).action === 'fork';
+    const body = fork ? { chat: { id: 'fork1', reply_session: 'fork1' } } : url === '/api/v1/projects/p1/sessions/fork1' ? { version: 1, session: 'fork1', state: 'idle', entries: [], approvals: [], held: [], owner: null } : url === '/api/chats/chat1/context/history' ? { rows: [{ id: 'e1', kind: 'message', role: 'user', text: 'Hello' }], count: 1, truncated: false }
       : url === '/api/v1/projects/p1/sessions/s1' ? { state: 'idle', context: { source: 'live', tokens: 25, window: 100, percent: 25, model: 'GPT' } }
       : url === '/api/v1/command-center' ? { sessions: [] }
       : url === '/api/desktop/shell' ? { tabs: [] }
@@ -107,14 +108,15 @@ describe('the Code tab (audit #11)', () => {
     expect(view?.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
   });
 
-  it('opens reported solo-chat history without pretending fork navigation is connected', async () => {
+  it('opens a verified fork from solo-chat history in Sessions', async () => {
     serve();
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' }, historyChatId: 'chat1' } }} />);
     await user.click(screen.getByRole('button', { name: 'History' }));
     expect(await screen.findByText('1 entry')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Fork from this entry' })).toBeDisabled();
-    expect(screen.getByText('Opening a forked chat is not connected in this view.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Fork from this entry' }));
+    expect(await screen.findByRole('heading', { name: 'Forked session' })).toBeInTheDocument();
+    expect(reads).toContain('/api/v1/projects/p1/sessions/fork1');
     expect(reads).toContain('/api/chats/chat1/context/history');
   });
 
