@@ -175,3 +175,5 @@ body { margin: 0; }
 .c-hints-right { margin-left: auto; }
 .c-send:disabled, .c-btn:disabled { background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; filter: none; }
 .c-hints [data-unavailable='true'] { opacity: .55; }
+.c-hint-btn { display: inline-flex; align-items: center; gap: 5px; color: inherit; font: inherit; padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
+.c-hint-btn:hover { color: var(--ink); background: var(--sunk); }

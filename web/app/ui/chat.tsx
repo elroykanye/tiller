@@ -198,7 +198,12 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
           {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
+            // While the agent runs, the Esc hint is also the pointer's way to stop it (the prototype has no other Stop control).
+            word === 'stop' && ok && conversation.running ? (
+              <span key={word}><button type="button" className="c-hint-btn" aria-label="Stop the agent (Esc)" onClick={() => onStop?.()}><Kbd>{k}</Kbd> {word}</button></span>
+            ) : (
             <span key={word} data-unavailable={ok ? 'false' : 'true'} data-tip={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
+            )
           ))}
           {/* An unreported model or permission is said here, quietly; the chips above show only what the engine reported. */}
           {!conversation.model && <span className="c-hints-keep">Model: unknown</span>}

@@ -191,6 +191,18 @@ describe('the composer', () => {
     expect(idleStop).not.toHaveBeenCalled();
   });
 
+  it('lets a pointer stop a running agent from the Esc hint, which stays a plain hint when idle (tour: no Stop control)', async () => {
+    const user = userEvent.setup();
+    const onStop = vi.fn();
+    const { unmount } = render(<Harness start={base({ running: true })} onStop={onStop} />);
+    const keys = screen.getByRole('note', { name: 'Composer keys' });
+    await user.click(within(keys).getByRole('button', { name: 'Stop the agent (Esc)' }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<Harness start={base({ running: false })} onStop={vi.fn()} />);
+    expect(within(screen.getByRole('note', { name: 'Composer keys' })).queryByRole('button')).toBeNull();
+  });
+
   it('shows the context in use when measured, and nothing when it is not', () => {
     const { unmount } = render(<Harness start={base({ contextPercent: 24 })} />);
     expect(screen.getByText('24% of context used')).toBeInTheDocument();
