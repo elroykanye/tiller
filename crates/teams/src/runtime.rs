@@ -6,12 +6,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanTask {
     pub title: String,
     pub lane_id: Option<String>,
     pub source_ref: Option<String>,
+    #[serde(default)]
+    pub acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    pub definition_of_done: Vec<String>,
+    #[serde(default)]
+    pub deadline: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(
@@ -630,6 +636,9 @@ pub(crate) fn apply(
             let mut sources = HashSet::new();
             for t in tasks {
                 if !text(&t.title, 8000)
+                    || t.acceptance_criteria.len() > 32 || t.definition_of_done.len() > 32
+                    || t.acceptance_criteria.iter().chain(&t.definition_of_done).any(|item| !text(item, 2000))
+                    || t.deadline.as_deref().is_some_and(|deadline| chrono::DateTime::parse_from_rfc3339(deadline).is_err())
                     || t.lane_id
                         .as_ref()
                         .is_some_and(|v| !lanes.contains(v.as_str()))
@@ -644,7 +653,9 @@ pub(crate) fn apply(
                 if conversational && t.source_ref.as_ref().is_some_and(|source| team["tasks"].as_array().unwrap().iter().any(|task| task["sourceRef"] == *source)) {
                     return Err(conflict("A plan task is already in the backlog"));
                 }
-                let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,"state":"backlog","checkpoint":null});
+                let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,
+                    "acceptanceCriteria":t.acceptance_criteria,"definitionOfDone":t.definition_of_done,"deadline":t.deadline,
+                    "state":"backlog","checkpoint":null});
                 if conversational { task["planEntryId"] = json!(entry_id); }
                 proposed.push(task);
             }

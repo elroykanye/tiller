@@ -265,6 +265,10 @@ export default pi => {{
                     if scenario == ManagedFixture::TeamConcurrent {
                         if assignment && !invoked("write") {
                             let n = if latest.contains("Parallel one") { 0 } else { 1 };
+                            assert!(latest.contains(&format!("Acceptance {n}")) && latest.contains(&format!("Verify {n}")),"{latest}");
+                            assert!(latest.contains("2030-01-01T12:00:00Z") && latest.contains("fixture-main"),"{latest}");
+                            let expected=dossier.join(if n==0 {"concurrent-project"} else {"concurrent-other-project"});
+                            assert!(latest.contains(expected.to_str().unwrap()),"{latest}");
                             fs::write(dossier.join(format!("concurrent-start-{n}")), "ready").unwrap();
                             while !dossier.join("concurrent-release").exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
                             return fixture_completion(messages.len(),Some(("write",json!({"path":format!("parallel-{n}.txt"),"content":format!("lane {n}\n")}))),"").into_response();
@@ -276,8 +280,8 @@ export default pi => {{
                         }
                         if !assignment && !invoked("team_plan") {
                             return fixture_completion(messages.len(),Some(("team_plan",json!({"text":"Run both tasks.","tasks":[
-                                {"title":"Parallel one","laneId":null,"sourceRef":null},
-                                {"title":"Parallel two","laneId":null,"sourceRef":null}
+                                {"title":"Parallel one","laneId":null,"sourceRef":"T-1","acceptanceCriteria":["Acceptance 0"],"definitionOfDone":["Verify 0"],"deadline":"2030-01-01T12:00:00Z"},
+                                {"title":"Parallel two","laneId":null,"sourceRef":"T-2","acceptanceCriteria":["Acceptance 1"],"definitionOfDone":["Verify 1"],"deadline":"2030-01-01T12:00:00Z"}
                             ]}))),"").into_response();
                         }
                     }
@@ -1498,6 +1502,11 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     fs::create_dir(&folder).unwrap();
     let other_folder=root.join("concurrent-other-project");
     fs::create_dir(&other_folder).unwrap();
+    for project in [&folder,&other_folder] {
+        assert!(Command::new("git").args(["init","-q","-b","fixture-main"]).current_dir(project).status().unwrap().success());
+        assert!(Command::new("git").args(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+            "commit","--allow-empty","-qm","fixture"]).current_dir(project).status().unwrap().success());
+    }
     let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
     let project=project["id"].as_str().unwrap();
     let other=request(router,"/api/projects",Some(json!({"path":other_folder}))).await;

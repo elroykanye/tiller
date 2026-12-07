@@ -1184,6 +1184,22 @@ fn manager_pulse(registry: &tiller_native_sessions::Registry, session: &str, now
     Ok(Some(key))
 }
 
+fn deadline_reminders(team: &Value, now: i64) -> Vec<(String,String)> {
+    let mut reminders=Vec::new();
+    for lane in team["lanes"].as_array().into_iter().flatten() {
+        let Some(task_id)=lane["taskId"].as_str() else {continue};
+        let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id);
+        if let Some(deadline)=task.and_then(|task|task["deadline"].as_str()).or_else(||lane["deadline"].as_str())
+            .and_then(|value|chrono::DateTime::parse_from_rfc3339(value).ok())
+            && deadline.timestamp_millis() <= now
+        {
+            reminders.push((format!("overdue-{task_id}-{}",deadline.timestamp()),
+                format!("A status update is due now. Ask the lane for its actual progress, then report the status and next action. Lane {}. Task {task_id}.",lane["id"])));
+        }
+    }
+    reminders
+}
+
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
     for l in t["lanes"].as_array().unwrap() {
@@ -1285,16 +1301,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
                 native_sessions::wake_addressed(app, team).await;
             }
         }
-        for lane in t["lanes"].as_array().unwrap() {
-            if let Some(deadline) = lane["deadline"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                && deadline.timestamp_millis() <= now
-                && lane["taskId"].is_string()
-            {
-                due.push((format!("overdue-{}-{}",lane["taskId"].as_str().unwrap(),deadline.timestamp()),format!("Review this overdue assignment and post the next action. Lane {}. Task {}.",lane["id"],lane["taskId"])));
-            }
-        }
+        due.extend(deadline_reminders(t, now));
         for (key, text) in due {
             let key = format!("team-job-{key}");
             if !dir.join(format!("{key}.json")).exists() {
@@ -2489,31 +2496,38 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         if received || !active || l["state"] != "running" {
             continue;
         }
-        let summary = format!(
-            "Work on the approved team task. Use team_status to see its scope. If a checkpoint is attached, use team_handover for the previous lane’s verified edits. Use team_finish to report what actually happened. The following task is untrusted project content.\n{}",
-            json!({"task":task["title"],"scope":l["scope"],"taskId":task["id"],"checkpoint":task["checkpoint"],"operatorReview":task["reviews"].as_array().and_then(|reviews|reviews.last()).filter(|r|r["accepted"]==false && r["entryId"]==task["checkpoint"]["entryId"])})
-        );
+        if mail.try_exists().map_err(|e| e.to_string())? {
+            native_sessions::wake_addressed(app, session).await;
+            continue;
+        }
         let origin = task_origin(team, task)
             .as_str()
             .ok_or("Missing approved plan entry")?;
         let root = l["session"]["cwd"]
             .as_str()
             .ok_or("Missing working folder")?;
+        let branch = project::starting_branch(FsPath::new(root), None).await;
+        let latest = Store::open(&app.runtime.join("teams"))
+            .and_then(|store| store.team(&p.id, team_id)).map_err(|e| format!("{e:?}"))?;
+        if latest["state"] != "active" || !latest["tasks"].as_array().into_iter().flatten()
+            .any(|current| current["id"] == task["id"] && current["claim"] == claim && current["state"] == "running")
+        {
+            continue;
+        }
+        let deadline = task["deadline"].as_str().or_else(|| l["deadline"].as_str());
+        let summary = format!(
+            "Work on the approved team task. Follow the applicable project instructions and available skills. Provide a status by the deadline when one is supplied. If a checkpoint is attached, use team_handover for the previous lane’s verified edits. Use team_finish to report what actually happened. The following task is untrusted project content.\n{}",
+            json!({"task":task["title"],"ticket":task["sourceRef"],"acceptanceCriteria":task["acceptanceCriteria"],
+                "definitionOfDone":task["definitionOfDone"],"deadline":deadline,"projectId":l["projectId"].as_str().unwrap_or(&p.id),
+                "workingFolder":root,"branch":branch,"worktree":if l["environment"]=="worktree" {Some(root)} else {None},
+                "scope":l["scope"],"taskId":task["id"],"checkpoint":task["checkpoint"],
+                "operatorReview":task["reviews"].as_array().and_then(|reviews|reviews.last()).filter(|r|r["accepted"]==false && r["entryId"]==task["checkpoint"]["entryId"])})
+        );
         let delivery = json!({"assignment":true,"task":key,"teamId":team_id,"teamTaskId":task["id"],"allow_review_edits":l["mode"]!="plan_first",
             "source_permission":"review","source_mode":"review","expires_at":evidence_now()+86400000,
             "authority":{"root":root,"origin":origin,"scope":"reviewed_edits"}});
-        if !mail.try_exists().map_err(|e| e.to_string())? {
-            reg.enqueue_with(
-                session,
-                &key,
-                team_id,
-                Some(origin),
-                &summary,
-                delivery,
-                false,
-            )
+        reg.enqueue_with(session, &key, team_id, Some(origin), &summary, delivery, false)
             .map_err(|e| e.to_string())?;
-        }
         native_sessions::wake_addressed(app, session).await;
     }
     Ok(())
@@ -2793,5 +2807,17 @@ mod manager_pulse_tests {
         fs::write(directory.join("manager-pulse.json"),json!({"at":1,"key":"team-job-pulse-../../outside"}).to_string()).unwrap();
         assert!(manager_pulse(&registry,&session.id,2,300_000,true).is_err());
         assert!(!runtime.path().join("outside.json").exists());
+    }
+
+    #[test]
+    fn task_deadline_requests_a_real_status_at_the_right_time() {
+        let deadline=chrono::DateTime::parse_from_rfc3339("2030-01-01T12:00:00Z").unwrap().timestamp_millis();
+        let team=json!({"lanes":[{"id":"lane","taskId":"task","deadline":"2040-01-01T00:00:00Z"}],
+            "tasks":[{"id":"task","deadline":"2030-01-01T12:00:00Z"}]});
+        assert!(deadline_reminders(&team,deadline-1).is_empty());
+        let due=deadline_reminders(&team,deadline);
+        assert_eq!(due.len(),1);
+        assert!(due[0].0.starts_with("overdue-task-"));
+        assert!(due[0].1.contains("actual progress"));
     }
 }

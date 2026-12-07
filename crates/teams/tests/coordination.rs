@@ -56,7 +56,7 @@ fn conversation_team_starts_without_goal_or_plan_gate() {
     }, 1_800_000_000_000).unwrap();
     store.record("project", id, "plan-from-chat", RuntimeEvent::Plan {
         generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-one".into(), text: "Build the page".into(),
-        tasks: vec![PlanTask { title: "Write the page".into(), lane_id: None, source_ref: None }],
+        tasks: vec![PlanTask { title: "Write the page".into(), ..Default::default() }],
     }, 1_800_000_000_000).unwrap();
     let board = store.snapshot("project").unwrap();
     let team = &board["teams"][0];
@@ -66,11 +66,33 @@ fn conversation_team_starts_without_goal_or_plan_gate() {
     assert_eq!(team["plan"]["approval"], "automatic");
     store.record("project", id, "second-plan", RuntimeEvent::Plan {
         generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-two".into(), text: "Add a second task".into(),
-        tasks: vec![PlanTask { title: "Add a footer".into(), lane_id: None, source_ref: None }],
+        tasks: vec![PlanTask { title: "Add a footer".into(), ..Default::default() }],
     }, 1_800_000_000_001).unwrap();
     let updated = store.snapshot("project").unwrap();
     assert_eq!(updated["teams"][0]["tasks"][0]["planEntryId"], "entry-one");
     assert_eq!(updated["teams"][0]["tasks"][1]["planEntryId"], "entry-two");
+}
+
+#[test]
+fn plan_keeps_acceptance_criteria_done_conditions_and_deadline() {
+    let task: PlanTask=serde_json::from_value(json!({"title":"Implement page","laneId":null,"sourceRef":"T-42",
+        "acceptanceCriteria":["The page has a heading"],"definitionOfDone":["Verify the rendered page"],
+        "deadline":"2030-01-01T12:00:00Z"})).unwrap();
+    let dir=tempfile::tempdir().unwrap();
+    let store=Store::open(dir.path()).unwrap();
+    let mut spec=starter(&store,"project","two");
+    spec["source"]=json!({"kind":"conversation"});
+    let created=command(&store,"handoff-create",None,None,json!({"kind":"create","spec":spec})).unwrap();
+    let id=created["teamId"].as_str().unwrap();
+    let now=1_800_000_000_000;
+    store.record("project",id,"manager",RuntimeEvent::SessionReady {lane_id:None,session_id:id.into(),
+        model:Model{provider:"test".into(),id:"fixture".into()},cwd:"/project".into()},now).unwrap();
+    store.record("project",id,"plan",RuntimeEvent::Plan {generation:0,approval_required:false,session_id:id.into(),
+        entry_id:"entry".into(),text:"Build it".into(),tasks:vec![task]},now).unwrap();
+    let saved=store.team("project",id).unwrap();
+    assert_eq!(saved["tasks"][0]["acceptanceCriteria"],json!(["The page has a heading"]));
+    assert_eq!(saved["tasks"][0]["definitionOfDone"],json!(["Verify the rendered page"]));
+    assert_eq!(saved["tasks"][0]["deadline"],"2030-01-01T12:00:00Z");
 }
 
 #[test]
@@ -86,7 +108,7 @@ fn a_pending_conversation_plan_does_not_stop_existing_work() {
         model:Model{provider:"test".into(),id:"fixture".into()},cwd:"/project".into()},clock).unwrap();
     let plan=|entry:&str,approval_required:bool| RuntimeEvent::Plan {generation:0,approval_required,
         session_id:team.into(),entry_id:entry.into(),text:entry.into(),
-        tasks:vec![PlanTask{title:entry.into(),lane_id:None,source_ref:None}]};
+        tasks:vec![PlanTask{title:entry.into(),..Default::default()}]};
     store.record("project",team,"first",plan("first",false),clock).unwrap();
     store.record("project",team,"second",plan("second",true),clock).unwrap();
     let pending=store.team("project",team).unwrap();
@@ -217,7 +239,7 @@ fn lanes_run_concurrently_without_sharing_a_slot() {
                     .map(|l| PlanTask {
                         title: format!("work for {l}"),
                         lane_id: Some(l.clone()),
-                        source_ref: None,
+                        ..Default::default()
                     })
                     .collect(),
             },
@@ -654,7 +676,7 @@ fn a_plan_generated_before_a_lane_scope_change_cannot_enter_review() {
         tasks: vec![PlanTask {
             title: "Review the scope".into(),
             lane_id: lane.as_str().map(str::to_owned),
-            source_ref: None,
+            ..Default::default()
         }],
     };
     assert!(matches!(
