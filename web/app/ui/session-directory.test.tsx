@@ -84,3 +84,21 @@ it('keeps an unfinished cross-session question when opening another session', as
   fireEvent.click(screen.getByRole('tab', { name: 'Directory' }));
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Unfinished question');
 });
+
+it('discards a session draft when explicitly confirmed', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => {
+    if (path === 'v1/command-center') return { sessions: [{ id: 'a', title: 'GPT', role: 'Independent', model: 'GPT', busy: false, project_id: 'p' }], hold: null } as never;
+    if (path === 'v1/projects/p/sessions/a') return { version: 1, session: 'a', revision: 'r', state: 'idle', owner: null, context: null, approvals: [], held: [], entries: [] } as never;
+    throw new Error(`Unexpected ${path}`);
+  });
+  render(<SessionNavigator />);
+  fireEvent.click(await screen.findByRole('button', { name: 'GPT' }));
+  const message = await screen.findByRole('textbox', { name: 'Message' });
+  await waitFor(() => expect(message).toBeEnabled());
+  fireEvent.change(message, { target: { value: 'Discard me' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'GPT' }));
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');
+  expect(screen.queryByRole('dialog', { name: 'Discard session draft' })).not.toBeInTheDocument();
+});
