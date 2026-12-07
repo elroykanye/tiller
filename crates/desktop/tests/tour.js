@@ -205,8 +205,13 @@
           }
           for (const g of groups) {
             if (g.length < 2) continue;
-            const hs = g.map(([, r]) => Math.round(r.height)), cs = g.map(([, r]) => r.top + r.height / 2);
-            const dh = Math.max(...hs) - Math.min(...hs), dc = Math.max(...cs) - Math.min(...cs);
+            const cs = g.map(([, r]) => r.top + r.height / 2);
+            const dc = Math.max(...cs) - Math.min(...cs);
+            // Centres always line up. Heights must match between a field and a button in one row (run 4: Filter, Add
+            // project); buttons of different sizes are the prototype's own (run 6: a 30px Send beside 24px chips).
+            const FIELD = 'input, select, [role="combobox"]';
+            const fh = g.filter(([c]) => c.matches(FIELD)).map(([, r]) => Math.round(r.height)), bh = g.filter(([c]) => !c.matches(FIELD)).map(([, r]) => Math.round(r.height));
+            const dh = fh.length && bh.length ? Math.max(...fh, ...bh) - Math.min(...fh, ...bh) : 0;
             if (dh > 1 || dc > 1) rows.push(`${where(box)}: ${g.map(([c, r]) => `${label(c) || c.tagName.toLowerCase()} ${Math.round(r.height)}px@${Math.round(r.top + r.height / 2)}`).join(', ')}`);
           }
         }
@@ -283,10 +288,20 @@
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
     if (tallDiffs.length) out.push(`[geometry] a diff scrolls or clips vertically inside its card: ${tallDiffs.slice(0, 3).join(' | ')}`);
+    // No button in the task pane runs past its right edge (run 6 frame 235-900: the board's Stop cut off at the rail).
+    const mainBox = document.querySelector('main');
+    if (mainBox && visible(mainBox)) {
+      const edge = mainBox.getBoundingClientRect().right;
+      const past = [...mainBox.querySelectorAll('button, .c-btn')].filter(visible).filter(b => !b.closest('[data-drawer="true"], .c-lanes, .c-diff'))
+        .filter(b => b.getBoundingClientRect().right > edge + 1).map(b => label(b) || b.textContent.trim().slice(0, 20));
+      if (past.length) out.push(`[geometry] ${past.length} button(s) past the task pane's right edge: ${past.slice(0, 4).join(', ')}`);
+    }
     // A toolbar is one row (Manager, run 5 frame 181: the Files panel's five buttons wrapped to two rows at 900px).
     for (const bar of [...document.querySelectorAll('[role="toolbar"]')].filter(visible)) {
-      const tops = [...bar.querySelectorAll('button')].filter(visible).map(b => b.getBoundingClientRect().top);
-      if (tops.length && Math.max(...tops) - Math.min(...tops) > 10) out.push(`[geometry] the ${bar.getAttribute('aria-label') || 'unnamed'} toolbar wraps onto more than one row`);
+      // A vertical toolbar (the rail) wraps when its buttons spread across columns, a horizontal one across rows (run 6: the rail was misread).
+      const axis = bar.getAttribute('aria-orientation') === 'vertical' ? 'left' : 'top';
+      const tops = [...bar.querySelectorAll('button')].filter(visible).map(b => b.getBoundingClientRect()[axis]);
+      if (tops.length && Math.max(...tops) - Math.min(...tops) > 10) out.push(`[geometry] the ${bar.getAttribute('aria-label') || 'unnamed'} toolbar wraps onto more than one ${axis === 'left' ? 'column' : 'row'}`);
     }
     // Changed file rows (prototype .rf): the status letter sits on the name's line, and every name has one weight (Manager, run 5 frame 045).
     const fileRows = [...document.querySelectorAll('.c-rf')].filter(visible);
