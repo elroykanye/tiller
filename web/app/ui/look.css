@@ -73,6 +73,13 @@ body { margin: 0; }
 .c-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: start center; padding-top: 12vh; background: var(--scrim); backdrop-filter: blur(3px); }
 .c-sheet { width: min(560px, calc(100vw - 32px)); max-height: 76vh; overflow: auto; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-float); padding: 14px; }
 .c-sheet-wide { width: min(860px, calc(100vw - 32px)); }
+.c-sheet-nt { /* prototype .sheet for newTask(): 820 wide, the head, body columns and foot flush to the edges */ width: min(820px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
+.c-sheet-nt > .c-sheet-head { /* prototype .sheet-h */ margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.c-nt { /* prototype .nt */ display: grid; grid-template-columns: 1.1fr 1fr; }
+.c-nt-l { /* prototype .nt-l */ display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-right: 1px solid var(--line); min-width: 0; }
+.c-nt-l > textarea { /* prototype .nt-l textarea: 150px, 14px/1.5, 12px padding */ height: 150px; resize: none; font-size: 14px; line-height: 1.5; padding: 12px; }
+.c-nt-r { /* prototype .nt-r */ display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; min-width: 0; }
+.c-sheet-nt > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
 .c-sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .c-title { margin: 0; font: 600 17px var(--sans); }
 .c-sheet-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
@@ -329,6 +336,16 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home .c-cbox > .c-crow { /* At 900 the folder, subscription and mode choices wrap; Start chat stays inside the pane. */ flex-wrap: wrap; row-gap: 6px; }
 .c-home-box textarea:disabled { cursor: not-allowed; }
 .c-home-note { margin: 8px 2px 0; }
+.c-home-run { /* Run options (plan 3.10, solo part): one collapsed line under the composer */ margin: 8px 2px 0; }
+.c-home-run > summary { cursor: pointer; width: max-content; }
+.c-home-run-body { /* prototype .nt-r: the .fld groups */ display: flex; flex-direction: column; gap: 12px; padding: 10px 0 2px; }
+.c-home-run-body .c-fld { margin: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.c-home-run-body .c-fld > small { /* prototype .fld>small */ font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.c-home-run-body .c-opt { /* prototype .opt em: the second line */ display: inline-flex; flex-direction: column; background: none; font: inherit; font-size: 12.5px; }
+.c-home-run-body .c-opt em { font-style: normal; font-size: 11px; color: var(--ink-3); }
+.c-home-run-body .c-opt[aria-pressed='true'] { /* prototype .opt.on */ border-color: var(--teal); background: var(--teal-soft); color: var(--ink); }
+.c-home-run-body .c-opt:disabled { cursor: not-allowed; }
+.c-home-run-body .c-opt:disabled:not([aria-pressed='true']) { color: var(--ink-3); }
 .c-home-recent { margin-top: 36px; }
 .c-home-h { margin: 0 0 6px; font: 600 11.5px/1.4 var(--sans); letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
 .c-home-list { list-style: none; margin: 0; padding: 0; }

@@ -37,10 +37,12 @@ export type ChatsHomeProps = {
   onAddProject?: () => void;
   /** Opens the folder's files in Code; absent when no folder is open. */
   onOpenFiles?: () => void;
+  /** Starts the prompt once per subscription, each in its own worktree (Run on two models); absent without the route. */
+  onStartTwo?: () => void;
 };
 
 export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
-  { folder, where = 'folder', onWhere, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles }, composer,
+  { folder, where = 'folder', onWhere, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo }, composer,
 ) {
   const canStart = folder !== '' && text.trim() !== '' && !busy;
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -63,6 +65,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           <Button variant="filled" type="button" disabled={!canStart} onClick={onStart}>{busy ? 'Starting…' : 'Start chat'}</Button>
         </div>
       </div>
+      <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} />
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
       {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.
         {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
@@ -87,3 +90,43 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
     </div>
   );
 });
+
+/** Plan 3.10, solo part (Manager decision, 7 Dec): the prototype New task sheet's run choices, on the home where spec [1]
+ *  and [22] start a solo chat, as one collapsed row. It never blocks Enter or adds a step: closed, it is one line. Only
+ *  routes the engine has are live; the rest say why. No branch name is shown: the engine names none before a start. */
+function RunOptions({ folder, where, canStart, onStartTwo }: { folder: string; where: 'folder' | 'none'; canStart: boolean; onStartTwo?: () => void }) {
+  const inFolder = folder !== '' && where === 'folder';
+  return (
+    <details className="c-home-run" aria-label="Run options">
+      <summary className="c-meta">Run options</summary>
+      <div className="c-home-run-body">
+        <div className="c-fld" role="group" aria-label="Where it runs">
+          <small>Where it runs</small>
+          <div className="c-opts">
+            <button type="button" className="c-opt" disabled aria-describedby="c-run-folder-why">This folder<em>shares your files</em></button>
+            <button type="button" className="c-opt" disabled aria-pressed={inFolder} aria-describedby="c-run-worktree-why">Git worktree<em>own folder</em></button>
+            <button type="button" className="c-opt" disabled aria-describedby="c-run-docker-why">Docker<em>sealed</em></button>
+          </div>
+          <p id="c-run-worktree-why" className="c-meta">{inFolder ? 'Each project chat runs in its own git worktree of the folder.' : 'A chat with no folder runs in no worktree.'}</p>
+          <p id="c-run-folder-why" className="c-meta" hidden>The engine does not run a chat directly in your folder yet.</p>
+          <p id="c-run-docker-why" className="c-meta" hidden>The engine cannot run a chat in Docker yet.</p>
+        </div>
+        <div className="c-fld" role="group" aria-label="When it finishes">
+          <small>When it finishes</small>
+          <div className="c-opts">
+            {['Review with agent', 'Run tests', 'Notify me'].map((a) => (
+              <button key={a} type="button" className="c-opt" disabled aria-describedby="c-run-after-why">{a}</button>
+            ))}
+          </div>
+          <p id="c-run-after-why" className="c-meta">The engine does not act when a chat finishes yet, so nothing is run after it.</p>
+        </div>
+        <div className="c-fld">
+          <Button variant="default" size="compact-sm" type="button" disabled={!onStartTwo || !inFolder || !canStart}
+            aria-describedby="c-run-two-why" onClick={onStartTwo}>Run on two models</Button>
+          <p id="c-run-two-why" className="c-meta">{!onStartTwo ? 'Sample data: nothing can be started.' : inFolder
+            ? 'Starts the prompt on GPT and on Claude, each in its own worktree, to compare the diffs.' : 'Two models need a folder: each runs in its own worktree.'}</p>
+        </div>
+      </div>
+    </details>
+  );
+}

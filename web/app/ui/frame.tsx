@@ -31,7 +31,7 @@ import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
-import { ChatsHome, type ChatMode } from './chats-home';
+import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
 import { PaScreen, usePaOverview } from './pa';
 import { RecordsPanel } from './records';
 import { PreviewPanel } from './preview-panel';
@@ -116,7 +116,7 @@ type PaletteRow = { id: string; group: (typeof PALETTE_GROUPS)[number]; label: s
 /** The palette lists the first file matches only; the Code view's quick open (Ctrl P) is the full file search. */
 const PALETTE_FILES = 8;
 
-function Dialog({ label, onClose, children, wide, bare }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean; bare?: boolean }) {
+function Dialog({ label, onClose, children, wide, bare, nt }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean; bare?: boolean; nt?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // A field first, then the selected tab, and only then any button: Close is never the first stop.
@@ -128,7 +128,7 @@ function Dialog({ label, onClose, children, wide, bare }: { label: string; onClo
   }, []);
   return (
     <div className="c-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}${bare ? ' c-sheet-bare' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
+      <div ref={ref} className={`c-sheet${wide ? ' c-sheet-wide' : ''}${bare ? ' c-sheet-bare' : ''}${nt ? ' c-sheet-nt' : ''}`} role="dialog" aria-modal="true" aria-label={label}>
         {/* A bare sheet (the Ctrl K palette) has no title row: its field is the top edge, and Esc or a click outside closes it. */}
         {!bare && <div className="c-sheet-head">
           <h2 className="c-title">{label}</h2>
@@ -335,7 +335,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     const title = taskText.trim();
     const send = taskWhere === 'team' && shownTeam
       ? (routes.onTeamCommand ? () => routes.onTeamCommand!(shownTeam.id, { kind: 'add_task', title, sourceRef: null }) : null)
-      : (routes.onStartTask ? () => routes.onStartTask!(title, taskModel) : null);
+      : (routes.onStartTask ? () => (routes.chatModes ? routes.onStartTask!(title, taskModel, chatMode) : routes.onStartTask!(title, taskModel)) : null);
     if (!send) { setLocalNotice('Sample data: nothing was sent.'); setOverlay(null); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
@@ -343,6 +343,20 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       setTaskText(''); setTaskWhere('solo'); setOverlay(null);
     } catch (err) {
       setTaskError(err instanceof Error ? err.message : String(err));
+    } finally { setTaskBusy(false); }
+  };
+  // Run on two models (plan 3.10, on the home): the prompt once per subscription, each a worktree chat. A rejection says
+  // which model failed and keeps the draft; the first start is not undone.
+  const startTwo = async () => {
+    const title = taskText.trim();
+    const start = routes.onStartTask;
+    if (!title || !start) return;
+    setTaskBusy(true); setTaskError(null); setLocalNotice(null);
+    const run = (m: 'GPT' | 'Claude') => (routes.chatModes ? start(title, m, chatMode) : start(title, m));
+    try {
+      try { await run('GPT'); } catch (err) { setTaskError(`GPT: ${err instanceof Error ? err.message : String(err)}`); return; }
+      try { await run('Claude'); } catch (err) { setTaskError(`Started on GPT. Claude: ${err instanceof Error ? err.message : String(err)}`); return; }
+      setTaskText('');
     } finally { setTaskBusy(false); }
   };
   const openNewChat = () => { chooseDesk('developer'); setMainMode('home'); setView('chat'); setLaneId(null); setHomeFocus((n) => n + 1); };
@@ -770,7 +784,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.body}>
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
-                  model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
@@ -964,19 +978,36 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       )}
 
       {overlay === 'newtask' && (
-        <Dialog label="New task" onClose={() => setOverlay(null)}>
-          <label className="c-label" htmlFor="c-newtask-text">What should the agent do?</label>
-          <textarea id="c-newtask-text" className="c-field c-newtask-text" rows={4} value={taskText} onChange={(e) => setTaskText(e.target.value)} />
-          {/* On its own it is a solo project run; in a team it joins the team's backlog for the manager to assign. */}
-          {shownTeam && <Segmented label="Run" value={taskWhere} onChange={setTaskWhere}
-            options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
-          {(taskWhere === 'solo' || !shownTeam) && <Segmented label="Subscription" value={taskModel} onChange={setTaskModel}
-            options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />}
+        // Plan 3.10 is split (Manager decision, 7 Dec; the spec overrides the plan): spec [1]/[22] make the chats home the
+        // place a solo chat starts, so the solo run choices (where it runs, when it finishes, two models) are the home's
+        // Run options row. This sheet, Ctrl K → Add a task to a team, keeps the prototype newTask() frame only: the prompt
+        // on the left, Run on the right with Model and Permissions for On its own, Start task (Ctrl Enter) at the foot. The
+        // team path sends add_task {title, sourceRef} and nothing more: the manager assigns lane, model and permissions.
+        <Dialog label="New task" nt onClose={() => setOverlay(null)}>
+          <div className="c-nt">
+            <div className="c-nt-l">
+              <label className="c-label" htmlFor="c-newtask-text">What should the agent do?</label>
+              <textarea id="c-newtask-text" className="c-field c-newtask-text" value={taskText} onChange={(e) => setTaskText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && taskText.trim() && !taskBusy) { e.preventDefault(); void startTask(); } }} />
+            </div>
+            <div className="c-nt-r">
+              {/* On its own it is a solo project run; in a team it joins the team's backlog for the manager to assign. */}
+              {shownTeam && <Segmented label="Run" value={taskWhere} onChange={setTaskWhere}
+                options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
+              {(taskWhere === 'solo' || !shownTeam) && <>
+                <Segmented label="Subscription" value={taskModel} onChange={setTaskModel}
+                  options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />
+                <Segmented label="Permissions" value={chatMode} onChange={setChatMode} options={CHAT_MODES} disabled={!routes.chatModes}
+                  describedBy={routes.chatModes ? undefined : 'c-nt-mode-why'} />
+                {!routes.chatModes && <p id="c-nt-mode-why" className="c-meta">The engine does not take a task&apos;s mode yet, so it runs as your project is set up.</p>}
+              </>}
+            </div>
+          </div>
           <div className="c-sheet-foot">
             {taskError && <p className="c-meta" role="alert">{taskError}</p>}
             <Button variant="default" type="button" onClick={() => { setTaskText(''); setTaskError(null); setTaskWhere('solo'); setOverlay(null); }}>Discard</Button>
-            <Button variant="filled" type="button" disabled={!taskText.trim() || taskBusy} onClick={() => void startTask()}>
-              {taskBusy ? 'Starting…' : 'Start task'}</Button>
+            <Button variant="filled" type="button" disabled={!taskText.trim() || taskBusy} aria-keyshortcuts="Control+Enter" onClick={() => void startTask()}>
+              {taskBusy ? 'Starting…' : <>Start task <span aria-hidden="true"><Kbd>Ctrl ↵</Kbd></span></>}</Button>
           </div>
         </Dialog>
       )}
