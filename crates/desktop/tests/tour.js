@@ -724,6 +724,11 @@ async function tourWalk() {
   await T.step('New chat home', () => T.click(T.startsWith('New chat', nav())), () => q('main .c-home'));
   for (const label of [...(q('main .c-home')?.querySelectorAll('[role="radio"]') ?? [])].map((r) => r.textContent.trim()))
     await T.step(`New chat option ${label}`, () => T.click(radioLabel(q('main .c-home'), label)), () => q('main .c-home'), { mayNotChange: true });
+  // The prototype draws its sheets over an open task (its Conversation view), so the New task sheet and Settings are opened
+  // over one too; over the chats home every task-view measure behind the sheet is flagged as missing.
+  const openTaskBehind = (what) => T.step(`open a task behind ${what}`, () => T.click(document.querySelector('nav[aria-label="Tasks"] [data-task]')),
+    () => q('[role="tablist"][aria-label="Task views"]'), { mayNotChange: true });
+  await openTaskBehind('the New task sheet');
   await T.step('New task sheet', async () => {
     await T.key('ctrl+k');
     const item = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Add a task to a team'));
@@ -752,6 +757,7 @@ async function tourWalk() {
   // Every Settings section.
   const SETTINGS_PROTOTYPE = { Models: 'settings-models', Permissions: 'settings-perm', 'Compaction and retries': 'settings-pi', 'MCP servers': 'settings-mcp',
     Accounts: 'settings-acct', Appearance: 'settings-look', Keyboard: 'settings-keys' };
+  await openTaskBehind('Settings');
   await T.step('Settings', () => T.key('ctrl+comma'), () => dialog('Settings'), { prototype: 'settings-models' });
   const sections = [...(dialog('Settings')?.querySelectorAll('[role="tab"]') ?? [])].map(t => t.textContent.trim());
   for (const s of sections) {

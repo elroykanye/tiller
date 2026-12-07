@@ -277,6 +277,12 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   });
 });
 
+describe('panel headings (lane panel frames 120 to 124)', () => {
+  it('keep the prototype 1.55 line height', () => {
+    expect(ruleFor(css('look.css'), '.c-panel-title')).toMatch(/font:\s*600 13px\/1\.55/);
+  });
+});
+
 describe('Connectors (Manager review of frame 109)', () => {
   it('starts every form field at one edge and draws a disabled field as disabled', () => {
     expect(ruleFor(css('look.css'), '.c-connectors .c-field-row')).toMatch(/grid-template-columns:\s*\d+px/);
