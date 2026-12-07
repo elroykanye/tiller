@@ -162,6 +162,11 @@ fn linked_team_managers_exchange_real_pi_messages_without_shared_files() {
 }
 
 #[test]
+fn projectless_pa_recommends_team_but_only_human_approval_creates_it() {
+    run_managed_chat_fixture("projectless_pa_recommends_team_but_only_human_approval_creates_it",ManagedFixture::PaRecommendation);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -203,6 +208,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    PaRecommendation,
     ManagerLink,
     PaMessage,
     PaStatus,
@@ -313,6 +319,16 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario==ManagedFixture::PaRecommendation {
+                    let invoked=|tool:&str|messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]==tool);
+                    let project=fs::read_to_string(dossier.join("recommended-project")).unwrap();
+                    if !invoked("pa_team_templates") {return fixture_completion(messages.len(),Some(("pa_team_templates",json!({"projectId":project}))),"").into_response();}
+                    if !invoked("pa_recommend_team") {
+                        let spec:Value=serde_json::from_slice(&fs::read(dossier.join("recommended-spec.json")).unwrap()).unwrap();
+                        return fixture_completion(messages.len(),Some(("pa_recommend_team",json!({"projectId":project,"reason":"The project needs a delivery team.","spec":spec}))),"").into_response();
+                    }
+                    return fixture_completion(messages.len(),None,"Recommendation ready for your decision.").into_response();
+                }
                 if scenario==ManagedFixture::ManagerLink {
                     let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap_or(0);
                     let latest=messages[last_user]["content"].to_string();
@@ -753,6 +769,11 @@ export default pi => {{
     }
     if scenario == ManagedFixture::ManagerLink {
         manager_link_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::PaRecommendation {
+        pa_recommendation_fixture(&router,root).await;
         server.abort();
         return;
     }
@@ -1841,6 +1862,34 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
+}
+
+async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
+    let folder=root.join("recommended-project-folder");fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");
+    let board=request(router,&url,None).await;
+    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+    spec["name"]=json!("Fixture recommended team");spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
+    fs::write(root.join("recommended-project"),pid).unwrap();fs::write(root.join("recommended-spec.json"),serde_json::to_vec(&spec).unwrap()).unwrap();
+    let chat=request(router,"/api/chats",Some(json!({"model":"GPT"}))).await;let id=chat["id"].as_str().unwrap();
+    request(router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[]}))).await;
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Recommend a team for this project.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
+    let proposed=tokio::time::timeout(Duration::from_secs(60),async {loop {
+        let rows=request(router,"/api/v1/personal-assistant/recommendations",None).await;
+        if let Some(row)=rows["recommendations"].as_array().unwrap().iter().find(|row|row["status"]=="pending"){break row.clone();}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("Pi did not propose a team");
+    assert_eq!(proposed["spec"],spec);
+    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty(),"A recommendation must not create a team");
+    let decision=format!("/api/v1/personal-assistant/recommendations/{}",proposed["id"].as_str().unwrap());
+    let approved=request(router,&decision,Some(json!({"approved":true}))).await;
+    assert_eq!(approved["status"],"approved");assert!(approved["teamId"].is_string());
+    assert_eq!(request(router,&decision,Some(json!({"approved":true}))).await,approved);
+    assert_eq!(call(router,&decision,Some(json!({"approved":false}))).await.0,StatusCode::CONFLICT);
+    let teams=request(router,&url,None).await;
+    assert_eq!(teams["teams"].as_array().unwrap().len(),1);
+    assert_eq!(teams["teams"][0]["name"],"Fixture recommended team");
 }
 
 async fn manager_link_fixture(router:&Router,root:&std::path::Path) {

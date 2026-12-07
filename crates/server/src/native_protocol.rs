@@ -676,6 +676,15 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         if !human_turn || turn_denied {return Err("PA delegation requires a current human request with no denied tool calls".into());}
         return if call.operation=="pa_message" {personal_assistant::send(app,source,&call.entry,&call.request,&call.args).await} else {Ok(json!({"allowed":true}))};
     }
+    if call.operation=="pa_team_templates" || (call.operation=="check_effect" && call.args["tool"]=="pa_team_templates") {
+        personal_assistant::status(app,source).await?;
+        return if call.operation=="pa_team_templates" {pa_recommendations::templates(app,source,&call.args).await} else {Ok(json!({"allowed":true}))};
+    }
+    if call.operation=="pa_recommend_team" || (call.operation=="check_effect" && call.args["tool"]=="pa_recommend_team") {
+        personal_assistant::status(app,source).await?;
+        if !human_turn || turn_denied {return Err("A team recommendation needs a current human request with no denied tool calls".into());}
+        return if call.operation=="pa_recommend_team" {pa_recommendations::propose(app,source,&call.entry,&call.request,&call.args).await} else {Ok(json!({"allowed":true}))};
+    }
     if call.operation=="delivery_gate" && session.cwd==app.runtime.join("no-project") {
         personal_assistant::status(app,source).await?;
         if let Some(reason)=operations::held(app) {return Ok(json!({"allowed":false,"reason":reason}));}

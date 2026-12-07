@@ -20,6 +20,7 @@ mod npm_dependencies;
 mod native_sessions;
 mod notebook;
 mod operations;
+mod pa_recommendations;
 mod personal_assistant;
 mod outbox;
 mod pdf_reference;
@@ -7088,6 +7089,8 @@ impl Runner {
             .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
             .route("/api/v1/personal-assistant",get(personal_assistant::get).post(personal_assistant::set))
+            .route("/api/v1/personal-assistant/recommendations",get(pa_recommendations::list))
+            .route("/api/v1/personal-assistant/recommendations/{id}",post(pa_recommendations::decide))
             .route("/api/v1/team-manager-links",get(team_links::get).post(team_links::set))
             .route("/api/runs", post(start_task))
             .route("/api/chats/{id}", post(chat_action))
