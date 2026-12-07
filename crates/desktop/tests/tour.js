@@ -254,7 +254,7 @@
     // A control's label on more than one line (run 4 frame 135-900: "Return for another pass" on four lines).
     const wrapped = [];
     // Action controls only (buttons, tabs, segments); a list row such as a task in the sidebar may wrap its title.
-    for (const b of scope.querySelectorAll('.c-btn, .mantine-Button-root, [role="tab"], .mantine-SegmentedControl-label')) {
+    for (const b of scope.querySelectorAll('.c-btn, .mantine-Button-root, [role="tab"], .mantine-SegmentedControl-label, .c-seg-opt')) {
       if (!visible(b) || tourOwned(b) || !b.textContent.trim()) continue;
       const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
       for (let t = walk.nextNode(); t; t = walk.nextNode()) {
@@ -579,7 +579,9 @@ async function tourWalk() {
   const anyDialog = () => q('[role="dialog"]');
   const tab = name => [...document.querySelectorAll('[role="tablist"][aria-label="Task views"] [role="tab"]')].find(t => t.textContent.trim().startsWith(name));
   const closeDialogs = async () => { for (let i = 0; i < 3 && (anyDialog() || q('[role="menu"]')); i++) await T.key('Escape'); };
-  const radioLabel = (root, text) => [...(root || document).querySelectorAll('input[type="radio"]')].map(i => i.labels && i.labels[0]).find(l => l && l.textContent.trim() === text);
+  // A radio's clickable face: a native input's label, or a [role=radio] button (the prototype .seg pills).
+  const radioLabel = (root, text) => [...(root || document).querySelectorAll('input[type="radio"], [role="radio"]')]
+    .map(i => (i.tagName === 'INPUT' ? i.labels && i.labels[0] : i)).find(l => l && l.textContent.trim() === text);
 
   // The sidebar groupings.
   for (const g of ['Project', 'Lane', 'Status']) {
@@ -682,10 +684,11 @@ async function tourWalk() {
   await T.step('New task sheet', () => T.click(T.startsWith('New task', nav())), () => dialog('New task') || anyDialog(), { prototype: 'newtask' });
   const sheet = anyDialog();
   if (sheet) {
-    const options = [...sheet.querySelectorAll('input[type="radio"]')].map(i => i.labels?.[0]?.textContent.trim()).filter(Boolean);
+    const face = (i) => (i.tagName === 'INPUT' ? i.labels?.[0]?.textContent.trim() : i.textContent.trim());
+    const options = [...sheet.querySelectorAll('input[type="radio"], [role="radio"]')].map(face).filter(Boolean);
     // One choice can hide another (In a team hides Subscription): an option that is not on screen is reached by putting
     // back the choices the sheet opened with, the way a person would, never skipped.
-    const initial = [...sheet.querySelectorAll('input[type="radio"]:checked')].map(i => i.labels?.[0]?.textContent.trim()).filter(Boolean);
+    const initial = [...sheet.querySelectorAll('input[type="radio"]:checked, [role="radio"][aria-checked="true"]')].map(face).filter(Boolean);
     for (const opt of options) await T.step(`New task option ${opt}`, async () => {
       if (!radioLabel(anyDialog(), opt)) for (const o of initial) { const l = radioLabel(anyDialog(), o); if (l) await T.click(l); }
       return T.click(radioLabel(anyDialog(), opt));

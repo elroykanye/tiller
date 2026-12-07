@@ -39,7 +39,8 @@ const editorShows = (path, words, message) => waitFor(() => {
 });
 const chip = () => document.querySelector('header button[aria-label^="Project "], header button[aria-label="Choose project"]');
 // A Mantine segmented choice: a visually hidden radio input whose visible part is its label.
-const segment = (root, text) => [...root.querySelectorAll('input[type="radio"]')].find(r => r.labels?.[0]?.textContent.trim() === text);
+// A segmented option: a [role=radio] pill (prototype .seg); its own face is what a person clicks.
+const segment = (root, text) => [...root.querySelectorAll('[role="radio"]')].find(r => r.textContent.trim() === text);
 const sidebarNewTask = () => [...document.querySelectorAll('nav[aria-label="Tasks"] button')].find(b => b.textContent.trim().startsWith('New task'));
 const settingsButton = () => document.querySelector('button[aria-label="Settings (Ctrl ,)"]');
 const projectsMenu = async () => {
@@ -98,8 +99,8 @@ async function realInput() {
   const start = named(dialog, 'button', 'Start task');
   if (!start.disabled) throw Error('Start task is on with an empty task');
   const claude = segment(dialog, 'Claude');
-  await realClick(claude?.labels[0], 'Claude in the New task sheet');
-  await waitFor(() => claude.checked, 'A real click did not pick Claude for the new task');
+  await realClick(claude, 'Claude in the New task sheet');
+  await waitFor(() => segment(dialog, 'Claude')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new task');
   await realClick(named(dialog, 'button', 'Close'), 'Close on the New task sheet');
   await waitFor(() => !sheet('New task'), 'Close did not close the New task sheet');
   // The bell, at its centre and at its left edge next to the spend meter; then its neighbour, the theme toggle.
