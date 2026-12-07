@@ -141,6 +141,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const [messageRequest, setMessageRequest] = useState<{ laneId: string; nonce: number } | null>(null);
   const projectId = projects?.current ?? null;
   const hasProject = workspace.project !== '';
   // The engine names a project by id; the chip shows the registered name.
@@ -331,7 +332,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
               dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
               onOpenTask={openTask} onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
-              pendingEdits={team.pendingEdits ?? []}
+              pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
               onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
           ) : (<>
           {!current && !empty && hasProject && (
@@ -412,7 +413,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <aside className="c-right" aria-label="Side panel">
           {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
             <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
-              onMessage={() => setLaneId(null)} models={team.models} />
+              onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
           ) : panelShown && (
           <div className="c-panel">
             <div className="c-panel-head"><h2 className="c-panel-title">{panelLabel}</h2></div>

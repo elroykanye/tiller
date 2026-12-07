@@ -34,6 +34,8 @@ export interface TeamBoardProps {
   onWhoDecides?: () => void;
   /** A lane's "Message" action; when absent the board prefills its own channel. */
   onMessageLane?: (laneId: string) => void;
+  /** A Message asked from outside the board (the lane details): addressed to that lane in the board's own composer. */
+  messageRequest?: { laneId: string; nonce: number } | null;
   /** snapshot.pendingEdits: edit prompts waiting in a lane's conversation. */
   pendingEdits?: EditPrompt[];
   /** Answers one of them with the chat card's answers (Allowed, Rejected, or allowed with edits allowed for the lane). */
@@ -70,6 +72,11 @@ export function TeamBoard(props: TeamBoardProps) {
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [drop, setDrop] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<{ text: string; nonce: number } | null>(null);
+  // Audit #12: the lane details' Message lands in the same composer as the lane menu's, addressed to that lane.
+  useEffect(() => {
+    const l = props.messageRequest && team?.lanes.find((x) => x.id === props.messageRequest?.laneId);
+    if (l) setPrefill({ text: `@${l.name} `, nonce: props.messageRequest!.nonce });
+  }, [props.messageRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   // The state each lane had when you last looked at it (prototype l.seen); a lane whose state moved on is lit.
   const seen = useRef<Record<string, LaneShown>>({});
   const [, setSeenTick] = useState(0);
