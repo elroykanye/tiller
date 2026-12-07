@@ -723,6 +723,9 @@ async function tourWalk() {
     if (!hit) throw Error('Search found no course.md for Lavender');
     return T.openKeepingSide(hit, 'course.md', 'Lavender grows');
   }, () => T.editor('course.md', 'Lavender grows'));
+  // The prototype's palette sits over the Conversation view; the file steps above left the task on Code (native d7a56f5,
+  // frame 080: Code selected at weight 600, Conversation unselected at 400), so go back to Conversation first.
+  if (tab('Conversation')) await T.click(tab('Conversation'));
   await T.step('Ctrl K', () => T.key('ctrl+k'), () => anyDialog(), { prototype: 'palette' });
   // The palette lists project files under a Files heading (prototype palette()): the tour project has src/math.mjs.
   const mathRow = () => [...(anyDialog()?.querySelectorAll('[role="group"][aria-label="Files"] [role="option"]') ?? [])].find(o => T.visible(o) && /^math\.mjs/.test(o.textContent)) || null;

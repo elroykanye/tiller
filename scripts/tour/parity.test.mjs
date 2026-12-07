@@ -101,7 +101,8 @@ test('the wizard pixel diff skips the board behind it and keeps the wizard itsel
   assert.equal(pixelRule('wizard-2', 'overlay')?.cropTo, 'sheet');
   assert.ok(PARITY.some(([r, n]) => r === 'overlay' && n === 'sheet'));
   assert.equal(pixelRule('task-chat', 'main'), null);
-  assert.equal(pixelRule('settings-models', 'overlay'), null);
+  assert.equal(pixelRule('settings-models', 'overlay')?.cropTo, 'sheet');
+  assert.equal(pixelRule('settings-models', 'main'), null);
 });
 
 // Two synthetic 1360x860 frames: the same grey page, and a dialog at the prototype sheet's box (210,60 940x645) that
@@ -128,3 +129,18 @@ test('the overlay crop takes the same rectangle from both frames and counts only
   assert.throws(() => diffRGBA(app, cropRGBA(frame(200, 240), W, { x: 0, y: 0, w: 1360, h: 860 })), /crop sizes differ/);
 });
 
+
+// Native d7a56f5: every prototype overlay is rooted at the full-window scrim (1360x860) and the app's at the dialog, so an
+// uncropped overlay diff compared unlike rectangles (settings heatmap 105, 64 to 66 percent). Every overlay is cropped to
+// its dialog: .sheet, or .palette for the command menu.
+test('every overlay pixel diff is cropped to the dialog, the palette included', () => {
+  for (const s of ['settings-pi', 'newtask', 'palette', 'who-decides', 'wizard-2']) assert.equal(pixelRule(s, 'overlay')?.cropTo, 'sheet', s);
+  const sheetRow = PARITY.find(([r, n]) => r === 'overlay' && n === 'sheet');
+  const proto = [
+    { path: '#overlay > div.scrim', tag: 'div', box: { x: 0, y: 0, w: 1360, h: 860 } },
+    { path: '#overlay > div.scrim > div.palette', tag: 'div', box: { x: 370, y: 103.2, w: 620, h: 466.8 } },
+  ];
+  assert.equal(find(proto, sheetRow[2], 'proto'), proto[1]);
+  const sheet = [proto[0], { path: '#overlay > div.scrim > div.sheet', tag: 'div', box: {} }, { path: '#overlay > div.scrim > div.sheet > div.sheet-h', tag: 'div', box: {} }];
+  assert.equal(find(sheet, sheetRow[2], 'proto'), sheet[1]);
+});

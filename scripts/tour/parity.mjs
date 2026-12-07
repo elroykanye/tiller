@@ -44,7 +44,8 @@ export const PARITY = [
   // The status bar's right group is right-aligned and its items differ by design (the team budget wording, no dev-server
   // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
   ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
-  ['overlay', 'sheet', { path: '.sheet', tag: 'div' }, { role: 'dialog' }],
+  // The dialog: .sheet, or .palette for the command menu (the prototype's own classes).
+  ['overlay', 'sheet', { path: /div\.(sheet|palette)$/, tag: 'div' }, { role: 'dialog' }],
   ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
 ];
 // Whole-region pixel differences, per prototype screen. The New team wizard opens from the board, so its main and rail
@@ -54,7 +55,9 @@ export const PARITY = [
 export const PIXEL_RULES = [
   { screens: /^wizard-/, region: 'main', skip: true },
   { screens: /^wizard-/, region: 'rail', skip: true },
-  { screens: /^wizard-/, region: 'overlay', cropTo: 'sheet' },
+  // Every prototype overlay is rooted at the full-window scrim and the app's at the dialog, so an uncropped overlay diff
+  // compares unlike rectangles (settings heatmap, native d7a56f5). Every overlay is diffed on the dialog's own box.
+  { screens: /./, region: 'overlay', cropTo: 'sheet' },
 ];
 export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')) ?? null;
 
@@ -66,7 +69,7 @@ export const find = (items, m, side) => {
   if (!items || !items.length) return null;
   if (m.root) return items[0];
   const i = items.findIndex((el) => Object.entries(m).every(([k, v]) => {
-    if (k === 'path') return side === 'proto' && (el.path || '').includes(v);
+    if (k === 'path') return side === 'proto' && (v instanceof RegExp ? v.test(el.path || '') : (el.path || '').includes(v));
     if (k === 'cls') return side === 'app' && (el.cls || '').includes(v);
     return matches(el[k], v);
   }));
