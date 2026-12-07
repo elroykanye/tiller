@@ -167,8 +167,11 @@ const MANAGER_WORD: Record<ReturnType<typeof teamManagerState>, string> = {
 };
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject, chat, recommendations }: {
+export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject, chat, recommendations, placement = 'page' }: {
   overview: PaOverview;
+  /** 'side': PA in the side panel beside what is open (Elroy, 7 Dec): recommendations on top, every team folded under
+   *  them, and the conversation filling the rest with its composer at the bottom. */
+  placement?: 'page' | 'side';
   /** The engine's PA chat; absent when the engine has no PA route. */
   chat?: PaChat;
   /** PA's team recommendations waiting for you (attention.ts). */
@@ -179,14 +182,11 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
   currentProject?: string | null;
   onSwitchProject?: (projectId: string) => void;
 }) {
-  return (
-    <div className="c-pa">
-      <Title order={1} className="c-home-title">PA</Title>
-      <p className="c-meta">Your main chat over every team.</p>
-      <PaComposer chat={chat} />
+  const teams = (<>
       {chat && chat.status !== 'failed' && <PaGrants grants={chat.grants} rows={overview.rows} />}
       <section className="c-home-recent" aria-labelledby="c-pa-teams-h">
-        <h2 id="c-pa-teams-h" className="c-home-h">Every team</h2>
+        {/* In the side panel the fold's own summary names the list; the heading stays for screen readers. */}
+        <h2 id="c-pa-teams-h" className={placement === 'side' ? 'c-sr' : 'c-home-h'}>Every team</h2>
         {overview.failed.length > 0 && (
           <div role="alert" className="c-meta">
             {overview.failed.map((f) => <p key={f.projectId}>{f.projectName} could not be read: {f.error}</p>)}
@@ -215,6 +215,8 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
             </ul>
           )}
       </section>
+  </>);
+  const recs = (
       <section className="c-home-recent" aria-labelledby="c-pa-rec-h">
         <h2 id="c-pa-rec-h" className="c-home-h">Team recommendations</h2>
         {recommendations && recommendations.length > 0 ? (
@@ -223,6 +225,27 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
           </ul>
         ) : <p className="c-meta">No team recommendations right now. PA creates a team only when you approve it.</p>}
       </section>
+  );
+  if (placement === 'side') {
+    const pending = recommendations?.length ?? 0;
+    return (
+      <div className="c-pa c-pa-side">
+        {pending > 0 && recs}
+        <details className="c-pa-teams">
+          <summary>Every team{overview.status === 'loading' ? '' : ` · ${overview.rows.length}`}</summary>
+          {teams}
+        </details>
+        <PaComposer chat={chat} />
+      </div>
+    );
+  }
+  return (
+    <div className="c-pa">
+      <Title order={1} className="c-home-title">PA</Title>
+      <p className="c-meta">Your main chat over every team.</p>
+      <PaComposer chat={chat} />
+      {teams}
+      {recs}
     </div>
   );
 }

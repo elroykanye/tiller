@@ -159,9 +159,14 @@ async function realInput() {
 // Row 4: PA is the engine's own chat (GET /api/pa). A real message is sent from its composer and the engine records it on
 // the PA chat; a recommendation (a labelled smoke fixture written where the engine keeps PA's) pops up as a card and stays
 // in Needs you, with the engine's own choices. It is left unanswered: only a real PA session can receive the decision.
+// PA opens in the side panel beside the open task (Elroy, 7 Dec: "PA should open on the sidebar instead of like a chat on
+// its own"); the task stays in the main pane.
 async function paSmoke() {
-  const main = document.querySelector('main');
+  const taskTitle = document.querySelector('main h1')?.textContent ?? null;
   await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar');
+  const main = await waitFor(() => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]')), 'PA did not open in the side panel', 200);
+  if (document.querySelector('main textarea[aria-label="Message PA"]')) throw Error('PA opened in the main pane');
+  if ((document.querySelector('main h1')?.textContent ?? null) !== taskTitle) throw Error('Opening PA replaced the open task: ' + taskTitle + ' became ' + document.querySelector('main h1')?.textContent);
   const box = await waitFor(() => { const b = main.querySelector('textarea[aria-label="Message PA"]'); return b && (!b.disabled || main.querySelector('#c-pa-why')?.textContent !== 'Opening PA…') && b; }, 'PA did not open', 200);
   if (box.disabled) throw Error('PA could not be opened: ' + (main.querySelector('#c-pa-why')?.textContent ?? 'no reason shown'));
   const pa = await (await fetch('/api/pa')).json();
@@ -175,7 +180,7 @@ async function paSmoke() {
   for (let i = 0; i < 60 && !chat?.messages.some(m => m.text === text); i++) { chat = await chatOf(); if (!chat?.messages.some(m => m.text === text)) await pause(250); }
   if (!chat?.messages.some(m => m.text === text)) throw Error('The engine did not record the message on the PA chat: ' + (main.querySelector('[role="alert"]')?.textContent ?? JSON.stringify(chat?.messages ?? null)));
   await waitFor(() => main.querySelector('[role="log"][aria-label="PA conversation"]')?.textContent.includes(text), 'The PA conversation does not show the sent message', 100);
-  trace(`PA chat ${pa.chatId} (${chat.model}): the engine recorded "${text}"; ${chat.messages.length} messages, busy ${chat.busy}`);
+  trace(`PA chat ${pa.chatId} (${chat.model}): the engine recorded "${text}"; ${chat.messages.length} messages, busy ${chat.busy}; PA is in the side panel beside the task "${taskTitle}"`);
   await shot('pa-chat');
   const projectId = new URLSearchParams(location.search).get('project');
   window.ipc.postMessage('PARECOMMEND ' + projectId);
@@ -188,6 +193,11 @@ async function paSmoke() {
   await shot('pa-needs-you');
   await realClick(named(needs, 'button', 'Close'), 'Close on Needs you');
   trace('PA recommendation (smoke fixture) popped up from PA with Create team / Do not create and stays in Needs you');
+  // The recommendation also waits on top of PA's side panel, above its conversation.
+  await waitFor(() => main.querySelector('article[aria-label="Create Smoke fixture team?"]'), 'PA\'s side panel does not show the waiting recommendation');
+  await shot('pa-side-recommendation');
+  await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar, to close it');
+  await waitFor(() => !document.querySelector('textarea[aria-label="Message PA"]'), 'The PA button did not close PA');
 }
 
 const menuItem = (menu, start) => [...menu.querySelectorAll('[role="menuitem"]')].find(i => i.textContent.startsWith(start));

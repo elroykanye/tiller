@@ -856,7 +856,7 @@ async function tourWalk() {
   // Spec row 4: PA lists every team of every project; its chat waits for the engine's PA session and says so.
   const paButton = T.byLabel('PA: oversight of every team');
   if (paButton) {
-    await T.step('PA oversight', () => T.click(paButton), () => q('main .c-pa'), { geom: true });
+    await T.step('PA oversight', () => T.click(paButton), () => q('aside[aria-label="Side panel"] .c-pa'), { geom: true });
     await T.click(T.byLabel('PA: oversight of every team'));
     if (!q('.c-lanes') && T.startsWith('Board')) await T.click(T.startsWith('Board'));
   }

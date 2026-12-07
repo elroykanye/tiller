@@ -1,4 +1,5 @@
-// PA in the frame (row 4): a top-bar button opens PA in the main pane. It reads every registered project's teams through
+// PA in the frame (row 4): a top-bar button opens PA in the side panel, beside whatever is open (Elroy, 7 Dec: "PA should
+// open on the sidebar instead of like a chat on its own"). It reads every registered project's teams through
 // the engine client, and a team's row opens its board, or switches to its project when the team lives in another one.
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
@@ -19,13 +20,31 @@ const setup = () => {
   return { snapshot, pick, user: userEvent.setup() };
 };
 
+const side = () => screen.getByRole('complementary', { name: 'Side panel' });
+// Every team is folded under PA's recommendations in the side panel; its summary opens it.
+const openTeams = async (user: ReturnType<typeof userEvent.setup>) => user.click(await within(side()).findByText(/^Every team/, { selector: 'summary' }));
+
 describe('PA in the frame', () => {
+  it('opens in the side panel beside the open task, and the PA button closes it again', async () => {
+    const { user } = setup();
+    const title = screen.getByRole('heading', { level: 1 }).textContent;
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    expect(within(side()).getByRole('heading', { name: 'PA' })).toBeInTheDocument();
+    expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
+    // The task stays open in the main pane; PA is not a screen of its own.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(title!);
+    expect(within(screen.getByRole('main')).queryByRole('textbox', { name: 'Message PA' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    expect(screen.queryByRole('textbox', { name: 'Message PA' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'PA: oversight of every team' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('opens from the top bar and lists the teams of every project', async () => {
     const { snapshot, user } = setup();
     expect(snapshot).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
-    const main = screen.getByRole('main');
-    const list = await within(main).findByRole('list', { name: 'Every team' });
+    await openTeams(user);
+    const list = await within(side()).findByRole('list', { name: 'Every team' });
     expect(within(list).getAllByRole('listitem').map((r) => r.querySelector('b')?.textContent)).toEqual(['Release sprint', 'Docs team']);
     expect(snapshot.mock.calls.map((c) => c[0])).toEqual(['pi-workbench', 'site']);
     expect(screen.getByRole('button', { name: 'PA: oversight of every team' })).toHaveAttribute('aria-pressed', 'true');
@@ -34,6 +53,7 @@ describe('PA in the frame', () => {
   it('opens a team of the open project on its board', async () => {
     const { user } = setup();
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    await openTeams(user);
     await user.click(await screen.findByRole('button', { name: 'Open the Release sprint board' }));
     expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
   });
@@ -41,6 +61,7 @@ describe('PA in the frame', () => {
   it('switches to the project of a team that lives in another one', async () => {
     const { pick, user } = setup();
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    await openTeams(user);
     await user.click(await screen.findByRole('button', { name: 'Switch to site for Docs team' }));
     expect(pick).toHaveBeenCalledWith('site');
   });
@@ -49,7 +70,7 @@ describe('PA in the frame', () => {
     const { user } = setup();
     await user.keyboard('{Control>}k{/Control}');
     await user.click(await screen.findByRole('option', { name: /Open PA/ }));
-    await waitFor(() => expect(within(screen.getByRole('main')).getByRole('textbox', { name: 'Message PA' })).toBeDisabled());
+    await waitFor(() => expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeDisabled());
   });
 
   it('is not offered without an engine to read', () => {
@@ -108,7 +129,7 @@ describe('PA and approvals that need you', () => {
   it('opens a live PA chat that sends what you type', async () => {
     const { client, user } = live();
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
-    const box = within(screen.getByRole('main')).getByRole('textbox', { name: 'Message PA' });
+    const box = within(side()).getByRole('textbox', { name: 'Message PA' });
     await waitFor(() => expect(box).toBeEnabled());
     await user.type(box, 'What is running?{Enter}');
     expect(client.sendChat).toHaveBeenCalledWith('pa-1', expect.objectContaining({ text: 'What is running?' }));

@@ -73,7 +73,8 @@ export const PANELS = [
   // Records (spec section 5, row 5): the ledger, decisions, handovers and standing rules. The prototype predates it.
   { key: 'records', label: 'Records', icon: NotebookText },
 ] as const;
-type PanelKey = (typeof PANELS)[number]['key'];
+// PA is not on the rail: it opens in the side panel from its title-bar button and the command menu (Elroy, 7 Dec).
+type PanelKey = (typeof PANELS)[number]['key'] | 'pa';
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
 
@@ -250,9 +251,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
   // Tiller opens on the chats home (spec row 1); a task, the board or the sessions replace it in the main pane.
-  const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions' | 'pa'>(opensOn);
-  const pa = usePaOverview(client ?? NO_CLIENT, projects?.list ?? NO_PROJECTS, mainMode === 'pa' && !!client);
-  const paChat = usePaChat(client, mainMode === 'pa');
+  const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions'>(opensOn);
+  // PA lives in the side panel beside whatever is open (Elroy, 7 Dec: "PA should open on the sidebar instead of like a
+  // chat on its own"); it reads the engine only while it is shown.
+  const paOpen = panel === 'pa' && (mainMode === 'board' && team !== null ? boardPanel : taskPanel);
+  const pa = usePaOverview(client ?? NO_CLIENT, projects?.list ?? NO_PROJECTS, paOpen && !!client);
+  const paChat = usePaChat(client, paOpen);
   const homeComposer = useRef<HTMLTextAreaElement>(null);
   const [homeFocus, setHomeFocus] = useState(0);
   useEffect(() => { if (homeFocus && mainMode === 'home') homeComposer.current?.focus(); }, [homeFocus, mainMode]);
@@ -403,7 +407,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     const chat = chats[t.id]?.historyChatId;
     return chat ? [[t.id, t.title], [chat, t.title]] : [[t.id, t.title]];
   })), [workspace.tasks, chats]);
-  const current = mainMode === 'home' || mainMode === 'pa' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   useEffect(() => {
     if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
   }, [openWhenListed, workspace.tasks]);
@@ -582,7 +586,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state].charAt(0).toUpperCase() + STATE_WORD[t.state].slice(1), run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New chat', keys: 'Ctrl N', run: () => openNewChat() } as PaletteRow] : []),
     ...(hasProject && team ? [{ id: 'newtask', group: 'Team', label: 'Add a task to a team', run: () => openNewTask() } as PaletteRow] : []),
-    ...(client ? [{ id: 'pa', group: 'Team', label: 'Open PA', hint: 'Oversight of every team', run: () => { chooseDesk('developer'); setMainMode('pa'); setLaneId(null); } } as PaletteRow] : []),
+    ...(client ? [{ id: 'pa', group: 'Team', label: 'Open PA', hint: 'Oversight of every team', run: () => { chooseDesk('developer'); showPanel('pa'); } } as PaletteRow] : []),
     ...(team ? [
       { id: 'board', group: 'Team', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
       { id: 'newteam', group: 'Team', label: 'New team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
@@ -632,7 +636,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
-  const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
+  const panelLabel = panel === 'pa' ? 'PA' : PANELS.find((p) => p.key === panel)?.label ?? '';
   // Open a panel in the side, also on the board (a status-bar item or the command menu).
   // Opens the panel where you are: on a task its pick does not carry onto the board, which starts without a side panel.
   const showPanel = (key: PanelKey) => { setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
@@ -652,7 +656,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title>
                   {panel === 'changes' && current && changesRead && changed > 0 && <span className={classes.panelMeta}>{counted(changed, 'file')}</span>}</div>
                 {/* The terminal fills the panel and scrolls inside itself, so it sits outside the panel's scroll area. */}
-                {panel === 'term' && projectId ? <div className={classes.panelFill}><InteractiveTerminal key={projectId} project={projectId} /></div> : (
+                {panel === 'pa' ? <div className={classes.panelFill}>
+                  <PaScreen placement="side" overview={pa} chat={paChat} recommendations={attention.filter((a) => a.key.startsWith('pa:'))} currentProject={projectId} onSwitchProject={projects ? (id) => projects.pick(id) : undefined}
+                    onOpenTeam={(_, id) => { setTeamId(id); setLaneId(null); setMainMode('board'); }} /></div>
+                : panel === 'term' && projectId ? <div className={classes.panelFill}><InteractiveTerminal key={projectId} project={projectId} /></div> : (
                 <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
               {panel === 'changes' && current && taskChanges.files.length > 0 ? (
                 <>
@@ -746,7 +753,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <div className={classes.tbRight}>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
-          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={mainMode === 'pa'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'pa' ? 'home' : 'pa')); setLaneId(null); }} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
+          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={paOpen} onClick={() => pickPanel('pa')} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
@@ -815,12 +822,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <main className={classes.main}>
             {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
             {drawerOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" />}
-            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'pa' ? (
-              <div className={classes.body}>
-                <PaScreen overview={pa} chat={paChat} recommendations={attention.filter((a) => a.key.startsWith('pa:'))} currentProject={projectId} onSwitchProject={projects ? (id) => projects.pick(id) : undefined}
-                  onOpenTeam={(_, id) => { setTeamId(id); setLaneId(null); setMainMode('board'); }} />
-              </div>
-            ) : mainMode === 'board' && team ? (
+            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
               <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
                 onOpenTask={openTask} onOpenChat={(id, title, project) => { setSessionOpen((previous) => ({ id, project, title, nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode('sessions'); }}
