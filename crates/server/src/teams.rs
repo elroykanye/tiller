@@ -322,6 +322,23 @@ mod starter_model_tests {
         resolve_starter_models(&mut unknown, &json!({"default_gpt":""}));
         assert_eq!(unknown["templates"][0]["spec"]["managerModel"]["id"], "");
     }
+
+    #[tokio::test]
+    async fn opposite_vendor_reviewer_uses_pis_model_or_reports_it_missing() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let team = json!({"managerModel":{"provider":"openai-codex","id":"author"},"tasks":[],"lanes":[],"limits":{"exhaustion":"pause"},"budget":{"used":0,"limit":100}});
+        let lane = json!({"id":"review","model":{"strategy":"opposite_vendor"}});
+        assert!(desired_model(&runner.app, &team, Some(&lane)).is_err());
+        *runner.app.model_catalog.lock().await = Some((std::time::Instant::now(), json!({"claude":["actual-review-model"],"default_claude":"actual-review-model"})));
+        let model = desired_model(&runner.app, &team, Some(&lane)).unwrap();
+        assert_eq!(model.provider, "claude-code-cli");
+        assert_eq!(model.id, "actual-review-model");
+        let mut settings = runner.app.engine.settings();
+        settings.profiles.review.claude_model = Some("stale-review-model".into());
+        runner.app.engine.save_settings(settings).unwrap();
+        assert_eq!(desired_model(&runner.app, &team, Some(&lane)).unwrap().id, "actual-review-model");
+    }
 }
 
 #[cfg(test)]
@@ -437,7 +454,7 @@ fn desired_model(
         let author: tiller_teams::Model =
             serde_json::from_value(author.clone()).map_err(|_| "Missing author model")?;
         let settings = app.engine.settings();
-        let (provider, name, vendor) = if platform(&author)? == "GPT" {
+        let (provider, name, default_key, choices_key) = if platform(&author)? == "GPT" {
             (
                 "claude-code-cli",
                 settings
@@ -445,18 +462,25 @@ fn desired_model(
                     .review
                     .claude_model
                     .or(settings.claude_model),
-                "Claude",
+                "default_claude",
+                "claude",
             )
         } else {
             (
                 "openai-codex",
                 settings.profiles.review.gpt_model.or(settings.gpt_model),
-                "GPT",
+                "default_gpt",
+                "gpt",
             )
         };
+        let selected = app.model_catalog.try_lock().ok().and_then(|catalog| catalog.as_ref().and_then(|(_, value)| {
+            let choices = value[choices_key].as_array()?;
+            name.filter(|id| choices.iter().any(|choice| choice == id))
+                .or_else(|| value[default_key].as_str().filter(|id| !id.is_empty() && choices.iter().any(|choice| choice == id)).map(str::to_owned))
+        }));
         tiller_teams::Model {
             provider: provider.into(),
-            id: name.unwrap_or_else(|| Engine::default_model(vendor)),
+            id: selected.ok_or("Pi has no available model for the opposite-vendor reviewer. Refresh its model catalog or select a review model.")?,
         }
     } else {
         serde_json::from_value(requested.clone()).map_err(|_| "Choose an exact model")?
@@ -485,6 +509,12 @@ async fn bind(
         .and_then(|l| l["nextSessionId"].as_str())
         .or(lane_id)
         .unwrap_or(team_id);
+    if lane.is_some_and(|lane| lane["model"]["strategy"] == "opposite_vendor")
+        && app.model_catalog.lock().await.as_ref().is_none_or(|(at, value)| at.elapsed() >= std::time::Duration::from_secs(30) || value["error"].is_string())
+    {
+        let catalog = app.engine.subscription_models().await?;
+        *app.model_catalog.lock().await = Some((std::time::Instant::now(), json!(catalog)));
+    }
     let model = desired_model(app, team, lane)?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
