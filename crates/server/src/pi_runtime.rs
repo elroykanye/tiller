@@ -88,6 +88,38 @@ pub(super) async fn cache_report(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct SkillToggle { path: String, enabled: bool }
+pub(super) async fn toggle_skill(State(app): State<Arc<App>>, Path(id): Path<String>, headers: HeaderMap, Json(input): Json<SkillToggle>) -> ResultJson {
+    origin(&app,&headers)?;
+    let root=project_root(&app,&id).await?;
+    let _guard=app.connector_update.lock().await;
+    let inventory=app.engine.pi_inventory(&root).ok_or_else(||error(StatusCode::CONFLICT,"Start a Pi turn in this project to discover skills first."))?;
+    if !inventory.resources.iter().any(|resource|resource.kind=="skill" && matches!(resource.status.as_str(),"loaded"|"disabled") && resource.path.as_deref()==Some(input.path.as_str())) {
+        return Err(error(StatusCode::NOT_FOUND,"Pi did not report this skill for the project."));
+    }
+    let file=app.runtime.join("pi-skill-overrides.json");
+    let mut overrides:std::collections::BTreeMap<String,Vec<String>>=match std::fs::read(&file) {
+        Ok(bytes) if bytes.len()<=1024*1024=>serde_json::from_slice(&bytes).map_err(|_|error(StatusCode::CONFLICT,"Skill settings are invalid."))?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Default::default(),
+        _=>return Err(error(StatusCode::CONFLICT,"Skill settings are unavailable.")),
+    };
+    let paths=overrides.entry(id.clone()).or_default();
+    let relative = std::path::Path::new(&input.path).strip_prefix(&root).ok()
+        .and_then(|path|path.to_str()).filter(|path|!path.is_empty()).map(|path|format!("project:{path}"));
+    paths.retain(|path|path!=&input.path && relative.as_ref()!=Some(path));
+    if !input.enabled {
+        if paths.len()+if relative.is_some(){2}else{1}>256{return Err(error(StatusCode::BAD_REQUEST,"This project has too many disabled skills."));}
+        paths.push(input.path.clone());
+        if let Some(relative)=relative {paths.push(relative);}
+    }
+    if paths.is_empty(){overrides.remove(&id);}
+    let bytes=serde_json::to_vec(&overrides).map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not encode skill settings."))?;
+    super::continuity::atomic(&file,&bytes).map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not save skill settings."))?;
+    Ok(Json(json!({"path":input.path,"enabled":input.enabled,"applies":"next_turn"})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ResourcePreview {
     kind: String,
     path: String,

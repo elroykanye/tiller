@@ -70,6 +70,11 @@ fn projectless_run_accepts_a_third_pi_provider_and_exact_model() {
 }
 
 #[test]
+fn pi_skill_toggle_changes_the_next_turn_and_inventory() {
+    run_managed_chat_fixture("pi_skill_toggle_changes_the_next_turn_and_inventory", ManagedFixture::SkillToggle);
+}
+
+#[test]
 fn managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters() {
     run_managed_chat_fixture(
         "managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters",
@@ -243,6 +248,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    SkillToggle,
     CustomProvider,
     CustomProviderFolderless,
     Script,
@@ -365,6 +371,13 @@ export default pi => {{
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
                     if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
                     return fixture_completion(messages.len(),None,"Script fixture finished.").into_response();
+                }
+                if scenario==ManagedFixture::SkillToggle {
+                    let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    let system=messages.iter().filter(|m|m["role"]=="system").map(|m|m["content"].to_string()).collect::<String>();
+                    if latest.contains("skill-before") || latest.contains("skill-restored") {assert!(system.contains("fixture-skill"),"Skill missing from Pi system prompt: {system}");}
+                    if latest.contains("skill-after") {assert!(!system.contains("fixture-skill"),"Disabled skill remained in Pi prompt: {system}");}
+                    return fixture_completion(messages.len(),None,if latest.contains("skill-before") {"First skill turn done."} else if latest.contains("skill-restored") {"Restored skill turn done."} else {"Second skill turn done."}).into_response();
                 }
                 if scenario==ManagedFixture::CustomProviderFolderless {
                     return fixture_completion(messages.len(),None,"Third provider completed." ).into_response();
@@ -700,8 +713,8 @@ export default pi => {{
         assets.join("tiller-pi-launch.json"),
         json!({
             "gpt_model":"fixture-chat","claude_model":"fixture-chat","offline_catalog":true,
-            "context_files":false,"project_resources":false,"native_mcp":false,
-            "extensions":false,"skills":false,"capture_requests":false
+            "context_files":false,"project_resources":scenario==ManagedFixture::SkillToggle,"native_mcp":false,
+            "extensions":false,"skills":scenario==ManagedFixture::SkillToggle,"capture_requests":false
         })
         .to_string(),
     )
@@ -739,6 +752,42 @@ export default pi => {{
         }}).await.expect("Pi script did not finish");
         if scenario == ManagedFixture::ScriptDeny { assert!(!folder.join("script-result.txt").exists()); } else { assert_eq!(fs::read_to_string(folder.join("script-result.txt")).unwrap(),"done"); }
         server.abort(); return;
+    }
+    if scenario == ManagedFixture::SkillToggle {
+        let folder=root.join("skill-project"); let skill=folder.join(".pi/skills/fixture-skill/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();fs::write(&skill,"---\nname: fixture-skill\ndescription: A fixture skill for testing.\n---\n# Fixture skill\n").unwrap();
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let project=project["id"].as_str().unwrap();
+        request(&router,&format!("/api/projects/{project}/pi/trust"),Some(json!({"decision":"allow"}))).await;
+        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+        let chat=chat["id"].as_str().unwrap();
+        let send=|text|json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-before"))).await;
+        let inventory_url=format!("/api/projects/{project}/pi/resources");
+        let skill_path=skill.to_string_lossy().to_string();
+        tokio::time::timeout(Duration::from_secs(40),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let inventory=request(&router,&inventory_url,None).await;
+            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="loaded")) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Pi did not report the loaded fixture skill");
+        request(&router,&format!("/api/projects/{project}/pi/skills"),Some(json!({"path":skill_path,"enabled":false}))).await;
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-after"))).await;
+        tokio::time::timeout(Duration::from_secs(40),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let inventory=request(&router,&inventory_url,None).await;
+            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false && c["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Second skill turn done."))) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="disabled")) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Pi did not exclude the disabled skill on its next turn");
+        request(&router,&format!("/api/projects/{project}/pi/skills"),Some(json!({"path":skill_path,"enabled":true}))).await;
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-restored"))).await;
+        tokio::time::timeout(Duration::from_secs(40),async {loop {
+            let state=request(&router,"/api/state",None).await;
+            let inventory=request(&router,&inventory_url,None).await;
+            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false && c["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Restored skill turn done."))) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="loaded")) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Pi did not restore the enabled skill on its next turn");
+        server.abort();return;
     }
     if scenario == ManagedFixture::CustomProviderFolderless {
         let (invalid,_) = call(&router,"/api/runs",Some(json!({"task":"Explain the fixture","model":"fixture-provider","model_id":"unknown-model"}))).await;

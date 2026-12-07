@@ -7070,6 +7070,7 @@ impl Runner {
                     get(pi_runtime::inventory),
                 )
                 .route("/api/projects/{id}/pi/cache", get(pi_runtime::cache_report))
+                .route("/api/projects/{id}/pi/skills", post(pi_runtime::toggle_skill))
                 .route(
                     "/api/projects/{id}/pi/setting",
                     post(pi_project_options::field),

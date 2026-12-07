@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import {installProjectRules} from './project-rules.mjs';
+import {installSkillToggles} from './skill-toggle.mjs';
 import { observeCacheWarming } from './pi-cache.mjs';
 import { observedMcp, observedPackages, observedRules, packageSourceLabel } from './pi-inventory.mjs';
 import { installLiveInputReceipts } from './live-input.mjs';
@@ -22,6 +23,7 @@ if(process.env.TILLER_NATIVE_SESSION_DIR){
   };
 }
 installProjectRules(DefaultResourceLoader,AgentSession);
+installSkillToggles(DefaultResourceLoader,AgentSession);
 const overrides = JSON.parse(process.env.TILLER_PI_OVERRIDES || '{}');
 delete process.env.TILLER_PI_OVERRIDES;
 
@@ -222,6 +224,7 @@ if (process.env.TILLER_PI_INVENTORY === '1') {
         .map(file => resource('system prompt', basename(file.path), file.path)),
       ...extensions.extensions.map(item => resource('extension', basename(item.path), item.path, item.sourceInfo)),
       ...skills.skills.map(item => resource('skill', item.name, item.filePath, item.sourceInfo, item.description)),
+      ...(this.tillerDisabledSkills||[]).map(item => ({...resource('skill', item.name, item.filePath, item.sourceInfo, item.description),status:'disabled',description:'Disabled for this project in Tiller.'})),
       ...prompts.prompts.map(item => resource('prompt', item.name, item.filePath, item.sourceInfo, item.description)),
       ...themes.themes.map(item => resource('theme', item.name, item.path ?? item.sourceInfo?.path, item.sourceInfo)),
     ].filter(Boolean);
@@ -275,6 +278,7 @@ if (process.env.TILLER_PI_INVENTORY === '1') {
       },
     }) + '\n');
   }
+  globalThis[Symbol.for('tiller.pi.runtime.reportInventory')] = reportInventory;
   const reload = DefaultResourceLoader.prototype.reload;
   DefaultResourceLoader.prototype.reload = async function (...args) {
     await reload.apply(this, args);

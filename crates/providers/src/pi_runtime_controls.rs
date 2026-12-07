@@ -340,6 +340,7 @@ impl Engine {
             .arg(self.assets.join("pi-runtime.mjs"))
             .arg(pi.sdk.with_file_name("cli.js"))
             .env("WORKBENCH_PI_SDK", &pi.sdk)
+            .env("TILLER_PI_SKILL_OVERRIDES", self.assets.parent().expect("profile").join("pi-skill-overrides.json"))
             .env(
                 "TILLER_PI_OVERRIDES",
                 serde_json::to_string(options).expect("runtime options serialize"),
