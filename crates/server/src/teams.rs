@@ -176,27 +176,7 @@ pub(super) async fn snapshot(
             if let Some(channel) = team["channel"].as_array_mut() { channel.extend(streams); }
         }
         let occupied = tiller_teams::occupied_slots(team);
-        let limit = team["limits"]["slots"].as_u64().unwrap_or(0);
-        team["capacity"] = json!({"occupied":occupied,"limit":limit});
-        if team["state"] == "active" && occupied as u64 >= limit {
-            let waiting: Vec<_> = team["lanes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| {
-                    (l["state"] == "idle"
-                        && l["taskId"].is_null()
-                        && l["mailSlot"].is_null()
-                        && tiller_teams::next_task(team, l["id"].as_str()?).is_some())
-                    .then_some(i)
-                })
-                .collect();
-            for i in waiting {
-                team["lanes"][i]["state"] = json!("queued");
-                team["lanes"][i]["queueReason"] = json!("slot_limit");
-            }
-        }
+        team["capacity"] = json!({"occupied":occupied,"limit":null});
         let mut sessions = Vec::new();
         for lane in team["lanes"].as_array_mut().unwrap() {
             for previous in lane["previousSessions"]
@@ -2017,7 +1997,7 @@ pub(super) async fn native(
             ) {
                 Ok(_) => Ok(json!({"allowed":true,"turnSlot":key})),
                 Err(Error::Conflict(_)) => Ok(
-                    json!({"allowed":false,"reason":"All team slots are occupied. Retry this turn when a slot is free."}),
+                    json!({"allowed":false,"reason":"This lane is already handling another turn or is unavailable."}),
                 ),
                 Err(e) => Err(format!("{e:?}")),
             }
@@ -2139,7 +2119,7 @@ fn team_status(team: &Value, lane: Option<&str>, args: &Value) -> Result<Value, 
             .find(|l| l["id"].as_str() == lane);
         return Ok(
             json!({"id":team["id"],"name":team["name"],"state":team["state"],"revision":team["revision"],"managerId":team["manager"]["id"],
-            "rules":team["rules"],"budget":team["budget"],"capacity":{"occupied":tiller_teams::occupied_slots(team),"limit":team["limits"]["slots"]},
+            "rules":team["rules"],"budget":team["budget"],"capacity":{"occupied":tiller_teams::occupied_slots(team),"limit":null},
             "planApproved":team["plan"]["approved"]==true,"lane":own.map(|l|json!({"id":l["id"],"name":l["name"],"scope":l["scope"],"mode":l["mode"],"taskId":l["taskId"]})),
             "laneCount":team["lanes"].as_array().map(Vec::len),"taskCount":team["tasks"].as_array().map(Vec::len),
             "pendingDecisions":team["inbox"].as_array().into_iter().flatten().filter(|i|i["status"]=="pending").count()}),
@@ -2225,11 +2205,6 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                 return Ok(());
             }
             let Some(task) = next_task else { continue };
-            if tiller_teams::occupied_slots(team)
-                >= team["limits"]["slots"].as_u64().unwrap_or(0) as usize
-            {
-                continue;
-            }
             let task_id = task["id"].as_str().unwrap();
             // A competing reader must win the same database reservation before any Pi process starts.
             let event = tiller_teams::RuntimeEvent::Claim {

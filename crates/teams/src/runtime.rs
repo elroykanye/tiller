@@ -250,7 +250,6 @@ pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
                     .is_some_and(|p| {
                         lane["session"]["model"] == team["limits"]["smallerModels"][p]
                     })))
-        && occupied_slots(team) < team["limits"]["slots"].as_u64().unwrap_or(0) as usize
 }
 fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
@@ -658,10 +657,6 @@ pub(crate) fn apply(
                 return Err(conflict("An active, approved plan is required"));
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
-            let occupied = occupied_slots(team);
-            if occupied >= team["limits"]["slots"].as_u64().unwrap() as usize {
-                return Err(conflict("No free team slot"));
-            }
             let full = consumed(&team["budget"]);
             let fallback = team["limits"]["smallerModels"].clone();
             let smaller = team["limits"]["exhaustion"] == "smaller";

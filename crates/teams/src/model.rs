@@ -52,6 +52,7 @@ pub enum Exhaustion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default)]
     pub slots: u8,
     pub daily_tokens: u64,
     pub exhaustion: Exhaustion,
@@ -146,12 +147,11 @@ impl TeamSpec {
     pub fn validate(&self) -> Result<(), String> {
         self.manager_model.validate()?;
         if !text(&self.name, 128)
-            || !(1..=5).contains(&self.limits.slots)
             || self.limits.daily_tokens == 0
             || self.limits.timezone.parse::<Tz>().is_err()
             || self.lanes.len() > 100
         {
-            return Err("Invalid name, slot limit, token budget, time zone or lane count".into());
+            return Err("Invalid name, token budget, time zone or lane count".into());
         }
         for (provider, model) in &self.limits.smaller_models {
             model.validate()?;

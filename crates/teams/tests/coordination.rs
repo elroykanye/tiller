@@ -130,7 +130,7 @@ fn pi_replies_and_failures_are_linked_and_replayed_once() {
     }, clock).is_err());
 }
 #[test]
-fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
+fn lanes_run_concurrently_without_sharing_a_slot() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let mut spec = starter(&store, "project", "two");
@@ -221,10 +221,7 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
         epoch: "writer-a".into(),
     };
     store.record("project", team, "wake", wake, clock).unwrap();
-    assert!(matches!(
-        store.record("project", team, "occupied-by-message", claim(0), clock),
-        Err(Error::Conflict(_))
-    ));
+    let first = store.record("project", team, "claim0", claim(0), clock).unwrap();
     let finish = |epoch: &str| RuntimeEvent::MailEnded {
         lane_id: lanes[1].clone(),
         key: "team-letter-a".into(),
@@ -243,9 +240,6 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
             clock,
         )
         .unwrap();
-    let first = store
-        .record("project", team, "claim0", claim(0), clock)
-        .unwrap();
     assert_eq!(
         store
             .record("project", team, "claim0", claim(0), clock)
@@ -256,10 +250,8 @@ fn unapproved_plan_cannot_claim_and_retries_cannot_double_use_a_slot() {
     command(&store, "change-running-mode", Some(team), current["revision"].as_u64(),
         json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"mode":"plan_first"}})).unwrap();
     assert_eq!(store.team("project", team).unwrap()["lanes"][0]["mode"], "plan_first");
-    assert!(matches!(
-        store.record("project", team, "claim1", claim(1), clock),
-        Err(Error::Conflict(_))
-    ));
+    store.record("project", team, "claim1", claim(1), clock).unwrap();
+    assert!(matches!(store.record("project", team, "duplicate-claim", claim(0), clock), Err(Error::Conflict(_))));
 }
 
 #[test]
