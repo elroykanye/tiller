@@ -1,4 +1,5 @@
-// Small shared pieces of the Calm frame: the Tiller mark, drawn state symbols and key caps.
+// Small shared pieces of the Calm frame: the Tiller mark, drawn state symbols, key caps and segmented choices.
+import { Kbd as MantineKbd, SegmentedControl } from '@mantine/core';
 import type { ReactNode } from 'react';
 import type { TaskState } from './sample';
 
@@ -16,22 +17,14 @@ export function StateSymbol({ state }: { state: TaskState }) {
   return <span className={`c-sym c-sym-${state}`} aria-hidden="true" />;
 }
 
+/** A key cap (Mantine Kbd, DESIGN.md mono 11px). */
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="c-kbd">{children}</kbd>;
+  return <MantineKbd size="xs">{children}</MantineKbd>;
 }
 
-
-/** A segmented choice (radiogroup), e.g. Light / Dark or the sidebar grouping. */
+/** A segmented choice (Mantine SegmentedControl: a raised pill on a sunk track), e.g. Light / Dark or the sidebar grouping. */
 export function Segmented<T extends string>({ label, options, value, onChange }: {
   label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
 }) {
-  return (
-    <div className="c-seg" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className="c-seg-opt" onClick={() => onChange(o.value)}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
+  return <SegmentedControl aria-label={label} size="xs" fullWidth data={options} value={value} onChange={(v) => onChange(v as T)} />;
 }

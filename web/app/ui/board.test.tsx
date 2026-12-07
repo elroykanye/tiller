@@ -2,7 +2,7 @@
 // engine command; nothing on the board changes state by itself.
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';

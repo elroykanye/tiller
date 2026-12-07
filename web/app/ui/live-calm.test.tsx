@@ -1,6 +1,6 @@
 // The app at /?project=<id> reads the engine; the frame then has every route, so Send, queue, stop and review are live.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import { LiveCalm } from './live-calm';
 import { mockSnapshot } from './teams-mock';
 import type { TeamsClient } from './teams-client';

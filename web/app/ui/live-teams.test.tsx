@@ -1,7 +1,7 @@
 // The live data source for the app: the snapshot and each task's session from the engine, and the frame routes posting
 // to the engine (send, steer, queue, stop, review, answers). Read with a fake client, never a live server.
 import { describe, expect, it, vi } from 'vitest';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from './test-render';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, SessionInput, Snapshot, SoloConversation } from '../../lib/teams-api';
 import { useLiveTeams } from './live-teams';
 import { mockSnapshot } from './teams-mock';

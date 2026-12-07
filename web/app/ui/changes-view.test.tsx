@@ -1,7 +1,7 @@
 // The Changes tab: the files a task edited (verified by Pi), each file's diff, and for a task ready for review the
 // Accept and Return actions, sent as review_task through a route the frame passes only when the engine has one.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { ChangesView } from './changes-view';
 import { parseUnifiedDiff } from './conversation';

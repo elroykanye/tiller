@@ -111,6 +111,14 @@ fn smoke(folder: &std::path::Path) {
                 }
                 return;
             }
+            // DRAG x1 y1 x2 y2: press at the first point, move to the second in steps, release (a real pointer drag).
+            if let Some(points) = body.strip_prefix("DRAG ") {
+                let p: Vec<i32> = points.split(' ').map(|n| n.parse::<i32>().expect("DRAG x1 y1 x2 y2")).collect();
+                assert_eq!(p.len(), 4, "DRAG x1 y1 x2 y2");
+                let (_, left, top) = point_window.window().expect("a realized window").origin();
+                std::thread::spawn(move || real_drag(left + p[0], top + p[1], left + p[2], top + p[3]));
+                return;
+            }
             if let Some(point) = body.strip_prefix("POINT ") {
                 let mut xy = point.split(' ').map(|n| n.parse::<i32>().expect("POINT x y"));
                 let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
@@ -213,6 +221,31 @@ fn real_click(x: i32, y: i32) {
         std::thread::sleep(Duration::from_millis(150));
         (xtst.XTestFakeButtonEvent)(display, 1, 1, 0);
         (xlib.XFlush)(display);
+        std::thread::sleep(Duration::from_millis(60));
+        (xtst.XTestFakeButtonEvent)(display, 1, 0, 0);
+        (xlib.XFlush)(display);
+        (xlib.XCloseDisplay)(display);
+    }
+}
+
+/// One left-button drag between two root-window points through XTest: move, press, move in steps, release.
+fn real_drag(x1: i32, y1: i32, x2: i32, y2: i32) {
+    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
+    let xlib = Xlib::open().expect("libX11 for real pointer input");
+    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        assert!(!display.is_null(), "real pointer input needs an X11 display");
+        (xtst.XTestFakeMotionEvent)(display, -1, x1, y1, 0);
+        (xlib.XFlush)(display);
+        std::thread::sleep(Duration::from_millis(150));
+        (xtst.XTestFakeButtonEvent)(display, 1, 1, 0);
+        (xlib.XFlush)(display);
+        for step in 1..=10 {
+            std::thread::sleep(Duration::from_millis(30));
+            (xtst.XTestFakeMotionEvent)(display, -1, x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10, 0);
+            (xlib.XFlush)(display);
+        }
         std::thread::sleep(Duration::from_millis(60));
         (xtst.XTestFakeButtonEvent)(display, 1, 0, 0);
         (xlib.XFlush)(display);

@@ -1,6 +1,6 @@
 // The side panels that read the engine for the open project: Files, Search, Terminal and Integrations.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { FilesPanel, IntegrationsPanel, SearchPanel, TerminalPanel } from './panels';
 

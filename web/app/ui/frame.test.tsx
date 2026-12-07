@@ -1,7 +1,7 @@
 // The Calm frame (DESIGN.md "Layout"): title bar, sidebar, main pane, right panel with its icon strip, status bar; Light and
 // Dark; and the global keys the prototype has (Ctrl K, Ctrl N, Ctrl ,, Ctrl \, Esc).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -62,12 +62,26 @@ describe('the Calm frame', () => {
     }
   });
 
-  it('starts in Light and switches to Dark from the title bar, and remembers it', async () => {
-    const { user, root } = setup();
-    expect(root).toHaveAttribute('data-theme', 'light');
+  // Plan 2a: Mantine's colour scheme replaces the frame's own theme state, under the key the app always used.
+  it('starts in Light and switches to Dark from the title bar through Mantine\'s colour scheme, and remembers it', async () => {
+    const { user } = setup();
+    expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'light');
     await user.click(screen.getByRole('button', { name: 'Switch to Dark' }));
-    expect(root).toHaveAttribute('data-theme', 'dark');
+    expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'dark');
     expect(localStorage.getItem('tiller.theme')).toBe('dark');
+    expect(screen.getByRole('button', { name: 'Switch to Light' })).toBeInTheDocument();
+  });
+
+  it('opens in Dark when Dark was saved before Mantine, from the same stored value', () => {
+    localStorage.setItem('tiller.theme', 'dark');
+    setup();
+    expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'dark');
+    expect(screen.getByRole('button', { name: 'Switch to Light' })).toBeInTheDocument();
+  });
+
+  it('gives no element its own theme attribute: the scheme lives on the document only', () => {
+    const { root } = setup();
+    expect(root).not.toHaveAttribute('data-theme');
   });
 
   it('opens the command menu with Ctrl K and closes it with Esc', async () => {

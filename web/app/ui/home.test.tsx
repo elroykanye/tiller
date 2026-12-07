@@ -1,7 +1,7 @@
 // The app opens on the project from ?project=, else the one picked last, else the newest live project. With none it
 // shows the empty state with Add project. Projects are added and switched in place; nothing leaves the app.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Project } from '../../lib/runner';
 import { SELECTION_KEY, resolveProject } from './home';

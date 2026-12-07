@@ -1,6 +1,6 @@
 // The lane panel (prototype: lanePanel, bindLanePanel). Each change submits edit_lane; controls submit lane commands.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
@@ -132,6 +132,7 @@ describe('LanePanel', () => {
   });
   it('renders nothing for a lane that is gone', () => {
     const { container } = render(<LanePanel team={team()} laneId="nope" dispatch={vi.fn()} onClose={vi.fn()} onMessage={vi.fn()} models={models} />);
-    expect(container.innerHTML).toBe('');
+    // The provider's own style tag aside, nothing is rendered.
+    expect(container.querySelector(':not(style)')).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 // The team channel (prototype: drawChan, chanSend). Letters come from team.channel; sending submits a message command.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';

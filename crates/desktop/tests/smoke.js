@@ -27,7 +27,10 @@ const openPanel = async label => {
   return sidePanel();
 };
 const sheet = name => document.querySelector(`[role="dialog"][aria-label="${name}"]`);
-const chip = () => document.querySelector('button.c-proj');
+const chip = () => document.querySelector('header button[aria-label^="Project "], header button[aria-label="Choose project"]');
+// A Mantine segmented choice: a visually hidden radio input whose visible part is its label.
+const segment = (root, text) => [...root.querySelectorAll('input[type="radio"]')].find(r => r.labels?.[0]?.textContent.trim() === text);
+const sidebarNewTask = () => [...document.querySelectorAll('nav[aria-label="Tasks"] button')].find(b => b.textContent.trim().startsWith('New task'));
 const settingsButton = () => document.querySelector('button[aria-label="Settings (Ctrl ,)"]');
 const projectsMenu = async () => {
   chip().click();
@@ -70,9 +73,9 @@ async function realInput() {
   await shot('real-newtask-light');
   const start = named(dialog, 'button', 'Start task');
   if (!start.disabled) throw Error('Start task is on with an empty task');
-  const claude = [...dialog.querySelectorAll('[role="radio"]')].find(r => r.textContent === 'Claude');
-  await realClick(claude, 'Claude in the New task sheet');
-  await waitFor(() => claude.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new task');
+  const claude = segment(dialog, 'Claude');
+  await realClick(claude?.labels[0], 'Claude in the New task sheet');
+  await waitFor(() => claude.checked, 'A real click did not pick Claude for the new task');
   await realClick(named(dialog, 'button', 'Close'), 'Close on the New task sheet');
   await waitFor(() => !sheet('New task'), 'Close did not close the New task sheet');
   // The bell, at its centre and at its left edge next to the spend meter; then its neighbour, the theme toggle.
@@ -86,9 +89,9 @@ async function realInput() {
   }
   const theme = () => document.querySelector('button[aria-label^="Switch to"]');
   await realClick(theme(), 'the theme toggle', 'right-edge');
-  await waitFor(() => document.querySelector('[data-calm-root]').dataset.theme === 'dark', 'The theme toggle did not switch to dark on a real click');
+  await waitFor(() => document.documentElement.getAttribute('data-mantine-color-scheme') === 'dark', 'The theme toggle did not switch to dark on a real click');
   await realClick(theme(), 'the theme toggle');
-  await waitFor(() => document.querySelector('[data-calm-root]').dataset.theme === 'light', 'The theme toggle did not switch back to light');
+  await waitFor(() => document.documentElement.getAttribute('data-mantine-color-scheme') === 'light', 'The theme toggle did not switch back to light');
   // The project chip opens its menu; a real click outside it dismisses it.
   await realClick(chip(), 'the project chip');
   await waitFor(() => document.querySelector('[role="menu"][aria-label="Projects"]'), 'The chip did not open the Projects menu on a real click');
@@ -215,10 +218,15 @@ async function calmSmoke() {
     throw Error('The picked project was not remembered');
   trace('Switched projects from the chip (' + items.join(', ') + ') and the pick was remembered');
 
+  await panes();
   await soloTask();
 
-  named(document, 'button', 'Switch to Dark').click();
-  await waitFor(() => named(document, 'button', 'Switch to Light'), 'The dark theme did not apply');
+  // Plan 2a: the theme is Mantine's colour scheme, kept under tiller.theme; switched with a real click.
+  await realClick(named(document, 'button', 'Switch to Dark'), 'Switch to Dark in the title bar');
+  await waitFor(() => named(document, 'button', 'Switch to Light') && document.documentElement.getAttribute('data-mantine-color-scheme') === 'dark',
+    'The dark theme did not apply through Mantine: ' + document.documentElement.getAttribute('data-mantine-color-scheme'));
+  if (localStorage.getItem('tiller.theme') !== 'dark') throw Error('The dark theme was not kept under tiller.theme: ' + localStorage.getItem('tiller.theme'));
+  trace('Switch to Dark (real click) set Mantine\'s colour scheme to dark and kept it under tiller.theme');
   for (const label of ['Files', 'Search', 'Changes', 'Terminal', 'Integrations']) {
     await openPanel(label);
     await shot(label.toLowerCase() + '-dark');
@@ -235,13 +243,37 @@ async function calmSmoke() {
   window.ipc.postMessage('PASS');
 }
 
+// Plan 2a and 3.2: the task list, main pane and side panel resize by dragging their dividers, and the sizes are saved.
+// A real pointer drag (XTest press, move, release) on the task list divider, then back.
+async function panes() {
+  const nav = document.querySelector('nav[aria-label="Tasks"]');
+  const divider = await waitFor(() => document.querySelector('[role="separator"][aria-label="Resize the task list"]'), 'No divider beside the task list');
+  if (!document.querySelector('[role="separator"][aria-label="Resize the side panel"]')) throw Error('No divider beside the side panel');
+  await shot('frame-light');
+  const key = 'react-resizable-panels:tiller.panes:side:main:right';
+  const drag = async (dx, why) => {
+    const r = divider.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    const before = nav.getBoundingClientRect().width;
+    window.ipc.postMessage(`DRAG ${x} ${y} ${x + dx} ${y}`);
+    const after = await waitFor(() => { const w = nav.getBoundingClientRect().width; return Math.abs(w - before - dx) <= 12 && w; },
+      `${why}: dragging the task list divider by ${dx}px moved it from ${before} to ${nav.getBoundingClientRect().width}`, 60);
+    return [before, after];
+  };
+  const [w0, w1] = await drag(80, 'Widen');
+  const saved = await waitFor(() => localStorage.getItem(key), 'The widened layout was not saved under ' + key);
+  await shot('frame-panes-widened');
+  const [, w2] = await drag(-80, 'Narrow back');
+  trace(`Dragged the task list divider with the real pointer: ${Math.round(w0)}px to ${Math.round(w1)}px (saved ${saved}) and back to ${Math.round(w2)}px`);
+}
+
 // Audit #6: a solo task started from New task opens its own conversation with what you asked, and a follow-up reaches
 // the engine, whose answer (accepted, or the reason it was not sent) shows where it was typed. Clicks are real pointer
 // input; text is set as typing would set it.
 async function soloTask() {
   const main = document.querySelector('main');
   const title = 'Write notes.txt with one line.';
-  await realClick(document.querySelector('button.c-newtask'), 'New task in the sidebar');
+  await realClick(sidebarNewTask(), 'New task in the sidebar');
   const dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet');
   inputValue(dialog.querySelector('#c-newtask-text'), title);
   await realClick(named(dialog, 'button', 'Start task'), 'Start task for a solo task');

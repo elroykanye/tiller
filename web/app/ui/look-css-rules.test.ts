@@ -8,12 +8,21 @@ const ruleFor = (text: string, selector: string) => text.split('}').find((r) => 
 
 describe('selected and clipped states', () => {
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
-    expect(ruleFor(css('look.css'), ".c-ib[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
+    expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
   });
   it('the lane permissions tag is cut short with an ellipsis inside the card', () => {
     const rule = ruleFor(css('look-team.css'), '.c-rule-tag');
     expect(rule).toMatch(/text-overflow:\s*ellipsis/);
     expect(rule).toMatch(/overflow:\s*hidden/);
     expect(rule).toMatch(/min-width:\s*0/);
+  });
+});
+
+describe('old rules never undo Mantine (plan 2a)', () => {
+  // 8 Dec frames: the bare-button reset in look.css loaded after Mantine and wiped New task's teal fill.
+  it('the bare-button reset skips Mantine controls', () => {
+    const resets = css('look.css').split('\n').filter((l) => /:where\(button/.test(l));
+    expect(resets.length).toBeGreaterThan(0);
+    for (const r of resets) expect(r).toMatch(/button:not\(\[class\*='mantine-'\]\)/);
   });
 });

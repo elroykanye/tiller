@@ -1,7 +1,7 @@
 // Settings in the Calm frame (prototype settings.png): Pi and Tiller groups. Every value shown is read from the local
 // runner; a route that fails says so, and a setting with no route says where it lives instead of offering a dead control.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmSettings, SETTINGS_GROUPS } from './settings';
 
