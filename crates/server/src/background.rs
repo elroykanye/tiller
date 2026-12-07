@@ -176,6 +176,9 @@ async fn start_process(
 }
 
 pub(super) async fn list(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
+    if !app.data.lock().await.chats.iter().any(|chat| chat.id == id) {
+        return Err(error(StatusCode::NOT_FOUND, "Chat not found."));
+    }
     let tasks = app.background.manager.list(&id).await;
     Ok(Json(json!({"tasks":tasks})))
 }
