@@ -168,6 +168,8 @@ button.c-lname:hover { color: var(--teal); }
 .c-au td { display: flex; flex-direction: column; justify-content: center; padding: 7px 4px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
 .c-au .c-seg { /* prototype .au .seg: the control itself is 236px; its cell adds 4px each side. */ width: 236px; box-sizing: border-box; }
 .c-au small { display: block; color: var(--ink-3); font-size: 11px; }
+.c-au td > span, .c-au small { /* WebKit rounds each line box to a whole pixel (19.375 to 19, 17.05 to 17: native frame 140 rows 51 against the
+  prototype's 51.4); a min-height of one line keeps the exact height and still lets a long label wrap. */ display: block; min-height: 1.55em; }
 .c-au [data-auth='manager'][aria-checked='true'] { background: var(--teal-soft); color: var(--teal); }
 .c-au [data-auth='ask'][aria-checked='true'] { background: var(--orange-soft); color: var(--orange); }
 .c-au [data-auth='never'][aria-checked='true'] { background: var(--wash); color: var(--red); }

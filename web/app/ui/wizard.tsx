@@ -179,7 +179,7 @@ export function TeamWizard(props: TeamWizardProps) {
       <table className="c-au" role="table" aria-label="Who decides"><tbody role="rowgroup">
         {AUTH.map((r) => (
           <tr key={r.k} role="row">
-            <td role="cell">{r.label}{r.detail && <small>{r.detail}</small>}</td>
+            <td role="cell"><span>{r.label}</span>{r.detail && <small>{r.detail}</small>}</td>
             <td role="cell">
               <div className="c-seg" role="radiogroup" aria-label={r.label}>
                 {(['manager', 'ask', 'never'] as Authority[]).map((v) => (

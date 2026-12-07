@@ -288,6 +288,7 @@ describe('Who decides (wizard step 4, prototype .au)', () => {
     expect(ruleFor(css('look-team.css'), '.c-au .c-seg')).toMatch(/width:\s*236px/);
     expect(ruleFor(css('look-team.css'), '.c-au tr')).toMatch(/display:\s*grid/);
     expect(ruleFor(css('look-team.css'), '.c-au tr')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) 244px/);
+    expect(ruleFor(css('look-team.css'), '.c-au td > span')).toMatch(/min-height:\s*1\.55em/);
   });
 });
 
