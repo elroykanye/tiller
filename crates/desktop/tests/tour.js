@@ -270,6 +270,20 @@
     }
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
+    // The task view tabs keep one height, and a Changes count is on the tab's line with its number showing (Manager, run 5 frame 181).
+    const viewTabs = [...document.querySelectorAll('[role="tablist"][aria-label="Task views"] [role="tab"]')].filter(visible);
+    if (viewTabs.length > 1) {
+      const hs = viewTabs.map((t) => Math.round(t.getBoundingClientRect().height));
+      if (Math.max(...hs) - Math.min(...hs) > 1) out.push(`[geometry] task view tabs differ in height: ${hs.join('/')}px`);
+      for (const t of viewTabs) {
+        const tr = t.getBoundingClientRect();
+        for (const c of t.querySelectorAll('[data-counts="true"] > *, .mantine-Badge-root')) {
+          const r = c.getBoundingClientRect();
+          if (!c.textContent.trim() || c.scrollWidth > c.clientWidth + 1) out.push(`[geometry] an empty or clipped count on the ${t.textContent.trim().split(/\s/)[0]} tab`);
+          else if (r.top < tr.top - 1 || r.bottom > tr.bottom + 1) out.push(`[geometry] a count wrapped off the ${t.textContent.trim().split(/\s/)[0]} tab's line`);
+        }
+      }
+    }
     if (tall.length) out.push(`[geometry] ${tall.length} select(s) taller than the 28px control: ${tall.slice(0, 4).map(([el, h]) => `${label(el)} ${h}px`).join(' | ')}`);
     if (overlaid.length) out.push(`[geometry] ${overlaid.length} scrollbar(s) drawn over content: ${overlaid.slice(0, 4).join(' | ')}`);
     if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
