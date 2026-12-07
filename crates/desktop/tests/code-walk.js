@@ -38,6 +38,14 @@ async function walk() {
   const save = await waitFor(() => { const button = named(code, 'button', 'Save'); return button && !button.disabled && button; }, 'Editor did not become dirty');
   await click(save, 'Save');
   await waitFor(() => named(code, 'button', 'Save')?.disabled, 'Save did not complete');
+  const searchButton = await waitFor(() => document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Search"]'), 'Search panel missing');
+  await click(searchButton, 'Search panel');
+  const searchPanel = await waitFor(() => document.querySelector('aside[aria-label="Side panel"]'), 'Search side panel missing');
+  inputValue(await waitFor(() => searchPanel.querySelector('input[aria-label="Search file contents"]'), 'Search field missing'), 'Lavender');
+  await click(named(searchPanel.querySelector('form'), 'button', 'Search'), 'Search');
+  const searchHit = await waitFor(() => [...searchPanel.querySelectorAll('ul[aria-label="Matches"] button')].find(button => button.textContent.includes('course.md:1')), 'Search hit missing');
+  await click(searchHit, 'Search result');
+  await waitFor(() => code.textContent.includes('Lavender grows best'), 'Search result did not open in Code');
   const terminalButton = await waitFor(() => document.querySelector('[role="toolbar"][aria-label="Panels"] button[aria-label="Terminal"]'), 'Terminal panel missing');
   await click(terminalButton, 'Terminal panel');
   const side = await waitFor(() => document.querySelector('aside[aria-label="Side panel"]'), 'Side panel missing');
