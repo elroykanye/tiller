@@ -1,7 +1,8 @@
-/* The frame's own layout (DESIGN.md "Layout"), on Mantine. Colours are the Calm tokens the theme defines per scheme. */
 .frame {
+  /* The frame's own layout (DESIGN.md "Layout"), on Mantine. Colours are the Calm tokens the theme defines per scheme. The
+     one column may shrink below its content, so the panes share a narrow window instead of pushing the rail out of it. */
   position: fixed; inset: 0;
-  display: grid; grid-template-rows: 42px minmax(0, 1fr) 26px;
+  display: grid; grid-template-rows: 42px minmax(0, 1fr) 26px; grid-template-columns: minmax(0, 1fr);
   background: var(--ground); color: var(--ink);
   font: 400 13px/1.55 var(--sans); font-variant-numeric: tabular-nums;
 }
@@ -17,6 +18,10 @@
 }
 .searchLabel { flex: 1; text-align: left; }
 .needsCount { color: var(--orange); margin-left: 4px; }
+.meter { display: flex; align-items: center; gap: 8px; padding: 0 6px; flex: none; }
+.meterBar { width: 44px; }
+.meter p { white-space: nowrap; }
+.tbLabel { white-space: nowrap; }
 
 .workspace { display: flex; min-height: 0; }
 .panes { flex: 1; min-width: 0; }
@@ -67,7 +72,7 @@
 .railButton:hover { color: var(--ink); background: var(--raised); }
 .railButton[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 
-.status { display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); }
+.status { display: flex; align-items: center; gap: 16px; padding: 0 12px; white-space: nowrap; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); }
 .status > * { display: inline-flex; align-items: center; gap: 4px; }
 .needs { color: var(--orange); }
 .sideFoot { margin: 0 -10px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--ink-3); }
@@ -79,3 +84,11 @@
 .railNamed:hover { color: var(--ink); background: var(--raised); }
 .railNamed[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 .railToggle { margin-top: auto; align-self: center; }
+
+/* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut. */
+@media (max-width: 1180px) {
+  .tbLabel, .searchLabel, .statusLow { display: none; }
+  .search { flex: 0 1 auto; }
+  .meter p { display: none; }
+}
+

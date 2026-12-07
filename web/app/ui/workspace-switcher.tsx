@@ -1,5 +1,6 @@
 'use client';
 
+import { NativeSelect } from '@mantine/core';
 import { useCallback, useEffect, useState } from 'react';
 export type WorkspaceKind = 'developer' | 'student' | 'researcher';
 const key = 'tiller.workspace';
@@ -17,8 +18,8 @@ export function useWorkspacePreference(): [WorkspaceKind, (value: WorkspaceKind)
   return [workspace, choose];
 }
 
+// One select at the theme's control height; its accessible name is its aria-label, so no hidden label sits beside it.
 export function WorkspaceSwitcher({ value, onChange }: { value: WorkspaceKind; onChange: (value: WorkspaceKind) => void }) {
-  return <label><span className="c-sr">Workspace</span><select className="c-field" aria-label="Workspace" value={value} onChange={(event) => onChange(event.target.value as WorkspaceKind)}>
-    <option value="developer">Developer</option><option value="student">Student</option><option value="researcher">Researcher</option>
-  </select></label>;
+  return <NativeSelect aria-label="Workspace" value={value} onChange={(event) => onChange(event.currentTarget.value as WorkspaceKind)}
+    data={[{ value: 'developer', label: 'Developer' }, { value: 'student', label: 'Student' }, { value: 'researcher', label: 'Researcher' }]} />;
 }

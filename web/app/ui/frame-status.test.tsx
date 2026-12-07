@@ -116,6 +116,33 @@ describe('the status bar', () => {
   });
 });
 
+// Manager on tour run 2 frame 005: a task that has not started says why its conversation is empty.
+describe('an empty conversation says why', () => {
+  it('a backlog task says it has not started and sits in the backlog', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    await user.click(within(nav()).getByRole('button', { name: /Write docs/ }));
+    const panel = screen.getByRole('tabpanel', { name: 'Conversation' });
+    expect(within(panel).getByRole('heading', { name: 'Not started yet' })).toBeInTheDocument();
+    expect(panel).toHaveTextContent('This task is in the backlog.');
+  });
+});
+
+// The title-bar meter is a bar plus the figure (prototype .bud), drawn only from measured numbers.
+describe('the title-bar token meter', () => {
+  it('draws a bar for the share used, beside the figure', () => {
+    render(<CalmFrame workspace={{ ...ws, spendToday: '439k / 2M tokens', budget: { used: 439_000, limit: 2_000_000, estimated: false } }} />);
+    const bar = within(screen.getByRole('banner')).getByRole('progressbar', { name: 'Team tokens used today' });
+    expect(bar).toHaveAttribute('aria-valuenow', '22');
+    expect(within(screen.getByRole('banner')).getByText('439k / 2M tokens')).toBeInTheDocument();
+  });
+
+  it('draws no bar without measured numbers', () => {
+    render(<CalmFrame workspace={{ ...ws, spendToday: '' }} />);
+    expect(within(screen.getByRole('banner')).queryByRole('progressbar')).toBeNull();
+  });
+});
+
 // The tour labels its fixture content (Manager, 7 Dec): when the desktop harness marks the page as demo data, the status
 // bar says so on every screen; a normal launch never shows the badge.
 describe('the demo data badge', () => {

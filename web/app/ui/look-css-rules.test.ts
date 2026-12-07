@@ -38,3 +38,12 @@ describe('pane dividers (Manager on f2193c1: the side divider drew double at xâ‰
     expect(ruleFor(css('frame.module.css'), '.divider')).toMatch(/width:\s*1px/);
   });
 });
+
+// Tour run 2 at 900 wide: the side panel and rail were pushed out of the window because the frame's grid column grew to
+// its content's min width. The column may shrink; the panes then share the window.
+describe('the frame fits the window', () => {
+  it('gives the frame grid one column that may shrink below its content', () => {
+    expect(ruleFor(css('frame.module.css'), '.frame')).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  });
+});
+

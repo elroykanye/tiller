@@ -7,9 +7,10 @@ import {
   Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon,
   PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
-import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Badge, Box, Button, Group, Progress, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
+import { EmptyState } from './layout';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
@@ -67,6 +68,18 @@ const STATE_WORD: Record<TaskState, string> = {
   needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
   backlog: 'backlog', blocked: 'blocked', paused: 'paused', stopped: 'stopped',
 };
+/** Why a task shows no conversation yet, said plainly (never a blank pane). */
+function emptyReason(task: CalmTask): { title: string; reason: string } {
+  const why: Partial<Record<TaskState, [string, string]>> = {
+    backlog: ['Not started yet', 'This task is in the backlog.'],
+    queued: ['Waiting to start', 'This task is queued and starts when a lane is free.'],
+    paused: ['Paused', 'This task is paused.'],
+    stopped: ['Stopped', 'This task was stopped before it finished.'],
+  };
+  const [title, reason] = why[task.state] ?? ['No conversation yet', 'Nothing has been said in this task yet.'];
+  return { title, reason: task.note ? `${reason} ${task.note}` : reason };
+}
+
 const STATUS_GROUPS: { state: TaskState; label: string }[] = [
   { state: 'needs', label: 'Needs you' }, { state: 'running', label: 'Running' }, { state: 'review', label: 'Ready to review' },
   { state: 'blocked', label: 'Blocked' }, { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
@@ -447,12 +460,21 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </UnstyledButton>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
-          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}>Sessions</Button>
+          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
-            leftSection={<Kanban size={15} aria-hidden="true" />}>Board</Button>
+            leftSection={<Kanban size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Board</span></Button>
           {!team && <Text id="c-board-why" size="xs" c="dimmed">No team yet</Text>}
-          {workspace.spendToday && <Tooltip label="Spend today across subscriptions"><Text ff="monospace" size="xs" c="dimmed" px={6}>{workspace.spendToday}</Text></Tooltip>}
+          {workspace.spendToday && (
+            <Group gap={8} wrap="nowrap" className={classes.meter}>
+              {workspace.budget && workspace.budget.limit > 0 && (
+                <Progress.Root size={4} className={classes.meterBar}>
+                  <Progress.Section value={Math.min(100, Math.round((workspace.budget.used / workspace.budget.limit) * 100))} aria-label="Team tokens used today" />
+                </Progress.Root>
+              )}
+              <Text ff="monospace" size="xs" c="dimmed">{workspace.spendToday}</Text>
+            </Group>
+          )}
           <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}
             w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
             <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}
@@ -579,7 +601,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     onDeleteComment={(id) => { const task = current.id; setReviewComments((all) => ({ ...all, [task]: (all[task] ?? []).filter((comment) => comment.id !== id || comment.sent) })); }}
                     onSendComments={routes.onSend ? sendReviewComments : undefined} />
                   ) : view === 'code' ? null : (
-                    <p className={classes.empty}>{current.note}</p>
+                    <EmptyState {...emptyReason(current)} />
                   )}
                 </div>
               </>
@@ -649,12 +671,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <GitBranch size={12} aria-hidden="true" /> {current.branch}</UnstyledButton>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${lineCounts.added + lineCounts.removed} lines changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
           <Text span size="xs">{applied}</Text></UnstyledButton>}
-        <Group gap={14} ml="auto" wrap="nowrap">
+        <Group gap={16} ml="auto" wrap="nowrap">
           {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
           <Text span size="xs">{running} running</Text>
           {chatNow?.contextPercent != null && <UnstyledButton className={classes.statusItem} aria-label={`Context ${chatNow.contextPercent}%`} onClick={() => showPanel('context')}>Context {chatNow.contextPercent}%</UnstyledButton>}
           {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
-          {modeLabel && <Text span size="xs">{modeLabel}</Text>}
+          {modeLabel && <Text span size="xs" className={classes.statusLow}>{modeLabel}</Text>}
         </Group>
       </footer>
 

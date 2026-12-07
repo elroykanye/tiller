@@ -26,6 +26,8 @@ export interface CalmWorkspace {
   project: string;
   tasks: CalmTask[];
   spendToday: string;
+  /** The measured team token budget behind spendToday, for the title-bar meter; absent or null when not measured. */
+  budget?: { used: number; limit: number; estimated: boolean } | null;
 }
 
 export const sampleWorkspace: CalmWorkspace = {
