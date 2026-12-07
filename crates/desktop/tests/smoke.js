@@ -516,6 +516,13 @@ async function soloTask() {
   const box = main.querySelector('textarea[aria-label="Message"]');
   inputValue(box, 'Also add a title line.');
   await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');
+  // Elroy, 7 Dec: a sign of life between Send and the reply. The agent row must be on screen within 1 s of the send,
+  // before any reply arrives; its frame is saved the moment it shows (FRAME working-row).
+  const sentAt = performance.now();
+  const working = await waitFor(() => main.querySelector('[role="status"][aria-label="Agent working"]'), 'No agent row within 1 s of Send', 10);
+  window.ipc.postMessage('FRAME working-row');
+  trace(`Agent row ${Math.round(performance.now() - sentAt)} ms after Send: "${working.textContent.trim()}" (dots ${working.querySelector('.c-typing') ? 'shown' : 'missing'})`);
+  if (!working.querySelector('.c-typing')) throw Error('The agent row has no working dots');
   const outcome = await waitFor(() => (box.value === '' ? 'accepted by the engine' : main.querySelector('.c-composer [role="alert"]')?.textContent), 'The follow-up got no answer from the engine', 150);
   trace(`Solo task "${title}" started from New task, opened its own conversation (${row.getAttribute('data-task')}); the follow-up was ${outcome}`);
   // Audit #11: Code opens a file the task changed or, with none, the project's file chooser; a pick opens that file.
