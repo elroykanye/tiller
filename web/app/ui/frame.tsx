@@ -29,6 +29,7 @@ import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
+import { request } from '../../lib/runner';
 import { UsagePanel } from './usage-panel';
 import { PiContextPanel } from './pi-context-panel';
 import { PiHistory } from './pi-history';
@@ -99,6 +100,12 @@ function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: Ca
   for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
   return order.map((label) => ({ label, tasks: tasks.filter((t) => key(t) === label) }));
 }
+
+/** The Ctrl K groups, in the prototype palette's order (prototype.html palette()). */
+const PALETTE_GROUPS = ['Tasks', 'Files', 'Commands', 'Team', 'Settings', 'Panels'] as const;
+type PaletteRow = { id: string; group: (typeof PALETTE_GROUPS)[number]; label: string; hint?: string; keys?: string; run: () => void };
+/** The palette lists the first file matches only; the Code view's quick open (Ctrl P) is the full file search. */
+const PALETTE_FILES = 8;
 
 function Dialog({ label, onClose, children, wide }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -386,23 +393,47 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     return () => document.removeEventListener('keydown', onKey);
   }, [workspace.tasks, hasProject, projectId]);
 
-  const commands = useMemo(() => [
-    ...workspace.tasks.map((t) => ({ id: `task:${t.id}`, label: t.title, hint: STATE_WORD[t.state], run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
-    ...(hasProject ? [{ id: 'new', label: 'New task', hint: 'Ctrl N', run: () => openNewTask() }] : []),
+  const commands = useMemo((): PaletteRow[] => [
+    ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state], run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
+    ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New task', keys: 'Ctrl N', run: () => openNewTask() } as PaletteRow] : []),
     ...(team ? [
-      { id: 'board', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
-      { id: 'newteam', label: 'New team', hint: 'Team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
-    ] : []),
-    ...(['developer', 'student', 'researcher'] as const).map((kind) => ({ id: `desk:${kind}`, label: `${kind[0].toUpperCase()}${kind.slice(1)} workspace`, hint: 'Workspace', run: () => chooseDesk(kind) })),
-    { id: 'settings', label: 'Settings', hint: 'Ctrl ,', run: () => setOverlay('settings') },
-    { id: 'theme', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
-    ...PANELS.map((p) => ({ id: `panel:${p.key}`, label: `Show ${p.label}`, hint: 'Panel', run: () => { chooseDesk('developer'); showPanel(p.key); } })),
+      { id: 'board', group: 'Team', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
+      { id: 'newteam', group: 'Team', label: 'New team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
+    ] as PaletteRow[] : []),
+    ...(['developer', 'student', 'researcher'] as const).map((kind): PaletteRow => ({ id: `desk:${kind}`, group: 'Commands', label: `${kind[0].toUpperCase()}${kind.slice(1)} workspace`, hint: 'Workspace', run: () => chooseDesk(kind) })),
+    { id: 'theme', group: 'Commands', label: theme === 'dark' ? 'Switch to Light' : 'Switch to Dark', hint: 'Theme', run: () => chooseTheme(theme === 'dark' ? 'light' : 'dark') },
     ...(projects ? [
-      { id: 'addproject', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') },
-      ...projects.list.filter((p) => p.id !== projects.current).map((p) => ({ id: `project:${p.id}`, label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
+      { id: 'addproject', group: 'Commands', label: 'Add project', hint: 'Project', run: () => setOverlay('addproject') } as PaletteRow,
+      ...projects.list.filter((p) => p.id !== projects.current).map((p): PaletteRow => ({ id: `project:${p.id}`, group: 'Commands', label: `Switch to ${p.name}`, hint: 'Project', run: () => projects.pick(p.id) })),
     ] : []),
+    { id: 'settings', group: 'Settings', label: 'Settings', keys: 'Ctrl ,', run: () => setOverlay('settings') },
+    ...PANELS.map((p): PaletteRow => ({ id: `panel:${p.key}`, group: 'Panels', label: `Show ${p.label}`, run: () => { chooseDesk('developer'); showPanel(p.key); } })),
   ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject]);
-  const shown = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));
+  // Files come from the project's own name search (the route the Code view's quick open uses), once typing pauses for
+  // 200 ms; a newer query aborts the older one. With no project open there is nothing to search.
+  const [paletteFiles, setPaletteFiles] = useState<{ paths: string[]; error: string | null }>({ paths: [], error: null });
+  useEffect(() => {
+    const text = query.trim();
+    setPaletteFiles({ paths: [], error: null });
+    if (overlay !== 'palette' || !text || !projectId) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void request<{ paths: string[] }>(`projects/${encodeURIComponent(projectId)}/find-files?${new URLSearchParams({ query: text })}`, undefined, undefined, controller.signal)
+        .then((r) => { if (!controller.signal.aborted) setPaletteFiles({ paths: r.paths.slice(0, PALETTE_FILES), error: null }); })
+        .catch((e: unknown) => { if (!controller.signal.aborted) setPaletteFiles({ paths: [], error: e instanceof Error ? e.message : String(e) }); });
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [overlay, query, projectId]);
+  const shown = (() => {
+    const text = query.trim().toLowerCase();
+    // As in the prototype, a row matches on its name, its group or its hint.
+    const rows = commands.filter((c) => `${c.label} ${c.group} ${c.hint ?? ''}`.toLowerCase().includes(text));
+    const files = paletteFiles.paths.map((path): PaletteRow => {
+      const cut = path.lastIndexOf('/');
+      return { id: `file:${path}`, group: 'Files', label: path.slice(cut + 1), hint: cut > 0 ? path.slice(0, cut) : undefined, run: () => openEditor(path) };
+    });
+    return PALETTE_GROUPS.flatMap((g) => (g === 'Files' ? files : rows.filter((r) => r.group === g)));
+  })();
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
 
@@ -692,21 +723,42 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       {overlay === 'palette' && (
         <Dialog label="Command menu" onClose={() => setOverlay(null)}>
-          <input className="c-field c-palette-input" aria-label="Search files, tasks and commands" value={query} placeholder="Search files, tasks and commands"
+          <input className="c-field c-palette-input" aria-label="Search files, tasks and commands" value={query} placeholder="Type a task, file, command or setting…"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(c + 1, shown.length - 1)); }
               else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(c - 1, 0)); }
               else if (e.key === 'Enter' && shown[cursor]) { e.preventDefault(); setOverlay(null); shown[cursor].run(); }
             }} />
-          <ul className="c-palette-list" role="listbox" aria-label="Results">
-            {shown.map((c, i) => (
-              <li key={c.id} role="option" aria-selected={i === cursor} className="c-palette-item" onMouseDown={(e) => { e.preventDefault(); setOverlay(null); c.run(); }}>
-                <span>{c.label}</span><span className="c-meta">{c.hint}</span>
-              </li>
-            ))}
-            {shown.length === 0 && <li className="c-meta c-palette-none">No match</li>}
+          <ul className="c-palette-list c-palette-results" role="listbox" aria-label="Results">
+            {PALETTE_GROUPS.map((g) => {
+              const rows = shown.filter((c) => c.group === g);
+              const failed = g === 'Files' && paletteFiles.error;
+              if (!rows.length && !failed) return null;
+              return (
+                <li key={g} role="group" aria-label={g}>
+                  <span className="c-palette-group">{g}</span>
+                  <ul role="none" className="c-palette-list">
+                    {rows.map((c) => {
+                      const i = shown.indexOf(c);
+                      return (
+                        <li key={c.id} role="option" aria-selected={i === cursor} className="c-palette-item" onMouseDown={(e) => { e.preventDefault(); setOverlay(null); c.run(); }}>
+                          <span className="c-palette-label">{c.label}{c.hint && <small className="c-meta">{c.hint}</small>}</span>
+                          {c.keys && <Kbd>{c.keys}</Kbd>}
+                        </li>
+                      );
+                    })}
+                    {failed && <li role="none" className="c-meta c-palette-none">Files could not be searched: {paletteFiles.error}</li>}
+                  </ul>
+                </li>
+              );
+            })}
+            {shown.length === 0 && !paletteFiles.error && <li role="none" className="c-meta c-palette-none">No match</li>}
           </ul>
+          <div className="c-palette-foot">
+            <span><Kbd>↑↓</Kbd> move</span><span><Kbd>↵</Kbd> open</span><span><Kbd>Esc</Kbd> close</span>
+            <span className="c-palette-count">{shown.length} {shown.length === 1 ? 'item' : 'items'}</span>
+          </div>
         </Dialog>
       )}
 
