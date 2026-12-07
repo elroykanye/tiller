@@ -195,6 +195,22 @@ describe('the side panel drawer in a narrow window', () => {
     await user.click(within(side()).getByRole('button', { name: /src\/x\.ts/ }));
     expect(within(side()).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
   });
+  // Run 6 frame 201: the drawer edge cut straight through the Changes tab with no separation. A light scrim covers the pane
+  // under it and closes the drawer on a press; it is there only while the drawer is.
+  it('lays a scrim over the pane it covers, which closes it on a press', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    const scrim = () => document.querySelector('[data-scrim="true"]');
+    expect(scrim()).toBeNull();
+    await user.click(within(rail()).getByRole('button', { name: 'Files' }));
+    expect(scrim()).not.toBeNull();
+    expect(scrim()).toHaveAttribute('aria-hidden', 'true');
+    await user.pointer({ keys: '[MouseLeft]', target: scrim() as Element });
+    expect(drawer()).toBeNull();
+    expect(scrim()).toBeNull();
+    setWidth(1360);
+  });
   it('closes on a click outside it and on a second click of its rail button', async () => {
     setWidth(900);
     const user = userEvent.setup();

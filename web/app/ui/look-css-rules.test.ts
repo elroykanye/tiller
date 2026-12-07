@@ -99,6 +99,21 @@ describe('the code editor scrolls under a scrollbar you can see (Manager plan af
   });
 });
 
+describe('the narrow drawer stands apart from the pane it covers (Manager, run 6 frame 201)', () => {
+  it('has the prototype popover shadow and a left border', () => {
+    const rule = ruleFor(css('frame.module.css'), '.drawer');
+    expect(rule).toMatch(/box-shadow:\s*var\(--shadow-float\)/);
+    expect(rule).toMatch(/border-left:\s*1px solid var\(--line-strong\)/);
+  });
+  it('lays a light scrim, under the drawer, over the panes to its left', () => {
+    const rule = ruleFor(css('frame.module.css'), '.scrim');
+    expect(rule).toMatch(/position:\s*absolute/);
+    expect(rule).toMatch(/right:\s*100%/);
+    expect(rule).toMatch(/z-index:\s*19/);
+    expect(rule).toMatch(/background:\s*rgba\(0,\s*0,\s*0,\s*\.12\)/);
+  });
+});
+
 describe('the board header at a narrow window (run 6 frame 235-900: Stop cut off, the pane scrolled sideways)', () => {
   it('wraps its action buttons inside the pane instead of running past it', () => {
     const rule = ruleFor(css('look-team.css'), '.c-team-btns');

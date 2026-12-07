@@ -741,6 +741,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </>}
         </PanelGroup>
         {(!sideOpen || narrow) && <aside ref={sideRef} className={classes.right} aria-label="Side panel">
+          {sideOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" onMouseDown={closeSide} />}
           {sideOpen && <div className={classes.drawer} data-drawer="true">{sideContent}</div>}
           {rail}
         </aside>}

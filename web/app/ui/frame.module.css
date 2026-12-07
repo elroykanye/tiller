@@ -110,4 +110,6 @@
 .right { position: relative; }
 .drawer { /* Below 1000px an opened panel lies over the task pane beside the rail, so the task keeps its full width. */
   position: absolute; top: 0; bottom: 0; right: 100%; width: min(364px, calc(100vw - 300px)); z-index: 20; display: flex;
-  background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-row, 0 8px 24px rgba(0, 0, 0, .12)); }
+  background: var(--surface); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-float); }
+.scrim { /* A light scrim over the panes the drawer covers (run 6 frame 201); a press on it closes the drawer. */
+  position: absolute; top: 0; bottom: 0; right: 100%; width: 100vw; z-index: 19; background: rgba(0, 0, 0, .12); }
