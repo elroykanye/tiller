@@ -17,6 +17,30 @@ pub(super) struct Pending {
     workspace: Workbench,
 }
 
+/// Describe the portable v1 envelope, independently of the desktop UI.
+pub(super) async fn coverage() -> Json<serde_json::Value> {
+    Json(json!({
+        "format": "tiller-workspace", "version": 1,
+        "included": [
+            "Portable project records and their original paths",
+            "Chat messages and run history, including saved patches and recorded checks",
+            "Recorded summary model usage when available"
+        ],
+        "excluded": [
+            "project files and additional filesystem grants",
+            "Pi native session histories, leases and session mail",
+            "study and research notebooks, cards, claims and citations",
+            "schedules, watchers, background tasks and their output",
+            "MCP servers, connector configuration, grants and account credentials",
+            "team boards, decisions, activity ledger, hooks and workspace settings",
+            "image attachments, terminal sessions and shell history",
+            "executable verification commands, routing settings and live request captures",
+            "resumable queue state and live runtime links"
+        ],
+        "maximumBytes": workspace_backup::MAX_BACKUP_BYTES
+    }))
+}
+
 pub(super) async fn export(
     State(app): State<Arc<App>>,
     headers: HeaderMap,

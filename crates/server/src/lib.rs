@@ -6655,6 +6655,7 @@ impl Runner {
                 )
                 .route("/api/chats/{id}/image-reference", get(saved_image))
                 .route("/api/workspace/backup", get(workspace_backup::export))
+                .route("/api/workspace/backup/coverage", get(workspace_backup::coverage))
                 .route(
                     "/api/workspace/backup/preview",
                     post(workspace_backup::preview).layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES)),

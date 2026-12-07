@@ -16,6 +16,7 @@ Embedding hosts call `Runner::start_queued().await` in their Tokio runtime to ad
 | `GET /api/projects/{id}/search` | `query` and optional `path` substring filter. Returns matching lines in browsable text files. |
 | `GET /api/projects/{id}/files` | Lists up to 4,000 paths with `truncated` and `incomplete` flags. Use the folder tree for complete browsing. Pass `path` to preview a file and optional `run_id` to use the run's checkout. |
 | `GET /api/projects/{id}/runs/{run}/conversation` | Returns the recorded run mode, starting `baseBranch` and `baseRevision` when known, messages and a verified Pi session mapping. In the desktop service, `nativeEvents` and `nativeUnresolved` contain Pi tool events when available; `nativeEventsError` explains when they cannot be read. |
+| `GET /api/workspace/backup/coverage` | Desktop-only description of the v1 backup format, included and excluded data, and size limit. |
 | `GET /api/runs/{id}/evidence` | Exports the run record as versioned JSON, including its measured phases, failures, checks, and patch. |
 | `GET /api/projects/{id}/reference` | Previews a working-project text excerpt by `path` and optional `start_line` and `end_line`. Returns an excerpt version for submission. |
 | `POST /api/projects/{id}/reference` | Confirm a previewed PDF excerpt with its `path`, `start_line`, `end_line`, and `version`. |
