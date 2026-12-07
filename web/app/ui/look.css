@@ -79,7 +79,7 @@ body { margin: 0; }
 .c-field { width: 100%; background: var(--ground); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 9px; font: 400 12.5px/1.5 var(--sans); caret-color: var(--teal); }
 .c-field:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
 .c-label { display: block; margin-bottom: 6px; font: 400 11px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
-.c-btn { height: 28px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); font-size: 12.5px; }
+.c-btn { /* A label never breaks; a row too narrow wraps whole buttons (.c-crow). */ height: 28px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); font-size: 12.5px; white-space: nowrap; flex: none; }
 .c-btn:hover { background: var(--sunk); }
 .c-btn-primary { background: var(--teal); border-color: var(--teal); color: var(--on-teal); font-weight: 600; }
 .c-btn-primary:hover { filter: brightness(1.06); background: var(--teal); }
@@ -151,6 +151,9 @@ body { margin: 0; }
 .c-diff::-webkit-scrollbar { /* A classic scrollbar under the lines, so a cut-off line visibly scrolls (WebKitGTK overlays hide it). */ height: 8px; }
 .c-diff::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 .c-diff::-webkit-scrollbar-track { background: transparent; }
+.calm .cm-scroller::-webkit-scrollbar { /* The code editor's classic scrollbars, in room of their own (WebKitGTK overlays hide them). */ width: 8px; height: 8px; }
+.calm .cm-scroller::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+.calm .cm-scroller::-webkit-scrollbar-track, .calm .cm-scroller::-webkit-scrollbar-corner { background: transparent; }
 .c-diff-line { /* A line and its colour band run to the end of the longest line. */ display: grid; grid-template-columns: 38px 38px 16px 1fr; width: max-content; min-width: 100%; }
 .c-diff-n { color: var(--ink-3); text-align: right; padding-right: 8px; user-select: none; opacity: .8; }
 .c-diff-sign { color: var(--ink-3); user-select: none; }
@@ -165,7 +168,7 @@ body { margin: 0; }
 .c-cbox:focus-within { border-color: var(--teal); box-shadow: var(--shadow-float), 0 0 0 3px var(--teal-soft); }
 .c-cbox textarea { width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
 .c-cbox textarea::placeholder { color: var(--ink-3); }
-.c-crow { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.c-crow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .c-crow-fill { flex: 1; }
 .c-file-acts { /* The Files panel actions: one row of icon buttons, never wrapped. */ flex-wrap: nowrap; gap: 2px; }
 .c-ib:disabled { opacity: .45; cursor: default; background: none; }
@@ -215,7 +218,7 @@ body { margin: 0; }
 .c-lc-del { float: right; height: 20px; padding: 0 8px; }
 .c-lc-count { color: var(--orange); }
 .c-lc-stray .c-lc, .c-comments .c-lc { margin: 8px 0 0; }
-.c-settings-body select.c-field { /* Settings selects at the 28px control height (prototype select: padding 5px 8px, 12.5px), drawn by
+.calm select.c-field { /* Every select at the 28px control height (prototype select: padding 5px 8px, 12.5px), drawn by
      us, not as the taller native GTK box; the chevron is two gradients so it follows the theme ink. */ appearance: none; -webkit-appearance: none;
   height: 28px; padding: 0 26px 0 8px; line-height: 26px;
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);

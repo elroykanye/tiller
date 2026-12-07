@@ -90,6 +90,23 @@ describe('Settings fits the window (tour run 3: sections taller than the window,
   });
 });
 
+describe('the code editor scrolls under a scrollbar you can see (Manager plan after run 5)', () => {
+  it('draws classic 8px scrollbars on the CodeMirror scroller', () => {
+    const bar = ruleFor(css('look.css'), '.calm .cm-scroller::-webkit-scrollbar');
+    expect(bar).toMatch(/width:\s*8px/);
+    expect(bar).toMatch(/height:\s*8px/);
+    expect(ruleFor(css('look.css'), '.calm .cm-scroller::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--line-strong\)/);
+  });
+});
+
+describe('a button label never breaks (run 5: "Edit Markdown", "Go to line", "Add claim", "Export notebook" on two lines)', () => {
+  it('keeps every .c-btn label on one line, and lets a row of them wrap whole buttons instead', () => {
+    expect(ruleFor(css('look.css'), '.c-btn')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleFor(css('look.css'), '.c-btn')).toMatch(/flex:\s*none/);
+    expect(ruleFor(css('look.css'), '.c-crow')).toMatch(/flex-wrap:\s*wrap/);
+  });
+});
+
 describe('the Files panel actions (Manager, run 5 frame 181)', () => {
   it('keep one row of icon buttons and never wrap', () => {
     expect(ruleFor(css('look.css'), '.c-file-acts')).toMatch(/flex-wrap:\s*nowrap/);
@@ -158,8 +175,8 @@ describe('the board columns (run 4 frame 102: the overlay scrollbar covered the 
 
 describe('Settings controls (run 4 item 6, frame 084)', () => {
   const look = () => css('look.css');
-  it('draws its selects at the 28px control height, not the taller native GTK box', () => {
-    const rule = ruleFor(look(), '.c-settings-body select.c-field');
+  it('draws every select (Settings, lane panel, research desk) at the 28px control height, not the taller native GTK box', () => {
+    const rule = ruleFor(look(), '.calm select.c-field');
     expect(rule).toMatch(/appearance:\s*none/);
     expect(rule).toMatch(/height:\s*28px/);
   });
