@@ -201,3 +201,16 @@ it('keeps a rejected code selection in the originating task draft', async () => 
   expect(await screen.findByText(/Selection was not sent: Session offline/)).toBeInTheDocument();
   expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toContain('export const app = 1;');
 });
+
+describe('Code phase 2 in the Code tab', () => {
+  it('has the bottom pane under the editor, opening on the Terminal in the project folder', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
+    await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+    const panel = screen.getByRole('tabpanel', { name: 'Code' });
+    const pane = within(panel).getByRole('region', { name: 'Bottom pane' });
+    expect(within(pane).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Terminal', 'Problems', 'Tasks', 'Agent log']);
+    expect(within(pane).getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
+  });
+});

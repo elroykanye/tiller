@@ -35,6 +35,7 @@ import { ChatsHome, type ChatMode } from './chats-home';
 import { PaScreen, usePaOverview } from './pa';
 import { RecordsPanel } from './records';
 import { PreviewPanel } from './preview-panel';
+import { CodeAgentEdits, CodeBottomPane } from './code-agent';
 import type { TeamsClient } from './teams-client';
 import { request } from '../../lib/runner';
 import { counted } from './words';
@@ -421,6 +422,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  // A card's answer (edit, command, plan), from the chat or from Code's agent edit bar: with an engine route the card shows
+  // the answer only once the engine accepted it.
+  const answerEntry = (id: string, answer: string) => {
+    if (!current) return;
+    const task = current.id;
+    const mark = () => updateChat(task, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
+    if (routes.onAnswer) void Promise.resolve(routes.onAnswer(task, id, answer)).then(mark, () => {});
+    else mark();
+  };
   const sendSelection = (action: string, path: string, text: string, fromLine: number, toLine: number) => {
     if (!current || !routes.onSend || selectionInFlight.current) return;
     const task = current.id;
@@ -820,12 +830,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                         void Promise.resolve(routes.onTeamCommand(policy.teamId, { kind: 'edit_lane', laneId: policy.laneId, changes: { mode: next } }))
                           .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
                       }}
-                      onAnswer={(id, answer) => {
-                        const mark = () => updateChat(current.id, (c) => ({ ...c, entries: c.entries.map((e) => (e.id === id && 'answer' in e ? { ...e, answer } : e)) }));
-                        // With an engine route the card shows the answer only once the engine accepted it.
-                        if (routes.onAnswer) void Promise.resolve(routes.onAnswer(current.id, id, answer)).then(mark, () => {});
-                        else mark();
-                      }}
+                      onAnswer={answerEntry}
                       {...chatRoutes} />
                   ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
@@ -843,7 +848,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             </>)}
           {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
           {codeVisited && (projectId || lastCodeProject) && <div className={classes.body} role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
+            {/* Code phase 2: the agent's waiting edits above the editor, the bottom pane below it. */}
+            {current && chatNow && <CodeAgentEdits entries={chatNow.entries} onAnswer={answerEntry}
+              onAsk={(path, text, from, to) => sendSelection('Ask', path, text, from, to)} />}
             <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} onBack={current ? undefined : () => setView('chat')} />
+            <CodeBottomPane project={(projectId || lastCodeProject)!} entries={chatNow?.entries ?? []} />
           </div>}
           {desk !== 'developer' && !projectId && <div className={classes.body}><p className={classes.empty}>Open a project to use this workspace.</p></div>}
           {visitedDesks.map((item) => <div className={classes.body} key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
