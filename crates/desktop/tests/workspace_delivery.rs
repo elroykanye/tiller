@@ -50,6 +50,16 @@ async fn request(router: &Router, path: &str, data: Option<Value>) -> Value {
 }
 
 #[test]
+fn pi_script_connector_requires_approval_and_runs_in_project() {
+    run_managed_chat_fixture("pi_script_connector_requires_approval_and_runs_in_project", ManagedFixture::Script);
+}
+
+#[test]
+fn pi_script_connector_denial_prevents_execution() {
+    run_managed_chat_fixture("pi_script_connector_denial_prevents_execution", ManagedFixture::ScriptDeny);
+}
+
+#[test]
 fn managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters() {
     run_managed_chat_fixture(
         "managed_chat_runs_edit_test_fix_cycle_with_both_provider_adapters",
@@ -218,6 +228,8 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    Script,
+    ScriptDeny,
     NativeSchedule,
     TeamCrash,
     PaRecommendation,
@@ -331,6 +343,11 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
+                    let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
+                    if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
+                    return fixture_completion(messages.len(),None,"Script fixture finished.").into_response();
+                }
                 if scenario==ManagedFixture::NativeSchedule {
                     let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
                     if latest.contains("Scheduled fixture wakes") {return fixture_completion(messages.len(),None,"Scheduled fixture completed.").into_response();}
@@ -665,6 +682,34 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
+        let folder=root.join("script-project"); fs::create_dir(&folder).unwrap();
+        let script=root.join("fixture-script");
+        fs::write(&script,"#!/bin/sh\nprintf done > script-result.txt\nprintf SCRIPT_DONE\n").unwrap();
+        fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
+        request(&router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":[]}))).await;
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let project=project["id"].as_str().unwrap();
+        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+        let chat=chat["id"].as_str().unwrap();
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({"text":"Run the fixture script.","chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
+        let url=format!("/api/v1/projects/{project}/sessions/{chat}");
+        let approval=tokio::time::timeout(Duration::from_secs(30),async {loop {
+            let state=request(&router,&url,None).await;
+            if let Some(item)=state["approvals"].as_array().unwrap().iter().find(|item|item["tool"]=="script_run") {break item.clone();}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Script approval did not appear");
+        assert!(!folder.join("script-result.txt").exists());
+        assert!(approval["patch"].as_str().unwrap().contains("SHA-256"));
+        request(&router,&format!("{url}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":scenario!=ManagedFixture::ScriptDeny,"epoch":approval["epoch"]}))).await;
+        tokio::time::timeout(Duration::from_secs(30),async {loop {
+            let state=request(&router,&url,None).await;
+            if state["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="script_run" && if scenario==ManagedFixture::ScriptDeny {entry["error"]==true} else {entry["error"]==false && entry["text"].as_str().is_some_and(|s|s.contains("SCRIPT_DONE"))}) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("Pi script did not finish");
+        if scenario == ManagedFixture::ScriptDeny { assert!(!folder.join("script-result.txt").exists()); } else { assert_eq!(fs::read_to_string(folder.join("script-result.txt")).unwrap(),"done"); }
+        server.abort(); return;
+    }
     if scenario == ManagedFixture::TeamCrash {
         crash_recovery_fixture(&router,root,restart_pi).await;
         server.abort();

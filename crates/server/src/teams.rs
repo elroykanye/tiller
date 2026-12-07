@@ -1673,7 +1673,7 @@ pub(super) async fn effect(
         fs::File::open(dir.join("allowed-tools.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|_| "Unreadable team tool policy")?;
-    if !allowed.iter().any(|s| s == tool) {
+    if !allowed.iter().any(|s| s == tool) && !(matches!(tool,"script_list"|"script_run") && allowed.iter().any(|s|s=="team_status")) {
         return Err("Tool is disabled for this team session".into());
     }
     if let Some(reason) = operations::held(app) {
@@ -1710,6 +1710,13 @@ pub(super) async fn effect(
             })
         {
             return Err("The team assignment is paused or stale".into());
+        }
+        if tool == "script_run" {
+            if binding.environment.as_deref() == Some("docker") || !matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits"|"ask_edits")) || !matches!(team["rules"]["cmd"].as_str(),Some("manager"|"ask")) {
+                return Err("This lane cannot run script connectors in its current environment or policy.".into());
+            }
+            let (_, context) = super::script_connectors::prepare(app, &input["tool_input"])?;
+            return Ok(Some(json!({"allowed":true,"command_review_required":true,"approval_context":context})));
         }
         if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
             return Ok(Some(json!({"allowed":true,"command_roots":[]})));

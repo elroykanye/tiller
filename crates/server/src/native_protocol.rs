@@ -19,7 +19,7 @@ struct Call {
     args: Value,
 }
 
-fn approved_team_npm(directory:&FsPath,call:&Call,context:&Value)->Result<(),String> {
+fn approved_exact(directory:&FsPath,call:&Call,context:&Value,tool:&str)->Result<(),String> {
     let folder=directory.join("approvals");
     let files=fs::read_dir(&folder).map_err(|_|"Dependency approval is unavailable")?;
     for file in files.flatten() {
@@ -28,13 +28,13 @@ fn approved_team_npm(directory:&FsPath,call:&Call,context:&Value)->Result<(),Str
         if !file.file_type().is_ok_and(|kind|kind.is_file()) {continue;}
         let Ok(request)=fs::read(file.path()).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
         if request["id"]!=id || request["session"]!=call.session || request["epoch"]!=call.epoch
-            || request["entry"]!=call.entry || request["tool"]!="prepare_npm_dependencies"
+            || request["entry"]!=call.entry || request["tool"]!=tool
             || request["call"]!=call.request || request["input"]!=call.args || request["approval_context"]!=*context {continue;}
         let Ok(answer)=fs::read(folder.join(format!("{id}.answer.json"))).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
         if answer["approved"]==true && answer["session"]==call.session && answer["entry"]==call.entry
             && answer["epoch"]==call.epoch && (answer["id"].is_null() || answer["id"]==id) {return Ok(());}
     }
-    Err("Approve this exact dependency request and lockfile before downloading packages.".into())
+    Err("Approve this exact request before proceeding.".into())
 }
 
 #[test]
@@ -46,13 +46,13 @@ fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
     let context=json!({"sha256":"hash","archives":0,"packages":[],"morePackages":false});
     fs::write(approvals.join(format!("{id}.closed.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","tool":"prepare_npm_dependencies","call":"tool-call","input":{},"approval_context":context}).to_string()).unwrap();
     fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
-    assert!(approved_team_npm(dir.path(),&call,&context).is_ok());
+    assert!(approved_exact(dir.path(),&call,&context,"prepare_npm_dependencies").is_ok());
     fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":false}).to_string()).unwrap();
-    assert!(approved_team_npm(dir.path(),&call,&context).is_err());
+    assert!(approved_exact(dir.path(),&call,&context,"prepare_npm_dependencies").is_err());
     fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
-    assert!(approved_team_npm(dir.path(),&call,&json!({"sha256":"changed"})).is_err());
+    assert!(approved_exact(dir.path(),&call,&json!({"sha256":"changed"}),"prepare_npm_dependencies").is_err());
     let wrong=Call{request:"other-call".into(),..call};
-    assert!(approved_team_npm(dir.path(),&wrong,&context).is_err());
+    assert!(approved_exact(dir.path(),&wrong,&context,"prepare_npm_dependencies").is_err());
 }
 
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
@@ -750,12 +750,19 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         let context=&policy["approval_context"];
         let hash=context["sha256"].as_str().ok_or("The lockfile fingerprint is unavailable")?;
         let directory=registry.directory(source).map_err(|e|e.to_string())?;
-        approved_team_npm(&directory,&call,context)?;
+        approved_exact(&directory,&call,context,"prepare_npm_dependencies")?;
         Some(hash.to_owned())
     }else{None};
+    let team_script_approved = if op=="script_run" && team_lane {
+        let policy=super::teams::effect(app,source,"script_run",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd).await?.ok_or("The team script policy is unavailable")?;
+        let context=&policy["approval_context"];
+        let directory=registry.directory(source).map_err(|e|e.to_string())?;
+        approved_exact(&directory,&call,context,"script_run")?;
+        true
+    } else {false};
     if op == "check_effect" && session_mode == tiller_core::ChatMode::Plan
         && !team_lane
-        && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies"))
+        && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies" | "script_run"))
     {
         return Err("Plan mode does not allow edits or command execution. Change this chat's mode to work on the project.".into());
     }
@@ -827,6 +834,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             | "cron_list"
             | "read_memory"
             | "external_inbox"
+            | "script_list"
             | "public_page"
             | "inspect_project"
             | "notebook_list"
@@ -896,13 +904,30 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         }
         Some(assignment)
     } else { None };
-    if !read_only && (owner["permission"] != "project" || (!human_turn && !mediated_edit && !delegated_check && team_npm_hash.is_none() && continuation.is_none())) {
+    if !read_only && (owner["permission"] != "project" || (!human_turn && !mediated_edit && !delegated_check && team_npm_hash.is_none() && !team_script_approved && continuation.is_none())) {
         return Err("This action requires a human turn with project permissions".into());
     }
     if !read_only && let Some(reason) = operations::held(app) {
         return Err(reason);
     }
+    if op == "script_list" { return super::script_connectors::list_for_pi(app); }
+    if op == "script_run" {
+        let (script, context) = super::script_connectors::prepare(app, args)?;
+        let directory = registry.directory(source).map_err(|e| e.to_string())?;
+        approved_exact(&directory, &call, &context, "script_run")?;
+        let pin: tiller_connectors::scripts::Pin = serde_json::from_value(context["pin"].clone()).map_err(|_| "Invalid script fingerprint.")?;
+        let arguments: Vec<String> = serde_json::from_value(context["arguments"].clone()).map_err(|_| "Invalid arguments.")?;
+        let store = tiller_integrations::named_keys::NamedKeys::new(&app.runtime);
+        let mut values = Vec::new();
+        for name in &script.keys { values.push((name.clone(), store.load(name).await?)); }
+        let output = tiller_connectors::scripts::execute(&script, &pin, &arguments, &values, &session.cwd, Duration::from_secs(60)).await?;
+        return serde_json::to_value(output).map_err(|_| "Could not encode script result.".into());
+    }
     if op == "check_effect" {
+        if requested_effect == "script_run" {
+            let (_, context) = super::script_connectors::prepare(app, &args["tool_input"])?;
+            return Ok(json!({"allowed":true,"command_review_required":true,"approval_context":context}));
+        }
         if matches!(requested_effect, "git_stage" | "git_commit") {
             let directory = registry.directory(source).map_err(|e| e.to_string())?;
             if !human_turn || owner["edit_mode"] != "direct"

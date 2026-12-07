@@ -446,6 +446,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
+    "script_list",
     "pa_status", "pa_team_details", "pa_message", "pa_team_templates", "pa_recommend_team",
     "team_status", "team_contact", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
     "review_record",
@@ -471,6 +472,7 @@ const SESSION_READ_TOOLS: &[&str] = &[
 pub const PROJECT_MOUNTS: &str = include_str!("../assets/project_mounts.py");
 
 const SESSION_PROJECT_TOOLS: &[&str] = &[
+    "script_run",
     "bash",
     "git_stage",
     "git_commit",

@@ -60,7 +60,7 @@ export default function nativeOwner(pi) {
   pi.on('tool_call',event=>{
     try{
       const names=JSON.parse(readFileSync(policy,'utf8'));
-      if(Array.isArray(names)&&names.includes(event.toolName))return;
+      if(Array.isArray(names)&&(names.includes(event.toolName) || (['script_list','script_run'].includes(event.toolName) && names.includes('team_status') && existsSync(join(lease.dir,'team-binding.json')))))return;
       return {block:true,reason:'This tool is outside the session profile.'};
     }catch(e){
       if(e.code==='ENOENT')return;
@@ -171,9 +171,9 @@ export default function nativeOwner(pi) {
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
-    if (!['read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
+    if (!['script_list','read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
-        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined,tool_input:event.toolName==='prepare_npm_dependencies'?event.input:undefined},'gate:'+event.toolCallId);
+        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined,tool_input:['prepare_npm_dependencies','script_run'].includes(event.toolName)?event.input:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
         commandReview=authorization.command_review_required===true;
         autoEdits=authorization.auto_edits===true;
@@ -191,7 +191,7 @@ export default function nativeOwner(pi) {
       if(!entry)return {block:true,reason:'A native history entry is required for approval.'};
       const id=randomUUID();
       const detail=event.toolName==='bash' ? event.input.command : JSON.stringify(event.input);
-      const contextDetail=approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
+      const contextDetail=event.toolName==='script_run' && approvalContext ? '\nExecutable: '+approvalContext.pin.executable+'\nSHA-256: '+approvalContext.pin.sha256+'\nKeys: '+JSON.stringify(approvalContext.pin.keys) : approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
         tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
       if(!await askApproval(payload,ctx)){

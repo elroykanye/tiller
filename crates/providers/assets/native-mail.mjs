@@ -14,7 +14,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
     signal?.addEventListener('abort',cancel,{once:true});
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
-    socket.setTimeout(['review_record','verdict_run','team_verify','prepare_npm_dependencies'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
+    socket.setTimeout(['review_record','verdict_run','team_verify','prepare_npm_dependencies','script_run'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
     socket.on('error',reject);
     socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{
@@ -53,10 +53,12 @@ export function installMail(pi,lease){
     pi.registerTool({name,label:name,description,parameters:{type:'object',properties,required,additionalProperties:false},
       async execute(_id,args,_signal,_update,context){
         const result=await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),name,args,_id,
-          name==='prepare_npm_dependencies'?_signal:undefined);
+          ['prepare_npm_dependencies','script_run'].includes(name)?_signal:undefined);
         return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
       }});
   }
+  register('script_list','List available user-configured script connectors.',{});
+  register('script_run','Request approval to run a configured script with explicit arguments and its declared keys.',{name:txt,arguments:{type:'array',items:txt,maxItems:32}},['name','arguments']);
   register('pa_status','Inspect all open teams, their managers, activity and budgets. Messaging requires a per-team grant.',{});
   register('pa_team_details','Inspect an open team’s overview, or page its tasks, lanes, inbox or channel.',{projectId:txt,teamId:txt,section:txt,id:txt,offset:{type:'integer',minimum:0}},['projectId','teamId']);
   register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);
@@ -334,7 +336,7 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    if(external && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);

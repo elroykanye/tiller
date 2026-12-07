@@ -77,6 +77,36 @@ pub(super) async fn delete_key(
     Ok(Json(json!({"name":name,"deleted":true})))
 }
 
+pub(super) fn prepare(app: &App, args: &Value) -> Result<(Script, Value), String> {
+    let name = args["name"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 48)
+        .ok_or("Choose a script connector.")?;
+    let arguments = args["arguments"]
+        .as_array()
+        .ok_or("Provide script arguments as a list.")?;
+    if arguments.len() > 32
+        || arguments.iter().any(|arg| {
+            arg.as_str()
+                .is_none_or(|s| s.len() > 2048 || s.contains('\0') || tiller_channel::private(s))
+        })
+    {
+        return Err("Invalid script arguments.".into());
+    }
+    let script = catalog(app)
+        .list()
+        .map_err(|_| "Script catalog is unavailable.")?
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or("Script connector not found.")?;
+    let pin = script.pin()?;
+    Ok((script, json!({"pin":pin,"arguments":arguments})))
+}
+
+pub(super) fn list_for_pi(app: &App) -> Result<Value, String> {
+    Ok(json!({"scripts": catalog(app).list().map_err(|_| "Script catalog is unavailable.")?}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
