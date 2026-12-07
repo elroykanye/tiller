@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
-import { FilesPanel, SearchPanel, TerminalPanel } from './panels';
+import { FilesPanel, SearchPanel } from './panels';
 
 type Handler = (url: string, init?: RequestInit) => unknown;
 const calls: { url: string; method: string; body?: unknown }[] = [];
@@ -73,29 +73,6 @@ describe('Search', () => {
     render(<SearchPanel project="p1" onOpen={() => {}} />);
     await user.type(screen.getByRole('searchbox', { name: 'Search file contents' }), 'x{Enter}');
     expect(await screen.findByText(/first 200 matches/)).toBeInTheDocument();
-  });
-});
-
-describe('Terminal', () => {
-  it('runs a command in the project folder and shows its output and result', async () => {
-    serve((url, init) => url === '/api/projects/p1/terminal' && init?.method === 'POST' ? { success: false, output: 'ls: missing: No such file\n' } : undefined);
-    const user = userEvent.setup();
-    render(<TerminalPanel project="p1" />);
-    await user.type(screen.getByRole('textbox', { name: 'Command' }), 'ls missing{Enter}');
-    const log = screen.getByRole('log', { name: 'Terminal output' });
-    await waitFor(() => expect(log).toHaveTextContent('ls: missing: No such file'));
-    expect(log).toHaveTextContent('$ ls missing');
-    expect(log).toHaveTextContent('Exited with an error');
-    expect(calls[0]).toEqual({ url: '/api/projects/p1/terminal', method: 'POST', body: { command: 'ls missing' } });
-    expect(screen.getByRole('textbox', { name: 'Command' })).toHaveValue('');
-  });
-
-  it('shows the engine’s refusal in the log', async () => {
-    serve(() => new Error('Use the local Tiller UI.'));
-    const user = userEvent.setup();
-    render(<TerminalPanel project="p1" />);
-    await user.type(screen.getByRole('textbox', { name: 'Command' }), 'pwd{Enter}');
-    expect(await screen.findByText('Use the local Tiller UI.')).toBeInTheDocument();
   });
 });
 

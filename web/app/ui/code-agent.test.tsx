@@ -7,6 +7,10 @@ import userEvent from '@testing-library/user-event';
 import type { ChatEntry } from './conversation';
 import { CodeAgentEdits, CodeBottomPane } from './code-agent';
 
+// jsdom draws no canvas: the bottom pane's real terminal runs on a stand-in xterm here (native smoke drives the real one).
+vi.mock('@xterm/xterm', () => ({ Terminal: class { cols = 80; rows = 24; options = {}; loadAddon() {} open() {} dispose() {} focus() {} write() {} onData() { return { dispose() {} }; } } }));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
+
 afterEach(() => vi.unstubAllGlobals());
 const file = { path: 'src/session.rs', status: 'modified' as const, added: 2, removed: 1, lines: [
   { kind: 'context' as const, old: 1, new: 1, text: 'fn restore() {' },
@@ -82,10 +86,13 @@ describe('the bottom pane', () => {
     expect(screen.getByRole('tabpanel', { name: 'Tasks' })).toHaveTextContent(/engine does not list the project's scripts yet/);
   });
 
-  it('opens on the Terminal, run in the project folder', () => {
+  it('opens on the Terminal, run in the project folder', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
     render(<CodeBottomPane project="p1" entries={entries} />);
     expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('textbox', { name: 'Command' })).toBeInTheDocument();
+    // A real shell (Elroy, 7 Dec), not the old one-command runner with its 25-second limit.
+    expect(screen.queryByRole('textbox', { name: 'Command' })).toBeNull();
+    expect(screen.queryByText(/25 seconds/)).toBeNull();
+    expect(await screen.findByRole('region', { name: 'Interactive terminal' })).toBeInTheDocument();
   });
 });

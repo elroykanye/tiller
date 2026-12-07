@@ -254,19 +254,44 @@ async function calmSmoke() {
   trace(`Search found course.md:1 and the hit opened the file in the Code view; Search stayed open at ${searchAfter.width}px`);
 
   panel = await openPanel('Terminal');
-  // The terminal is interactive (a real shell in the project folder): open one, click into it, type, read its screen.
-  // The terminal loads on demand ("Opening terminal…"): wait for its tabs or its New terminal button first.
-  await waitFor(() => panel.querySelector('[role="tab"][aria-selected="true"]') || named(panel, 'button', 'New terminal'), 'The terminal panel did not load', 200);
-  if (!panel.querySelector('[role="tab"][aria-selected="true"]')) await realClick(named(panel, 'button', 'New terminal'), 'New terminal');
-  await waitFor(() => panel.querySelector('[role="tab"][aria-selected="true"]'), 'New terminal opened no terminal', 200);
+  // The terminal is a real shell in the project folder (Elroy, 7 Dec: "an actual terminal, not a place to run shit"): it
+  // opens one by itself, takes typing, runs an interactive program and stops it with Ctrl-C.
+  await waitFor(() => panel.querySelector('[role="tab"][aria-selected="true"]'), 'The terminal opened no shell by itself', 200);
+  const termTabs = panel.querySelectorAll('[role="tablist"][aria-label="Terminal tabs"] [role="tab"]').length;
+  if (termTabs !== 1) throw Error('Opening the terminal made ' + termTabs + ' shells');
   const screenOf = () => panel.querySelector('[aria-label="Terminal"]');
   await waitFor(() => screenOf()?.querySelector('.xterm-screen, canvas, .xterm-rows'), 'The terminal drew no screen', 200);
+  const termBg = getComputedStyle(screenOf()).backgroundColor;
   await realClick(screenOf(), 'the terminal screen');
   window.ipc.postMessage('TYPE cat course.md');
   await waitFor(() => (screenOf()?.textContent ?? '').includes('Lavender grows best'), 'The terminal command produced no output', 300)
     .catch(error => { trace('Terminal screen reads: ' + (screenOf()?.textContent ?? 'nothing').slice(-200)); throw error; });
   trace('Terminal ran a command in the project folder and showed its output');
+  // An interactive program: cat with no file echoes each typed line until Ctrl-C.
+  window.ipc.postMessage('TYPE cat');
+  await pause(400);
+  window.ipc.postMessage('TYPE typed into cat');
+  const count = (text, part) => text.split(part).length - 1;
+  await waitFor(() => count(screenOf()?.textContent ?? '', 'typed into cat') >= 2, 'cat did not echo the typed line back', 300)
+    .catch(error => { trace('Terminal screen reads: ' + (screenOf()?.textContent ?? 'nothing').slice(-200)); throw error; });
+  await shot('terminal-cat');
+  window.ipc.postMessage('KEY ctrl+c');
+  await waitFor(() => /\^C/.test(screenOf()?.textContent ?? ''), 'Ctrl-C did not reach cat', 300)
+    .catch(error => { trace('Terminal screen reads: ' + (screenOf()?.textContent ?? 'nothing').slice(-200)); throw error; });
+  window.ipc.postMessage('TYPE echo back-at-the-prompt');
+  await waitFor(() => count(screenOf()?.textContent ?? '', 'back-at-the-prompt') >= 2, 'The shell did not come back after Ctrl-C', 300)
+    .catch(error => { trace('Terminal screen reads: ' + (screenOf()?.textContent ?? 'nothing').slice(-200)); throw error; });
+  trace(`Terminal: one shell opened by itself; cat echoed a typed line, Ctrl-C stopped it and the shell answered again; screen background ${termBg}`);
   await shot('terminal-light');
+  // The Code view's bottom pane opens on the same real terminal, not a one-command runner.
+  const bottom = document.querySelector('section[aria-label="Bottom pane"]');
+  if (bottom) {
+    if (bottom.querySelector('input[aria-label="Command"]')) throw Error('The bottom pane still has the one-command runner');
+    const bottomScreen = await waitFor(() => bottom.querySelector('[aria-label="Terminal"] .xterm-rows'), 'The bottom pane shows no terminal screen', 200);
+    await waitFor(() => (bottomScreen.textContent ?? '').includes('back-at-the-prompt'), 'The bottom pane terminal is not the project shell', 200);
+    await shot('bottom-terminal');
+    trace('Bottom pane: the same project shell, drawn by xterm');
+  } else trace('Bottom pane: not on screen in this view');
 
   await openPanel('Changes');
   await shot('changes-light');

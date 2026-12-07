@@ -9,7 +9,7 @@ export { COLOR_SCHEME_KEY };
 export const colorSchemeManager = localStorageColorSchemeManager({ key: COLOR_SCHEME_KEY });
 
 const SANS = "Geist, Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
-const MONO = "'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
+export const MONO = "'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
 
 /** Muted teal: shade 6 is the light accent (#2f7d74), shade 3 the dark one (#6cc0b4). */
 const teal: MantineColorsTuple = ['#e8f3f1', '#d2e8e4', '#a6d2ca', '#6cc0b4', '#4fa89c', '#3d9186', '#2f7d74', '#276a62', '#1f5650', '#17433e'];

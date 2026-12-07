@@ -146,7 +146,8 @@ describe('the Code tab (audit #11)', () => {
     render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} />);
     await user.click(screen.getByRole('button', { name: 'Terminal' }));
     expect(await screen.findByRole('button', { name: 'New terminal' })).toBeInTheDocument();
-    expect(screen.getByText('Open a terminal in the project folder.')).toBeInTheDocument();
+    // It opens a shell by itself (Elroy, 7 Dec: an actual terminal), so there is no "open one" prompt to press first.
+    expect(screen.queryByText(/Open a terminal/)).toBeNull();
     expect(reads).toContain('/api/desktop/shell');
   });
 

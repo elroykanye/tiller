@@ -1,7 +1,7 @@
 'use client';
-// The side panels that read the engine: the project's files with a file view, search in file contents, one-shot
-// terminal commands in the project folder. The accounts teams use are in Settings, Connectors (connectors.tsx).
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+// The side panels that read the engine: the project's files with a file view and search in file contents. The terminal
+// is a real shell (interactive-terminal.tsx). The accounts teams use are in Settings, Connectors (connectors.tsx).
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
 import { ArrowLeft } from 'lucide-react';
@@ -109,42 +109,3 @@ export function SearchPanel({ project, onOpen }: { project: string; onOpen: (pat
 }
 
 type Line = { command: string; output?: string; success?: boolean; problem?: string };
-
-/** One command at a time in the project folder (25 seconds at most), with its output kept below. */
-export function TerminalPanel({ project }: { project: string }) {
-  const [command, setCommand] = useState('');
-  const [lines, setLines] = useState<Line[]>([]);
-  const [busy, setBusy] = useState(false);
-  const log = useRef<HTMLDivElement>(null);
-  useEffect(() => { log.current?.scrollTo?.({ top: log.current.scrollHeight }); }, [lines]);
-  const run = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = command.trim();
-    if (!text || busy) return;
-    setCommand(''); setBusy(true);
-    setLines((l) => [...l, { command: text }]);
-    const done = (patch: Partial<Line>) => setLines((l) => l.map((x, i) => (i === l.length - 1 ? { ...x, ...patch } : x)));
-    try { done(await request<{ success: boolean; output: string }>(`projects/${project}/terminal`, { command: text })); }
-    catch (failure) { done({ problem: message(failure) }); }
-    finally { setBusy(false); }
-  };
-  return (
-    <>
-      <p className="c-meta">Each command runs on its own in the project folder, for up to 25 seconds.</p>
-      <div ref={log} className="c-diff" role="log" aria-label="Terminal output">
-        {lines.map((l, i) => (
-          <div key={i} className="c-diff-text">
-            {`$ ${l.command}\n`}{l.output ?? ''}
-            {l.problem && <span role="alert">{l.problem}</span>}
-            {l.success === false && <span className="c-meta">{'\n'}Exited with an error</span>}
-            {l.output === undefined && !l.problem && <span className="c-meta">Running…</span>}
-          </div>
-        ))}
-      </div>
-      <form className="c-crow" onSubmit={(e) => void run(e)}>
-        <input className="c-field" aria-label="Command" placeholder="git status" autoComplete="off" value={command} maxLength={1024} onChange={(e) => setCommand(e.target.value)} />
-        <Button variant="default" type="submit" disabled={busy || !command.trim()}>Run</Button>
-      </form>
-    </>
-  );
-}

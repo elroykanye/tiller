@@ -3,13 +3,13 @@
 // - CodeAgentEdits: each edit the agent is still waiting on, shown in Code with Accept, Reject and Ask about this. The
 //   answers are the ones the chat's edit card sends; the engine takes one answer per edit, so an edit is accepted or
 //   rejected whole, and the bar says which edit of how many it is.
-// - CodeBottomPane: Terminal (commands in the project folder), Problems, Tasks and Agent log. The log is the task's own
+// - CodeBottomPane: Terminal (a real shell in the project folder), Problems, Tasks and Agent log. The log is the task's own
 //   tool calls as the engine reported them. Problems and Tasks need the engine to run the project's checks and list its
 //   scripts, which it does not do yet, so they say why and show no count.
 import { useState, type KeyboardEvent } from 'react';
 import { Button } from '@mantine/core';
 import type { ChatEntry, DiffFile } from './conversation';
-import { TerminalPanel } from './panels';
+import dynamic from 'next/dynamic';
 
 type PendingEdit = Extract<ChatEntry, { kind: 'ask-edit' }>;
 
@@ -46,6 +46,9 @@ export function CodeAgentEdits({ entries, onAnswer, onAsk }: {
   );
 }
 
+// The bottom pane's Terminal is the real shell (Elroy, 7 Dec: "an actual terminal, not a place to run shit"); xterm needs the
+// browser, so it loads on the client.
+const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((m) => m.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 const TABS = ['Terminal', 'Problems', 'Tasks', 'Agent log'] as const;
 type PaneTab = (typeof TABS)[number];
 
@@ -68,7 +71,7 @@ export function CodeBottomPane({ project, entries }: { project: string; entries:
         ))}
       </div>
       <div role="tabpanel" id={id(tab)} aria-labelledby={`${id(tab)}-tab`} className="c-bpane-body">
-        {tab === 'Terminal' && <TerminalPanel project={project} />}
+        {tab === 'Terminal' && <InteractiveTerminal key={project} project={project} />}
         {tab === 'Problems' && (<>
           <p id="c-bpane-problems-why" className="c-meta">Problems come from the project&apos;s own checks run on save, such as cargo check, vitest or eslint. The engine does not run the project&apos;s checks on save yet, so none are listed.</p>
           <Button variant="default" size="compact-sm" type="button" disabled aria-describedby="c-bpane-problems-why">Fix all with agent</Button>

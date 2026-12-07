@@ -95,6 +95,7 @@
 .panelTitle { margin: 0; font: 600 13px/1.55 var(--sans); }
 .panelBody { flex: 1; min-height: 0; }
 .panelPad { padding: 12px 14px; }
+.panelFill { /* A panel that fills its height itself (the terminal), with the panel padding. */ flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px 12px; }
 .strip button { line-height: 1.55; }
 .strip { width: 46px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; }
 .railButton { color: var(--ink-3); }

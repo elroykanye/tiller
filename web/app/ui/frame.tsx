@@ -651,6 +651,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.panel}>
                 <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title>
                   {panel === 'changes' && current && changesRead && changed > 0 && <span className={classes.panelMeta}>{counted(changed, 'file')}</span>}</div>
+                {/* The terminal fills the panel and scrolls inside itself, so it sits outside the panel's scroll area. */}
+                {panel === 'term' && projectId ? <div className={classes.panelFill}><InteractiveTerminal key={projectId} project={projectId} /></div> : (
                 <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
               {panel === 'changes' && current && taskChanges.files.length > 0 ? (
                 <>
@@ -680,8 +682,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : !projectId ? <p className="c-meta">Add a project first.</p>
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => { openEditor(path); leaveDrawer(); }} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
                 : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => { openEditor(path, line); leaveDrawer(); }} />
-                : <InteractiveTerminal key={projectId} project={projectId} />}
-                </div></ScrollArea>
+                : null}
+                </div></ScrollArea>)}
               </div>
               )}
   </>);
