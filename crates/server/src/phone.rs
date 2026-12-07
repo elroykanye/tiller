@@ -336,7 +336,10 @@ async fn edits(State(weak):State<WeakApp>,h:HeaderMap)->ResultJson {
     for (session,project) in chats {
         if registry.get(&session).is_err(){continue;}
         let items=super::native_sessions::pending(&registry,&session).map_err(|_|error(StatusCode::CONFLICT,"Could not load pending edits."))?;
-        for mut item in items {item["projectId"]=json!(project);item["sessionId"]=json!(session);pending.push(item);}
+        for mut item in items {
+            let may_grant=matches!(item["tool"].as_str(),Some("write"|"edit")) && item["epoch"].as_str().is_some_and(|epoch|super::teams::lane_edit_grant(&app,&session,epoch).is_ok());
+            item["projectId"]=json!(project);item["sessionId"]=json!(session);item["allowLane"]=json!(may_grant);pending.push(item);
+        }
     }
     let mut result=json!({"edits":pending});redacted(&mut result);Ok(Json(result))
 }
@@ -345,19 +348,25 @@ async fn edits(State(weak):State<WeakApp>,h:HeaderMap)->ResultJson {
 struct PhoneEdit {answer:String,epoch:String}
 async fn edit_answer(State(weak):State<WeakApp>,Path(id):Path<String>,h:HeaderMap,Json(input):Json<PhoneEdit>)->ResultJson {
     let app=authorized(weak,&h).await?;
-    let approved=match input.answer.as_str(){"allow"=>true,"reject"=>false,"allow_lane"=>return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Allowing future lane edits from the phone is not available yet. Approve this edit instead.")),_=>return Err(error(StatusCode::BAD_REQUEST,"Choose allow or reject."))};
+    let approved=match input.answer.as_str(){"allow"|"allow_lane"=>true,"reject"=>false,_=>return Err(error(StatusCode::BAD_REQUEST,"Choose allow, allow_lane or reject."))};
     let chats=app.data.lock().await.chats.iter().filter(|chat|!chat.archived).map(|chat|(chat.id.clone(),chat.project_id.clone().unwrap_or_else(||"no-project".into()))).collect::<Vec<_>>();
     let registry=app.engine.native_registry();let mut matching=Vec::new();
     for (session,project) in chats {
         if registry.get(&session).is_err(){continue;}
         let pending=super::native_sessions::pending(&registry,&session).map_err(|_|error(StatusCode::CONFLICT,"Could not load pending edits."))?;
-        if pending.iter().any(|item|item["id"]==id && item["epoch"]==input.epoch){matching.push((session,project));}
+        if let Some(item)=pending.into_iter().find(|item|item["id"]==id && item["epoch"]==input.epoch){matching.push((session,project,item));}
     }
     if matching.len()!=1{return Err(error(StatusCode::CONFLICT,"The edit request expired or changed ownership."));}
-    let (session,project)=matching.pop().unwrap();
+    let (session,project,item)=matching.pop().unwrap();
+    let grant=if input.answer=="allow_lane" {
+        if !matches!(item["tool"].as_str(),Some("write"|"edit")){return Err(error(StatusCode::BAD_REQUEST,"Allow-lane applies only to file edits."));}
+        Some(super::teams::lane_edit_grant(&app,&session,&input.epoch).map_err(|reason|error(StatusCode::CONFLICT,reason))?)
+    } else {None};
     let answer:super::native_sessions::EditAnswer=serde_json::from_value(json!({"approved":approved,"epoch":input.epoch})).map_err(|_|denied())?;
     let headers=internal_origin(&app)?;
-    super::native_sessions::edit_answer(State(app),Path((project,session,id)),headers,Json(answer)).await
+    let result=super::native_sessions::edit_answer(State(Arc::clone(&app)),Path((project,session.clone(),id.clone())),headers,Json(answer)).await?;
+    if let Some(mut grant)=grant {grant["request"]=json!(id);grant["approvedAt"]=json!(evidence_now());super::teams::save_lane_edit_grant(&app,&session,&grant).map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"This edit was approved, but the lane grant could not be saved."))?;}
+    Ok(result)
 }
 
 #[cfg(test)]

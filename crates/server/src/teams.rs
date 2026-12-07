@@ -361,6 +361,19 @@ mod channel_reply_tests {
     }
 
     #[test]
+    fn phone_lane_grant_expires_on_claim_owner_or_policy_changes() {
+        let grant=json!({"epoch":"epoch-a","team":"team-a","lane":"lane-a","claim":"claim-a","mode":"ask_edits","rule":"ask"});
+        let owner=json!({"epoch":"epoch-a"});let task=json!({"claim":"claim-a"});
+        let valid=|owner:&Value,team:&str,lane:&str,task:&Value,mode:&str,rule:&str|lane_grant_matches(&grant,owner,team,lane,task,&json!(mode),&json!(rule));
+        assert!(valid(&owner,"team-a","lane-a",&task,"ask_edits","ask"));
+        assert!(!valid(&json!({"epoch":"epoch-b"}),"team-a","lane-a",&task,"ask_edits","ask"));
+        assert!(!valid(&owner,"team-a","lane-a",&json!({"claim":"claim-b"}),"ask_edits","ask"));
+        assert!(!valid(&owner,"team-a","lane-a",&task,"plan_first","ask"));
+        assert!(!valid(&owner,"team-a","lane-a",&task,"ask_edits","never"));
+        assert!(!valid(&owner,"team-a","lane-b",&task,"ask_edits","ask"));
+    }
+
+    #[test]
     fn pi_errors_are_visible_and_sensitive_text_is_not_copied() {
         let (body, failed) = channel_reply(&json!({"stopReason":"error","errorMessage":"Model unavailable","content":[]})).unwrap();
         assert!(failed);
@@ -1512,6 +1525,29 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
     Ok((binding, team))
 }
 
+/// Prepare an explicit, task-scoped grant for a phone approval. The live effect
+/// gate checks the claim, mode and owner again before every subsequent edit.
+pub(super) fn lane_edit_grant(app:&App,session:&str,epoch:&str)->Result<Value,String> {
+    let (binding,team)=member(app,session)?;
+    let lane_id=binding.lane.as_deref().ok_or("Allow-lane applies only to a running lane.")?;
+    let lane=team["lanes"].as_array().into_iter().flatten().find(|lane|lane["id"]==lane_id).ok_or("Lane not found.")?;
+    let task=team["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==lane["taskId"] && task["state"]=="running").ok_or("The lane no longer has a running task.")?;
+    let owner=app.engine.native_registry().owner(session).map_err(|e|e.to_string())?.ok_or("The lane is no longer running.")?;
+    if owner["epoch"]!=epoch || team["state"]!="active" || lane["state"]!="running" || lane["stopRequested"].is_string() || task["handoverRequested"]==true || lane["mode"]=="plan_first" || team["rules"]["routine"]=="never" {return Err("The lane's task or permission changed.".into());}
+    let claim=task["claim"].as_str().filter(|s|Uuid::parse_str(s).is_ok()).ok_or("The task claim is unavailable.")?;
+    Ok(json!({"epoch":epoch,"team":binding.team,"lane":lane_id,"claim":claim,"mode":lane["mode"],"rule":team["rules"]["routine"]}))
+}
+fn lane_grant_matches(grant:&Value,owner:&Value,team:&str,lane:&str,task:&Value,mode:&Value,rule:&Value)->bool {
+    grant["epoch"]==owner["epoch"] && grant["epoch"].is_string()
+        && grant["team"]==team && grant["lane"]==lane && grant["claim"]==task["claim"] && grant["claim"].is_string()
+        && grant["mode"]==*mode && grant["rule"]==*rule
+}
+pub(super) fn save_lane_edit_grant(app:&App,session:&str,grant:&Value)->Result<(),String> {
+    let dir=app.engine.native_registry().directory(session).map_err(|e|e.to_string())?;
+    let bytes=serde_json::to_vec(grant).map_err(|e|e.to_string())?;
+    continuity::atomic(&dir.join("phone-edit-grant.json"),&bytes).map_err(|e|e.to_string())
+}
+
 /// A cross-project reply is allowed only for the active assignment in this
 /// team; this does not create a filesystem or general messaging grant.
 pub(super) fn cross_project_assignment_reply(app:&App,source:&str,target:&str,key:&str,mail:&Value)->bool {
@@ -1789,9 +1825,12 @@ pub(super) async fn effect(
                     .ok_or("The additional folder has no edit grant for this path")?;
                 return Ok(Some(json!({"allowed":true,"review_required":true,"root":grant})));
             }
+            let owner=registry.owner(session).ok().flatten();
+            let approved=fs::read(dir.join("phone-edit-grant.json")).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|grant|
+                lane_grant_matches(&grant,owner.as_ref().unwrap_or(&Value::Null),&binding.team,&lane_id,task,&lane["mode"],&team["rules"]["routine"]));
             return Ok(Some(
-                json!({"allowed":true,"review_required":lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask",
-                    "auto_edits":matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits")) && team["rules"]["routine"]=="manager"}),
+                json!({"allowed":true,"review_required":!approved && (lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask"),
+                    "auto_edits":approved || (matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits")) && team["rules"]["routine"]=="manager")}),
             ));
         }
     }

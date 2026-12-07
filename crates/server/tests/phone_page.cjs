@@ -15,7 +15,7 @@ test('phone page opens real views and sends from their forms', async () => {
     '/team/project-1/team-1/channel':{messages:[{from:'Manager',text:'Ready'}]},
     '/sessions':{sessions:[{id:'chat-1',title:'Chat',role:'lane'}]},
     '/session/chat-1':{entries:[{role:'assistant',text:'Lane answer'}]},
-    '/edits':{edits:[{id:'edit-1',tool:'write',path:'page.html',epoch:'epoch-1',patch:'new page'}]},
+    '/edits':{edits:[{id:'edit-1',tool:'write',path:'page.html',epoch:'epoch-1',patch:'new page',allowLane:true}]},
   };
   const errors=[];const vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e.message));
   const dom=new JSDOM(html,{url:'http://100.64.0.1:88/',runScripts:'dangerously',virtualConsole:vc,beforeParse(window){
@@ -33,5 +33,6 @@ test('phone page opens real views and sends from their forms', async () => {
   document.querySelector('[data-view="native"]').click();await wait(()=>document.querySelector('#native-messages').textContent.includes('Lane answer'));
   document.querySelector('[data-view="edits"]').click();await wait(()=>document.querySelector('#edit-list').textContent.includes('page.html'));
   document.querySelector('#edit-list button').click();await wait(()=>requests.some(row=>row.url==='/edits/edit-1' && row.body.answer==='allow' && row.body.epoch==='epoch-1'));
+  await wait(()=>document.querySelectorAll('#edit-list button').length===3);document.querySelectorAll('#edit-list button')[1].click();await wait(()=>requests.some(row=>row.url==='/edits/edit-1' && row.body.answer==='allow_lane'));
   assert.deepEqual(errors,[]);dom.window.close();
 });
