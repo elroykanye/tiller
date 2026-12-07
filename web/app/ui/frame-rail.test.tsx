@@ -24,7 +24,7 @@ beforeEach(() => localStorage.clear());
 
 describe('the rail', () => {
   it('has the nine prototype panels in order, with a separator before Context', () => {
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(railPanels().map((b) => b.getAttribute('aria-label'))).toEqual(NINE);
     const sep = within(rail()).getByRole('separator');
     expect(sep.nextElementSibling?.querySelector('[data-panel]') ?? sep.nextElementSibling).toHaveAttribute('aria-label', 'Context');
@@ -34,7 +34,7 @@ describe('the rail', () => {
   // Comments is a real panel now (frame-review-comments.test.tsx); Preview is the one slot left.
   it.each(['Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name }));
     expect(within(rail()).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
     expect(within(side()).getByRole('heading', { name })).toBeInTheDocument();
@@ -47,7 +47,7 @@ describe('the rail', () => {
 describe('filled panels', () => {
   it.each(['Files', 'Search', 'Changes', 'History', 'Terminal', 'Context', 'Usage'])('%s shows its content, never the slot text, with its title once', async (name) => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} projects={{ list: [{ id: 'p', name: 'p' }], current: 'p', pick: () => {}, added: () => {} }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} projects={{ list: [{ id: 'p', name: 'p' }], current: 'p', pick: () => {}, added: () => {} }} />);
     // Changes is open from the start; clicking its button again would close it (prototype panel toggle).
     const button = within(rail()).getByRole('button', { name });
     if (button.getAttribute('aria-pressed') !== 'true') await user.click(button);
@@ -59,7 +59,7 @@ describe('filled panels', () => {
 describe('panel names beside the rail icons', () => {
   it('shows the names on request and hides them again', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     const toggle = within(rail()).getByRole('button', { name: 'Show panel names' });
     expect(within(rail()).queryByText('History')).toBeNull();
     await user.click(toggle);
@@ -70,10 +70,10 @@ describe('panel names beside the rail icons', () => {
 
   it('remembers the choice across a restart', async () => {
     const user = userEvent.setup();
-    const first = render(<CalmFrame workspace={ws} />);
+    const first = render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name: 'Show panel names' }));
     first.unmount();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(within(rail()).getByRole('button', { name: 'Hide panel names' })).toBeInTheDocument();
     expect(within(rail()).getByText('Usage')).toBeVisible();
   });
@@ -86,7 +86,7 @@ describe('the status bar opens its panels', () => {
     ['Spend today $1.20', 'Usage'],
   ])('%s opens %s', async (item, panel) => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} conversations={{ a: chat }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: chat }} />);
     await user.click(within(status()).getByRole('button', { name: item }));
     expect(within(rail()).getByRole('button', { name: panel })).toHaveAttribute('aria-pressed', 'true');
     expect(within(side()).getByRole('heading', { name: panel })).toBeInTheDocument();
@@ -96,7 +96,7 @@ describe('the status bar opens its panels', () => {
 describe('Integrations lives in Settings', () => {
   it('has an Integrations section in Settings', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
     await user.click(within(settings).getByRole('tab', { name: 'Integrations' }));
@@ -113,7 +113,7 @@ describe('closing the side panel', () => {
   it('closes on a second click of its rail button and opens again on a third', async () => {
     setWidth(1360);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     const files = () => within(rail()).getByRole('button', { name: 'Files' });
     await user.click(files());
     expect(files()).toHaveAttribute('aria-pressed', 'true');
@@ -127,7 +127,7 @@ describe('closing the side panel', () => {
   it('folds to the rail when the window narrows below 1000px, and stays open when reopened there', async () => {
     setWidth(1360);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(sideHeading()).not.toBeNull();
     act(() => setWidth(900));
     expect(sideHeading()).toBeNull();
@@ -138,7 +138,7 @@ describe('closing the side panel', () => {
   });
   it('starts folded in a window that opens narrow', () => {
     setWidth(900);
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(sideHeading()).toBeNull();
     setWidth(1360);
   });
@@ -153,21 +153,21 @@ describe('the side panel drawer in a narrow window', () => {
   it('opens over the task pane below 1000px and as a column above it', async () => {
     setWidth(900);
     const user = userEvent.setup();
-    const { unmount } = render(<CalmFrame workspace={ws} />);
+    const { unmount } = render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name: 'Files' }));
     expect(drawer()).not.toBeNull();
     expect(drawer()).toHaveTextContent('Files');
     expect(side()).toContainElement(drawer() as HTMLElement);
     unmount();
     setWidth(1360);
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(drawer()).toBeNull();
     expect(side().querySelector('h2')).not.toBeNull();
   });
   it('closes on Esc and gives focus back to its rail button', async () => {
     setWidth(900);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name: 'Search' }));
     expect(drawer()).not.toBeNull();
     await user.click(drawer()!.querySelector('h2')!);
@@ -182,7 +182,7 @@ describe('the side panel drawer in a narrow window', () => {
     const changes = { a: { files: [{ path: 'src/x.ts', status: 'modified' as const, added: 1, removed: 0, edits: [], uncaptured: 0 }] } };
     setWidth(900);
     const user = userEvent.setup();
-    const { unmount } = render(<CalmFrame workspace={ws} changes={changes} />);
+    const { unmount } = render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     await user.click(within(rail()).getByRole('button', { name: 'Changes' }));
     expect(drawer()).not.toBeNull();
     await user.click(within(drawer() as HTMLElement).getByRole('button', { name: /src\/x\.ts/ }));
@@ -190,7 +190,7 @@ describe('the side panel drawer in a narrow window', () => {
     expect(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Changes/ })).toHaveAttribute('aria-selected', 'true');
     unmount();
     setWidth(1360);
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     if (!side().querySelector('h2')) await user.click(within(rail()).getByRole('button', { name: 'Changes' }));
     await user.click(within(side()).getByRole('button', { name: /src\/x\.ts/ }));
     expect(within(side()).getByRole('heading', { name: 'Changes' })).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe('the side panel drawer in a narrow window', () => {
   it('lays a scrim over the pane it covers, which closes it on a press', async () => {
     setWidth(900);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     const scrim = () => document.querySelector('[data-scrim="true"]');
     expect(scrim()).toBeNull();
     await user.click(within(rail()).getByRole('button', { name: 'Files' }));
@@ -213,21 +213,22 @@ describe('the side panel drawer in a narrow window', () => {
     setWidth(1360);
   });
   // Run 7 step 211 at 900: with a drawer open, a click on New task landed on a window-wide scrim and the sheet never opened.
+  // New chat (spec row 1) replaced it: the same click closes the drawer and focuses the home's composer.
   it('lets one click on the sidebar close the drawer and do what it was aimed at', async () => {
     setWidth(900);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} projects={{ list: [{ id: 'p1', name: 'p' }], current: 'p1', pick: () => {}, added: () => {} }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} projects={{ list: [{ id: 'p1', name: 'p' }], current: 'p1', pick: () => {}, added: () => {} }} />);
     await user.click(within(rail()).getByRole('button', { name: 'Usage' }));
     expect(drawer()).not.toBeNull();
-    await user.click(screen.getByRole('button', { name: /^New task/ }));
+    await user.click(screen.getByRole('button', { name: /^New chat/ }));
     expect(drawer()).toBeNull();
-    expect(await screen.findByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Start a chat' })).toHaveFocus();
     setWidth(1360);
   });
   it('closes on a click outside it and on a second click of its rail button', async () => {
     setWidth(900);
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     const usage = () => within(rail()).getByRole('button', { name: 'Usage' });
     await user.click(usage());
     expect(drawer()).not.toBeNull();

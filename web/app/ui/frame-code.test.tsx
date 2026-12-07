@@ -41,7 +41,7 @@ describe('the Code tab (audit #11)', () => {
   it('opens the first file the task changed that still exists, read from the project, and never shows the task note instead', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [{ ...edited('gone.ts').files[0], status: 'deleted' }, ...edited('src/app.ts').files] } }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [{ ...edited('gone.ts').files[0], status: 'deleted' }, ...edited('src/app.ts').files] } }} />);
     await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
     const panel = screen.getByRole('tabpanel', { name: 'Code' });
     expect(await within(panel).findByRole('textbox', { name: 'Editing src/app.ts' })).toHaveTextContent('export const app = 1;');
@@ -61,7 +61,7 @@ describe('the Code tab (audit #11)', () => {
   it('with no changed file it shows the project file chooser, and a pick opens that file', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [] } }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: { files: [] } }} />);
     await user.keyboard('{Control>}\\{/Control}');
     const panel = screen.getByRole('tabpanel', { name: 'Code' });
     // With no file open the tree is shown open, with nothing to unfold first (Manager, 7 Dec).
@@ -73,7 +73,7 @@ describe('the Code tab (audit #11)', () => {
   it('keeps the selected file when returning from conversation', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
     const views = screen.getByRole('tablist', { name: 'Task views' });
     await user.click(within(views).getByRole('tab', { name: /Code/ }));
     await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
@@ -88,7 +88,7 @@ describe('the Code tab (audit #11)', () => {
   it('opens a sidebar file and a content search result in the editor at its line', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} />);
     await user.click(screen.getByRole('button', { name: 'Files' }));
     await user.click(await screen.findByRole('button', { name: 'README.md' }));
     expect(await screen.findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
@@ -113,7 +113,7 @@ describe('the Code tab (audit #11)', () => {
   it('opens a verified fork from solo-chat history in Sessions', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' }, historyChatId: 'chat1' } }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' }, historyChatId: 'chat1' } }} />);
     await user.click(screen.getByRole('button', { name: 'History' }));
     expect(await screen.findByText('1 entry')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Fork from this entry' }));
@@ -125,7 +125,7 @@ describe('the Code tab (audit #11)', () => {
   it('reads Context from the reported native session, never from a task ID', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' } } }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' } } }} />);
     await user.click(screen.getByRole('button', { name: 'Context' }));
     expect(await screen.findByText('25 of 100 tokens')).toBeInTheDocument();
     expect(reads).toContain('/api/v1/projects/p1/sessions/s1');
@@ -134,7 +134,7 @@ describe('the Code tab (audit #11)', () => {
   it('opens actual session usage and explains unavailable subscription spend', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} />);
     await user.click(screen.getByRole('button', { name: 'Usage' }));
     expect(await screen.findByText('No Pi sessions reported.')).toBeInTheDocument();
     expect(screen.getByText(/Subscription spend is not reported by Pi/)).toBeInTheDocument();
@@ -143,7 +143,7 @@ describe('the Code tab (audit #11)', () => {
   it('offers an interactive terminal in the selected project', async () => {
     serve();
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} />);
     await user.click(screen.getByRole('button', { name: 'Terminal' }));
     expect(await screen.findByRole('button', { name: 'New terminal' })).toBeInTheDocument();
     expect(screen.getByText('Open a terminal in the project folder.')).toBeInTheDocument();
@@ -157,12 +157,12 @@ describe('the Code tab (audit #11)', () => {
     await user.click(screen.getByRole('button', { name: 'Open project files' }));
     expect(await screen.findByRole('tabpanel', { name: 'Code' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Back' }));
-    expect(screen.getByRole('heading', { name: 'No tasks yet' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'What do you want to do?' })).toBeInTheDocument();
   });
 
   it('is not offered, and Ctrl \\ does nothing, when no project is open to read files from', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} />);
     const tabs = screen.getByRole('tablist', { name: 'Task views' });
     expect(within(tabs).queryByRole('tab', { name: /Code/ })).toBeNull();
     await user.keyboard('{Control>}\\{/Control}');
@@ -174,7 +174,7 @@ it('sends a selected code passage to the current task and keeps the existing cha
   serve();
   const user = userEvent.setup();
   const onSend = vi.fn().mockResolvedValue(undefined);
-  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
   await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Existing draft');
   await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
   const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
@@ -191,7 +191,7 @@ it('keeps a rejected code selection in the originating task draft', async () => 
   serve();
   const user = userEvent.setup();
   const onSend = vi.fn().mockRejectedValue(new Error('Session offline'));
-  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
   await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
   const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
   const view = EditorView.findFromDOM(editor);

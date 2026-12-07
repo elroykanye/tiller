@@ -9,7 +9,8 @@ export const PARITY = [
   ['titlebar', 'search', { text: /^Search files/ }, { text: /^Search files/ }],
   ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }],
   ['sidebar', 'task list', { root: true }, { root: true }],
-  ['sidebar', 'New task', { text: 'New task', tag: 'button' }, { text: /^New task/ }],
+  // The prototype's New task is Tiller's New chat (TILLER-SPEC-0.1.0 row 1: Tiller opens on the chats home).
+  ['sidebar', 'New task', { text: 'New task', tag: 'button' }, { text: /^New chat/ }],
   ['sidebar', 'grouping', { text: 'Status' }, { text: 'Status' }],
   ['sidebar', 'footer', { text: /running · \d+ tasks/ }, { label: 'Task totals' }],
   ['main', 'main pane', { root: true }, { root: true }],

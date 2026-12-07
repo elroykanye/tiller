@@ -24,8 +24,10 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 /** A segmented choice (prototype .seg: a raised pill on a sunk track), e.g. Light / Dark or the sidebar grouping.
  *  A radio group: arrow keys move the choice, only the checked option is in the tab order. */
-export function Segmented<T extends string>({ label, options, value, onChange }: {
+export function Segmented<T extends string>({ label, options, value, onChange, disabled, describedBy }: {
   label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void;
+  /** Shown but not choosable, with the reason named by describedBy. */
+  disabled?: boolean; describedBy?: string;
 }) {
   const move = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
     const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
@@ -36,9 +38,9 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
     (e.currentTarget.parentElement?.children[n] as HTMLElement | undefined)?.focus();
   };
   return (
-    <div className="c-seg" role="radiogroup" aria-label={label}>
+    <div className="c-seg" role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} aria-describedby={describedBy}>
       {options.map((o, i) => (
-        <button key={o.value} type="button" role="radio" className="c-seg-opt" aria-checked={o.value === value}
+        <button key={o.value} type="button" role="radio" className="c-seg-opt" aria-checked={o.value === value} disabled={disabled}
           tabIndex={o.value === value ? 0 : -1} onClick={() => onChange(o.value)} onKeyDown={(e) => move(e, i)}>{o.label}</button>
       ))}
     </div>

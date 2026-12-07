@@ -151,7 +151,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const command = (team: Team, cmd: Command) => sendOne(team.id, cmd);
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
   // action, so a later successful read does not wipe it from the status line.
-  const post = (fn: () => Promise<unknown>) => { setActionError(null); return fn().then(() => refresh(), (err: unknown) => {
+  const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), (err: unknown) => {
     setActionError(err instanceof Error ? err.message : String(err));
     throw err;
   }); };
@@ -214,7 +214,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
     onStartTask: (title, model) => post(async () => {
       if (!client.startRun) throw new Error('This engine cannot start a solo task.');
-      await client.startRun(project, title, model);
+      return (await client.startRun(project, title, model)).runId;
     }),
     onAnswer: (taskId, cardId, answer) => post(async () => {
       const { team } = find(taskId);

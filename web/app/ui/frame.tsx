@@ -29,6 +29,7 @@ import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
+import { ChatsHome, type ChatMode } from './chats-home';
 import { request } from '../../lib/runner';
 import { counted } from './words';
 import { UsagePanel } from './usage-panel';
@@ -145,8 +146,9 @@ export type ChatRoutes = {
   onTeamCommand?: (teamId: string | null, command: Command) => Done;
   /** Answers a pending edit from the board card, with the chat card's answers. */
   onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
-  /** Starts a solo task in the open project: a project run outside any team, on GPT or Claude. */
-  onStartTask?: (title: string, model: 'GPT' | 'Claude') => Done;
+  /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
+   * when the engine names one, so the home can open the chat once it is listed. */
+  onStartTask?: (title: string, model: 'GPT' | 'Claude') => void | Promise<unknown>;
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
@@ -161,7 +163,9 @@ const NO_ROUTES: ChatRoutes = {};
 /** The projects the chip switches between, and what to do when one is picked or added. */
 export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null }: {
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home' }: {
+  /** The screen Tiller opens on: the chats home (spec row 1), or the first task for screens that start inside one. */
+  opensOn?: 'home' | 'task';
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
@@ -218,7 +222,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('Models');
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
-  const [mainMode, setMainMode] = useState<'task' | 'board' | 'sessions'>('task');
+  // Tiller opens on the chats home (spec row 1); a task, the board or the sessions replace it in the main pane.
+  const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions'>(opensOn);
+  const homeComposer = useRef<HTMLTextAreaElement>(null);
+  const [homeFocus, setHomeFocus] = useState(0);
+  useEffect(() => { if (homeFocus && mainMode === 'home') homeComposer.current?.focus(); }, [homeFocus, mainMode]);
+  const [chatMode, setChatMode] = useState<ChatMode>('allow_all');
+  // A chat started from the home opens as soon as the engine lists it.
+  const [openWhenListed, setOpenWhenListed] = useState<string | null>(null);
   const sideViewport = useRef<HTMLDivElement>(null);
   // Opening the board brings the team block (TEAM · name, Close board) back into view: a task clicked lower down leaves the list scrolled past it.
   useEffect(() => { if (mainMode === 'board' && sideViewport.current) sideViewport.current.scrollTop = 0; }, [mainMode]);
@@ -315,11 +326,29 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       setTaskError(err instanceof Error ? err.message : String(err));
     } finally { setTaskBusy(false); }
   };
+  const openNewChat = () => { chooseDesk('developer'); setMainMode('home'); setView('chat'); setLaneId(null); setHomeFocus((n) => n + 1); };
+  const startChat = async () => {
+    const title = taskText.trim();
+    if (!title) return;
+    if (!routes.onStartTask) { setLocalNotice('Sample data: nothing was sent.'); return; }
+    setTaskBusy(true); setTaskError(null); setLocalNotice(null);
+    try {
+      const id = await routes.onStartTask(title, taskModel);
+      setTaskText('');
+      if (typeof id === 'string') setOpenWhenListed(id);
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : String(err));
+    } finally { setTaskBusy(false); }
+  };
   const openTask = (id: string) => { chooseDesk('developer'); setCurrentId(id); setView('chat'); setMainMode('task'); setLaneId(null); };
 
   const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
-  const current = workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  // On the home no task is open: the main pane is the composer and the recent chats.
+  const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  useEffect(() => {
+    if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
+  }, [openWhenListed, workspace.tasks]);
   // The needs-you toast (prototype toast(title, note, id)): a task that starts waiting on you while another is open.
   // Only a change counts: tasks already waiting when the window opened are in the bell and the sidebar, not toasted.
   const [toasts, setToasts] = useState<{ id: string; title: string; note: string }[]>([]);
@@ -416,7 +445,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
-      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewTask(); }
+      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewChat(); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
       // Code reads files from the open project, so with none open there is nothing for it to show (audit #11).
       else if (mod && e.key === '\\') { e.preventDefault(); if (projectId) setView((v) => (v === 'code' ? 'chat' : 'code')); }
@@ -431,7 +460,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
   const commands = useMemo((): PaletteRow[] => [
     ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state].charAt(0).toUpperCase() + STATE_WORD[t.state].slice(1), run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
-    ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New task', keys: 'Ctrl N', run: () => openNewTask() } as PaletteRow] : []),
+    ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New chat', keys: 'Ctrl N', run: () => openNewChat() } as PaletteRow] : []),
+    ...(hasProject && team ? [{ id: 'newtask', group: 'Team', label: 'Add a task to a team', run: () => openNewTask() } as PaletteRow] : []),
     ...(team ? [
       { id: 'board', group: 'Team', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
       { id: 'newteam', group: 'Team', label: 'New team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
@@ -624,8 +654,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <Panel id="side" defaultSize="268px" minSize="200px" maxSize="480px" groupResizeBehavior="preserve-pixel-size">
         <nav className={classes.side} aria-label="Tasks">
           <div className={classes.sideHead}>
-          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewTask()}
-            leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New task</Button>
+          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewChat()}
+            leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New chat</Button>
           {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
@@ -676,13 +706,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
                 onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
             ) : (<>
-            {!current && !empty && hasProject && view !== 'code' && (
+            {!current && !empty && view !== 'code' && (
               <div className={classes.body}>
-                <div className={classes.empty}>
-                  <Title order={1} className={classes.headline}>No tasks yet</Title>
-                  <p>Start a task for this project, or open the Board to set up a team.</p>
-                  <Button onClick={() => openNewTask()}>New task</Button> {projectId && <Button variant="default" onClick={() => setView('code')}>Open project files</Button>}
-                </div>
+                <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''} text={taskText} onText={setTaskText}
+                  model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null)} onOpen={openTask}
+                  onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
             )}
             {!current && empty && view !== 'code' && (

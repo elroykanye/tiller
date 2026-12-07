@@ -1,0 +1,85 @@
+'use client';
+// The chats home (TILLER-SPEC-0.1.0 row 1): Tiller opens here. Typing starts a chat with your defaults; Enter sends.
+// Each chat has a mode (full auto, edit auto, plan). The engine cannot take a mode or a folderless chat yet, so those
+// choices are shown, not offered, and say why: Tiller never pretends a setting was applied.
+import { forwardRef, type KeyboardEvent } from 'react';
+import { Button, Title } from '@mantine/core';
+import { Segmented, StateSymbol } from './frame-parts';
+import type { CalmTask } from './sample';
+
+export type ChatMode = 'allow_all' | 'allow_edits' | 'plan_first';
+export const CHAT_MODES: { value: ChatMode; label: string }[] = [
+  { value: 'allow_all', label: 'Full auto' },
+  { value: 'allow_edits', label: 'Edit auto' },
+  { value: 'plan_first', label: 'Plan' },
+];
+
+export type ChatsHomeProps = {
+  /** The open folder's name, or '' when there is none. */
+  folder: string;
+  text: string;
+  onText: (text: string) => void;
+  model: 'GPT' | 'Claude';
+  onModel: (model: 'GPT' | 'Claude') => void;
+  mode: ChatMode;
+  onMode: (mode: ChatMode) => void;
+  /** The engine takes a chat's mode; until it does the picker is shown disabled with the reason. */
+  modeAvailable?: boolean;
+  busy: boolean;
+  error: string | null;
+  onStart: () => void;
+  /** Chats outside any team, newest first as the engine lists them. */
+  chats: CalmTask[];
+  onOpen: (id: string) => void;
+  onAddProject?: () => void;
+  /** Opens the folder's files in Code; absent when no folder is open. */
+  onOpenFiles?: () => void;
+};
+
+export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
+  { folder, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles }, composer,
+) {
+  const canStart = folder !== '' && text.trim() !== '' && !busy;
+  const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canStart) onStart(); }
+  };
+  return (
+    <div className="c-home">
+      <Title order={1} className="c-home-title">What do you want to do?</Title>
+      <div className="c-cbox c-home-box">
+        <label className="c-sr" htmlFor="c-home-text">Start a chat</label>
+        <textarea id="c-home-text" ref={composer} value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
+          disabled={!folder || busy} aria-describedby={folder ? undefined : 'c-home-folder-why'} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
+        <div className="c-crow">
+          <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>
+          <Segmented label="Subscription" value={model} onChange={onModel} options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />
+          <Segmented label="Mode" value={mode} onChange={onMode} options={CHAT_MODES} disabled={!modeAvailable}
+            describedBy={modeAvailable ? undefined : 'c-home-mode-why'} />
+          <span className="c-crow-fill" />
+          <Button variant="filled" type="button" disabled={!canStart} onClick={onStart}>{busy ? 'Starting…' : 'Start chat'}</Button>
+        </div>
+      </div>
+      {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
+      {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.
+        {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
+      {error && <p className="c-meta c-home-note" role="alert">{error}</p>}
+      {onOpenFiles && <p className="c-home-note"><Button variant="subtle" size="compact-sm" type="button" onClick={onOpenFiles}>Open project files</Button></p>}
+      <section className="c-home-recent" aria-labelledby="c-home-recent-h">
+        <h2 id="c-home-recent-h" className="c-home-h">Recent chats</h2>
+        {chats.length === 0 ? <p className="c-meta">No chats yet. Type above to start one.</p> : (
+          <ul className="c-home-list">
+            {chats.map((t) => (
+              <li key={t.id}>
+                <button type="button" className="c-home-row" onClick={() => onOpen(t.id)}>
+                  <StateSymbol state={t.state} />
+                  <span className="c-home-row-title">{t.title}</span>
+                  <span className="c-meta">{t.note}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+});

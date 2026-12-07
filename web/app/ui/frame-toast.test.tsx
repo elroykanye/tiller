@@ -17,9 +17,9 @@ const toasts = () => screen.queryByRole('region', { name: 'Notifications' });
 describe('the needs-you toast', () => {
   it('toasts a task that starts waiting on you, and Open goes to it', async () => {
     const user = userEvent.setup();
-    const { rerender } = render(<CalmFrame workspace={base} />);
+    const { rerender } = render(<CalmFrame opensOn="task" workspace={base} />);
     expect(toasts()).toBeNull(); // "Old ask" was already waiting: not toasted
-    rerender(<CalmFrame workspace={waiting(base)} />);
+    rerender(<CalmFrame opensOn="task" workspace={waiting(base)} />);
     const t = within(toasts()!).getByRole('status');
     expect(t).toHaveTextContent('Calendar export needs you');
     expect(t).toHaveTextContent('Allow npm install ics?');
@@ -30,8 +30,8 @@ describe('the needs-you toast', () => {
 
   it('Later dismisses it and leaves the open task alone', async () => {
     const user = userEvent.setup();
-    const { rerender } = render(<CalmFrame workspace={base} />);
-    rerender(<CalmFrame workspace={waiting(base)} />);
+    const { rerender } = render(<CalmFrame opensOn="task" workspace={base} />);
+    rerender(<CalmFrame opensOn="task" workspace={waiting(base)} />);
     await user.click(within(toasts()!).getByRole('button', { name: 'Later' }));
     expect(toasts()).toBeNull();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Fix restore');

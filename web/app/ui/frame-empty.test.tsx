@@ -1,17 +1,15 @@
-// An open project with no tasks says so and offers New task, instead of a blank main pane.
+// An open project with no tasks opens on the chats home (spec row 1), never a blank main pane.
 import { describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
-import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 
 describe('an open project with no tasks', () => {
-  it('shows No tasks yet with New task, which opens the New task sheet', async () => {
-    const user = userEvent.setup();
+  it('shows the chats home with its composer and says there are no chats yet', () => {
     render(<CalmFrame workspace={{ ...sampleWorkspace, sample: false, tasks: [] }} />);
     const main = screen.getByRole('main');
-    expect(within(main).getByRole('heading', { name: 'No tasks yet' })).toBeInTheDocument();
-    await user.click(within(main).getByRole('button', { name: 'New task' }));
-    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    expect(within(main).getByRole('heading', { name: 'What do you want to do?' })).toBeInTheDocument();
+    expect(within(main).getByRole('textbox', { name: 'Start a chat' })).toBeEnabled();
+    expect(within(main).getByRole('region', { name: 'Recent chats' })).toHaveTextContent('No chats yet.');
   });
 });

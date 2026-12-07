@@ -10,7 +10,7 @@ const diff = parseUnifiedDiff('diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-old\n
 const changes = { [task.id]: { files: [{ path: 'a.ts', status: 'modified' as const, added: 1, removed: 1, edits: [diff], uncaptured: 0 }] } };
 it('keeps review comments with the task and marks them sent only after acceptance', async () => {
   const send = vi.fn().mockResolvedValue(undefined); const user = userEvent.setup();
-  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={{ onSend: send }} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} changes={changes} routes={{ onSend: send }} />);
   const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
   await user.click(tab(/Changes/));
   await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
@@ -24,7 +24,7 @@ it('keeps review comments with the task and marks them sent only after acceptanc
 });
 it('keeps unsent review comments after a send failure and does not put them on another task', async () => {
   const send = vi.fn().mockRejectedValue(new Error('Offline')); const user = userEvent.setup();
-  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={{ onSend: send }} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} changes={changes} routes={{ onSend: send }} />);
   const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
   await user.click(tab(/Changes/)); await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
   await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Keep me'); await user.click(screen.getByRole('button', { name: 'Add comment' }));
@@ -41,12 +41,12 @@ it('keeps unsent review comments after a send failure and does not put them on a
 it('restores unsent review comments after the workspace is reopened', async () => {
   localStorage.removeItem('tiller.review-comment-drafts.v1');
   const user = userEvent.setup(); const routes = { onSend: vi.fn() };
-  const first = render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={routes} />);
+  const first = render(<CalmFrame opensOn="task" workspace={sampleWorkspace} changes={changes} routes={routes} />);
   const tab = () => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Changes/ });
   await user.click(tab()); await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
   await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Survive restart'); await user.click(screen.getByRole('button', { name: 'Add comment' }));
   first.unmount();
-  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={routes} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} changes={changes} routes={routes} />);
   await user.click(tab());
   expect(await screen.findByText('Survive restart')).toBeInTheDocument();
 });
@@ -55,7 +55,7 @@ it('restores unsent review comments after the workspace is reopened', async () =
 // saying how to add one; never a "coming" placeholder (Manager run 4 item 1).
 it('lists the task review comments in the Comments side panel', async () => {
   const user = userEvent.setup();
-  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={{ onSend: vi.fn() }} />);
+  render(<CalmFrame opensOn="task" workspace={sampleWorkspace} changes={changes} routes={{ onSend: vi.fn() }} />);
   const rail = within(screen.getByRole('toolbar', { name: 'Panels' }));
   await user.click(rail.getByRole('button', { name: 'Comments' }));
   const side = () => screen.getByRole('complementary', { name: 'Side panel' });

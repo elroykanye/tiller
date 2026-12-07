@@ -113,7 +113,9 @@ describe('useLiveTeams', () => {
     const c = fake();
     const { result } = await live(c);
     const reads = c.snapshot.mock.calls.length;
-    await act(async () => { await result.current.routes.onStartTask('Write the notes', 'GPT'); });
+    let id: unknown;
+    await act(async () => { id = await result.current.routes.onStartTask('Write the notes', 'GPT'); });
+    expect(id).toBe('r9');
     expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write the notes', 'GPT');
     await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
   });

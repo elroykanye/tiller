@@ -699,9 +699,17 @@ async function tourWalk() {
     await closeDialogs();
   }
 
-  // New task: the sheet and each option.
-  await T.step('New task sheet', () => T.click(T.startsWith('New task', nav())), () => dialog('New task') || anyDialog(), { prototype: 'newtask' });
-  const sheet = anyDialog();
+  // New chat: the chats home (spec row 1) and each of its choices, then the team task sheet from Ctrl K.
+  await T.step('New chat home', () => T.click(T.startsWith('New chat', nav())), () => q('main .c-home'));
+  for (const label of [...(q('main .c-home')?.querySelectorAll('[role="radio"]') ?? [])].map((r) => r.textContent.trim()))
+    await T.step(`New chat option ${label}`, () => T.click(radioLabel(q('main .c-home'), label)), () => q('main .c-home'), { mayNotChange: true });
+  await T.step('New task sheet', async () => {
+    await T.key('ctrl+k');
+    const item = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Add a task to a team'));
+    if (item) return T.click(item);
+    await T.key('Escape');
+  }, () => dialog('New task') || q('main'), { prototype: 'newtask', mayNotChange: true });
+  const sheet = dialog('New task');
   if (sheet) {
     const face = (i) => (i.tagName === 'INPUT' ? i.labels?.[0]?.textContent.trim() : i.textContent.trim());
     const options = [...sheet.querySelectorAll('input[type="radio"], [role="radio"]')].map(face).filter(Boolean);
@@ -715,7 +723,7 @@ async function tourWalk() {
     for (const select of [...sheet.querySelectorAll('select, [role="combobox"]')].slice(0, 4)) {
       await T.step(`New task ${select.getAttribute('aria-label') || 'menu'}`, () => T.click(select), () => anyDialog(), { mayNotChange: true });
       await T.key('Escape');
-      if (!anyDialog()) await T.click(T.startsWith('New task', nav()));
+      if (!anyDialog()) { await T.key('ctrl+k'); const item = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Add a task to a team')); if (item) await T.click(item); }
     }
   }
   await closeDialogs();

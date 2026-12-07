@@ -314,3 +314,18 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .calm .mantine-Button-label { gap: 6px; }
 .c-wz-start, .c-code-browse-btn { /* a filled or plain button face on an element that cannot be a button (inside a radio card; a details summary) */ display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); color: var(--ink); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .c-wz-start { margin-top: 9px; background: var(--teal); border-color: var(--teal); color: var(--on-teal); font-weight: 600; }
+.c-home { /* The chats home (spec row 1): a centred composer with the recent chats under it. */ max-width: 760px; margin: 0 auto; padding: 56px 0 24px; }
+.c-home-title { /* prototype .t-display: the page's one headline. */ margin: 0 0 18px; text-align: center; font: 600 22px/1.3 var(--sans); color: var(--ink); }
+.c-home-box textarea { height: auto; min-height: 76px; }
+.c-home-box textarea:disabled { cursor: not-allowed; }
+.c-home-note { margin: 8px 2px 0; }
+.c-home-recent { margin-top: 36px; }
+.c-home-h { margin: 0 0 6px; font: 600 11.5px/1.4 var(--sans); letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+.c-home-list { list-style: none; margin: 0; padding: 0; }
+.c-home-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font: 400 13px/1.4 var(--sans); text-align: left; cursor: pointer; }
+.c-home-row:hover { background: var(--surface); }
+.c-home-row:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.c-home-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-home-row .c-meta { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-seg[aria-disabled="true"] { opacity: 0.55; }
+.c-seg[aria-disabled="true"] .c-seg-opt { cursor: not-allowed; }

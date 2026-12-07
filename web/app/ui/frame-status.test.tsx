@@ -24,7 +24,7 @@ const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task v
 
 describe('the task header chips', () => {
   it('shows lane and model, branch, permission and the line counts the engine reported', () => {
-    render(<CalmFrame workspace={ws} conversations={{ a: chat }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: chat }} />);
     const h = head();
     expect(within(h).getByText('Platform · gpt-5.5')).toBeInTheDocument();
     expect(within(h).getByText('task/a')).toBeInTheDocument();
@@ -34,7 +34,7 @@ describe('the task header chips', () => {
 
   it('omits every chip whose value is unknown, never a placeholder', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} conversations={{ b: bare }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ b: bare }} />);
     await user.click(within(nav()).getByRole('button', { name: /Write docs/ }));
     const h = head();
     expect(h.children).toHaveLength(1); // the status badge alone: no empty chip
@@ -47,12 +47,12 @@ describe('the task header chips', () => {
 
 describe('the Changes tab count and the side panel reason', () => {
   it('counts zero files once the session has been read', () => {
-    render(<CalmFrame workspace={ws} changes={{ a: { files: [] } }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={{ a: { files: [] } }} />);
     expect(tab(/Changes/)).toHaveTextContent(/Changes\s*0$/);
   });
 
   it('draws the counts as the prototype .views .n chips on the tab line, never as Mantine badges that wrap (run 5 frame 181)', () => {
-    render(<CalmFrame workspace={ws} changes={{ a: { files: [{ path: 'a.ts', status: 'modified' }, { path: 'b.ts', status: 'added' }] as never } }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={{ a: { files: [{ path: 'a.ts', status: 'modified' }, { path: 'b.ts', status: 'added' }] as never } }} />);
     const t = tab(/Changes/);
     expect(t.querySelector('.mantine-Badge-root')).toBeNull();
     const counts = t.querySelector('[data-counts="true"]');
@@ -64,25 +64,25 @@ describe('the Changes tab count and the side panel reason', () => {
   it('counts a pending edit as proposed beside the verified count, so the tab and the edit card agree', () => {
     const asking: Conversation = { ...bare, entries: [{ kind: 'ask-edit', id: 'e1', answer: null,
       file: { path: 'CHANGELOG.md', status: 'added', added: 3, removed: 0, lines: [] } }] };
-    render(<CalmFrame workspace={ws} conversations={{ a: asking }} changes={{ a: { files: [] } }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: asking }} changes={{ a: { files: [] } }} />);
     const counts = tab(/Changes/).querySelector('[data-counts="true"]')!;
     expect([...counts.children].map((c) => c.textContent)).toEqual(['0', '1 proposed']);
   });
 
   it('shows no count before the session has been read', () => {
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(tab(/Changes/)).toHaveTextContent(/Changes$/);
   });
 
   it('says the task has not changed any files, not "Nothing here yet"', () => {
-    render(<CalmFrame workspace={{ ...ws, tasks: [ws.tasks[1]] }} changes={{ b: { files: [] } }} />);
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, tasks: [ws.tasks[1]] }} changes={{ b: { files: [] } }} />);
     const panel = screen.getByRole('complementary', { name: 'Side panel' });
     expect(within(panel).getByText('This task has not changed any files.')).toBeInTheDocument();
     expect(screen.queryByText('Nothing here yet.')).toBeNull();
   });
 
   it('says no task is open when there is none', () => {
-    render(<CalmFrame workspace={{ ...ws, tasks: [] }} />);
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, tasks: [] }} />);
     const panel = screen.queryByRole('complementary', { name: 'Side panel' });
     if (panel && within(panel).queryByRole('heading', { name: 'Changes' })) expect(within(panel).getByText('No task is open.')).toBeInTheDocument();
     expect(screen.queryByText('Nothing here yet.')).toBeNull();
@@ -91,14 +91,14 @@ describe('the Changes tab count and the side panel reason', () => {
 
 describe('the sidebar footer', () => {
   it('counts running and all tasks, with the Pi version on the right', () => {
-    render(<CalmFrame workspace={ws} piVersion="0.74.0" />);
+    render(<CalmFrame opensOn="task" workspace={ws} piVersion="0.74.0" />);
     const foot = within(nav()).getByRole('note', { name: 'Task totals' });
     expect(foot).toHaveTextContent('1 running · 3 tasks');
     expect(foot).toHaveTextContent('Pi 0.74.0');
   });
 
   it('omits the Pi version when it is not known', () => {
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     const foot = within(nav()).getByRole('note', { name: 'Task totals' });
     expect(foot.children).toHaveLength(1);
     expect(foot).not.toHaveTextContent(/Pi/);
@@ -107,7 +107,7 @@ describe('the sidebar footer', () => {
 
 describe('the status bar', () => {
   it('carries branch, lines changed, needs, running, context, spend and permission from real values', () => {
-    render(<CalmFrame workspace={{ ...ws, spendToday: '$1.20' }} conversations={{ a: chat }} />);
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '$1.20' }} conversations={{ a: chat }} />);
     const s = status();
     expect(within(s).getByLabelText('Branch task/a')).toHaveTextContent('task/a');
     expect(within(s).getByRole('button', { name: '15 lines changed' })).toBeInTheDocument();
@@ -120,13 +120,13 @@ describe('the status bar', () => {
 
   it('opens the Changes tab from the lines changed item', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} conversations={{ a: chat }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: chat }} />);
     await user.click(within(status()).getByRole('button', { name: '15 lines changed' }));
     expect(tab(/Changes/)).toHaveAttribute('aria-selected', 'true');
   });
 
   it('omits context, spend and permission when they are unknown', () => {
-    render(<CalmFrame workspace={ws} conversations={{ a: bare }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: bare }} />);
     const s = status();
     expect(s).not.toHaveTextContent(/Context/);
     expect(s).not.toHaveTextContent(/Today/);
@@ -138,7 +138,7 @@ describe('the status bar', () => {
 describe('an empty conversation says why', () => {
   it('a backlog task says it has not started and sits in the backlog', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.click(within(nav()).getByRole('button', { name: /Write docs/ }));
     const panel = screen.getByRole('tabpanel', { name: 'Conversation' });
     expect(within(panel).getByRole('heading', { name: 'Not started yet' })).toBeInTheDocument();
@@ -149,14 +149,14 @@ describe('an empty conversation says why', () => {
 // The title-bar meter is a bar plus the figure (prototype .bud), drawn only from measured numbers.
 describe('the title-bar token meter', () => {
   it('draws a bar for the share used, beside the figure', () => {
-    render(<CalmFrame workspace={{ ...ws, spendToday: '439k / 2M tokens', budget: { used: 439_000, limit: 2_000_000, estimated: false } }} />);
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '439k / 2M tokens', budget: { used: 439_000, limit: 2_000_000, estimated: false } }} />);
     const bar = within(screen.getByRole('banner')).getByRole('progressbar', { name: 'Team tokens used today' });
     expect(bar).toHaveAttribute('aria-valuenow', '22');
     expect(within(screen.getByRole('banner')).getByText('439k / 2M tokens')).toBeInTheDocument();
   });
 
   it('draws no bar without measured numbers', () => {
-    render(<CalmFrame workspace={{ ...ws, spendToday: '' }} />);
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '' }} />);
     expect(within(screen.getByRole('banner')).queryByRole('progressbar')).toBeNull();
   });
 });
@@ -168,12 +168,12 @@ describe('the demo data badge', () => {
 
   it('labels the status bar when the page is marked as demo data', async () => {
     (window as { tillerDemo?: boolean }).tillerDemo = true;
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(await within(status()).findByText('Demo data')).toBeInTheDocument();
   });
 
   it('shows no badge on a normal launch', () => {
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(within(status()).queryByText('Demo data')).toBeNull();
   });
 });

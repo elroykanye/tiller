@@ -30,11 +30,11 @@ describe('the Calm frame', () => {
     expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data');
   });
 
-  it('offers search with its key and New task with its key', () => {
+  it('offers search with its key and New chat with its key', () => {
     setup();
     const search = screen.getByRole('button', { name: /Search files, tasks and commands/ });
     expect(search).toHaveTextContent('Ctrl K');
-    expect(screen.getByRole('button', { name: /New task/ })).toHaveTextContent('Ctrl N');
+    expect(screen.getByRole('button', { name: /New chat/ })).toHaveTextContent('Ctrl N');
   });
 
   it('groups the sidebar by Status, Project or Lane with a segmented control', async () => {
@@ -102,11 +102,10 @@ describe('the Calm frame', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Write restore tests');
   });
 
-  it('opens New task with Ctrl N and Settings with Ctrl ,', async () => {
+  it('opens the chats home with its composer focused on Ctrl N, and Settings with Ctrl ,', async () => {
     const { user } = setup();
     await user.keyboard('{Control>}n{/Control}');
-    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
-    await user.keyboard('{Escape}');
+    expect(screen.getByRole('textbox', { name: 'Start a chat' })).toHaveFocus();
     await user.keyboard('{Control>},{/Control}');
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
   });
@@ -115,7 +114,7 @@ describe('the Calm frame', () => {
     // Code reads the open project's files (audit #11), so this needs a project; with none the tab is not offered.
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ paths: [] }), { status: 200 })));
     const user = userEvent.setup();
-    render(<CalmFrame workspace={sampleWorkspace} projects={{ list: [{ id: 'p1', name: 'docs-site' }], current: 'p1', pick: () => {}, added: () => {} }} />);
+    render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={{ list: [{ id: 'p1', name: 'docs-site' }], current: 'p1', pick: () => {}, added: () => {} }} />);
     const tabs = screen.getByRole('tablist', { name: 'Task views' });
     expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
     await user.keyboard('{Control>}\\{/Control}');

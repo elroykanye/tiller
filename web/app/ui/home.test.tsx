@@ -151,11 +151,11 @@ describe('the app home', () => {
 });
 
 describe('with no project yet', () => {
-  it('New task is disabled and says why, Ctrl N does nothing, and the project chip says Choose project', async () => {
+  it('New chat is disabled and says why, Ctrl N does nothing, and the project chip says Choose project', async () => {
     const user = userEvent.setup();
     render(<CalmHome readProjects={async () => []} search="" selection={null} client={client()} pollMs={0} />);
     await screen.findByRole('heading', { name: 'No project yet' });
-    const add = screen.getByRole('button', { name: /^New task/ });
+    const add = screen.getByRole('button', { name: /^New chat/ });
     expect(add).toBeDisabled();
     expect(add).toHaveAccessibleDescription('Add a project first.');
     await user.keyboard('{Control>}n{/Control}');

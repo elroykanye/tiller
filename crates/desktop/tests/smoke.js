@@ -41,7 +41,7 @@ const chip = () => document.querySelector('header button[aria-label^="Project "]
 // A Mantine segmented choice: a visually hidden radio input whose visible part is its label.
 // A segmented option: a [role=radio] pill (prototype .seg); its own face is what a person clicks.
 const segment = (root, text) => [...root.querySelectorAll('[role="radio"]')].find(r => r.textContent.trim() === text);
-const sidebarNewTask = () => [...document.querySelectorAll('nav[aria-label="Tasks"] button')].find(b => b.textContent.trim().startsWith('New task'));
+const sidebarNewChat = () => [...document.querySelectorAll('nav[aria-label="Tasks"] button')].find(b => b.textContent.trim().startsWith('New chat'));
 const settingsButton = () => document.querySelector('button[aria-label="Settings (Ctrl ,)"]');
 const projectsMenu = async () => {
   chip().click();
@@ -84,25 +84,24 @@ async function realClick(el, label, at = 'centre') {
 
 async function realInput() {
   const main = document.querySelector('main');
-  // An open project with no tasks: No tasks yet with New task, which opens the sheet; with no team it says why.
+  // Tiller opens on the chats home (spec row 1): its composer, the subscription and the mode, Start chat off while empty.
   const t0 = Date.now();
   try {
-    await waitFor(() => main.querySelector('h1')?.textContent === 'No tasks yet', 'An open project with no tasks shows no empty state');
+    await waitFor(() => main.querySelector('h1')?.textContent === 'What do you want to do?', 'Tiller did not open on the chats home');
   } catch (err) {
     // Say what was on screen instead, so a failure names its cause (reading, an engine error, or something else).
     throw Error(`${err.message}; after ${Date.now() - t0} ms the main pane shows: ${JSON.stringify(main.textContent.trim().slice(0, 300))}`);
   }
-  trace(`No tasks yet showed ${Date.now() - t0} ms after the project opened`);
-  await realClick(named(main, 'button', 'New task'), 'New task in the empty state');
-  let dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet on a real click');
-  await shot('real-newtask-light');
-  const start = named(dialog, 'button', 'Start task');
-  if (!start.disabled) throw Error('Start task is on with an empty task');
-  const claude = segment(dialog, 'Claude');
-  await realClick(claude, 'Claude in the New task sheet');
-  await waitFor(() => segment(dialog, 'Claude')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new task');
-  await realClick(named(dialog, 'button', 'Close'), 'Close on the New task sheet');
-  await waitFor(() => !sheet('New task'), 'Close did not close the New task sheet');
+  trace(`The chats home showed ${Date.now() - t0} ms after the project opened`);
+  await realClick(sidebarNewChat(), 'New chat in the sidebar');
+  await waitFor(() => document.activeElement === main.querySelector('#c-home-text'), 'New chat did not focus the home composer on a real click');
+  await shot('real-home-light');
+  const start = named(main, 'button', 'Start chat');
+  if (!start.disabled) throw Error('Start chat is on with an empty composer');
+  await realClick(segment(main, 'Claude'), 'Claude on the chats home');
+  await waitFor(() => segment(main, 'Claude')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Claude for the new chat');
+  await realClick(segment(main, 'GPT'), 'GPT on the chats home');
+  let dialog;
   // The bell, at its centre and at its left edge next to the spend meter; then its neighbour, the theme toggle.
   const bell = () => document.querySelector('button[aria-label$="need you"]');
   for (const at of ['centre', 'left-edge']) {
@@ -347,11 +346,11 @@ async function panes() {
 async function soloTask() {
   const main = document.querySelector('main');
   const title = 'Write notes.txt with one line.';
-  await realClick(sidebarNewTask(), 'New task in the sidebar');
-  const dialog = await waitFor(() => sheet('New task'), 'New task did not open its sheet');
-  inputValue(dialog.querySelector('#c-newtask-text'), title);
-  await realClick(named(dialog, 'button', 'Start task'), 'Start task for a solo task');
-  await waitFor(() => !sheet('New task'), 'Start task did not start the solo task: ' + (sheet('New task')?.querySelector('[role="alert"]')?.textContent ?? 'no reason shown'));
+  await realClick(sidebarNewChat(), 'New chat in the sidebar');
+  const home = await waitFor(() => main.querySelector('#c-home-text'), 'New chat did not open the chats home');
+  inputValue(home, title);
+  await realClick(named(main, 'button', 'Start chat'), 'Start chat for a solo chat');
+  await waitFor(() => !main.querySelector('#c-home-text') || main.querySelector('#c-home-text').value === '', 'Start chat did not start the solo chat: ' + (main.querySelector('.c-home [role="alert"]')?.textContent ?? 'no reason shown'));
   const row = await waitFor(() => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => b.textContent.includes(title)), 'The solo task did not appear in the task list');
   await realClick(row, 'the solo task in the task list');
   const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');

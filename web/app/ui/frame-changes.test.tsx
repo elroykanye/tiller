@@ -21,7 +21,7 @@ const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task v
 describe('the Changes tab in the frame', () => {
   it('draws the side panel and centre file rows as one prototype .rf row: letter, regular name, counts (Manager, run 5 frame 045)', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     await user.click(tab(/Changes/));
     const side = screen.getByRole('list', { name: 'Changed files in this task' });
     const centre = screen.getByRole('listbox', { name: 'Changed files' });
@@ -39,7 +39,7 @@ describe('the Changes tab in the frame', () => {
 
   it('counts the changed files on the tab and shows them with their diff', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     expect(tab(/Changes/)).toHaveTextContent(/Changes\s*2$/);
     await user.click(tab(/Changes/));
     expect(screen.getByRole('listbox', { name: 'Changed files' })).toBeInTheDocument();
@@ -48,7 +48,7 @@ describe('the Changes tab in the frame', () => {
 
   it('lists the changed files in the side panel, and opens one in the Changes tab', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     const panel = screen.getByRole('complementary', { name: 'Side panel' });
     await user.click(within(panel).getByRole('button', { name: /assets\/icon.png/ }));
     expect(tab(/Changes/)).toHaveAttribute('aria-selected', 'true');
@@ -58,7 +58,7 @@ describe('the Changes tab in the frame', () => {
   it('accepts a task ready for review with its checkpoint entry', async () => {
     const user = userEvent.setup();
     const onReview = vi.fn();
-    render(<CalmFrame workspace={ws} changes={changes} routes={{ onReview }} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} routes={{ onReview }} />);
     await user.click(tab(/Changes/));
     await user.click(within(screen.getByRole('group', { name: 'Review' })).getByRole('button', { name: 'Accept' }));
     expect(onReview).toHaveBeenCalledWith('icon', true, 'v9');
@@ -66,14 +66,14 @@ describe('the Changes tab in the frame', () => {
 
   it('keeps the review actions disabled without a review route', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     await user.click(tab(/Changes/));
     expect(within(screen.getByRole('group', { name: 'Review' })).getByRole('button', { name: 'Accept' })).toBeDisabled();
   });
 
   it('says a task without verified edits has none yet', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} changes={changes} />);
+    render(<CalmFrame opensOn="task" workspace={ws} changes={changes} />);
     await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Install guide/ }));
     await user.click(tab(/Changes/));
     expect(screen.getByText(/No verified edits/)).toBeInTheDocument();
@@ -84,7 +84,7 @@ describe('the Changes tab in the frame', () => {
 describe('one source for the counts (MGR on 2141e40)', () => {
   it('leaves the tab count blank and says the diffs are not read yet when only the engine totals are known', async () => {
     const user = userEvent.setup();
-    render(<CalmFrame workspace={ws} />);
+    render(<CalmFrame opensOn="task" workspace={ws} />);
     expect(tab(/Changes/)).toHaveTextContent(/^Changes$/);
     await user.click(tab(/Changes/));
     const body = screen.getByRole('tabpanel', { name: 'Changes' });
