@@ -259,7 +259,17 @@
     }
     // Selects at the 28px control height (prototype select: padding 5px 8px; run 4 frame 084: ~40px native boxes).
     const tall = [...scope.querySelectorAll('select')].filter(visible).map(el => [el, Math.round(el.getBoundingClientRect().height)]).filter(([, h]) => h > 30);
+    // Below 1000px an open side panel is a drawer over the task pane: main still reaches the rail (Manager decision, run 5).
+    const squeezed = [];
+    const asideEl = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(visible), mainEl = document.querySelector('main');
+    if (innerWidth < 1000 && asideEl && mainEl && visible(mainEl) && asideEl.querySelector('h2')) {
+      const drawerEl = asideEl.querySelector('[data-drawer="true"]');
+      const gap = asideEl.getBoundingClientRect().left - mainEl.getBoundingClientRect().right;
+      if (!drawerEl) squeezed.push('a side panel open as a column');
+      if (gap > 3) squeezed.push(`main stops ${Math.round(gap)}px short of the rail`);
+    }
     const out = [];
+    if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
     if (tall.length) out.push(`[geometry] ${tall.length} select(s) taller than the 28px control: ${tall.slice(0, 4).map(([el, h]) => `${label(el)} ${h}px`).join(' | ')}`);
     if (overlaid.length) out.push(`[geometry] ${overlaid.length} scrollbar(s) drawn over content: ${overlaid.slice(0, 4).join(' | ')}`);
     if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
