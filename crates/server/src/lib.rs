@@ -5317,10 +5317,10 @@ async fn browse(
             project::preview(&folder, &file).map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
         Ok(Json(json!({"text":text})))
     } else {
-        let paths = project::files(&folder)
+        let (paths, truncated, incomplete) = project::files_with_status(&folder)
             .await
             .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
-        Ok(Json(json!({"paths":paths})))
+        Ok(Json(json!({"paths":paths, "truncated":truncated, "incomplete":incomplete})))
     }
 }
 

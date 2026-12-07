@@ -430,10 +430,6 @@ async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String
     Ok((normalize_paths(&paths), false))
 }
 
-async fn all_files(dir: &Path) -> Result<Vec<String>, String> {
-    all_files_with_status(dir).await.map(|(files, _)| files)
-}
-
 pub async fn committed_files(dir: &Path, revision: &str) -> Result<Vec<String>, String> {
     let paths = git(dir, &["ls-tree", "-r", "--name-only", "-z", revision]).await?;
     Ok(normalize_paths(&paths))
@@ -499,10 +495,15 @@ fn normalize_paths(paths: &str) -> Vec<String> {
     result
 }
 
-pub async fn files(dir: &Path) -> Result<Vec<String>, String> {
-    let mut paths = all_files(dir).await?;
+pub async fn files_with_status(dir: &Path) -> Result<(Vec<String>, bool, bool), String> {
+    let (mut paths, incomplete) = all_files_with_status(dir).await?;
+    let truncated = paths.len() > 4_000 || (incomplete && paths.len() == 4_000);
     paths.truncate(4_000);
-    Ok(paths)
+    Ok((paths, truncated, incomplete))
+}
+
+pub async fn files(dir: &Path) -> Result<Vec<String>, String> {
+    files_with_status(dir).await.map(|(paths, _, _)| paths)
 }
 
 #[derive(Debug, serde::Serialize)]
