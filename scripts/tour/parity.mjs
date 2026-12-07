@@ -81,6 +81,19 @@ export const PIXEL_RULES = [
     reason: 'New task (frame 092): plan 3.10 is split, so the team sheet is shorter than the prototype\'s (319 vs 520) and leaves more of the page behind it uncovered; that page is the fixture\'s, not the prototype\'s sample' })),
   ...['main', 'rail'].map((region) => ({ screens: /^settings-pi$/, region, skip: true,
     reason: 'Settings · Pi (frame 106): the sheet follows its Compaction section under the prototype\'s own height cap (592.2 vs 519, accepted on the sheet row), so it covers a different part of the page behind it' })),
+  // Frame 130, lane review (triage and decision, Manager 7 Dec, option a): its main pixels are not diffed. Measured on the
+  // final144 tour with the report's own rule (max channel delta > 24, main crop 268,42 727x792), frames 126 / 130:
+  //   header (title, chips, toolbar, legend, y 42-220)            10.2% / 10.2% of its rows differ: same layout, other words
+  //   lane columns (220-559)                                      24.3% / 27.8%
+  //   rows between the two channel tops (559-638, decided height) 18.4% / 18.6% (63a8deb: a third of the window, 275 px
+  //                                                                against the prototype's 196)
+  //   channels (638-834)                                          16.0% / 16.9%
+  // The fixture team's content differs from the prototype's sample team (its cards, budgets and letters), and the Docs
+  // card count changes as the demo runs, so the region swings between 18.5% and 20.2%. Checked equal: the Manager
+  // column (290 px, the prototype's flex-basis 290px) and the header rows' y. The element rows still compare on this
+  // frame, and frames 126 and 128 (the same lane-panel key) keep their whole-region diff.
+  { screens: /^lane-panel$/, frames: /-lane-review$/, region: 'main', skip: true,
+    reason: 'lane review (frame 130): the fixture team against the prototype\'s sample team swings the region between 18.5% and 20.2% (lanes 24.3/27.8, header 10.2, channel band 18.4/18.6, channels 16.0/16.9); layout checked equal' },
   // Every prototype overlay is rooted at the full-window scrim and the app's at the dialog, so an uncropped overlay diff
   // compares unlike rectangles (settings heatmap, native d7a56f5). Every overlay is diffed on the dialog's own box.
   { screens: /./, region: 'overlay', cropTo: 'sheet' },
@@ -94,7 +107,9 @@ export const gapOpts = (opts, pItems, aItems, p, a) => {
   const gap = (el, lead) => Math.round((el.box.x - (lead.box.x + lead.box.w)) * 10) / 10;
   return { ...opts, gap: { p: gap(p, lp), a: gap(a, la) } };
 };
-export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')) ?? null;
+// frame: the tour step's id; a rule with `frames` applies only to the steps it matches.
+export const pixelRule = (prototype, region, frame = '') => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')
+  && (!r.frames || r.frames.test(frame ?? ''))) ?? null;
 
 /** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
  *  prototype screens it matches, and `unless` skips frames tagged with any of its checks. */

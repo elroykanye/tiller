@@ -215,3 +215,17 @@ test('New task and Settings · Pi skip the page behind the sheet and keep the sh
   assert.match(pixelRule('newtask', 'main').reason, /plan 3\.10/);
   for (const screen of ['settings-models', 'settings-look', 'task-chat']) assert.equal(pixelRule(screen, 'main'), null, screen);
 });
+
+// Frame 130 triage (Manager, 7 Dec, option a): the lane-review frame's main pixels are not diffed; the reason and the
+// measured split are in parity.mjs. Frames 126 and 128 share the lane-panel key and keep their whole-region diff, and
+// every element row still compares on all three.
+test('only the lane-review frame skips main pixels; the other lane frames and the element rows keep comparing', () => {
+  const rule = pixelRule('lane-panel', 'main', '130-1360-lane-review');
+  assert.equal(rule?.skip, true);
+  assert.match(rule.reason, /18\.5%.*20\.2%/);
+  assert.equal(pixelRule('lane-panel', 'main', '126-1360-lane-docs'), null);
+  assert.equal(pixelRule('lane-panel', 'main', '128-1360-lane-helpers'), null);
+  assert.equal(pixelRule('lane-panel', 'rail', '130-1360-lane-review'), null);
+  assert.equal(pixelRule('board', 'main', '124-1360-board'), null);
+  for (const [r, n, , , o] of PARITY.filter(([r]) => r === 'main')) assert.equal(applies(o, { prototype: 'lane-panel', id: '130-1360-lane-review' }), true, n);
+});

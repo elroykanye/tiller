@@ -105,7 +105,7 @@ for (const run of runs) {
       }
       let pixels = null, heat = null;
       const appFrame = join(dir, 'frames', `${g.id}.png`), protoFrame = join(protoFrames, `${g.prototype}-${g.theme}.png`);
-      const rule = pixelRule(g.prototype, region);
+      const rule = pixelRule(g.prototype, region, g.id);
       // A crop rule diffs one rectangle, the prototype element's own box, in both frames (see PIXEL_RULES).
       const cropEntry = rule?.cropTo ? PARITY.find(([r, n]) => r === region && n === rule.cropTo) : null;
       const cropBox = cropEntry && pItems ? find(pItems, cropEntry[2], 'proto')?.box ?? null : null;
