@@ -18,7 +18,8 @@ export function recommendedChoice(item: Pick<InboxItem, 'choices' | 'recommendat
 }
 
 export type DecisionCardProps = {
-  item: InboxItem;
+  /** A team's question, or a PA recommendation or tool approval shaped the same way (attention.ts). */
+  item: Pick<InboxItem, 'id' | 'title' | 'proposed' | 'tried' | 'recommendation' | 'choices'>;
   /** Who asks: the manager, a lane by name, or PA. */
   who: string;
   /** The team the question comes from. */

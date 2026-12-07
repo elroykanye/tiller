@@ -109,3 +109,36 @@ describe('the Pi version (sidebar footer)', () => {
     expect(await client.piVersion!()).toBeNull();
   });
 });
+
+// PA and approvals (rows 4 and 6). Shapes from the handlers: GET /api/pa -> {chatId,sessionId,state}
+// (crates/server/src/personal_assistant.rs:110-112); GET /api/v1/personal-assistant -> {configuration:{sessionId,teams:
+// [{projectId,teamId,canMessage}]}|null} (personal_assistant.rs:4-17,29-33); GET /api/pa/inbox -> {items} and POST
+// /api/pa/inbox/{id} {choiceId} (pa_recommendations.rs inbox/choose); GET /api/connectors/approvals -> {approvals} and
+// POST /api/connectors/approvals/{id} {nonce,allow} (crates/server/src/connectors.rs:385-419).
+describe('PA and approval routes', () => {
+  it('opens the PA chat and reads which teams PA may message', async () => {
+    const { f, c } = setup({ chatId: 'c1', sessionId: 'c1', state: 'idle' });
+    expect(await c.pa!()).toEqual({ chatId: 'c1', sessionId: 'c1', state: 'idle' });
+    expect(sent(f)).toMatchObject({ url: '/api/pa', method: 'GET' });
+    const g = setup({ configuration: { sessionId: 'c1', teams: [{ projectId: 'p1', teamId: 't1', canMessage: true }] } });
+    expect(await g.c.paGrants!()).toEqual([{ projectId: 'p1', teamId: 't1', canMessage: true }]);
+    expect(sent(g.f)).toMatchObject({ url: '/api/v1/personal-assistant', method: 'GET' });
+    expect(await setup({ configuration: null }).c.paGrants!()).toEqual([]);
+  });
+
+  it('reads PA recommendations and answers one with its choice id', async () => {
+    const { f, c } = setup({ items: [{ id: 'r1' }] });
+    expect(await c.paInbox!()).toEqual([{ id: 'r1' }]);
+    await c.paChoose!('r/1', 'approve');
+    expect(sent(f, 0)).toMatchObject({ url: '/api/pa/inbox', method: 'GET' });
+    expect(sent(f, 1)).toEqual({ url: '/api/pa/inbox/r%2F1', method: 'POST', body: { choiceId: 'approve' } });
+  });
+
+  it('reads connector approvals and decides one with its nonce', async () => {
+    const { f, c } = setup({ approvals: [{ id: '.tmpA' }] });
+    expect(await c.approvals!()).toEqual([{ id: '.tmpA' }]);
+    await c.decideApproval!('.tmpA', 'n1', false);
+    expect(sent(f, 0)).toMatchObject({ url: '/api/connectors/approvals', method: 'GET' });
+    expect(sent(f, 1)).toEqual({ url: '/api/connectors/approvals/.tmpA', method: 'POST', body: { nonce: 'n1', allow: false } });
+  });
+});

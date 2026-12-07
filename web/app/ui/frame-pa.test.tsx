@@ -57,3 +57,61 @@ describe('PA in the frame', () => {
     expect(screen.queryByRole('button', { name: 'PA: oversight of every team' })).not.toBeInTheDocument();
   });
 });
+
+// Rows 4 and 6 in the frame: the PA chat is live when the engine has PA, and PA's recommendations and requests to run a
+// connector tool pop up as cards and stay in Needs you (shapes: attention.test.tsx, teams-client.test.ts).
+describe('PA and approvals that need you', () => {
+  const rec = { id: 'r1', kind: 'new_team', title: 'Create Docs team?', proposed: 'The docs are stale.', recommendation: 'Approve the proposed team if its settings match your intent.',
+    choices: [{ id: 'approve', label: 'Create team' }, { id: 'reject', label: 'Do not create' }], projectId: 'pi-workbench', sessionId: 's1', entryId: 'e1' };
+  const approval = { id: '.tmpAb1', project: 'pi-workbench', owner: 'nobody', kind: 'lane', request: { nonce: 'n-1', tool: 'jira_search', input: { jql: 'project = SD' } } };
+  const live = () => {
+    const client = {
+      snapshot: vi.fn(async () => mockSnapshot),
+      pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
+      chats: vi.fn(async () => ({ chats: [{ id: 'pa-1', title: 'PA', model: 'GPT', busy: false, messages: [] }], runs: [] })),
+      sendChat: vi.fn(async () => ({})), paGrants: vi.fn(async () => []),
+      paInbox: vi.fn(async () => [rec]), paChoose: vi.fn(async () => ({})),
+      approvals: vi.fn(async () => [approval]), decideApproval: vi.fn(async () => ({})),
+    };
+    const projects = { list: [{ id: 'pi-workbench', name: 'tiller' }], current: 'pi-workbench', pick: vi.fn(), added: () => {} };
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client as unknown as TeamsClient} />);
+    return { client, user: userEvent.setup() };
+  };
+
+  it('pops up a PA recommendation as a card from PA, answered on PA’s route', async () => {
+    const { client, user } = live();
+    await waitFor(() => expect(client.paInbox).toHaveBeenCalled());
+    // The teams' own questions come first; Later moves on to the next card until PA's.
+    let popup = await screen.findByRole('dialog', { name: 'A decision for you' });
+    for (let i = 0; i < 10 && !within(popup).queryByRole('article', { name: 'Create Docs team?' }); i++) {
+      await user.click(within(popup).getByRole('button', { name: 'Later' }));
+      popup = await screen.findByRole('dialog', { name: 'A decision for you' });
+    }
+    expect(within(popup).getByRole('article', { name: 'Create Docs team?' })).toBeInTheDocument();
+    expect(popup).toHaveTextContent('PA asks · tiller');
+    await user.click(within(popup).getByRole('button', { name: 'Create team' }));
+    expect(client.paChoose).toHaveBeenCalledWith('r1', 'approve');
+  });
+
+  it('lists PA’s recommendation and a tool approval in Needs you, and denies the tool with its nonce', async () => {
+    const { client, user } = live();
+    await screen.findByRole('dialog', { name: 'A decision for you' });
+    await user.click(screen.getByRole('button', { name: /need you$/ }));
+    const needs = screen.getByRole('dialog', { name: 'Needs you' });
+    expect(within(needs).getByRole('article', { name: 'Create Docs team?' })).toBeInTheDocument();
+    const run = within(needs).getByRole('article', { name: 'Run jira_search?' });
+    expect(run).toHaveTextContent('With {"jql":"project = SD"}');
+    await user.click(within(run).getByRole('button', { name: 'Deny' }));
+    expect(client.decideApproval).toHaveBeenCalledWith('.tmpAb1', 'n-1', false);
+  });
+
+  it('opens a live PA chat that sends what you type', async () => {
+    const { client, user } = live();
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    const box = within(screen.getByRole('main')).getByRole('textbox', { name: 'Message PA' });
+    await waitFor(() => expect(box).toBeEnabled());
+    await user.type(box, 'What is running?{Enter}');
+    expect(client.sendChat).toHaveBeenCalledWith('pa-1', expect.objectContaining({ text: 'What is running?' }));
+  });
+});
+

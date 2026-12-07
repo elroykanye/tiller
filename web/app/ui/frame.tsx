@@ -33,7 +33,8 @@ import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewC
 import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
 import { ModelPicker, pickIn, providersOf, startArgs, type Family, type RunPick } from './run-model';
-import { PaScreen, usePaOverview } from './pa';
+import { PaScreen, usePaChat, usePaOverview } from './pa';
+import { useAttention, type Attention } from './attention';
 import { RecordsPanel } from './records';
 import { PreviewPanel } from './preview-panel';
 import { CodeAgentEdits, CodeBottomPane } from './code-agent';
@@ -245,6 +246,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // Tiller opens on the chats home (spec row 1); a task, the board or the sessions replace it in the main pane.
   const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions' | 'pa'>(opensOn);
   const pa = usePaOverview(client ?? NO_CLIENT, projects?.list ?? NO_PROJECTS, mainMode === 'pa' && !!client);
+  const paChat = usePaChat(client, mainMode === 'pa');
   const homeComposer = useRef<HTMLTextAreaElement>(null);
   const [homeFocus, setHomeFocus] = useState(0);
   useEffect(() => { if (homeFocus && mainMode === 'home') homeComposer.current?.focus(); }, [homeFocus, mainMode]);
@@ -412,20 +414,32 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     if (fresh.length) setToasts((list) => [...list.filter((x) => !fresh.some((f) => f.id === x.id)), ...fresh.map((t) => ({ id: t.id, title: t.title, note: t.note }))].slice(-3));
   }, [workspace.tasks, current?.id]);
   const dropToast = (id: string) => setToasts((list) => list.filter((x) => x.id !== id));
+  // PA's team recommendations and requests to run a connector tool (rows 4 and 6), read from the engine: cards like the
+  // teams' questions, each answered on its own engine route.
+  const attention = useAttention(client, !!client, {
+    project: (id) => projects?.list.find((p) => p.id === id)?.name ?? null,
+    owner: (id) => workspace.tasks.find((t) => t.id === id)?.title ?? null,
+  });
   // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
   // you which no decision already covers (sample data, a solo run).
   const decisions: Decision[] = useMemo(() => (team?.teams ?? []).flatMap((t) => teamDecisions(t, team?.pendingEdits ?? [])), [team]);
   const waitingTasks = workspace.tasks.filter((t) => t.state === 'needs' && !decisions.some((d) => d.taskId === t.id));
-  const needs = decisions.length + waitingTasks.length;
+  const needs = decisions.length + waitingTasks.length + attention.length;
   // Questions with choices, from every team (spec section 4): each pops up once as a card and stays in Needs you.
   // The plan has its own card in the channel; edits have theirs on the board and in the task.
   const questions = useMemo(() => (team?.teams ?? []).flatMap((t) => t.inbox
     .filter((i) => i.status === 'pending' && i.kind !== 'plan' && i.choices.length > 0)
     .map((item) => ({ item, teamId: t.id, teamName: t.name, who: inboxWho(t, item) }))), [team]);
-  const [later, setLater] = useState<Set<string>>(() => new Set());
-  const popups = questions.filter((q) => !later.has(q.item.id));
   const answerQuestion = (teamId: string, item: InboxItem, choiceId: string) =>
     sendTeam(teamId)({ kind: 'answer', itemId: item.id, choiceId });
+  const cards: (Attention & { open?: () => void })[] = [
+    ...questions.map((q) => ({ key: q.item.id, item: q.item, who: q.who, teamName: q.teamName,
+      answer: (choiceId: string) => Promise.resolve(answerQuestion(q.teamId, q.item, choiceId)),
+      open: () => openDecision({ key: `inbox:${q.item.id}`, teamId: q.teamId, title: q.item.title, taskId: q.item.taskId, kind: 'inbox' }) })),
+    ...attention,
+  ];
+  const [later, setLater] = useState<Set<string>>(() => new Set());
+  const popups = cards.filter((q) => !later.has(q.key));
   // The badge (spec section 4): the count of what needs you rides in the window title, which the title bar and the
   // taskbar show while Tiller is in the background.
   useEffect(() => { document.title = needs > 0 ? `(${needs}) Tiller` : 'Tiller'; }, [needs]);
@@ -780,7 +794,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             {drawerOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" />}
             {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'pa' ? (
               <div className={classes.body}>
-                <PaScreen overview={pa} currentProject={projectId} onSwitchProject={projects ? (id) => projects.pick(id) : undefined}
+                <PaScreen overview={pa} chat={paChat} recommendations={attention.filter((a) => a.key.startsWith('pa:'))} currentProject={projectId} onSwitchProject={projects ? (id) => projects.pick(id) : undefined}
                   onOpenTeam={(_, id) => { setTeamId(id); setLaneId(null); setMainMode('board'); }} />
               </div>
             ) : mainMode === 'board' && team ? (
@@ -922,10 +936,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       </footer>
       {popups.length > 0 && overlay !== 'needs' && (
         <div className="c-popup" role="dialog" aria-modal="false" aria-label="A decision for you">
-          <DecisionCard key={popups[0].item.id} item={popups[0].item} who={popups[0].who} team={popups[0].teamName} headingLevel={2}
+          <DecisionCard key={popups[0].key} item={popups[0].item} who={popups[0].who} team={popups[0].teamName} headingLevel={2}
             position={popups.length > 1 ? `1 of ${popups.length}` : undefined}
-            onAnswer={(choiceId) => answerQuestion(popups[0].teamId, popups[0].item, choiceId)}
-            onLater={() => setLater((s) => new Set(s).add(popups[0].item.id))} />
+            onAnswer={popups[0].answer}
+            onLater={() => setLater((s) => new Set(s).add(popups[0].key))} />
         </div>
       )}
       {toasts.length > 0 && (
@@ -1026,10 +1040,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <Dialog label="Needs you" onClose={() => setOverlay(null)}>
           {needs > 0 ? (
             <ul className="c-palette-list" aria-label="Waiting on you">
-              {questions.map((q) => (
-                <li key={q.item.id} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
-                  onAnswer={(choiceId) => answerQuestion(q.teamId, q.item, choiceId)}
-                  onOpen={() => openDecision({ key: `inbox:${q.item.id}`, teamId: q.teamId, title: q.item.title, taskId: q.item.taskId, kind: 'inbox' })} /></li>
+              {cards.map((q) => (
+                <li key={q.key} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
+                  onAnswer={q.answer} onOpen={q.open} /></li>
               ))}
               {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`)).map((d) => (
                 <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>

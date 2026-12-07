@@ -1,0 +1,57 @@
+// What needs you beyond the teams' own questions (rows 4 and 6): PA's team recommendations (GET /api/pa/inbox, each with
+// choices; a team is created only on your pick, pa_recommendations.rs inbox/choose) and requests to run a connector tool
+// (GET /api/connectors/approvals -> {approvals:[{id,project,owner,kind,request:{nonce,tool,input}}]},
+// crates/connectors/src/lib.rs:282-288,399-405; the request is written by crates/providers/assets/mcp-session.mjs:21-24).
+import { describe, expect, it, vi } from 'vitest';
+import { renderHook, waitFor } from '@testing-library/react';
+import { useAttention } from './attention';
+import type { TeamsClient } from './teams-client';
+
+const rec = { id: 'r1', kind: 'new_team', title: 'Create Docs team?', proposed: 'The docs are stale.', recommendation: 'Approve the proposed team if its settings match your intent.',
+  choices: [{ id: 'approve', label: 'Create team' }, { id: 'reject', label: 'Do not create' }], spec: { name: 'Docs team' }, projectId: 'p1', sessionId: 's1', entryId: 'e1' };
+const approval = { id: '.tmpAb1', project: 'p1', owner: 'chat-9', kind: 'chat', request: { nonce: 'n-1', tool: 'jira_search', input: { jql: 'project = SD' } } };
+
+const client = (over: Partial<TeamsClient> = {}) => ({
+  paInbox: vi.fn(async () => [rec]), paChoose: vi.fn(async () => ({})),
+  approvals: vi.fn(async () => [approval]), decideApproval: vi.fn(async () => ({})), ...over,
+} as unknown as TeamsClient);
+const names = { project: (id: string) => (id === 'p1' ? 'tiller' : null), owner: (id: string) => (id === 'chat-9' ? 'Fix the login' : null) };
+
+describe('what needs you from PA and connectors', () => {
+  it('turns a PA recommendation into a card from PA with the engine’s own choices, answered on its route', async () => {
+    const c = client();
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    const pa = result.current.find((a) => a.key === 'pa:r1')!;
+    expect(pa).toMatchObject({ who: 'PA', teamName: 'tiller', item: { id: 'r1', title: 'Create Docs team?', proposed: 'The docs are stale.', recommendation: rec.recommendation, choices: rec.choices } });
+    await pa.answer('approve');
+    expect(c.paChoose).toHaveBeenCalledWith('r1', 'approve');
+  });
+
+  it('turns a tool approval into Allow or Deny, sent with the request’s nonce, naming who asks', async () => {
+    const c = client();
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    const a = result.current.find((x) => x.key === 'approval:.tmpAb1')!;
+    expect(a).toMatchObject({ who: 'Fix the login', teamName: 'tiller', item: { title: 'Run jira_search?', choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] } });
+    expect(a.item.proposed).toBe('With {"jql":"project = SD"}');
+    await a.answer('deny');
+    expect(c.decideApproval).toHaveBeenCalledWith('.tmpAb1', 'n-1', false);
+    await a.answer('allow');
+    expect(c.decideApproval).toHaveBeenLastCalledWith('.tmpAb1', 'n-1', true);
+  });
+
+  it('reads nothing while inactive, and nothing from an engine without these routes', async () => {
+    const c = client();
+    renderHook(() => useAttention(c, false, names));
+    expect(c.paInbox).not.toHaveBeenCalled();
+    const { result } = renderHook(() => useAttention({ snapshot: vi.fn() } as unknown as TeamsClient, true, names));
+    expect(result.current).toEqual([]);
+  });
+
+  it('keeps the other list when one route fails', async () => {
+    const c = client({ approvals: vi.fn(async () => { throw new Error('unavailable'); }) });
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current.map((a) => a.key)).toEqual(['pa:r1']));
+  });
+});

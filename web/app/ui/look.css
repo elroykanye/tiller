@@ -423,3 +423,15 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-bpane-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .c-bpane-log code { font: 400 12px var(--mono); }
 .c-bpane-fail { color: var(--orange); }
+.c-pa-log {
+  /* The PA conversation (row 4): newest at the bottom, scrolled within the page. */
+  display: flex; flex-direction: column; gap: 10px; max-height: 40vh; overflow: auto; margin: 12px 0;
+}
+.c-pa-msg p {
+  /* Keeps PA's line breaks. */
+  margin: 2px 0 0; white-space: pre-wrap;
+}
+.c-conn-board-col {
+  /* One Jira status category on the ticket board (row 6). */
+  margin-top: 12px;
+}

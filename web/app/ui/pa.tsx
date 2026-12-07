@@ -1,13 +1,19 @@
 'use client';
-// PA (TILLER-SPEC-0.1.0 section 3, row 4): your main chat over all teams. It steers the managers, keeps oversight of
-// every team and recommends new teams, which are created only on your approval. The engine runs no PA session yet, so
-// the chat and the recommendations are shown disabled with the reason. The oversight is real now: it is what each
-// team's own snapshot reports, read across every project (GET v1/projects/{id}/teams), never a figure made up here.
-import { useCallback, useEffect, useState } from 'react';
+// PA (TILLER-SPEC-0.1.0 section 3, row 4): your main chat over all teams. It steers the managers it is allowed to,
+// keeps oversight of every team and recommends new teams, which are created only on your approval.
+// - The chat is the engine's PA chat (GET /api/pa, created on first use, personal_assistant.rs:35-112), read from the
+//   engine's state and messaged through POST /api/chats/{id}/messages like any chat.
+// - Which managers PA may message is granted team by team (GET /api/v1/personal-assistant `configuration.teams`,
+//   {projectId, teamId, canMessage}, personal_assistant.rs:4-17): shown as the engine reports it.
+// - Recommendations come from GET /api/pa/inbox (attention.ts) and are answered here, in the popup and in Needs you.
+// - The oversight is what each team's own snapshot reports, read across every project (GET v1/projects/{id}/teams).
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
 import type { Team } from '../../lib/teams-api';
+import type { Attention } from './attention';
+import { DecisionCard } from './decision-card';
 import { budgetText, teamManagerState } from './team-model';
-import type { TeamsClient } from './teams-client';
+import { newRequestId, type PaGrant, type TeamsClient } from './teams-client';
 
 export type PaRow = { projectId: string; projectName: string; team: Team };
 export type PaOverview = {
@@ -19,6 +25,57 @@ export type PaOverview = {
 };
 
 const REFRESH_MS = 10_000;
+const CHAT_REFRESH_MS = 2_000;
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The PA chat as the screen shows it; undefined when the engine has no PA route. */
+export type PaChat = {
+  status: 'loading' | 'live' | 'failed';
+  /** The engine's reason when PA could not be opened. */
+  error: string | null;
+  messages: { speaker: string; text: string }[];
+  /** PA is working on a reply (the chat's busy flag). */
+  busy: boolean;
+  /** The engine's grants, or null while unread. */
+  grants: PaGrant[] | null;
+  send: (text: string) => Promise<unknown>;
+};
+
+/** Opens the engine's PA chat while PA is shown and reads it every two seconds; undefined without a PA route. */
+export function usePaChat(client: TeamsClient | undefined, active: boolean): PaChat | undefined {
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [state, setState] = useState<Omit<PaChat, 'send'>>({ status: 'loading', error: null, messages: [], busy: false, grants: null });
+  const model = useRef<string | null>(null);
+  const supported = !!client?.pa && !!client.chats && !!client.sendChat;
+  useEffect(() => {
+    if (!active || !supported || !client) return;
+    let alive = true;
+    client.pa!().then((r) => { if (alive) setChatId(r.chatId); }, (e: unknown) => { if (alive) setState((s) => ({ ...s, status: 'failed', error: message(e) })); });
+    if (client.paGrants) void client.paGrants().then((grants) => { if (alive) setState((s) => ({ ...s, grants })); }, () => {});
+    return () => { alive = false; };
+  }, [active, supported, client]);
+  const read = useCallback(async () => {
+    if (!client?.chats || !chatId) return;
+    const chat = (await client.chats()).chats.find((c) => c.id === chatId);
+    if (!chat) { setState((s) => ({ ...s, status: 'failed', error: 'The engine does not list the PA chat.' })); return; }
+    model.current = chat.model;
+    setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text })) }));
+  }, [client, chatId]);
+  useEffect(() => {
+    if (!active || !chatId) return;
+    void read().catch((e: unknown) => setState((s) => ({ ...s, status: 'failed', error: message(e) })));
+    const timer = setInterval(() => void read().catch(() => {}), CHAT_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [active, chatId, read]);
+  if (!supported) return undefined;
+  const send = async (text: string) => {
+    if (!chatId || !model.current) throw new Error('PA is not open yet. Try again in a moment.');
+    const sent = await client!.sendChat!(chatId, { text, chat_model: model.current, run_model: model.current, auto: false, manual: false, request_id: newRequestId() });
+    await read().catch(() => {});
+    return sent;
+  };
+  return { ...state, send };
+}
 
 /** Reads every project's team snapshot while PA is open, and again every ten seconds. */
 export function usePaOverview(client: TeamsClient, projects: { id: string; name: string }[], active: boolean): PaOverview {
@@ -53,8 +110,12 @@ const MANAGER_WORD: Record<ReturnType<typeof teamManagerState>, string> = {
 };
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject }: {
+export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject, chat, recommendations }: {
   overview: PaOverview;
+  /** The engine's PA chat; absent when the engine has no PA route. */
+  chat?: PaChat;
+  /** PA's team recommendations waiting for you (attention.ts). */
+  recommendations?: Attention[];
   /** Opens a team of the open project on its board. */
   onOpenTeam: (projectId: string, teamId: string) => void;
   /** The open project: a team in another one is reached by switching to its project, since boards open per project. */
@@ -65,14 +126,8 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
     <div className="c-pa">
       <Title order={1} className="c-home-title">PA</Title>
       <p className="c-meta">Your main chat over every team.</p>
-      {/* Greyed as a whole with the reason inside, so it never reads as a live chat whose Send is broken (frame 120). */}
-      <div className="c-cbox c-home-box c-pa-box" data-disabled="true">
-        <textarea aria-label="Message PA" rows={2} disabled aria-describedby="c-pa-why" placeholder="PA is not running yet." />
-        <div className="c-crow">
-          <p id="c-pa-why" className="c-meta c-pa-why">PA needs its own session in the engine, which is not there yet. Until then this page shows what every team reports.</p>
-          <Button variant="default" type="button" disabled aria-describedby="c-pa-why">Send</Button>
-        </div>
-      </div>
+      <PaComposer chat={chat} />
+      {chat && chat.status !== 'failed' && <PaGrants grants={chat.grants} rows={overview.rows} />}
       <section className="c-home-recent" aria-labelledby="c-pa-teams-h">
         <h2 id="c-pa-teams-h" className="c-home-h">Every team</h2>
         {overview.failed.length > 0 && (
@@ -105,8 +160,67 @@ export function PaScreen({ overview, onOpenTeam, currentProject, onSwitchProject
       </section>
       <section className="c-home-recent" aria-labelledby="c-pa-rec-h">
         <h2 id="c-pa-rec-h" className="c-home-h">Team recommendations</h2>
-        <p className="c-meta">PA recommends a new team here and creates it only when you approve. This starts once PA runs in the engine.</p>
+        {recommendations && recommendations.length > 0 ? (
+          <ul className="c-palette-list" aria-label="Recommendations">
+            {recommendations.map((r) => <li key={r.key} className="c-needs-card"><DecisionCard item={r.item} who={r.who} team={r.teamName} onAnswer={r.answer} /></li>)}
+          </ul>
+        ) : <p className="c-meta">No team recommendations right now. PA creates a team only when you approve it.</p>}
       </section>
     </div>
+  );
+}
+
+function PaComposer({ chat }: { chat?: PaChat }) {
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const open = chat?.status === 'live';
+  const reason = !chat ? 'This engine has no PA route, so PA cannot be messaged here.'
+    : chat.status === 'failed' ? chat.error ?? 'PA could not be opened.' : chat.status === 'loading' ? 'Opening PA…' : null;
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const text = draft.trim();
+    if (!chat || !open || !text || sending) return;
+    setSending(true); setProblem(null);
+    try { await chat.send(text); setDraft(''); } catch (err) { setProblem(message(err)); } finally { setSending(false); }
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } };
+  return (<>
+    {open && (
+      <div className="c-pa-log" role="log" aria-label="PA conversation">
+        {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
+          : chat.messages.map((m, i) => <article key={i} className="c-pa-msg"><b>{m.speaker}</b><p>{m.text}</p></article>)}
+        {chat.busy && <p className="c-meta" role="status">PA is replying…</p>}
+      </div>
+    )}
+    {/* Greyed as a whole with the reason inside when PA cannot be messaged, so it never reads as a live chat whose Send is broken (frame 120). */}
+    <form className="c-cbox c-home-box c-pa-box" data-disabled={open ? undefined : 'true'} onSubmit={(e) => void submit(e)}>
+      <textarea aria-label="Message PA" rows={2} disabled={!open} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
+        aria-describedby={reason ? 'c-pa-why' : undefined} placeholder={open ? 'Message PA. Enter sends.' : 'PA cannot be messaged.'} />
+      <div className="c-crow">
+        {reason && <p id="c-pa-why" className="c-meta c-pa-why">{reason}</p>}
+        <Button variant="default" type="submit" disabled={!open || sending || !draft.trim()} {...(reason ? { 'aria-describedby': 'c-pa-why' } : {})}>{sending ? 'Sending…' : 'Send'}</Button>
+      </div>
+    </form>
+    {problem && <p className="c-meta" role="alert">{problem}</p>}
+  </>);
+}
+
+function PaGrants({ grants, rows }: { grants: PaGrant[] | null; rows: PaRow[] }) {
+  const allowed = (grants ?? []).filter((g) => g.canMessage);
+  const name = (g: PaGrant) => {
+    const row = rows.find((r) => r.projectId === g.projectId && r.team.id === g.teamId);
+    return row ? `${row.team.name} · ${row.projectName}` : `Team ${g.teamId} · project ${g.projectId}`;
+  };
+  return (
+    <section className="c-home-recent" aria-labelledby="c-pa-grants-h">
+      <h2 id="c-pa-grants-h" className="c-home-h">Teams PA may message</h2>
+      {grants === null ? <p className="c-meta">Reading what PA may do…</p>
+        : allowed.length === 0 ? <p className="c-meta">PA may not message any team&rsquo;s manager. You grant it team by team.</p> : (
+          <ul className="c-home-list" aria-label="Teams PA may message">
+            {allowed.map((g) => <li key={`${g.projectId}:${g.teamId}`}>{name(g)}</li>)}
+          </ul>
+        )}
+    </section>
   );
 }

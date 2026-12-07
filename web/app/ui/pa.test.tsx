@@ -7,10 +7,12 @@ import { renderHook } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Snapshot, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
-import { PaScreen, usePaOverview, type PaOverview } from './pa';
+import { PaScreen, usePaChat, usePaOverview, type PaChat, type PaOverview } from './pa';
 import type { TeamsClient } from './teams-client';
 
 const team = (over: Partial<Team> = {}): Team => ({ ...structuredClone(mockSnapshot.teams[0]), ...over });
+
+const paChat = (over: Partial<PaChat> = {}): PaChat => ({ status: 'live', error: null, messages: [], busy: false, grants: [], send: async () => ({}), ...over });
 
 const overview = (rows: PaOverview['rows'], extra: Partial<PaOverview> = {}): PaOverview =>
   ({ status: 'live', rows, failed: [], reload: () => {}, ...extra });
@@ -66,22 +68,93 @@ describe('the PA screen', () => {
     expect(screen.getByText('No teams yet.')).toBeInTheDocument();
   });
 
-  it('shows the PA chat disabled with the reason until the engine runs a PA session', () => {
+  it('without a PA route in the engine, shows the chat disabled with that reason', () => {
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} />);
     const box = screen.getByRole('textbox', { name: 'Message PA' });
     expect(box).toBeDisabled();
     // The whole box is greyed with the reason inside it, so it never reads as a live chat whose Send is broken (frame 120).
     const shell = box.closest('.c-pa-box')!;
     expect(shell).toHaveAttribute('data-disabled', 'true');
-    expect(shell).toContainElement(document.getElementById('c-pa-why'));
-    expect(box).toHaveAccessibleDescription('PA needs its own session in the engine, which is not there yet. Until then this page shows what every team reports.');
+    expect(box).toHaveAccessibleDescription('This engine has no PA route, so PA cannot be messaged here.');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
-  it('keeps a place for PA’s team recommendations, which need your approval', () => {
-    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} />);
+  it('with the PA chat live, shows its messages and sends what you type', async () => {
+    const send = vi.fn(async () => ({}));
+    const user = userEvent.setup();
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ send, messages: [{ speaker: 'You', text: 'Status?' }, { speaker: 'PA', text: 'Two teams are working.' }] })} />);
+    const log = screen.getByRole('log', { name: 'PA conversation' });
+    expect(within(log).getAllByRole('article').map((a) => a.textContent)).toEqual(['YouStatus?', 'PATwo teams are working.']);
+    const box = screen.getByRole('textbox', { name: 'Message PA' });
+    expect(box).toBeEnabled();
+    expect(box.closest('.c-pa-box')).not.toHaveAttribute('data-disabled');
+    await user.type(box, 'Pause the docs team{Enter}');
+    expect(send).toHaveBeenCalledWith('Pause the docs team');
+    await waitFor(() => expect(box).toHaveValue(''));
+  });
+
+  it('keeps the draft and shows the engine’s reason when a message is refused', async () => {
+    const user = userEvent.setup();
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ send: async () => { throw new Error('The PA is busy.'); } })} />);
+    const box = screen.getByRole('textbox', { name: 'Message PA' });
+    await user.type(box, 'Hello');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The PA is busy.');
+    expect(box).toHaveValue('Hello');
+  });
+
+  it('shows the engine’s reason when the PA chat cannot be opened', () => {
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ status: 'failed', error: 'The PA needs the bundled Pi runtime.' })} />);
+    expect(screen.getByRole('textbox', { name: 'Message PA' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Message PA' })).toHaveAccessibleDescription('The PA needs the bundled Pi runtime.');
+  });
+
+  it('names the teams PA may message, from the engine’s grants, and only those', () => {
+    const rows = [{ projectId: 'p1', projectName: 'tiller', team: team({ id: 't1', name: 'Release' }) }, { projectId: 'p1', projectName: 'tiller', team: team({ id: 't2', name: 'Docs' }) }];
+    render(<PaScreen overview={overview(rows)} onOpenTeam={() => {}} chat={paChat({ grants: [{ projectId: 'p1', teamId: 't1', canMessage: true }, { projectId: 'p1', teamId: 't2', canMessage: false }, { projectId: 'p9', teamId: 'gone', canMessage: true }] })} />);
+    const list = screen.getByRole('list', { name: 'Teams PA may message' });
+    expect(within(list).getAllByRole('listitem').map((r) => r.textContent)).toEqual(['Release · tiller', 'Team gone · project p9']);
+  });
+
+  it('says PA may message no manager when the engine grants none', () => {
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ grants: [] })} />);
+    expect(screen.getByRole('region', { name: 'Teams PA may message' })).toHaveTextContent('PA may not message any team’s manager. You grant it team by team.');
+  });
+
+  it('lists PA’s team recommendations as cards you answer, and says when there are none', async () => {
+    const answer = vi.fn(async () => ({}));
+    const item = { id: 'r1', title: 'Create Docs team?', proposed: 'The docs are stale.', tried: '', recommendation: 'Approve the proposed team if its settings match your intent.', choices: [{ id: 'approve', label: 'Create team' }, { id: 'reject', label: 'Do not create' }] };
+    const { rerender } = render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat()} recommendations={[{ key: 'pa:r1', item, who: 'PA', teamName: 'tiller', answer }]} />);
     const section = screen.getByRole('region', { name: 'Team recommendations' });
-    expect(section).toHaveTextContent('PA recommends a new team here and creates it only when you approve.');
+    await userEvent.click(within(section).getByRole('button', { name: 'Create team' }));
+    expect(answer).toHaveBeenCalledWith('approve');
+    rerender(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat()} recommendations={[]} />);
+    expect(screen.getByRole('region', { name: 'Team recommendations' })).toHaveTextContent('No team recommendations right now. PA creates a team only when you approve it.');
+  });
+});
+
+describe('the PA chat', () => {
+  const chats = (messages: { speaker: string; text: string }[]) => ({ chats: [{ id: 'pa-1', title: 'PA', model: 'GPT', busy: false, messages }], runs: [] });
+  it('opens PA through the engine, reads its chat and grants, and sends on the chat’s own model', async () => {
+    const client = {
+      pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
+      chats: vi.fn(async () => chats([{ speaker: 'PA', text: 'Hi' }])),
+      paGrants: vi.fn(async () => [{ projectId: 'p1', teamId: 't1', canMessage: true }]),
+      sendChat: vi.fn(async () => ({})),
+    } as unknown as TeamsClient;
+    const { result } = renderHook(() => usePaChat(client, true));
+    await waitFor(() => expect(result.current?.status).toBe('live'));
+    expect(result.current?.messages).toEqual([{ speaker: 'PA', text: 'Hi' }]);
+    expect(result.current?.grants).toEqual([{ projectId: 'p1', teamId: 't1', canMessage: true }]);
+    await result.current!.send('Status?');
+    expect(client.sendChat).toHaveBeenCalledWith('pa-1', expect.objectContaining({ text: 'Status?', chat_model: 'GPT', run_model: 'GPT', auto: false, manual: false }));
+  });
+
+  it('reports the engine’s reason when PA cannot be opened, and is absent without a PA route', async () => {
+    const client = { pa: vi.fn(async () => { throw new Error('The PA needs the bundled Pi runtime.'); }), chats: vi.fn(), sendChat: vi.fn(), paGrants: vi.fn(async () => []) } as unknown as TeamsClient;
+    const { result } = renderHook(() => usePaChat(client, true));
+    await waitFor(() => expect(result.current).toMatchObject({ status: 'failed', error: 'The PA needs the bundled Pi runtime.' }));
+    expect(renderHook(() => usePaChat({ snapshot: vi.fn() } as unknown as TeamsClient, true)).result.current).toBeUndefined();
   });
 });
 

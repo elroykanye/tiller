@@ -28,7 +28,23 @@ export interface TeamsClient {
   chats?(): Promise<{ chats: Chat[]; runs: Run[] }>;
   /** Changes a chat's own mode (POST /api/chats/{id} action mode); resolves to the mode the engine reports applied. */
   setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
+  /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
+  pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
+  /** Which teams PA may message (GET /api/v1/personal-assistant `configuration.teams`, personal_assistant.rs:4-17); none when unset. */
+  paGrants?(): Promise<PaGrant[]>;
+  /** PA's pending team recommendations, each with its choices (GET /api/pa/inbox, pa_recommendations.rs inbox). */
+  paInbox?(): Promise<PaInboxItem[]>;
+  /** Answers a recommendation (POST /api/pa/inbox/{id} {choiceId}); a team is created only on approve. */
+  paChoose?(id: string, choiceId: string): Promise<unknown>;
+  /** Requests to run a connector tool, waiting for you (GET /api/connectors/approvals, connectors.rs:385-389). */
+  approvals?(): Promise<ConnectorApproval[]>;
+  /** Allows or denies one, with the nonce of its request (POST /api/connectors/approvals/{id}, connectors.rs:391-419). */
+  decideApproval?(id: string, nonce: string, allow: boolean): Promise<unknown>;
 }
+export type PaGrant = { projectId: string; teamId: string; canMessage: boolean };
+export type PaInboxItem = { id: string; kind: string; title: string; proposed: string; recommendation: string; choices: { id: string; label: string }[]; spec?: unknown; projectId: string; sessionId: string; entryId: string };
+/** crates/connectors/src/lib.rs:399-405; request is what the tool asked (crates/providers/assets/mcp-session.mjs:21-24). */
+export type ConnectorApproval = { id: string; project: string; owner: string; kind: string; request: { nonce?: string; tool?: string; input?: unknown } };
 /** A chat's mode as the engine names it (POST /api/runs and /api/projects/{id}/runs `permission`, echoed back). */
 export type Permission = 'allow_all' | 'allow_edits' | 'plan_first';
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
@@ -65,6 +81,12 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
+    pa: () => call('/api/pa'),
+    paGrants: async () => (await call<{ configuration: { teams?: PaGrant[] } | null }>('personal-assistant')).configuration?.teams ?? [],
+    paInbox: async () => (await call<{ items?: PaInboxItem[] }>('/api/pa/inbox')).items ?? [],
+    paChoose: (id, choiceId) => call(`/api/pa/inbox/${e(id)}`, { choiceId }),
+    approvals: async () => (await call<{ approvals?: ConnectorApproval[] }>('/api/connectors/approvals')).approvals ?? [],
+    decideApproval: (id, nonce, allow) => call(`/api/connectors/approvals/${e(id)}`, { nonce, allow }),
     chats: async () => { const s = await call<{ chats?: Chat[]; runs?: Run[] }>('/api/state'); return { chats: s.chats ?? [], runs: s.runs ?? [] }; },
   };
 }
