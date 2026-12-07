@@ -4,7 +4,7 @@
 // and remember their sizes.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon,
+  Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, Sparkles,
   PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
 import { ActionIcon, Badge, Box, Button, Group, Progress, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
@@ -32,6 +32,8 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { ChatsHome, type ChatMode } from './chats-home';
+import { PaScreen, usePaOverview } from './pa';
+import type { TeamsClient } from './teams-client';
 import { request } from '../../lib/runner';
 import { counted } from './words';
 import { UsagePanel } from './usage-panel';
@@ -163,11 +165,13 @@ const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
 const NO_CONVERSATIONS: Record<string, Conversation> = {};
 const NO_CHANGES: Record<string, TaskChanges> = {};
 const NO_ROUTES: ChatRoutes = {};
+const NO_CLIENT = { snapshot: () => Promise.reject(new Error('No engine to read.')) } as unknown as TeamsClient;
+const NO_PROJECTS: { id: string; name: string }[] = [];
 
 /** The projects the chip switches between, and what to do when one is picked or added. */
 export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home' }: {
+export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', client }: {
   /** The screen Tiller opens on: the chats home (spec row 1), or the first task for screens that start inside one. */
   opensOn?: 'home' | 'task';
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
@@ -180,6 +184,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   team?: TeamData | null;
   /** The bundled Pi version the engine reports (GET /api/settings/pi); omitted from the footer when unknown. */
   piVersion?: string | null;
+  /** The engine client, for screens that read across projects (PA). Without it PA is not offered. */
+  client?: TeamsClient;
 }) {
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
@@ -227,7 +233,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [query, setQuery] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
   // Tiller opens on the chats home (spec row 1); a task, the board or the sessions replace it in the main pane.
-  const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions'>(opensOn);
+  const [mainMode, setMainMode] = useState<'home' | 'task' | 'board' | 'sessions' | 'pa'>(opensOn);
+  const pa = usePaOverview(client ?? NO_CLIENT, projects?.list ?? NO_PROJECTS, mainMode === 'pa' && !!client);
   const homeComposer = useRef<HTMLTextAreaElement>(null);
   const [homeFocus, setHomeFocus] = useState(0);
   useEffect(() => { if (homeFocus && mainMode === 'home') homeComposer.current?.focus(); }, [homeFocus, mainMode]);
@@ -351,7 +358,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
   // On the home no task is open: the main pane is the composer and the recent chats.
-  const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  const current = mainMode === 'home' || mainMode === 'pa' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   useEffect(() => {
     if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
   }, [openWhenListed, workspace.tasks]);
@@ -494,6 +501,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state].charAt(0).toUpperCase() + STATE_WORD[t.state].slice(1), run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
     ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New chat', keys: 'Ctrl N', run: () => openNewChat() } as PaletteRow] : []),
     ...(hasProject && team ? [{ id: 'newtask', group: 'Team', label: 'Add a task to a team', run: () => openNewTask() } as PaletteRow] : []),
+    ...(client ? [{ id: 'pa', group: 'Team', label: 'Open PA', hint: 'Oversight of every team', run: () => { chooseDesk('developer'); setMainMode('pa'); setLaneId(null); } } as PaletteRow] : []),
     ...(team ? [
       { id: 'board', group: 'Team', label: 'Show the board', hint: 'Manager and lanes', run: () => { chooseDesk('developer'); setMainMode('board'); setLaneId(null); } },
       { id: 'newteam', group: 'Team', label: 'New team', run: () => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); } },
@@ -506,7 +514,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     ] : []),
     { id: 'settings', group: 'Settings', label: 'Settings', keys: 'Ctrl ,', run: () => setOverlay('settings') },
     ...PANELS.map((p): PaletteRow => ({ id: `panel:${p.key}`, group: 'Panels', label: `Show ${p.label}`, run: () => { chooseDesk('developer'); showPanel(p.key); } })),
-  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject]);
+  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject, client]);
   // Files come from the project's own name search (the route the Code view's quick open uses), once typing pauses for
   // 200 ms; a newer query aborts the older one. With no project open there is nothing to search.
   const [paletteFiles, setPaletteFiles] = useState<{ paths: string[]; error: string | null }>({ paths: [], error: null });
@@ -654,6 +662,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <div className={classes.tbRight}>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
+          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={mainMode === 'pa'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'pa' ? 'home' : 'pa')); setLaneId(null); }} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
@@ -731,7 +740,12 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <main className={classes.main}>
             {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
             {drawerOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" />}
-            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
+            {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'pa' ? (
+              <div className={classes.body}>
+                <PaScreen overview={pa} currentProject={projectId} onSwitchProject={projects ? (id) => projects.pick(id) : undefined}
+                  onOpenTeam={(_, id) => { setTeamId(id); setLaneId(null); setMainMode('board'); }} />
+              </div>
+            ) : mainMode === 'board' && team ? (
               <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
                 onOpenTask={openTask} onOpenChat={(id, title, project) => { setSessionOpen((previous) => ({ id, project, title, nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode('sessions'); }}

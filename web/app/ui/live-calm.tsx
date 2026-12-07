@@ -21,7 +21,7 @@ export function LiveCalm({ project, client, pollMs, projects }: {
   // Before the first read the main pane explains; afterwards a failed action is a status-bar line.
   const notice = live.status === 'live' && live.error ? `Last action failed: ${live.error}` : null;
   return <CalmFrame workspace={live.workspace} conversations={live.conversations} changes={live.changes}
-    team={live.team} projects={projects} piVersion={piVersion} routes={live.status === 'live' ? live.routes : undefined} notice={live.status === 'error' ? null : notice}
+    team={live.team} projects={projects} piVersion={piVersion} client={c} routes={live.status === 'live' ? live.routes : undefined} notice={live.status === 'error' ? null : notice}
     empty={live.status === 'error' ? { title: 'The engine can’t be read', detail: live.error ?? undefined, onRetry: live.retry }
       : live.status === 'loading' ? { title: 'Reading the engine…' } : null} />;
 }
