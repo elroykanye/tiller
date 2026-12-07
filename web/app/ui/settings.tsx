@@ -7,6 +7,7 @@ import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
 import { SectionList } from './layout-parts';
 import { ConnectorsSection } from './connectors';
+import { PhoneAccess } from './phone-access';
 import { PiRuntimeSettings } from './pi-runtime-settings';
 import { McpSettings } from './mcp-settings';
 import { PiModelProfiles } from './pi-model-profiles';
@@ -23,7 +24,7 @@ import { WorkspaceOperations } from './workspace-operations';
 import { Button } from '@mantine/core';
 
 export const SETTINGS_GROUPS = [
-  { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions'] },
+  { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
   { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides'] },
   { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
   { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
@@ -33,7 +34,7 @@ export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][numbe
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
-  Models: 'model gpt claude chat build review thinking', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
+  Models: 'model gpt claude chat build review thinking', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
   'Project overrides': 'project compaction retry transport', 'Project resources': 'rules skills extensions prompts tools cache inventory',
@@ -166,6 +167,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'MCP servers' && <McpSettings />}
         {/* Moved from the rail (plan 3.7); row 6 makes it Connectors: every account, your scripts, keys and the ticket board. */}
         {section === 'Connectors' && <ConnectorsSection />}
+        {/* Row 7: the phone page over your tailnet, turned on and paired from here. */}
+        {section === 'Phone access' && <PhoneAccess />}
         {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
           Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
         {section === 'Appearance' && (

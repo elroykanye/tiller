@@ -271,6 +271,13 @@ async function calmSmoke() {
   }
   trace('Connectors (in Settings) read ' + [...panel.querySelectorAll('ul[aria-label="Accounts"] > li')].map(g => g.textContent).join(' | ') + '; script connectors and keys disabled with the reason');
   await shot('connectors-light');
+  // Phone access (row 7) reads the engine's own state through POST /api/phone {action:'status'}; it is never turned on here.
+  [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Phone access').click();
+  const phone = await waitFor(() => intoSettings.querySelector('[role="tabpanel"][aria-label="Phone access"]'), 'Settings has no Phone access section');
+  const phoneState = await waitFor(() => /Phone access is off\.|Open http:\/\/100\./.test(phone.textContent) && phone.textContent, 'Phone access did not read the engine\'s state', 100);
+  if (!phone.querySelector('button[disabled][aria-describedby="c-ts-why"]')) throw Error('Phone access: the Tailscale sign-in is not shown disabled with its reason');
+  trace('Phone access read the engine: ' + (/Phone access is off\./.test(phoneState) ? 'off' : 'on, with its tailnet address') + '; Tailscale sign-in disabled with the reason');
+  await shot('phone-access-light');
   named(intoSettings, 'button', 'Close').click();
   await waitFor(() => !sheet('Settings'), 'Settings did not close after Connectors');
 

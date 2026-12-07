@@ -367,3 +367,4 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-connectors { /* Settings, Connectors (row 6): accounts, your script connectors, keys and the ticket board, one under another. */ display: grid; gap: 20px; }
 .c-connectors section { display: grid; gap: 8px; align-content: start; }
 .c-conn-list { list-style: none; margin: 0; padding: 0; }
+.c-phone-code { /* The one-time pairing code, read off the screen and typed on the phone. */ font: 500 15px var(--mono); letter-spacing: .04em; padding: 2px 6px; border-radius: 6px; background: var(--sunk); }
