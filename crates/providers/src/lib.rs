@@ -447,7 +447,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 
 const SESSION_READ_TOOLS: &[&str] = &[
     "pa_status", "pa_message",
-    "team_status", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
+    "team_status", "team_contact", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
     "inspect_project",

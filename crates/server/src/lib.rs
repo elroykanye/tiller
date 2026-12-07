@@ -37,6 +37,7 @@ mod run_inputs;
 mod run_queue;
 mod session_schedules;
 mod teams;
+mod team_links;
 mod team_streams;
 mod team_pulls;
 mod team_visual;
@@ -7087,6 +7088,7 @@ impl Runner {
             .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
             .route("/api/v1/personal-assistant",get(personal_assistant::get).post(personal_assistant::set))
+            .route("/api/v1/team-manager-links",get(team_links::get).post(team_links::set))
             .route("/api/runs", post(start_task))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/project", post(attach_chat_project))

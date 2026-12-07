@@ -721,6 +721,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         return super::teams::board_settled(app,source,key,&call.epoch);
     }
     if op.starts_with("team_"){
+        if op=="team_contact" && turn_denied {return Err("A denied tool call requires a new human decision before contacting another manager".into());}
         if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"|"team_stream"){return Err("This writer has read-only access".into());}
         return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
     }
@@ -931,6 +932,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             if Uuid::parse_str(id).is_err(){return Err("Invalid team delivery ID".into());}
             return super::teams::board_gate(app,source,key,&call.epoch);
         }
+        if let Some(key)=args["key"].as_str().filter(|key|key.starts_with("reply:peer:")) && team_links::reply_valid(app,source,key)==Some(false) {
+            return Err("This manager reply no longer has a valid link".into());
+        }
         if let Some(key) = args["key"].as_str().filter(|key| key.starts_with("peer:")) {
             if key[5..].parse::<Uuid>().is_err() {
                 return Err("Invalid peer question".into());
@@ -946,6 +950,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                     .map_err(|e| e.to_string())?;
             if mail["delivery"]["paScope"].is_object() && !personal_assistant::valid_mail(app,source,mail["source"].as_str().unwrap_or(""),key,&mail) {
                 return Err("This PA message no longer has a valid team grant".into());
+            }
+            if mail["delivery"]["managerLink"].is_object() && !team_links::valid_mail(app,source,mail["source"].as_str().unwrap_or(""),key,&mail) {
+                return Err("This manager message no longer has a valid link".into());
             }
             if mail["delivery"]["teamId"].is_string() {
                 let gate=super::teams::assignment_gate(app,source,key)?;
@@ -1141,7 +1148,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)
                 && !super::teams::cross_project_assignment_reply(app,source,target,key,&original)
                 && !super::teams::cross_project_review_reply(app,source,target,key)
-                && !personal_assistant::valid_mail(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
+                && !personal_assistant::valid_mail(app,source,target,key,&original)
+                && !team_links::valid_mail(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
             let body=text("reply")?;
             let completed = !turn_denied && args["aborted"] == false
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")

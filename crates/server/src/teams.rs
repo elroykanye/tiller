@@ -795,7 +795,7 @@ async fn bind(
     if lane.is_none() {
         // Fresh reviewer children inherit this profile; review_record itself
         // still checks that the caller is a reviewer with an exact commit.
-        tools.extend(["team_plan", "team_decide", "team_action", "team_review", "team_request_review", "team_verify", "team_pull", "review_record"])
+        tools.extend(["team_plan", "team_decide", "team_action", "team_contact", "team_review", "team_request_review", "team_verify", "team_pull", "review_record"])
     } else {
         tools.push("bash");
         tools.extend([
@@ -2021,6 +2021,7 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_contact" if binding.lane.is_none() => team_links::send(app,&binding.project,&binding.team,session,entry,request_id,args).await,
         "team_stream" => {
             let id = args["streamId"].as_str().filter(|id| Uuid::parse_str(id).is_ok()).ok_or("Invalid stream ID")?;
             let sequence = args["sequence"].as_u64().ok_or("Invalid stream sequence")?;

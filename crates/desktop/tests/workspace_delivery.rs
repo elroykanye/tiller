@@ -157,6 +157,11 @@ fn projectless_pa_asks_granted_manager_and_receives_real_pi_reply() {
 }
 
 #[test]
+fn linked_team_managers_exchange_real_pi_messages_without_shared_files() {
+    run_managed_chat_fixture("linked_team_managers_exchange_real_pi_messages_without_shared_files",ManagedFixture::ManagerLink);
+}
+
+#[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
     run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
 }
@@ -198,6 +203,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    ManagerLink,
     PaMessage,
     PaStatus,
     TeamOutside,
@@ -307,6 +313,21 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                if scenario==ManagedFixture::ManagerLink {
+                    let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap_or(0);
+                    let latest=messages[last_user]["content"].to_string();
+                    if latest.contains("Cross-team question") {return fixture_completion(messages.len(),None,"Other manager replied.").into_response();}
+                    if latest.contains("Other manager replied") {return fixture_completion(messages.len(),None,"Source received manager reply.").into_response();}
+                    if latest.contains("Periodic team check") {return fixture_completion(messages.len(),None,"").into_response();}
+                    if latest.contains("Ask other manager") {
+                        let invoked=messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="team_contact");
+                        if !invoked {
+                            let project=fs::read_to_string(dossier.join("linked-project")).unwrap();let team=fs::read_to_string(dossier.join("linked-team")).unwrap();
+                            return fixture_completion(messages.len(),Some(("team_contact",json!({"projectId":project,"teamId":team,"message":"Cross-team question"}))),"").into_response();
+                        }
+                    }
+                    return fixture_completion(messages.len(),None,"Source asked manager.").into_response();
+                }
                 if scenario==ManagedFixture::PaMessage {
                     let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap_or(0);
                     let latest=messages[last_user]["content"].to_string();
@@ -727,6 +748,11 @@ export default pi => {{
     }
     if scenario == ManagedFixture::PaMessage {
         pa_message_fixture(&router,root).await;
+        server.abort();
+        return;
+    }
+    if scenario == ManagedFixture::ManagerLink {
+        manager_link_fixture(&router,root).await;
         server.abort();
         return;
     }
@@ -1815,6 +1841,55 @@ async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
     assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
     assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
+}
+
+async fn manager_link_fixture(router:&Router,root:&std::path::Path) {
+    let mut teams=Vec::new();
+    for n in 0..2 {
+        let folder=root.join(format!("link-project-{n}"));fs::create_dir(&folder).unwrap();
+        let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+        let pid=project["id"].as_str().unwrap().to_owned();
+        let url=format!("/api/v1/projects/{pid}/teams");
+        let board=request(router,&url,None).await;
+        let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
+        spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
+        let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":format!("link-team-{n}"),"teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+        let team=created["teamId"].as_str().unwrap().to_owned();
+        let manager=tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let state=request(router,&url,None).await;let row=&state["teams"][0];
+            if row["state"]=="active" && row["manager"]["id"].is_string(){break row["manager"]["id"].as_str().unwrap().to_owned();}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.unwrap();
+        teams.push((pid,team,manager,url));
+    }
+    fs::write(root.join("linked-project"),&teams[1].0).unwrap();fs::write(root.join("linked-team"),&teams[1].1).unwrap();
+    let source=&teams[0];let target=&teams[1];
+    async fn ask(router:&Router,source:&(String,String,String,String),key:&str) {
+        for _ in 0..30 {
+            let board=request(router,&source.3,None).await;
+            let (status,body)=call(router,&format!("{}/commands",source.3),Some(json!({"requestId":key,"teamId":source.1,"revision":board["teams"][0]["revision"],"command":{"kind":"message","to":"team","text":"Ask other manager"}}))).await;
+            if status.is_success(){return;}
+            assert_eq!(status,StatusCode::CONFLICT,"{body}");
+        }
+        panic!("Could not send the fixture manager question");
+    }
+    ask(router,source,"no-link").await;
+    let session=format!("/api/v1/projects/{}/sessions/{}",source.0,source.2);
+    tokio::time::timeout(Duration::from_secs(60),async {loop {
+        let history=request(router,&session,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|row|row["tool"]=="team_contact" && row["error"]==true){break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("Manager did not reject the ungranted link");
+    request(router,"/api/v1/team-manager-links",Some(json!({"links":[{"fromProjectId":source.0,"fromTeamId":source.1,"toProjectId":target.0,"toTeamId":target.1}]}))).await;
+    ask(router,source,"with-link").await;
+    tokio::time::timeout(Duration::from_secs(90),async {loop {
+        let history=request(router,&session,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|row|row["origin"]==target.2 && row["text"].as_str().is_some_and(|t|t.contains("Other manager replied")))
+            && history["entries"].as_array().unwrap().iter().any(|row|row["role"]=="assistant" && row["text"]=="Source received manager reply."){break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("Managers did not exchange the linked reply");
+    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(!registry.worktree_peers(&source.2,&target.2));
 }
 
 async fn pa_message_fixture(router:&Router,root:&std::path::Path) {
