@@ -167,6 +167,8 @@ async function paSmoke() {
   const pa = await (await fetch('/api/pa')).json();
   const text = 'Smoke: which teams are working?';
   inputValue(box, text);
+  named(main, 'button', 'Send').scrollIntoView({ block: 'nearest' });
+  await pause(100);
   await realClick(named(main, 'button', 'Send'), 'Send to PA');
   const chatOf = async () => (await (await fetch('/api/state')).json()).chats.find(c => c.id === pa.chatId);
   let chat = null;
@@ -307,6 +309,8 @@ async function calmSmoke() {
   inputValue(field(scriptsSec, 'Name'), 'smoke-script');
   inputValue(field(scriptsSec, 'Command'), '/usr/bin/true');
   inputValue(field(scriptsSec, 'Keys it needs'), 'TILLER_SMOKE_KEY');
+  named(scriptsSec, 'button', 'Add connector').scrollIntoView({ block: 'nearest' });
+  await pause(100);
   await realClick(named(scriptsSec, 'button', 'Add connector'), 'Add connector');
   await waitFor(() => scriptsSec.querySelector('ul[aria-label="Script connectors"]')?.textContent.includes('smoke-script') || scriptsSec.querySelector('[role="alert"]'), 'Add connector got no answer from the engine', 100);
   if (scriptsSec.querySelector('[role="alert"]')) throw Error('The engine refused the script connector: ' + scriptsSec.querySelector('[role="alert"]').textContent);
@@ -318,6 +322,8 @@ async function calmSmoke() {
   const fixtureValue = 'smoke-fixture-value-never-shown';
   inputValue(field(keysSec, 'Key name'), 'TILLER_SMOKE_KEY');
   inputValue(field(keysSec, 'Key value'), fixtureValue);
+  named(keysSec, 'button', 'Save key').scrollIntoView({ block: 'nearest' });
+  await pause(100);
   await realClick(named(keysSec, 'button', 'Save key'), 'Save key');
   const keyOutcome = await waitFor(() => keysSec.querySelector('ul[aria-label="Stored keys"]')?.textContent.includes('TILLER_SMOKE_KEY') ? 'stored'
     : keysSec.querySelector('[role="alert"]')?.textContent, 'Save key got no answer from the engine', 150);
