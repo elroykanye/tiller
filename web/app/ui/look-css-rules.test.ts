@@ -47,3 +47,19 @@ describe('the frame fits the window', () => {
   });
 });
 
+
+describe('narrow widths (Manager frame review of run 3, 900 wide)', () => {
+  it('never wraps a key hint or its key chips', () => {
+    expect(ruleFor(css('look.css'), '.c-hints > span')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleFor(css('look.css'), '.c-hints kbd')).toMatch(/white-space:\s*nowrap/);
+  });
+  it('drops the key hints, never wraps them, when the composer is narrow', () => {
+    expect(ruleFor(css('look.css'), '.c-composer')).toMatch(/container-type:\s*inline-size/);
+    expect(css('look.css')).toMatch(/@container \(max-width: 560px\)\s*\{\s*\.c-hints > span:not\(\.c-hints-keep\)\s*\{\s*display:\s*none/);
+  });
+  it('hides the whole token meter, never a bare bar, when the title bar is narrow', () => {
+    const narrow = css('frame.module.css').split('@media (max-width: 1180px)')[1] ?? '';
+    expect(narrow).toMatch(/\.meter\s*\{\s*display:\s*none/);
+    expect(narrow).not.toMatch(/\.meter p\s*\{\s*display:\s*none/);
+  });
+});

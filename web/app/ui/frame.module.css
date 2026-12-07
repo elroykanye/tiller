@@ -91,10 +91,11 @@
 .railNamed[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 .railToggle { margin-top: auto; align-self: center; }
 
-/* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut. */
+/* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut.
+   The token meter goes whole: a bar without its figure says nothing. */
 @media (max-width: 1180px) {
   .tbLabel, .searchLabel, .statusLow { display: none; }
   .search { flex: 0 1 auto; }
-  .meter p { display: none; }
+  .meter { display: none; }
 }
 
