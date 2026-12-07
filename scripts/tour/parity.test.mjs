@@ -3,7 +3,7 @@
 // button's text in an inner span) compares the control, the same element the prototype's own text sits in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PARITY, applies, compare, find, pixelRule } from './parity.mjs';
+import { PARITY, applies, compare, find, pixelRule, cropRGBA, diffRGBA } from './parity.mjs';
 
 const box = (x, y, w, h) => ({ x, y, w, h });
 
@@ -92,5 +92,29 @@ test('the wizard pixel diff skips the board behind it and keeps the wizard itsel
   assert.ok(PARITY.some(([r, n]) => r === 'overlay' && n === 'sheet'));
   assert.equal(pixelRule('task-chat', 'main'), null);
   assert.equal(pixelRule('settings-models', 'overlay'), null);
+});
+
+// Two synthetic 1360x860 frames: the same grey page, and a dialog at the prototype sheet's box (210,60 940x645) that
+// differs only in a 100x50 patch inside it, while the page outside the dialog differs everywhere. Cropped to the dialog's
+// box in both frames, the diff has the dialog's size and counts only the patch.
+test('the overlay crop takes the same rectangle from both frames and counts only the dialog', () => {
+  const W = 1360, H = 860, box = { x: 210, y: 60, w: 940, h: 645 };
+  const frame = (page, patch) => {
+    const d = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const inDialog = x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+      const inPatch = x >= 300 && x < 400 && y >= 200 && y < 250;
+      const v = inDialog ? (inPatch ? patch : 240) : page;
+      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+    }
+    return d;
+  };
+  const app = cropRGBA(frame(20, 0), W, box), proto = cropRGBA(frame(200, 240), W, box);
+  assert.deepEqual([app.w, app.h, proto.w, proto.h], [940, 645, 940, 645]);
+  const d = diffRGBA(app, proto);
+  assert.equal(d.differ, 100 * 50);
+  assert.equal(d.heat.length, 940 * 645 * 4);
+  assert.throws(() => diffRGBA(app, cropRGBA(frame(200, 240), W, { x: 0, y: 0, w: 1360, h: 860 })), /crop sizes differ/);
 });
 

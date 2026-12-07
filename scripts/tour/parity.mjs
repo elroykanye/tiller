@@ -104,3 +104,28 @@ export const compare = (p, a, styleOf = (el) => el.style, { ignore = [] } = {}) 
 // Two computed values are the same when they differ only in float rounding (17.825001px vs 17.825px).
 const sameStyle = (a, b) => a === b || (/^-?[\d.]+px$/.test(a) && /^-?[\d.]+px$/.test(b) && Math.abs(parseFloat(a) - parseFloat(b)) < 0.01);
 
+// Pixel diff maths, kept pure so node tests it on synthetic frames and report.mjs runs the same source in the browser.
+// cropRGBA cuts a box out of an RGBA buffer (row-major, `width` pixels wide); diffRGBA compares two crops of the same size.
+export function cropRGBA(data, width, box) {
+  const x0 = Math.round(box.x), y0 = Math.round(box.y), w = Math.round(box.w), h = Math.round(box.h);
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const from = ((y0 + y) * width + x0) * 4;
+    out.set(data.subarray(from, from + w * 4), y * w * 4);
+  }
+  return { w, h, data: out };
+}
+export function diffRGBA(a, p) {
+  if (a.w !== p.w || a.h !== p.h) throw new Error(`crop sizes differ: ${a.w}x${a.h} vs ${p.w}x${p.h}`);
+  const heat = new Uint8ClampedArray(a.data.length);
+  let differ = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    const d = Math.max(Math.abs(a.data[i] - p.data[i]), Math.abs(a.data[i + 1] - p.data[i + 1]), Math.abs(a.data[i + 2] - p.data[i + 2]));
+    const g = (p.data[i] + p.data[i + 1] + p.data[i + 2]) / 3;
+    if (d > 24) { differ++; heat[i] = 255; heat[i + 1] = Math.max(0, 200 - d); heat[i + 2] = 0; }
+    else { heat[i] = heat[i + 1] = heat[i + 2] = 180 + g / 6; }
+    heat[i + 3] = 255;
+  }
+  return { w: a.w, h: a.h, differ, percent: Math.round(1000 * differ / (a.w * a.h)) / 10, heat };
+}
+

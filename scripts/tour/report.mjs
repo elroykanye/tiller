@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, resolve, dirname, basename } from 'node:path';
 import { launch } from './cdp.mjs';
-import { PARITY, applies, find, compare, pixelRule } from './parity.mjs';
+import { PARITY, applies, find, compare, pixelRule, cropRGBA, diffRGBA } from './parity.mjs';
 
 const [specPath, protoFrames, ...runs] = process.argv.slice(2);
 if (!specPath || !protoFrames || !runs.length) { console.error('usage: report.mjs <spec.json> <prototype-frames-dir> <tour-run-dir> [<tour-run-dir> ...]'); process.exit(2); }
@@ -26,24 +26,24 @@ const dataUrl = (file) => `data:image/png;base64,${readFileSync(file).toString('
 const browser = await launch({ width: 1600, height: 1000 });
 // Pixel work in the page: load two PNGs, diff a region, write a heat map; and tile frames into a contact sheet.
 await browser.evaluate(`window.load = src => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('cannot load ' + src)); i.src = src; }); true`);
+// The region diff: both frames are drawn whole, each box is cut out with cropRGBA and the two crops are compared with
+// diffRGBA (parity.mjs, tested on synthetic frames). When the two boxes differ in size the larger size is cut from both
+// frames at each box's own origin (past a frame's edge is magenta, which always differs); a crop rule passes one box for
+// both frames, so the two crops are the same rectangle.
 const diffRegion = async (appPng, protoPng, appBox, protoBox) => browser.evaluate(`(async () => {
+  ${cropRGBA.toString()}
+  ${diffRGBA.toString()}
   const [a, p] = await Promise.all([load(${JSON.stringify(dataUrl(appPng))}), load(${JSON.stringify(dataUrl(protoPng))})]);
   const A = ${JSON.stringify(appBox)}, P = ${JSON.stringify(protoBox)};
   const w = Math.round(Math.max(A.w, P.w)), h = Math.round(Math.max(A.h, P.h));
-  const grab = (img, b) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.fillStyle = '#ff00ff'; x.fillRect(0, 0, w, h);
-    x.drawImage(img, Math.round(b.x), Math.round(b.y), Math.round(b.w), Math.round(b.h), 0, 0, Math.round(b.w), Math.round(b.h)); return x.getImageData(0, 0, w, h); };
-  const da = grab(a, A), dp = grab(p, P);
-  const heat = document.createElement('canvas'); heat.width = w; heat.height = h; const hx = heat.getContext('2d'); const out = hx.createImageData(w, h);
-  let differ = 0;
-  for (let i = 0; i < da.data.length; i += 4) {
-    const d = Math.max(Math.abs(da.data[i] - dp.data[i]), Math.abs(da.data[i + 1] - dp.data[i + 1]), Math.abs(da.data[i + 2] - dp.data[i + 2]));
-    const g = (dp.data[i] + dp.data[i + 1] + dp.data[i + 2]) / 3;
-    if (d > 24) { differ++; out.data[i] = 255; out.data[i + 1] = Math.max(0, 200 - d); out.data[i + 2] = 0; }
-    else { out.data[i] = out.data[i + 1] = out.data[i + 2] = 180 + g / 6; }
-    out.data[i + 3] = 255;
-  }
-  hx.putImageData(out, 0, 0);
-  return { percent: Math.round(1000 * differ / (w * h)) / 10, png: heat.toDataURL('image/png').split(',')[1] };
+  const whole = (img) => { const c = document.createElement('canvas'); c.width = Math.max(img.naturalWidth, Math.round(A.x + w), Math.round(P.x + w)); c.height = Math.max(img.naturalHeight, Math.round(A.y + h), Math.round(P.y + h));
+    const x = c.getContext('2d'); x.fillStyle = '#ff00ff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0); return x.getImageData(0, 0, c.width, c.height); };
+  const fa = whole(a), fp = whole(p);
+  const ca = cropRGBA(fa.data, fa.width, { x: A.x, y: A.y, w, h }), cp = cropRGBA(fp.data, fp.width, { x: P.x, y: P.y, w, h });
+  const d = diffRGBA(ca, cp);
+  const heat = document.createElement('canvas'); heat.width = d.w; heat.height = d.h;
+  heat.getContext('2d').putImageData(new ImageData(d.heat, d.w, d.h), 0, 0);
+  return { percent: d.percent, w: d.w, h: d.h, png: heat.toDataURL('image/png').split(',')[1] };
 })()`);
 const contactSheet = async (frames, title) => browser.evaluate(`(async () => {
   const frames = ${JSON.stringify(frames.map(([f, cap]) => [dataUrl(f), cap]))};
