@@ -507,8 +507,10 @@ async function tourWalk() {
     return T.openKeepingSide(hit, 'course.md', 'Lavender grows');
   }, () => T.editor('course.md', 'Lavender grows'));
   await T.step('Ctrl K', () => T.key('ctrl+k'), () => anyDialog(), { prototype: 'palette' });
-  await T.step('Ctrl K search', () => T.type('math'), () => [...(anyDialog()?.querySelectorAll('[role="option"]') ?? [])].find(o => T.visible(o) && /math/i.test(o.textContent)) || null);
-  await T.step('Ctrl K open', () => T.key('Return'), () => q('main'));
+  // The palette lists project files under a Files heading (prototype palette()): the tour project has src/math.mjs.
+  const mathRow = () => [...(anyDialog()?.querySelectorAll('[role="group"][aria-label="Files"] [role="option"]') ?? [])].find(o => T.visible(o) && /^math\.mjs/.test(o.textContent)) || null;
+  await T.step('Ctrl K search', () => T.type('math'), mathRow);
+  await T.step('Ctrl K open a file', () => T.click(mathRow()), () => T.editor('src/math.mjs', 'double'));
   await closeDialogs();
 
   // The status bar items.
