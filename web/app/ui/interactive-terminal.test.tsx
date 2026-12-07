@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from './test-render';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveTerminal } from './interactive-terminal';
 

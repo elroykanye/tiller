@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type RuntimeOptions = {
   compaction?: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number; keepRecentTokens?: number }> };
@@ -53,10 +54,10 @@ export function PiRuntimeSettings() {
       <b>{name}</b>
       <label className="c-field-row">Reserved tokens <input className="c-field" aria-label={`Reserved tokens for ${name}`} type="number" min="0" max="1000000" placeholder="Pi default" value={budget.reserveTokens ?? ''} onChange={(event) => update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [name]: { ...budget, reserveTokens: numberOption(event.target.value) } } } })} /></label>
       <label className="c-field-row">Recent tokens to keep <input className="c-field" aria-label={`Recent tokens for ${name}`} type="number" min="0" max="1000000" placeholder="Pi default" value={budget.keepRecentTokens ?? ''} onChange={(event) => update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [name]: { ...budget, keepRecentTokens: numberOption(event.target.value) } } } })} /></label>
-      <button className="c-btn" type="button" onClick={() => { const overrides = { ...options.compaction?.modelOverrides }; delete overrides[name]; update({ ...options, compaction: { ...options.compaction, modelOverrides: overrides } }); }}>Remove {name}</button>
+      <Button variant="default" type="button" onClick={() => { const overrides = { ...options.compaction?.modelOverrides }; delete overrides[name]; update({ ...options, compaction: { ...options.compaction, modelOverrides: overrides } }); }}>Remove {name}</Button>
     </div>)}
     <div className="c-field-row"><input className="c-field" aria-label="Provider and model" placeholder="provider/model" value={model} onChange={(event) => setModel(event.target.value)} />
-      <button className="c-btn" type="button" disabled={!/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(model)} onClick={() => { update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [model]: options.compaction?.modelOverrides?.[model] ?? {} } } }); setModel(''); }}>Add model</button>
+      <Button variant="default" type="button" disabled={!/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(model)} onClick={() => { update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [model]: options.compaction?.modelOverrides?.[model] ?? {} } } }); setModel(''); }}>Add model</Button>
     </div>
     <label className="c-field-row">Automatic retry <select className="c-field" aria-label="Automatic retry" value={booleanValue(options.retry?.enabled)} onChange={(e) => update({ ...options, retry: { ...options.retry, enabled: booleanOption(e.target.value) } })}>
       <option value="default">Pi default</option><option value="true">On</option><option value="false">Off</option>
@@ -79,6 +80,6 @@ export function PiRuntimeSettings() {
     </fieldset>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {saved && <p role="status" className="c-meta">Pi runtime settings saved.</p>}
-    <button type="button" className="c-btn" disabled={busy} onClick={() => void submit()}>{busy ? 'Saving…' : 'Save Pi runtime settings'}</button>
+    <Button variant="default" type="button" disabled={busy} onClick={() => void submit()}>{busy ? 'Saving…' : 'Save Pi runtime settings'}</Button>
   </section>;
 }

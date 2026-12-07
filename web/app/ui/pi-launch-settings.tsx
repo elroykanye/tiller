@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Settings = Record<string, unknown>;
 const flags = [
@@ -38,6 +39,6 @@ export function PiLaunchSettings() {
       </label>)}
     </fieldset>
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Pi launch settings saved.</p>}
-    <button className="c-btn" type="button" disabled={busy} onClick={() => void save()}>Save Pi launch settings</button>
+    <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save Pi launch settings</Button>
   </section>;
 }

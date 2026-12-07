@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from './test-render';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BackupSettings } from './backup-settings';
 afterEach(() => vi.unstubAllGlobals());

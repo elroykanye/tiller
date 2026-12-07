@@ -7,6 +7,7 @@ import { StateSymbol } from './frame-parts';
 import { TeamChannel, teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
+import { Button } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
   envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions,
@@ -100,7 +101,7 @@ export function TeamBoard(props: TeamBoardProps) {
         <div style={{ textAlign: 'center', maxWidth: 420 }}>
           <h1 className="c-headline">No team yet</h1>
           <p className="c-muted">A team is a manager and its lanes. The manager plans and hands out work; each lane is its own agent session with its own model and worktree.</p>
-          <button type="button" className="c-btn c-btn-primary" onClick={onNewTeam}><Icon name="plus" /> New team</button>
+          <Button variant="filled" type="button" onClick={onNewTeam}><Icon name="plus" /> New team</Button>
         </div>
       </div>
     );
@@ -199,7 +200,7 @@ export function TeamBoard(props: TeamBoardProps) {
           {i.recommendation && <div className="c-inb-rec">Manager recommends: {i.recommendation}</div>}
           <div className="c-inb-acts">
             {i.choices.map((c, n) => (
-              <button key={c.id} type="button" className={`c-btn${n === 0 ? ' c-btn-primary' : ''}`} onClick={() => answer(i, c)}>{c.label}</button>
+              <Button variant={n === 0 ? 'filled' : 'default'} key={c.id} type="button"  onClick={() => answer(i, c)}>{c.label}</Button>
             ))}
           </div>
         </>}
@@ -217,8 +218,8 @@ export function TeamBoard(props: TeamBoardProps) {
         {plan.text && <p>{plan.text}</p>}
         {!!tasks.length && <ol>{tasks.map((t) => <li key={t.id}><b>{t.laneId ? laneNameOf(team, t.laneId) : 'Backlog'}</b>: {t.title}</li>)}</ol>}
         <div className="c-inb-acts">
-          <button type="button" className="c-btn c-btn-primary" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</button>
-          <button type="button" className="c-btn" onClick={() => setPrefill({ text: 'Change the plan: ', nonce: Date.now() })}>Change it</button>
+          <Button variant="filled" type="button" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</Button>
+          <Button variant="default" type="button" onClick={() => setPrefill({ text: 'Change the plan: ', nonce: Date.now() })}>Change it</Button>
         </div>
       </article>
     );
@@ -232,12 +233,12 @@ export function TeamBoard(props: TeamBoardProps) {
         <b>Apply edit to {e.path}</b>
         <div className="c-inb-acts">
           {onAnswerEdit && <>
-            <button type="button" className="c-btn c-btn-primary" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</button>
-            {lane && <button type="button" className="c-btn" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
-              onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</button>}
-            <button type="button" className="c-btn" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</button>
+            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</Button>
+            {lane && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
+ onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</Button>}
+            <Button variant="default" type="button" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</Button>
           </>}
-          {lane?.taskId && <button type="button" className={`c-btn${onAnswerEdit ? ' c-btn-ghost' : ' c-btn-primary'}`} onClick={() => onOpenTask(lane.taskId!)}>Open the task</button>}
+          {lane?.taskId && <Button variant={onAnswerEdit ? 'subtle' : 'filled'} type="button"  onClick={() => onOpenTask(lane.taskId!)}>Open the task</Button>}
         </div>
       </article>
     );
@@ -334,13 +335,13 @@ export function TeamBoard(props: TeamBoardProps) {
             <span className="c-chip"><Budget b={team.budget} label="today" className="c-team-bud" /></span>
           </div></div>
           <div className="c-team-btns">
-            <button type="button" className="c-btn" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
-              {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</button>
-            <button type="button" className="c-btn" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</button>
-            <button type="button" className="c-btn c-btn-primary" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</button>
-            <button type="button" className="c-btn" data-tip="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</button>
-            <button type="button" className="c-btn" data-tip="New team" onClick={onNewTeam}><Icon name="board" /> New team</button>
-            <button type="button" className="c-btn c-team-stop" onClick={(e) => stopMenu(e.currentTarget)}>Stop <Icon name="down" /></button>
+            <Button variant="default" type="button" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
+              {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</Button>
+            <Button variant="default" type="button" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</Button>
+            <Button variant="filled" type="button" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</Button>
+            <Button variant="default" type="button" data-tip="Team settings: lanes, who decides, limits" onClick={onTeamSettings}><Icon name="sliders" /> Team settings</Button>
+            <Button variant="default" type="button" data-tip="New team" onClick={onNewTeam}><Icon name="board" /> New team</Button>
+            <Button variant="default" type="button" className="c-team-stop" onClick={(e) => stopMenu(e.currentTarget)}>Stop <Icon name="down" /></Button>
           </div>
         </div>
         {props.showHint !== false && (
@@ -370,8 +371,8 @@ export function TeamBoard(props: TeamBoardProps) {
             {backlog.map((t) => (
               <div key={t.id} className="c-bl">
                 <span>{t.title}{t.sourceRef && <em>{t.sourceRef}</em>}</span>
-                <button type="button" className="c-btn" aria-label={`Assign ${t.title}`} aria-haspopup="menu"
-                  disabled={!team.lanes.length} onClick={(e) => assignMenu(t, e.currentTarget)}>Assign <Icon name="down" /></button>
+                <Button variant="default" type="button" aria-label={`Assign ${t.title}`} aria-haspopup="menu"
+ disabled={!team.lanes.length} onClick={(e) => assignMenu(t, e.currentTarget)}>Assign <Icon name="down" /></Button>
               </div>
             ))}
             {!backlog.length && <div className="c-lnote">Empty. The manager reads more from the work source each hour.</div>}

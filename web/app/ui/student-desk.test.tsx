@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { StudentDesk } from './student-desk';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));

@@ -3,6 +3,7 @@
 // commands the register route takes. The engine answers with the new project's id.
 import { useState, type FormEvent } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) => void; onCancel: () => void }) {
   const [path, setPath] = useState('');
@@ -39,7 +40,7 @@ export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) =>
       <div className="c-crow">
         <input id="c-project-folder" className="c-field" value={path} placeholder="/home/you/code/project" autoComplete="off"
           onChange={(e) => setPath(e.target.value)} />
-        {desktop && <button type="button" className="c-btn" disabled={busy !== null} onClick={() => void browse()}>{busy === 'browse' ? 'Choosing…' : 'Browse'}</button>}
+        {desktop && <Button variant="default" type="button" disabled={busy !== null} onClick={() => void browse()}>{busy === 'browse' ? 'Choosing…' : 'Browse'}</Button>}
       </div>
       <label className="c-label" htmlFor="c-project-check">Check command <span className="c-meta">optional, runs after every change</span></label>
       <input id="c-project-check" className="c-field" value={check} placeholder="npm test" autoComplete="off" onChange={(e) => setCheck(e.target.value)} />
@@ -47,8 +48,8 @@ export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) =>
       <input id="c-project-setup" className="c-field" value={setup} placeholder="npm ci" autoComplete="off" onChange={(e) => setSetup(e.target.value)} />
       {problem && <p className="c-meta" role="alert">{problem}</p>}
       <div className="c-sheet-foot">
-        <button type="button" className="c-btn" onClick={onCancel}>Cancel</button>
-        <button type="submit" className="c-btn c-btn-primary" disabled={!path.trim() || busy !== null}>{busy === 'add' ? 'Adding…' : 'Add project'}</button>
+        <Button variant="default" type="button" onClick={onCancel}>Cancel</Button>
+        <Button variant="filled" type="submit" disabled={!path.trim() || busy !== null}>{busy === 'add' ? 'Adding…' : 'Add project'}</Button>
       </div>
     </form>
   );

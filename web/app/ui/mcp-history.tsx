@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Entry = { nonce: string; tool: string; owner: string; kind: string; allow: boolean; timestamp_ms: number; outcome: string | null };
 type Project = { id: string; name: string; archived?: boolean };
@@ -41,6 +42,6 @@ export function McpHistory() {
     {project && !history && !error && <p className="c-meta">Reading approval history…</p>}
     {history?.length === 0 && <p className="c-meta">No recorded MCP decisions.</p>}
     <ul>{history?.map((entry) => <li key={entry.nonce}>{new Date(entry.timestamp_ms).toLocaleString()} · {entry.tool} · {entry.allow ? 'Allowed' : 'Denied'} · {entry.kind} {entry.owner} · {entry.outcome ? entry.outcome.replaceAll('_', ' ') : 'Outcome not reported'}</li>)}</ul>
-    {older && <button className="c-btn" type="button" disabled={busy} onClick={() => void more()}>Load older decisions</button>}
+    {older && <Button variant="default" type="button" disabled={busy} onClick={() => void more()}>Load older decisions</Button>}
   </section>;
 }

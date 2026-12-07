@@ -4,7 +4,7 @@
 // from the rail to Settings (the prototype keeps it under Settings).
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
-import { act } from '@testing-library/react';
+import { act } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import type { Conversation } from './conversation';

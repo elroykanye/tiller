@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { PiContextInspector } from './pi-context-inspector';
+import { Button } from '@mantine/core';
 
 type Capture = { requests: { model: string | null; provider: string | null; observations?: { rule_paths: string[]; advertised_skills: string[]; read_skills: string[]; active_tools: string[]; called_tools?: string[] } | null }[] };
 type Difference = { label: string; added: string[]; removed: string[] };
@@ -37,7 +38,7 @@ export function PiContextComparison({ first, second, project }: { first: string;
     finally { if (generation.current === currentGeneration) setBusy(false); }
   };
   return <section aria-label="Compare captured contexts">
-    <h2>Compare turns</h2><p className="c-meta">The summary compares the last request in each capture.</p><button className="c-btn" type="button" disabled={busy} onClick={() => void compare()}>Compare reported resources</button>
+    <h2>Compare turns</h2><p className="c-meta">The summary compares the last request in each capture.</p><Button variant="default" type="button" disabled={busy} onClick={() => void compare()}>Compare reported resources</Button>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {differences && <section aria-label="Context changes"><p>{model}</p>{differences.map((item) => <div key={item.label}><b>{item.label}</b>
       {item.added.length > 0 && <p>Added: {item.added.join(', ')}</p>}{item.removed.length > 0 && <p>Removed: {item.removed.join(', ')}</p>}

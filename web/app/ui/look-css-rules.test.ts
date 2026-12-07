@@ -139,9 +139,9 @@ describe('a field beside a button (run 6: research "New claim" input 33px, 10px 
 });
 
 describe('a button label never breaks (run 5: "Edit Markdown", "Go to line", "Add claim", "Export notebook" on two lines)', () => {
-  it('keeps every .c-btn label on one line, and lets a row of them wrap whole buttons instead', () => {
-    expect(ruleFor(css('look.css'), '.c-btn')).toMatch(/white-space:\s*nowrap/);
-    expect(ruleFor(css('look.css'), '.c-btn')).toMatch(/flex:\s*none/);
+  it('keeps every button whole (Mantine keeps its label on one line), and lets a row of them wrap whole buttons instead', () => {
+    expect(ruleFor(css('look.css'), '.calm .mantine-Button-root')).toMatch(/flex:\s*none/);
+    expect(ruleFor(css('look.css'), '.calm .mantine-Button-root')).toMatch(/max-width:\s*max-content/);
     expect(ruleFor(css('look.css'), '.c-crow')).toMatch(/flex-wrap:\s*wrap/);
   });
 });
@@ -190,7 +190,7 @@ describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "
     expect(css('look.css')).toMatch(/@container \(max-width: 620px\)\s*\{\s*\.c-review\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
   it('never wraps a review bar button label', () => {
-    expect(ruleFor(css('look.css'), '.c-card-foot .c-btn')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleFor(css('look.css'), '.calm .mantine-Button-root')).toMatch(/flex:\s*none/);
     expect(ruleFor(css('look.css'), '.c-card-foot')).toMatch(/flex-wrap:\s*wrap/);
   });
   it('never squeezes a tab count to an empty circle or wraps it under the tab label (run 5 frame 181)', () => {

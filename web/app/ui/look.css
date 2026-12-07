@@ -79,10 +79,6 @@ body { margin: 0; }
 .c-field { width: 100%; background: var(--ground); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 9px; font: 400 12.5px/1.5 var(--sans); caret-color: var(--teal); }
 .c-field:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
 .c-label { display: block; margin-bottom: 6px; font: 400 11px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
-.c-btn { /* A label never breaks; a row too narrow wraps whole buttons (.c-crow). */ height: 28px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); font-size: 12.5px; white-space: nowrap; flex: none; }
-.c-btn:hover { background: var(--sunk); }
-.c-btn-primary { background: var(--teal); border-color: var(--teal); color: var(--on-teal); font-weight: 600; }
-.c-btn-primary:hover { filter: brightness(1.06); background: var(--teal); }
 .c-palette-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .c-palette-item { display: flex; justify-content: space-between; padding: 7px 9px; border-radius: 8px; cursor: pointer; }
 .c-palette-item[aria-selected='true'] { background: var(--sunk); }
@@ -141,11 +137,7 @@ body { margin: 0; }
 .c-card-right { margin-left: auto; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
 .c-card-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .c-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); }
-.c-card-foot .c-btn { white-space: nowrap; }
 .c-card-q { margin-right: auto; font-size: 12.5px; color: var(--ink-2); }
-.c-btn-danger { /* prototype .btn.danger: a destructive action in red text on the normal button. */ color: var(--red); }
-.c-btn-ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
-.c-btn-ghost:hover { background: var(--wash); }
 .c-add { color: var(--moss); font-family: var(--mono); }
 .c-rem { color: var(--ink-3); font-family: var(--mono); }
 .c-plan { margin: 0; padding: 10px 12px 10px 32px; font-size: 13px; line-height: 1.7; color: var(--ink); }
@@ -195,7 +187,7 @@ body { margin: 0; }
   .c-hints > span:not(.c-hints-keep) { display: none; }
 }
 .c-hints-right { margin-left: auto; }
-.c-send:disabled, .c-btn:disabled { background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; filter: none; }
+.c-send:disabled { background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; filter: none; }
 .c-hints [data-unavailable='true'] { opacity: .55; }
 .c-hint-btn { display: inline-flex; align-items: center; gap: 5px; color: inherit; font: inherit; padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
 .c-hint-btn:hover { color: var(--ink); background: var(--sunk); }
@@ -215,9 +207,9 @@ body { margin: 0; }
   .c-review { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 }
 .c-diff-line { position: relative; }
-.c-diff-text > .c-btn { position: absolute; left: 4px; top: 2px; width: 16px; height: 18px; padding: 0; border: 0; border-radius: 4px;
+.c-diff-text > .mantine-Button-root { position: absolute; left: 4px; top: 2px; width: 16px; height: 18px; padding: 0; border: 0; border-radius: 4px;
   background: var(--teal); color: var(--on-teal); font: 700 12px/18px var(--sans); opacity: 0; }
-.c-diff-line:hover .c-diff-text > .c-btn, .c-diff-text > .c-btn:focus-visible { opacity: 1; }
+.c-diff-line:hover .c-diff-text > .mantine-Button-root, .c-diff-text > .mantine-Button-root:focus-visible { opacity: 1; }
 .c-lc { margin: 4px 14px 6px 92px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised);
   font: 12.5px/1.5 var(--sans); white-space: normal; color: var(--ink); }
 .c-lc textarea { width: 100%; height: 54px; resize: none; font: 12.5px var(--sans); padding: 6px 8px; }
@@ -287,7 +279,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-code-editor:not([hidden]), .c-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .c-crumb { /* prototype .crumb: 11.5px ink-3, 18px sides */ display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: none; padding: 5px 18px; font-size: 11.5px; color: var(--ink-3); }
 .c-crumb-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.c-crumb .c-btn { height: 24px; padding: 0 10px; font-size: 12px; }
+.c-crumb .mantine-Button-root { --button-height: 24px; --button-padding-x: 10px; --button-fz: 12px; }
 .c-editor-host:not([hidden]) { flex: 1; min-height: 0; overflow: hidden; }
 .c-editor-host .cm-editor { height: 100%; font-size: 13px; }
 .c-editor-host .cm-gutters { background: transparent; border: 0; color: var(--ink-3); }
@@ -309,3 +301,16 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-sheet-bare .c-palette-item[aria-selected='true'] { color: var(--ink); }
 .c-sheet-bare > .c-palette-foot { margin: 0; padding: 8px 14px; }
 .c-etabs-back { /* Back to the conversation, at the tab row's left end */ display: flex; align-items: center; flex: none; padding: 0 6px; border-right: 1px solid var(--line); }
+
+.calm .mantine-Button-root { /* every action button: one line, never stretched by a flex column or grid, its own size */ flex: none; max-width: max-content; }
+.calm .mantine-Button-root[data-variant='default'] { background: var(--raised); border: 1px solid var(--line-strong); color: var(--ink); font-weight: 400; }
+.calm .mantine-Button-root[data-variant='default']:hover { background: var(--sunk); }
+.calm .mantine-Button-root[data-variant='filled'] { background: var(--teal); border: 1px solid var(--teal); color: var(--on-teal); font-weight: 600; }
+.calm .mantine-Button-root[data-variant='filled']:hover { filter: brightness(1.06); }
+.calm .mantine-Button-root[data-variant='subtle'] { background: transparent; border: 1px solid transparent; color: var(--ink-2); font-weight: 400; }
+.calm .mantine-Button-root[data-variant='subtle']:hover { background: var(--wash); }
+.calm .mantine-Button-root[data-tone='danger'] { /* prototype .btn.danger: red text on the normal button */ color: var(--red); }
+.calm .mantine-Button-root:disabled, .calm .mantine-Button-root[data-disabled] { background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; filter: none; }
+.calm .mantine-Button-label { gap: 6px; }
+.c-wz-start, .c-code-browse-btn { /* a filled or plain button face on an element that cannot be a button (inside a radio card; a details summary) */ display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); color: var(--ink); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.c-wz-start { margin-top: 9px; background: var(--teal); border-color: var(--teal); color: var(--on-teal); font-weight: 600; }

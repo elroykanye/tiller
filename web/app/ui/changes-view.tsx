@@ -8,6 +8,7 @@ import { GitBranch } from 'lucide-react';
 import type { TaskChanges } from './changes';
 import { NOT_CONNECTED } from './chat';
 import type { DiffFile, DiffLine } from './conversation';
+import { Button } from '@mantine/core';
 
 export type ReviewComment = { id: string; path: string; oldLine: number | null; newLine: number | null; lineText: string; text: string; sent: boolean };
 export type CommentAnchor = Omit<ReviewComment, 'id' | 'sent' | 'text'>;
@@ -21,7 +22,7 @@ export function CommentBox({ comment, onDelete, busy = false, where = false }: {
     <div className="c-lc">
       {where && <p className="c-meta">{comment.path} · {lineName(comment)}</p>}
       <span className="c-lc-who">You</span>{comment.text} <span className="c-meta">· {comment.sent ? 'Sent' : 'Draft'}</span>
-      {!comment.sent && onDelete && <button className="c-btn c-btn-ghost c-lc-del" type="button" disabled={busy} aria-label="Delete comment" onClick={() => onDelete(comment.id)}>Delete</button>}
+      {!comment.sent && onDelete && <Button variant="subtle" className="c-lc-del" type="button" disabled={busy} aria-label="Delete comment" onClick={() => onDelete(comment.id)}>Delete</Button>}
     </div>
   );
 }
@@ -68,8 +69,8 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
           <textarea className="c-field" aria-label="Comment" autoFocus placeholder={`Comment on line ${anchor.newLine ?? anchor.oldLine}…`} value={commentText}
             onChange={(event) => setCommentText(event.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeForm(); } }} />
           <div className="c-lc-acts">
-            <button className="c-btn c-btn-ghost" type="button" onClick={closeForm}>Cancel</button>
-            <button className="c-btn c-btn-primary" type="button" disabled={!commentText.trim()} onClick={() => { if (onAddComment && commentText.trim()) onAddComment({ ...anchor, text: commentText.trim() }); closeForm(); }}>Add comment</button>
+            <Button variant="subtle" type="button" onClick={closeForm}>Cancel</Button>
+            <Button variant="filled" type="button" disabled={!commentText.trim()} onClick={() => { if (onAddComment && commentText.trim()) onAddComment({ ...anchor, text: commentText.trim() }); closeForm(); }}>Add comment</Button>
           </div>
         </div>
       </div></div>
@@ -87,11 +88,11 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
             : 'Ready for review. Return sends it back for another pass.'}</span>
           <span className="c-crow-fill" />
           {(reviewing ? (drafts.length > 0 ? ['Return for another pass'] as const : ['Return for another pass', 'Accept'] as const) : []).map((label) => (
-            <button key={label} type="button" className={`c-btn${label === 'Accept' ? ' c-btn-primary' : ' c-btn-ghost'}`} disabled={!onReview}
+            <Button variant={label === 'Accept' ? 'filled' : 'subtle'} key={label} type="button"  disabled={!onReview}
               aria-describedby={onReview ? undefined : why} data-tip={onReview ? undefined : NOT_CONNECTED}
-              onClick={() => onReview?.(label === 'Accept')}>{label}</button>
+              onClick={() => onReview?.(label === 'Accept')}>{label}</Button>
           ))}
-          {drafts.length > 0 && <button className="c-btn c-btn-primary" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to the agent</button>}
+          {drafts.length > 0 && <Button variant="filled" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to the agent</Button>}
           {!onReview && <span id={why} className="c-sr">{NOT_CONNECTED}</span>}
         </div>
       );
@@ -155,7 +156,7 @@ function ReviewDiff({ file, onSelect, below }: { file: DiffFile; onSelect?: (lin
     {file.lines.map((line, index) => <Fragment key={index}><div role="row" className={`c-diff-line c-diff-${line.kind}`} data-kind={line.kind}>
       <span role="cell" className="c-diff-n">{line.old ?? ''}</span><span role="cell" className="c-diff-n">{line.new ?? ''}</span>
       <span role="cell" className="c-diff-sign">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ''}</span>
-      <span role="cell" className="c-diff-text">{lineText(tokens?.[index], line.text)}{onSelect && <button type="button" className="c-btn" aria-label={`Comment on ${line.new != null ? `new line ${line.new}` : `old line ${line.old}`}`} onClick={() => onSelect(line)}>+</button>}</span>
+      <span role="cell" className="c-diff-text">{lineText(tokens?.[index], line.text)}{onSelect && <Button variant="default" type="button" aria-label={`Comment on ${line.new != null ? `new line ${line.new}` : `old line ${line.old}`}`} onClick={() => onSelect(line)}>+</Button>}</span>
     </div>{below?.(line)}</Fragment>)}
   </div>;
 }

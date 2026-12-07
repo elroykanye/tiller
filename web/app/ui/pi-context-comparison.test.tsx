@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { PiContextComparison } from './pi-context-comparison';
 vi.mock('./pi-context-inspector', () => ({ PiContextInspector: ({ captureId }: { captureId: string }) => <p>{captureId}</p> }));
@@ -8,7 +8,7 @@ it('presents two captures independently', () => {
   expect(screen.getByRole('region', { name: 'Second turn' })).toHaveTextContent('b');
 });
 
-import { fireEvent } from '@testing-library/react';
+import { fireEvent } from './test-render';
 import { request } from '../../lib/runner';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 it('reports added and removed rules from captured requests', async () => {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Approval = { id: string; project: string; owner: string; kind: string; request: { nonce: string; tool: string; input: unknown } };
 export function McpApprovals() {
@@ -28,8 +29,8 @@ export function McpApprovals() {
     {approvals?.map((approval) => <section key={approval.id} aria-label={`Request ${approval.request.tool}`}>
       <p><b>{approval.request.tool}</b> · Project {approval.project} · {approval.kind} {approval.owner}</p>
       <pre className="c-diff-text">{JSON.stringify(approval.request.input, null, 2)}</pre>
-      <button className="c-btn" type="button" disabled={busy !== null} onClick={() => void decide(approval, false)}>Deny</button>
-      <button className="c-btn" type="button" disabled={busy !== null} onClick={() => void decide(approval, true)}>Allow once</button>
+      <Button variant="default" type="button" disabled={busy !== null} onClick={() => void decide(approval, false)}>Deny</Button>
+      <Button variant="default" type="button" disabled={busy !== null} onClick={() => void decide(approval, true)}>Allow once</Button>
     </section>)}
   </section>;
 }

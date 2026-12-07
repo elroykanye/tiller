@@ -8,6 +8,7 @@ import { languages } from '@codemirror/language-data';
 import { LanguageDescription } from '@codemirror/language';
 import { request } from '../../lib/runner';
 import { MessageMarkdown } from './message-markdown';
+import { Button } from '@mantine/core';
 
 type EditorFile = { text: string; version: string; line_ending: string };
 
@@ -109,9 +110,9 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
   return <section aria-label={`Editor ${path}`} className="c-editor">
     {/* prototype .crumb: the path in quiet type, with this editor's own actions at its end */}
     <div className="c-crumb"><span className="c-crumb-path">{path.split('/').join(' › ')}{dirty ? ' •' : ''}</span>
-      {/\.(md|markdown)$/i.test(path) && <button type="button" className="c-btn" disabled={!loaded} onClick={() => setPreview((value) => !value)}>{preview ? 'Edit Markdown' : 'Preview Markdown'}</button>}
-      <button type="button" className="c-btn" disabled={!loaded || preview} onClick={() => setShowLine(true)}>Go to line</button>
-      <button type="button" className="c-btn" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</button>
+      {/\.(md|markdown)$/i.test(path) && <Button variant="default" type="button" disabled={!loaded} onClick={() => setPreview((value) => !value)}>{preview ? 'Edit Markdown' : 'Preview Markdown'}</Button>}
+      <Button variant="default" type="button" disabled={!loaded || preview} onClick={() => setShowLine(true)}>Go to line</Button>
+      <Button variant="default" type="button" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</Button>
     </div>
     {showLine && <form onSubmit={(event) => {
       event.preventDefault();
@@ -122,8 +123,8 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
       view.current.focus();
       setShowLine(false);
     }}><label>Line <input className="c-field" type="number" min="1" max={view.current?.state.doc.lines} value={line} onChange={(event) => setLine(event.target.value)} /></label>
-      <button className="c-btn" type="submit">Go</button><button className="c-btn" type="button" onClick={() => setShowLine(false)}>Cancel</button></form>}
-    {selection && onSelection && <div className="c-crow" aria-label="Selection actions">{['Ask', 'Explain', 'Fix', 'Write a test', 'Add to task'].map((action) => <button key={action} type="button" className="c-btn" onClick={() => onSelection(action, path, selection.text, selection.fromLine, selection.toLine)}>{action}</button>)}</div>}
+      <Button variant="default" type="submit">Go</Button><Button variant="default" type="button" onClick={() => setShowLine(false)}>Cancel</Button></form>}
+    {selection && onSelection && <div className="c-crow" aria-label="Selection actions">{['Ask', 'Explain', 'Fix', 'Write a test', 'Add to task'].map((action) => <Button variant="default" key={action} type="button" onClick={() => onSelection(action, path, selection.text, selection.fromLine, selection.toLine)}>{action}</Button>)}</div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!loaded && !error && <p className="c-meta">Opening file…</p>}
     <div ref={host} className="c-editor-host" hidden={preview} />

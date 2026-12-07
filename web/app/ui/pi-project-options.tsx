@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Project = { id: string; name: string; archived?: boolean };
 type Field = { key: string; label: string; kind: 'number' | 'boolean' | 'transport' };
@@ -62,7 +63,7 @@ export function PiProjectOptions() {
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" disabled={busy} value={project} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     <label className="c-field-row">Setting <select className="c-field" aria-label="Setting" disabled={busy} value={key} onChange={(event) => setKey(event.target.value)}>{fields.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
     {key.startsWith('compaction.') && key !== 'compaction.enabled' && <div className="c-field-row"><label>Model (optional) <input className="c-field" aria-label="Model override" placeholder="provider/model" value={modelInput} disabled={busy} onChange={(event) => setModelInput(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || (modelInput !== '' && !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(modelInput))} onClick={() => setModel(modelInput)}>Open model setting</button></div>}
+      <Button variant="default" type="button" disabled={busy || (modelInput !== '' && !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(modelInput))} onClick={() => setModel(modelInput)}>Open model setting</Button></div>}
     {model && key.startsWith('compaction.') && key !== 'compaction.enabled' && <p className="c-meta">Model override: {model}</p>}
     {project && !version && !error && <p className="c-meta">Reading the project setting…</p>}
     {version && <>
@@ -70,8 +71,8 @@ export function PiProjectOptions() {
         ? <input className="c-field" aria-label="Value" type="number" min="0" disabled={busy} placeholder="Inherit" value={value} onChange={(event) => { setValue(event.target.value); setSaved(false); }} />
         : <select className="c-field" aria-label="Value" disabled={busy} value={value} onChange={(event) => { setValue(event.target.value); setSaved(false); }}><option value="">Inherit</option>{(field.kind === 'boolean' ? ['true', 'false'] : ['auto', 'sse', 'websocket', 'websocket-cached']).map((item) => <option key={item} value={item}>{item}</option>)}</select>}
       </label>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void save()}>Save project override</button>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void save(true)}>Reset override</button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save project override</Button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => void save(true)}>Reset override</Button>
     </>}
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Project setting saved.</p>}
   </section>;

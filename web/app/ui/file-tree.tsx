@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Entry = { path: string; kind: 'directory' | 'file' };
 type Statuses = Record<string, string>;
@@ -20,7 +21,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
       .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { active = false; };
   }, [project, folder, round]);
-  if (error) return <div><p role="alert" className="c-meta">{error}</p><button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Retry folder</button></div>;
+  if (error) return <div><p role="alert" className="c-meta">{error}</p><Button variant="default" type="button" onClick={() => setRound((value) => value + 1)}>Retry folder</Button></div>;
   if (!entries) return <p className="c-meta">Reading folder…</p>;
   if (!entries.length) return <p className="c-meta">Empty folder.</p>;
   return <ul className="c-palette-list" style={{ marginBlock: 0 }} aria-label={folder ? `Files in ${folder}` : 'Project files'}>
@@ -39,7 +40,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
         {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} statuses={statuses} />}
       </li>;
     })}
-    {entries.length > shown && <li><button className="c-btn" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</button> <button className="c-btn" type="button" onClick={() => setShown(entries.length)}>Show all</button></li>}
+    {entries.length > shown && <li><Button variant="default" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</Button> <Button variant="default" type="button" onClick={() => setShown(entries.length)}>Show all</Button></li>}
   </ul>;
 }
 export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChanged, readOnly = false }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; statuses?: Statuses; onChanged?: () => void; readOnly?: boolean }) {
@@ -79,8 +80,8 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
     {selected && <p className="c-meta">Selected: {selected.path}</p>}
     {action && <div role="group" aria-label={label}>
       {action === 'delete' ? <p>Permanently delete {path}{selected?.kind === 'directory' ? ' and everything inside it' : ''}?</p> : <label>{label} <input className="c-field" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>}
-      <button className="c-btn" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : action === 'delete' ? 'Delete permanently' : 'Rename item'}</button>
-      <button className="c-btn" type="button" autoFocus={action === 'delete'} disabled={busy} onClick={() => setAction(null)}>Cancel</button>
+      <Button variant="default" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : action === 'delete' ? 'Delete permanently' : 'Rename item'}</Button>
+      <Button variant="default" type="button" autoFocus={action === 'delete'} disabled={busy} onClick={() => setAction(null)}>Cancel</Button>
     </div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
     <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} onSelect={setSelected} statuses={statuses} />

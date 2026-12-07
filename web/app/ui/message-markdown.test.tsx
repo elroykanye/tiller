@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen } from './test-render';
 import { expect, it } from 'vitest';
 import { MessageMarkdown } from './message-markdown';
 it('renders markdown and resolves a project-relative image', () => {

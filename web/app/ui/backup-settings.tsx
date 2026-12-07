@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Preview = { token: string; projects: number; chats: number; runs: number };
 
@@ -53,13 +54,13 @@ export function BackupSettings() {
   return <section aria-label="Workspace backup">
     <h2 className="c-group-label">Workspace backup</h2>
     <p className="c-meta">This backup contains portable project records, chats and runs. Pi native history, notebooks, schedules, connector configuration and project files are not included.</p>
-    <button className="c-btn" type="button" disabled={busy} onClick={exportBackup}>Export backup</button>
+    <Button variant="default" type="button" disabled={busy} onClick={exportBackup}>Export backup</Button>
     {native
-      ? <button className="c-btn" type="button" disabled={busy} onClick={chooseNative}>Choose backup</button>
+      ? <Button variant="default" type="button" disabled={busy} onClick={chooseNative}>Choose backup</Button>
       : <label>Choose a Tiller backup <input type="file" accept="application/json,.json" disabled={busy} onChange={(event) => choose(event.target.files?.[0])} /></label>}
     {preview && <div><p>{preview.projects} projects, {preview.chats} chats, {preview.runs} runs ready to import.</p>
-      <button className="c-btn" type="button" disabled={busy} onClick={confirm}>Import backup</button>
-      <button className="c-btn" type="button" onClick={() => setPreview(null)}>Cancel</button></div>}
+      <Button variant="default" type="button" disabled={busy} onClick={confirm}>Import backup</Button>
+      <Button variant="default" type="button" onClick={() => setPreview(null)}>Cancel</Button></div>}
     {error && <p role="alert" className="c-meta">{error}</p>}{result && <p role="status" className="c-meta">{result}</p>}
   </section>;
 }

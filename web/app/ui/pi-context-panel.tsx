@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { PiContextInspector } from './pi-context-inspector';
+import { Button } from '@mantine/core';
 
 type Context = { source: string; tokens: number | null; window: number | null; percent: number | null; model: string | null; at?: number | null };
 type Session = { context: Context | null; state: string };
@@ -45,13 +46,13 @@ export function PiContextPanel({ project, session, captureId, chat }: { project:
     </>}
     {chat ? <section aria-label="Compaction">
       <label>Compaction instructions <textarea className="c-field" maxLength={4000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
-      <button type="button" className="c-btn" disabled={compacting} onClick={() => {
-        setCompacting(true); setCompactError(null); setCompactNotice(null);
-        void request<{ accepted?: boolean }>(`chats/${encodeURIComponent(chat)}/context/compact`, { instructions })
-          .then((result) => { if (!result.accepted) throw new Error('Pi did not accept the compaction request.'); setCompactNotice('Compaction requested. Its result will appear in the chat.'); setRound((value) => value + 1); })
-          .catch((problem: unknown) => setCompactError(problem instanceof Error ? problem.message : String(problem)))
-          .finally(() => setCompacting(false));
-      }}>{compacting ? 'Compacting…' : 'Compact now'}</button>
+      <Button variant="default" type="button" disabled={compacting} onClick={() => {
+ setCompacting(true); setCompactError(null); setCompactNotice(null);
+ void request<{ accepted?: boolean }>(`chats/${encodeURIComponent(chat)}/context/compact`, { instructions })
+ .then((result) => { if (!result.accepted) throw new Error('Pi did not accept the compaction request.'); setCompactNotice('Compaction requested. Its result will appear in the chat.'); setRound((value) => value + 1); })
+ .catch((problem: unknown) => setCompactError(problem instanceof Error ? problem.message : String(problem)))
+ .finally(() => setCompacting(false));
+ }}>{compacting ? 'Compacting…' : 'Compact now'}</Button>
       {compactError && <p role="alert" className="c-meta">{compactError}</p>}
       {compactNotice && <p role="status" className="c-meta">{compactNotice}</p>}
     </section> : <p className="c-meta">Compaction controls are unavailable for this session in this view.</p>}

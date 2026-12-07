@@ -37,7 +37,6 @@ it('puts Back at the left end of the open-file row, sized to its label, when Cod
   expect(row).not.toBeNull();
   expect(row!.firstElementChild!.contains(back)).toBe(true);
   expect(back).toHaveClass('mantine-Button-root');
-  expect(back).not.toHaveClass('c-btn');
   fireEvent.click(back);
   expect(onBack).toHaveBeenCalledOnce();
 });

@@ -512,7 +512,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   </ul>
                   {applied && <p className="c-meta">{applied}</p>}
                   <div className="c-crow c-panel-acts">
-                    <button type="button" className="c-btn" onClick={() => { setView('changes'); setMainMode('task'); leaveDrawer(); }}>Open review</button>
+                    <Button variant="default" type="button" onClick={() => { setView('changes'); setMainMode('task'); leaveDrawer(); }}>Open review</Button>
                   </div>
                 </>
               ) : panel === 'changes' && current && applied
@@ -806,8 +806,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <b>{x.title} needs you</b>
                 {x.note && <p>{x.note}</p>}
                 <div className="c-toast-acts">
-                  <button type="button" className="c-btn c-btn-primary" onClick={() => { dropToast(x.id); openTask(x.id); }}>Open</button>
-                  <button type="button" className="c-btn" onClick={() => dropToast(x.id)}>Later</button>
+                  <Button variant="filled" type="button" onClick={() => { dropToast(x.id); openTask(x.id); }}>Open</Button>
+                  <Button variant="default" type="button" onClick={() => dropToast(x.id)}>Later</Button>
                 </div>
               </div>
               <button type="button" className="c-ib c-toast-x" aria-label="Dismiss" onClick={() => dropToast(x.id)}><X size={14} aria-hidden="true" /></button>
@@ -868,9 +868,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />}
           <div className="c-sheet-foot">
             {taskError && <p className="c-meta" role="alert">{taskError}</p>}
-            <button type="button" className="c-btn" onClick={() => { setTaskText(''); setTaskError(null); setTaskWhere('solo'); setOverlay(null); }}>Discard</button>
-            <button type="button" className="c-btn c-btn-primary" disabled={!taskText.trim() || taskBusy} onClick={() => void startTask()}>
-              {taskBusy ? 'Starting…' : 'Start task'}</button>
+            <Button variant="default" type="button" onClick={() => { setTaskText(''); setTaskError(null); setTaskWhere('solo'); setOverlay(null); }}>Discard</Button>
+            <Button variant="filled" type="button" disabled={!taskText.trim() || taskBusy} onClick={() => void startTask()}>
+              {taskBusy ? 'Starting…' : 'Start task'}</Button>
           </div>
         </Dialog>
       )}

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { FileTree } from './file-tree';
+import { Button } from '@mantine/core';
 
 type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string; page?: number } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
@@ -44,22 +45,22 @@ export function StudentDesk({ project }: { project: string }) {
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening study notes…</p>}
     <section aria-label="Create practice"><h2>Create practice</h2>
-      <label>Source file <input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><button type="button" className="c-btn" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</button>
+      <label>Source file <input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button>
       {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
       <label><input type="checkbox" checked={quiz} onChange={(event) => setQuiz(event.target.checked)} /> Quiz mode</label>
-      <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</button>
+      <Button variant="default" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first)> 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</Button>
     </section>
     {book?.deck && <section aria-label="Practice cards"><h2>{book.deck.title}</h2>
       {due !== null && <p className="c-meta">{due === 1 ? '1 card is due for review today.' : `${due} cards are due for review today.`}</p>}
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'review_due', attempt: book.attempt })}>Review due cards</button>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => { setAnswers({}); void act({ action: 'restart', attempt: book.attempt }); }}>Restart practice</button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'review_due', attempt: book.attempt })}>Review due cards</Button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => { setAnswers({}); void act({ action: 'restart', attempt: book.attempt }); }}>Restart practice</Button>
       {book.deck.cards.map((card) => {
         const grade = book.grades.find((item) => item.cardId === card.id);
         return <article key={card.id}><h3>{card.question}</h3>{card.hint && <p className="c-meta">{card.hint}</p>}
           {!grade ? <><label>Answer <input className="c-field" aria-label={`Answer ${card.question}`} value={answers[card.id] ?? ''} onChange={(event) => setAnswers((current) => ({ ...current, [card.id]: event.target.value }))} /></label>
-            {card.expected ? <button className="c-btn" type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment: 'review', answer: answers[card.id] })}>Check answer</button> : (['got-it', 'review'] as const).map((assessment) => <button className="c-btn" key={assessment} type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment, answer: answers[card.id] })}>{assessment === 'got-it' ? 'Got it' : 'Review again'}</button>)}</>
+            {card.expected ? <Button variant="default" type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment: 'review', answer: answers[card.id] })}>Check answer</Button> : (['got-it', 'review'] as const).map((assessment) => <Button variant="default" key={assessment} type="button" disabled={busy || !answers[card.id]?.trim()} onClick={() => void act({ action: 'grade', attempt: book.attempt, card: card.id, assessment, answer: answers[card.id] })}>{assessment === 'got-it' ? 'Got it' : 'Review again'}</Button>)}</>
             : <><p>{grade.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {grade.reviewDate}</p><p>{card.explanation}</p><p className="c-meta">{card.source?.file}{card.source?.locator?.page ? ` · Page ${card.source.locator.page}` : ''}{card.source?.locator?.span ? ` · ${card.source.locator.span}` : ''}</p></>}
         </article>;
       })}

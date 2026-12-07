@@ -141,11 +141,11 @@ describe('LanePanel', () => {
   it('draws Stop now as danger, and its confirm focuses Cancel with Stop now still primary', async () => {
     setup();
     const stop = screen.getByRole('button', { name: 'Stop now' });
-    expect(stop).toHaveClass('c-btn-danger');
-    expect(stop).not.toHaveClass('c-btn-primary');
+    expect(stop).toHaveAttribute('data-tone', 'danger');
+    expect(stop).not.toHaveAttribute('data-variant', 'filled');
     await userEvent.click(stop);
     const sheet = screen.getByRole('dialog', { name: /Stop .* now\?/ });
     expect(within(sheet).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    expect(within(sheet).getByRole('button', { name: 'Stop now' })).toHaveClass('c-btn-primary');
+    expect(within(sheet).getByRole('button', { name: 'Stop now' })).toHaveAttribute('data-variant', 'filled');
   });
 });

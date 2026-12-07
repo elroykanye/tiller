@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Button } from '@mantine/core';
 
 type Resource = { kind: string; name?: string | null; path?: string | null; scope?: string | null; status: string; description?: string | null; selected_path?: string | null };
 type Inventory = { resources: Resource[]; diagnostics: Resource[]; active_tools: string[]; truncated: boolean; provider?: string | null; model?: string | null; observed_at?: number | null };
@@ -44,14 +45,14 @@ export function PiResources() {
     <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={saving} onChange={(event) => setProject(event.target.value)}>
       <option value="">Choose project</option>{projects?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
-    {project && <button type="button" className="c-btn" onClick={() => setRound((value) => value + 1)}>Refresh resources</button>}
+    {project && <Button variant="default" type="button" onClick={() => setRound((value) => value + 1)}>Refresh resources</Button>}
     {project && loaded && <label className="c-field-row">Project resource trust <select className="c-field" value={trust} disabled={saving} onChange={(event) => {
       const decision = event.target.value as 'inherit' | 'allow' | 'deny';
       setSaving(true); setError(null);
       void request(`projects/${encodeURIComponent(project)}/pi/trust`, { decision }).then(() => setTrust(decision))
         .catch((problem: unknown) => setError(problem instanceof Error ? problem.message : String(problem))).finally(() => setSaving(false));
     }}><option value="inherit">Pi default</option><option value="allow">Allow project resources</option><option value="deny">Deny project resources</option></select></label>}
-    {project && <button type="button" className="c-btn" onClick={() => { void request<{ cache: Cache | null }>(`projects/${encodeURIComponent(project)}/pi/cache`).then((result) => { if (currentProject.current === project) setCache(result.cache); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Inspect cache activity</button>}
+    {project && <Button variant="default" type="button" onClick={() => { void request<{ cache: Cache | null }>(`projects/${encodeURIComponent(project)}/pi/cache`).then((result) => { if (currentProject.current === project) setCache(result.cache); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Inspect cache activity</Button>}
     {cache === null && <p className="c-meta">Pi has not reported cache activity for this project.</p>}
     {cache && <section aria-label="Pi cache activity"><p>{cache.provider ?? 'Provider not reported'}{cache.model ? ` · ${cache.model}` : ''}{cache.status?.state ? ` · ${cache.status.state}` : ''}{cache.status?.decision ? ` · ${cache.status.decision}` : ''}{cache.status?.reason ? ` · ${cache.status.reason}` : ''}</p>
       {cache.activity ? <p className="c-meta">{cache.activity.requests} requests · {cache.activity.completed} completed · {cache.activity.unconfirmed} unconfirmed · {cache.activity.with_cache_reads} with cache reads · {cache.activity.without_cache_reads} without cache reads · {cache.activity.usage.cacheRead} cached input tokens · {cache.activity.usage.cacheWrite} cache write tokens</p> : <p className="c-meta">Activity counts are not reported.</p>}
@@ -67,10 +68,10 @@ export function PiResources() {
       <ul>{inventory.resources.filter(matches).map((item, index) => <li key={`${item.path ?? item.name}:${index}`}>
         <b>{item.name ?? item.kind}</b> · {item.kind} · <span>{item.status}</span>{item.scope && <> · {item.scope}</>}
         {item.path && <div><code>{item.path}</code></div>}
-        {item.path && item.status === 'loaded' && (item.kind === 'skill' || item.kind === 'prompt') && <button className="c-btn" type="button" onClick={() => { void request<{ path: string; content: string; truncated: boolean }>(`projects/${encodeURIComponent(project)}/pi/resources/preview`, { kind: item.kind, path: item.path }).then((result) => { if (currentProject.current === project) setPreview(result); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Preview</button>}
+        {item.path && item.status === 'loaded' && (item.kind === 'skill' || item.kind === 'prompt') && <Button variant="default" type="button" onClick={() => { void request<{ path: string; content: string; truncated: boolean }>(`projects/${encodeURIComponent(project)}/pi/resources/preview`, { kind: item.kind, path: item.path }).then((result) => { if (currentProject.current === project) setPreview(result); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Preview</Button>}
         {item.description && <p className="c-meta">{item.description}</p>}
       </li>)}</ul>
-      {preview && <section aria-label="Resource preview"><h3>{preview.path}</h3><div className="c-diff-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content}</ReactMarkdown></div>{preview.truncated && <p className="c-meta">Preview truncated.</p>}<button className="c-btn" type="button" onClick={() => setPreview(null)}>Close preview</button></section>}
+      {preview && <section aria-label="Resource preview"><h3>{preview.path}</h3><div className="c-diff-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content}</ReactMarkdown></div>{preview.truncated && <p className="c-meta">Preview truncated.</p>}<Button variant="default" type="button" onClick={() => setPreview(null)}>Close preview</Button></section>}
       {inventory.diagnostics.length > 0 && <><h3 className="c-group-label">Diagnostics</h3><ul>{inventory.diagnostics.map((item, index) => <li key={index}>{item.status} · {item.path ?? item.name ?? item.kind} {item.description}</li>)}</ul></>}
       {inventory.truncated && <p className="c-meta">Pi reported a truncated inventory.</p>}
       <h3 className="c-group-label">Active tools</h3><p>{inventory.active_tools.join(', ') || 'No active tools reported.'}</p>

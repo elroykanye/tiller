@@ -1,6 +1,7 @@
 // Menus and confirmations for the team screens, drawn with look.css's sheet and list (c-scrim, c-sheet, c-palette-*).
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from './team-icons';
+import { Button } from '@mantine/core';
 
 export interface MenuItem { label: string; sub?: string; disabled?: string; onSelect: () => void }
 
@@ -59,10 +60,10 @@ export function ConfirmSheet({ title, children, actions, onClose }: {
         </div>
         <div className="c-muted">{children}</div>
         <div className="c-sheet-foot">
-          <button type="button" className="c-btn" autoFocus onClick={onClose}>Cancel</button>
+          <Button variant="default" type="button" autoFocus onClick={onClose}>Cancel</Button>
           {actions.map((a) => (
-            <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}`}
-              onClick={() => { onClose(); a.onClick(); }}>{a.label}</button>
+            <Button variant={a.primary ? 'filled' : 'default'} key={a.label} type="button" 
+              onClick={() => { onClose(); a.onClick(); }}>{a.label}</Button>
           ))}
         </div>
       </div>

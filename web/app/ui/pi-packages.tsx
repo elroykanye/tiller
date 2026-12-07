@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Project = { id: string; name: string; archived?: boolean };
 type Package = { source: string; scope: string; status: string; version?: string; installed_path?: string; pinned?: boolean; can_change_version?: boolean; rollback?: string };
@@ -50,18 +51,18 @@ export function PiPackages() {
       <p><b>{item.source}</b> · {item.scope} · {item.status}{item.version ? ` · ${item.version}` : ''}{item.pinned ? ' · pinned' : ''}</p>
       {item.installed_path && <p className="c-meta"><code>{item.installed_path}</code></p>}
       {item.scope === 'project' && <div className="c-crow">
-        <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'set_enabled', source: item.source, enabled: item.status === 'disabled' })}>{item.status === 'disabled' ? 'Enable' : 'Disable'} {item.source}</button>
-        <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'update', source: item.source })}>Update</button>
-        {item.rollback && <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'rollback', source: item.source })}>Roll back</button>}
-        <button className="c-btn" type="button" disabled={busy} onClick={() => setRemoving(item.source)}>Remove</button>
+        <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'set_enabled', source: item.source, enabled: item.status === 'disabled' })}>{item.status === 'disabled' ? 'Enable' : 'Disable'} {item.source}</Button>
+        <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'update', source: item.source })}>Update</Button>
+        {item.rollback && <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'rollback', source: item.source })}>Roll back</Button>}
+        <Button variant="default" type="button" disabled={busy} onClick={() => setRemoving(item.source)}>Remove</Button>
       </div>}
       {item.scope === 'project' && item.can_change_version && <div className="c-crow"><input className="c-field" aria-label={`New version source for ${item.source}`} placeholder="Pinned package source" value={target[item.source] ?? ''} onChange={(event) => setTarget((current) => ({ ...current, [item.source]: event.target.value }))} />
-        <button className="c-btn" type="button" disabled={busy || !target[item.source]?.trim()} onClick={() => void act({ action: 'change_version', source: item.source, target: target[item.source] })}>Change version</button></div>}
+        <Button variant="default" type="button" disabled={busy || !target[item.source]?.trim()} onClick={() => void act({ action: 'change_version', source: item.source, target: target[item.source] })}>Change version</Button></div>}
     </section>)}
     {project && <div className="c-crow"><input className="c-field" aria-label="Package source" placeholder="npm:package or git URL" value={source} onChange={(event) => setSource(event.target.value)} />
-      <button className="c-btn" type="button" disabled={busy || !source.trim()} onClick={() => void act({ action: 'install', source })}>Install</button></div>}
+      <Button variant="default" type="button" disabled={busy || !source.trim()} onClick={() => void act({ action: 'install', source })}>Install</Button></div>}
     {removing && <div role="dialog" aria-modal="true" aria-label="Remove Pi package"><p>Remove {removing} from this project?</p>
-      <button className="c-btn" type="button" onClick={() => setRemoving(null)}>Cancel</button>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'remove', source: removing })}>Remove package</button></div>}
+      <Button variant="default" type="button" onClick={() => setRemoving(null)}>Cancel</Button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'remove', source: removing })}>Remove package</Button></div>}
   </section>;
 }

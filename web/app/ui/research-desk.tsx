@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { FileTree } from './file-tree';
+import { Button } from '@mantine/core';
 
 type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string; page?: number }; annotation?: string; tags?: string[] };
 type Claim = { id: string; revision: string; title: string; draft: string; assessment: string; sources: Source[]; citations: Source[] };
@@ -71,39 +72,39 @@ export function ResearchDesk({ project }: { project: string }) {
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening research notebook…</p>}
     <div className="c-crow"><label>New claim <input className="c-field" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || !title.trim()} onClick={() => void act({ action: 'claim', title })}>Add claim</button></div>
+      <Button variant="default" type="button" disabled={busy || !title.trim()} onClick={() => void act({ action: 'claim', title })}>Add claim</Button></div>
     <div className="c-crow"><label>Export format <select className="c-field" value={format} onChange={(event) => setFormat(event.target.value)}>{[['md', 'Markdown'], ['tex', 'LaTeX'], ['docx', 'Word'], ['pdf', 'PDF'], ['bib', 'BibTeX'], ['ris', 'RIS'], ['csl', 'CSL JSON']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <button className="c-btn" type="button" disabled={!book || busy} onClick={() => void exportReport()}>Export notebook</button></div>
+      <Button variant="default" type="button" disabled={!book || busy} onClick={() => void exportReport()}>Export notebook</Button></div>
     <section aria-label="Claims"><h2>Claims</h2>
       {book?.claims.length === 0 && <p className="c-meta">No claims yet.</p>}
-      <ul>{book?.claims.map((item) => <li key={item.id}><button className="c-btn" type="button" onClick={() => setSelected(item.id)}>{item.title}</button> · {item.assessment || 'unverified'}</li>)}</ul>
+      <ul>{book?.claims.map((item) => <li key={item.id}><Button variant="default" type="button" onClick={() => setSelected(item.id)}>{item.title}</Button> · {item.assessment || 'unverified'}</li>)}</ul>
     </section>
     {claim && <section aria-label={`Claim ${claim.title}`}><h2>{claim.title}</h2>
       <label>Draft <textarea className="c-field" value={drafts[claim.id] ?? claim.draft} onChange={(event) => setDrafts((current) => ({ ...current, [claim.id]: event.target.value }))} /></label>
-      <button className="c-btn" type="button" disabled={busy || (drafts[claim.id] ?? claim.draft) === claim.draft} onClick={() => void act({ action: 'draft', id: claim.id, revision: claim.revision, text: drafts[claim.id] ?? claim.draft })}>Save draft</button>
+      <Button variant="default" type="button" disabled={busy || (drafts[claim.id] ?? claim.draft) === claim.draft} onClick={() => void act({ action: 'draft', id: claim.id, revision: claim.revision, text: drafts[claim.id] ?? claim.draft })}>Save draft</Button>
       <label className="c-field-row">Assessment <select className="c-field" value={claim.assessment || 'unverified'} disabled={busy} onChange={(event) => void act({ action: 'assess', id: claim.id, revision: claim.revision, assessment: event.target.value })}>
         <option value="unverified">Unverified</option><option value="supported">Supported</option><option value="contested">Contested</option>
       </select></label>
       <h3>Linked citations</h3>
       {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title}{citation.locator.page ? ` · Page ${citation.locator.page}` : ''} · {citation.locator.span}</li>)}</ul>}
-      <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label><button type="button" className="c-btn" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</button>
+      <h3>Evidence</h3><label>Source file <input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button>
       {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
       <label className="c-field-row">First line <input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-field-row">Last line <input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first) > 49} onClick={() => void act({ action: 'source', id: claim.id, revision: claim.revision, path, first: Number(first), last: Number(last) })}>Add passage</button>
+      <Button variant="default" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first)> 49} onClick={() => void act({ action: 'source', id: claim.id, revision: claim.revision, path, first: Number(first), last: Number(last) })}>Add passage</Button>
       <details><summary>Add a reference manually</summary>
         {(['title', 'author', 'year', 'doi'] as const).map((field) => <label key={field}>{field === 'doi' ? 'DOI' : field[0].toUpperCase() + field.slice(1)} <input className="c-field" value={reference[field]} onChange={(event) => setReference((current) => ({ ...current, [field]: event.target.value }))} /></label>)}
-        <button className="c-btn" type="button" disabled={busy || !reference.title.trim()} onClick={() => void act({ action: 'import_library', id: claim.id, revision: claim.revision, records: [{ ...reference, title: reference.title.trim() }] })}>Add reference</button>
+        <Button variant="default" type="button" disabled={busy || !reference.title.trim()} onClick={() => void act({ action: 'import_library', id: claim.id, revision: claim.revision, records: [{ ...reference, title: reference.title.trim() }] })}>Add reference</Button>
       </details>
       <h3>Find references</h3>
       <label>Search Crossref <input className="c-field" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || !query.trim()} onClick={() => void search()}>Search</button>
-      <button className="c-btn" type="button" disabled={busy || !query.trim()} onClick={() => void act({ action: 'save_search', query: query.trim(), remove: false })}>Save search</button>
-      {book?.searches && book.searches.length > 0 && <section aria-label="Saved searches"><h4>Saved searches</h4><ul>{book.searches.map((saved) => <li key={saved}><button type="button" className="c-btn" onClick={() => setQuery(saved)}>{saved}</button> <button type="button" className="c-btn" aria-label={`Remove saved search ${saved}`} disabled={busy} onClick={() => void act({ action: 'save_search', query: saved, remove: true })}>Remove</button></li>)}</ul></section>}
+      <Button variant="default" type="button" disabled={busy || !query.trim()} onClick={() => void search()}>Search</Button>
+      <Button variant="default" type="button" disabled={busy || !query.trim()} onClick={() => void act({ action: 'save_search', query: query.trim(), remove: false })}>Save search</Button>
+      {book?.searches && book.searches.length > 0 && <section aria-label="Saved searches"><h4>Saved searches</h4><ul>{book.searches.map((saved) => <li key={saved}><Button variant="default" type="button" onClick={() => setQuery(saved)}>{saved}</Button> <Button variant="default" type="button" aria-label={`Remove saved search ${saved}`} disabled={busy} onClick={() => void act({ action: 'save_search', query: saved, remove: true })}>Remove</Button></li>)}</ul></section>}
       {results && <div><p className="c-meta">{results.results.length} results</p>{results.results.map((work) => <label key={work.doi}><input type="checkbox" checked={chosen.includes(work.doi)} onChange={(event) => setChosen((current) => event.target.checked ? [...current, work.doi] : current.filter((doi) => doi !== work.doi))} />{work.title} · {work.authors} · {work.year ?? 'Year unknown'} · {work.doi}</label>)}
-        <button className="c-btn" type="button" disabled={busy || chosen.length === 0} onClick={() => void act({ action: 'import', id: claim.id, revision: claim.revision, search: results.search, dois: chosen })}>Import selected references</button></div>}
+        <Button variant="default" type="button" disabled={busy || chosen.length === 0} onClick={() => void act({ action: 'import', id: claim.id, revision: claim.revision, search: results.search, dois: chosen })}>Import selected references</Button></div>}
       {claim.sources.map((source, index) => <article key={`${source.documentId}:${source.version}:${index}`}><h4>{source.title}</h4><p className="c-meta">{source.file}{source.locator.page ? ` · Page ${source.locator.page}` : ''} · {source.locator.span}</p><blockquote>{source.excerpt}</blockquote>
-        <button className="c-btn" type="button" disabled={busy || claim.citations.some((citation) => citation.documentId === source.documentId && citation.version === source.version && citation.locator.span === source.locator.span)} onClick={() => void act({ action: 'cite', id: claim.id, revision: claim.revision, source })}>Link as citation</button>
+        <Button variant="default" type="button" disabled={busy || claim.citations.some((citation) => citation.documentId === source.documentId && citation.version === source.version && citation.locator.span === source.locator.span)} onClick={() => void act({ action: 'cite', id: claim.id, revision: claim.revision, source })}>Link as citation</Button>
         <EvidenceNotes source={source} busy={busy} onSave={(note, tags) => void act({ action: 'annotate', id: claim.id, revision: claim.revision, document: source.documentId, version: source.version, span: source.locator.span, note, tags })} />
       </article>)}
     </section>}
@@ -116,6 +117,6 @@ function EvidenceNotes({ source, busy, onSave }: { source: Source; busy: boolean
   return <details><summary>Evidence notes</summary>
     <label>Note <textarea className="c-field" value={note} maxLength={4000} onChange={(event) => setNote(event.target.value)} /></label>
     <label>Tags (comma separated) <input className="c-field" value={tags} onChange={(event) => setTags(event.target.value)} /></label>
-    <button type="button" className="c-btn" disabled={busy} onClick={() => onSave(note, tags.split(',').map((tag) => tag.trim()).filter(Boolean))}>Save evidence notes</button>
+    <Button variant="default" type="button" disabled={busy} onClick={() => onSave(note, tags.split(',').map((tag) => tag.trim()).filter(Boolean))}>Save evidence notes</Button>
   </details>;
 }

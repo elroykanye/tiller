@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { PiContextInspector } from './pi-context-inspector';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));

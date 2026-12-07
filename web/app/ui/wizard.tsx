@@ -6,6 +6,7 @@ import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Sour
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
 import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, setAuth, type Dispatch } from './team-model';
+import { Button } from '@mantine/core';
 
 export interface TeamWizardProps {
   mode: 'create' | 'edit';
@@ -202,7 +203,7 @@ export function TeamWizard(props: TeamWizardProps) {
               onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
-              <span role="button" tabIndex={0} className="c-btn c-btn-primary" style={{ marginTop: 9, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              <span role="button" tabIndex={0} className="c-wz-start"
                 onClick={(e) => { e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); }}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); } }}>
                 <Icon name="play" />Start now</span>
@@ -255,7 +256,7 @@ export function TeamWizard(props: TeamWizardProps) {
             </tr>
           ))}</tbody></table>
         {!w.lanes.length && <div className="c-lnote">No lanes yet. The manager can plan, but nothing runs until you add one.</div>}
-        <button type="button" className="c-btn" style={{ marginTop: 10 }} onClick={addLane}><Icon name="plus" /> Add lane</button>
+        <Button variant="default" type="button" style={{ marginTop: 10 }} onClick={addLane}><Icon name="plus" /> Add lane</Button>
       </>);
       case 3: return (<><h3>Who decides</h3><p>For each kind of action: the manager decides, it asks you, or nobody may do it.</p>{authTable()}</>);
       default: return (<>
@@ -317,13 +318,13 @@ export function TeamWizard(props: TeamWizardProps) {
         </div>
         <div className="c-sheet-foot">
           {edit && <>
-            <button type="button" className="c-btn c-btn-ghost" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</button>
-            <button type="button" className="c-btn c-btn-ghost" data-tip="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</button>
+            <Button variant="subtle" type="button" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</Button>
+            <Button variant="subtle" type="button" data-tip="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</Button>
           </>}
           <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you · {w.slots} at once</span>
-          {w.step > first && <button type="button" className="c-btn" onClick={() => go(w.step - 1)}>Back</button>}
-          {w.step < 4 && <button type="button" className={`c-btn${edit ? '' : ' c-btn-primary'}`} onClick={() => go(w.step + 1)}>Next</button>}
-          {(w.step === 4 || edit) && <button type="button" className="c-btn c-btn-primary" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</button>}
+          {w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
+          {w.step < 4 && <Button variant={edit ? 'default' : 'filled'} type="button"  onClick={() => go(w.step + 1)}>Next</Button>}
+          {(w.step === 4 || edit) && <Button variant="filled" type="button" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
         </div>
       </div>
       {confirmDelete && team && (

@@ -5,6 +5,7 @@ import type { LaneSpec, LocalDockerImage, Model, ModelChoice, Team } from '../..
 import { teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
+import { Button } from '@mantine/core';
 import {
   ENVS, MODES, budgetHot, budgetSteps, budgetText, laneDisplayState, modelLabel, removable, removeBlockedReason, type Dispatch,
 } from './team-model';
@@ -140,15 +141,15 @@ export function LanePanel({ team, laneId, dispatch, onClose, onMessage, models, 
           <em>{budgetText(lane.budget)}</em>
         </div>
         <div className="c-lp-ctl">
-          <button type="button" className="c-btn" onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: lane.id })}>
-            {held ? <><Icon name="play" /> Resume</> : 'Pause'}</button>
-          <button type="button" className="c-btn" onClick={() => onMessage(lane.id)}>Message</button>
-          <button type="button" className="c-btn" disabled={stopped} onClick={() => dispatch({ kind: 'handover_lane', laneId: lane.id })}>Hand over</button>
-          <button type="button" className="c-btn c-btn-danger c-lp-stop" disabled={stopped} onClick={() => setConfirm(true)}>Stop now</button>
-          <button type="button" className="c-btn c-lp-danger" aria-disabled={canRemove ? undefined : 'true'}
-            style={canRemove ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
-            onClick={() => { if (canRemove) dispatch({ kind: 'remove_lane', laneId: lane.id }); }}>
-            Remove lane{canRemove ? '' : ` · ${removeBlockedReason(team, lane)}`}</button>
+          <Button variant="default" type="button" onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: lane.id })}>
+            {held ? <><Icon name="play" /> Resume</> : 'Pause'}</Button>
+          <Button variant="default" type="button" onClick={() => onMessage(lane.id)}>Message</Button>
+          <Button variant="default" type="button" disabled={stopped} onClick={() => dispatch({ kind: 'handover_lane', laneId: lane.id })}>Hand over</Button>
+          <Button variant="default" data-tone="danger" type="button" className="c-lp-stop" disabled={stopped} onClick={() => setConfirm(true)}>Stop now</Button>
+          <Button variant="default" type="button" className="c-lp-danger" aria-disabled={canRemove ? undefined : 'true'}
+ style={canRemove ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
+ onClick={() => { if (canRemove) dispatch({ kind: 'remove_lane', laneId: lane.id }); }}>
+            Remove lane{canRemove ? '' : ` · ${removeBlockedReason(team, lane)}`}</Button>
         </div>
         {!!lane.previousSessions?.length && (
           <div className="c-lp-f">

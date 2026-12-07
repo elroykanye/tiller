@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen } from './test-render';
 import { expect, it, vi } from 'vitest';
 import { UsagePanel } from './usage-panel';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));

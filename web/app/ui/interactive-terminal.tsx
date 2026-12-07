@@ -5,6 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Frame = { id: string; cwd: string; current_cwd?: string | null; next: number; bytes: string; active: boolean; more: boolean };
 type Tab = { id: string; cwd: string; current_cwd?: string | null; number: number; run_id: string | null; active: boolean };
@@ -119,12 +120,12 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
         <button type="button" role="tab" aria-selected={selected === tab.id} onClick={() => setSelected(tab.id)}>Terminal {tab.number}</button>
         <button type="button" aria-label={`Close terminal ${tab.number}`} onClick={() => setClosing(tab)}>×</button>
       </span>)}
-      <button type="button" className="c-btn" disabled={creating} onClick={() => void add()}>New terminal</button>
+      <Button variant="default" type="button" disabled={creating} onClick={() => void add()}>New terminal</Button>
     </div>
     {closing && <div role="dialog" aria-modal="true" aria-label="Close terminal">
       <p>Close Terminal {closing.number}? Its running process will stop.</p>
-      <button type="button" className="c-btn" onClick={() => setClosing(null)}>Cancel</button>
-      <button type="button" className="c-btn" onClick={() => void close(closing.id)}>Close terminal</button>
+      <Button variant="default" type="button" onClick={() => setClosing(null)}>Cancel</Button>
+      <Button variant="default" type="button" onClick={() => void close(closing.id)}>Close terminal</Button>
     </div>}
     {error && <p className="c-meta" role="alert">{error}</p>}
     {selected && <p className="c-meta">{tabs.find((tab) => tab.id === selected)?.current_cwd ? `Working folder: ${tabs.find((tab) => tab.id === selected)?.current_cwd}` : 'Current working folder is unavailable.'}</p>}

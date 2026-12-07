@@ -85,7 +85,7 @@ export function SearchPanel({ project, onOpen }: { project: string; onOpen: (pat
         <input type="search" className="c-field" aria-label="Search file contents" placeholder="Text to find" value={query} maxLength={256} onChange={(e) => setQuery(e.target.value)} />
         <div className="c-crow">
           <input className="c-field" aria-label="Filter paths" placeholder="Filter paths, such as ext:ts" value={path} maxLength={256} onChange={(e) => setPath(e.target.value)} />
-          <button type="submit" className="c-btn" disabled={busy || !query.trim()}>{busy ? 'Searching…' : 'Search'}</button>
+          <Button variant="default" type="submit" disabled={busy || !query.trim()}>{busy ? 'Searching…' : 'Search'}</Button>
         </div>
       </form>
       {problem && <Problem text={problem} />}
@@ -143,7 +143,7 @@ export function TerminalPanel({ project }: { project: string }) {
       </div>
       <form className="c-crow" onSubmit={(e) => void run(e)}>
         <input className="c-field" aria-label="Command" placeholder="git status" autoComplete="off" value={command} maxLength={1024} onChange={(e) => setCommand(e.target.value)} />
-        <button type="submit" className="c-btn" disabled={busy || !command.trim()}>Run</button>
+        <Button variant="default" type="submit" disabled={busy || !command.trim()}>Run</Button>
       </form>
     </>
   );
@@ -185,9 +185,9 @@ export function IntegrationsPanel() {
           <div key={tool} role="group" aria-label={name} className="c-palette-item">
             <span><b>{name}</b>{s?.error && <span className="c-meta"> · {s.error}</span>}</span>
             {!s?.available ? <span className="c-meta">Not available in this build</span>
-              : s.connected ? <span className="c-crow">Connected <button type="button" className="c-btn" onClick={() => void act(tool, 'disconnect')}>Disconnect {name}</button></span>
-                : s.pending ? <button type="button" className="c-btn" onClick={() => void act(tool, 'cancel')}>Cancel</button>
-                  : <button type="button" className="c-btn" onClick={() => void act(tool, 'start')}>Connect {name}</button>}
+              : s.connected ? <span className="c-crow">Connected <Button variant="default" type="button" onClick={() => void act(tool, 'disconnect')}>Disconnect {name}</Button></span>
+                : s.pending ? <Button variant="default" type="button" onClick={() => void act(tool, 'cancel')}>Cancel</Button>
+                  : <Button variant="default" type="button" onClick={() => void act(tool, 'start')}>Connect {name}</Button>}
           </div>
         );
       })}

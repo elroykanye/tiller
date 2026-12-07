@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { MessageMarkdown } from './message-markdown';
+import { Button } from '@mantine/core';
 
 type Observations = { rule_paths: string[]; rule_text?: { path: string; text: string; digest: string; truncated: boolean }[]; advertised_skills: string[]; read_skills: string[]; active_tools: string[]; completed_tools: string[]; declared_tools?: string[]; called_tools?: string[]; failed_tools?: string[] };
 type Captured = { request: number; model: string | null; provider: string | null; messages: { role: string; text: string; truncated: boolean }[]; omitted_messages: number; observations?: Observations | null };
@@ -21,7 +22,7 @@ export function PiContextInspector({ captureId, project }: { captureId: string; 
     finally { if (generation.current === currentGeneration) setBusy(false); }
   };
   return <section aria-label="Captured Pi context">
-    <button className="c-btn" type="button" disabled={busy} onClick={() => void inspect()}>{busy ? 'Reading…' : 'Inspect captured context'}</button>
+    <Button variant="default" type="button" disabled={busy} onClick={() => void inspect()}>{busy ? 'Reading…' : 'Inspect captured context'}</Button>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {requests?.length === 0 && <p className="c-meta">No requests were captured.</p>}
     {requests?.map((item) => <article key={item.request}>

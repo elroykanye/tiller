@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Settings = Record<string, string | number | boolean | null>;
 type Response = { settings: Settings; defaults: Settings };
@@ -42,10 +43,10 @@ export function HarnessSettings() {
       </select></label>
       {prompts.map(([key, label]) => <div key={key}>
         <label>{label}<textarea className="c-field" value={String(data.settings[key] ?? '')} maxLength={12000} onChange={(event) => change(key, event.target.value)} /></label>
-        <button type="button" className="c-btn" onClick={() => change(key, String(data.defaults[key] ?? ''))}>Reset {label}</button>
+        <Button variant="default" type="button" onClick={() => change(key, String(data.defaults[key] ?? ''))}>Reset {label}</Button>
       </div>)}
     </fieldset>
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Harness settings saved.</p>}
-    <button type="button" className="c-btn" disabled={busy} onClick={() => void save()}>Save harness settings</button>
+    <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save harness settings</Button>
   </section>;
 }

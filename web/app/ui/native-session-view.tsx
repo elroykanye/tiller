@@ -100,8 +100,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   return <section aria-label="Pi session" className="c-controls">
     <div className="c-crow"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</Button><h1>{title}</h1></div>
     {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
-      <button className="c-btn" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</button>
-      <button className="c-btn" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</button></div>}
+      <Button variant="default" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</Button>
+      <Button variant="default" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</Button></div>}
     {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
@@ -113,8 +113,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {data?.approvals?.map((approval) => <article key={approval.id} aria-label={`Edit approval ${approval.path}`}><h2>Review edit: {approval.path}</h2>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>
       {approval.id in decisions ? <p className="c-meta">{decisions[approval.id] ? 'Allowed' : 'Rejected'} · Waiting for Pi to consume the decision.</p> : <>
-      <button className="c-btn" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>Reject edit</button>
-      <button className="c-btn" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>Allow edit</button></>}
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>Reject edit</Button>
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>Allow edit</Button></>}
     </article>)}
     {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
     {draftError && <p className="c-meta" role="status">{draftError}</p>}
@@ -122,8 +122,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     <label>Message <textarea className="c-field" value={text} disabled={!data || busy} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(event.altKey); }
     }} /></label>
-    <div className="c-crow"><button className="c-btn" type="button" disabled={!data || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(false)}>{running ? 'Steer' : 'Send'}</button>
-      <button className="c-btn" type="button" disabled={!running || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(true)}>Queue follow-up</button>
-      <button className="c-btn" type="button" disabled={!running || !data?.owner?.epoch || busy || !!readError || refreshing} onClick={() => void stop()}>Stop</button></div>
+    <div className="c-crow"><Button variant="default" type="button" disabled={!data || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(false)}>{running ? 'Steer' : 'Send'}</Button>
+      <Button variant="default" type="button" disabled={!running || busy || !!readError || refreshing || !text.trim()} onClick={() => void send(true)}>Queue follow-up</Button>
+      <Button variant="default" type="button" disabled={!running || !data?.owner?.epoch || busy || !!readError || refreshing} onClick={() => void stop()}>Stop</Button></div>
   </section>;
 }

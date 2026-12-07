@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Usage = { input: number; output: number; cached: number; cacheWrite: number; replies: number; total: number; model?: string; at?: number };
 type Session = { id: string; title: string; usage: Usage | null };
@@ -18,7 +19,7 @@ export function UsagePanel() {
   }, [round]);
   return <section aria-label="Usage">
     <p className="c-meta">Subscription spend is not reported by Pi. Token totals are cumulative per session and can include multiple models.</p>
-    <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh usage</button>
+    <Button variant="default" type="button" onClick={() => setRound((value) => value + 1)}>Refresh usage</Button>
     {error && <p role="alert" className="c-meta">{error}</p>}{!sessions && !error && <p className="c-meta">Reading session usage…</p>}
     {sessions?.length === 0 && <p className="c-meta">No Pi sessions reported.</p>}
     {sessions?.map((session) => <article key={session.id}><h3>{session.title}</h3>

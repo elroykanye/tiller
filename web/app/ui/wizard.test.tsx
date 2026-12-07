@@ -188,15 +188,15 @@ describe('Team settings', () => {
 describe('one primary button per sheet', () => {
   it('in Team settings, Save changes is the primary and Next is a plain button', () => {
     setup({ mode: 'edit', team: team() });
-    const primaries = screen.getAllByRole('button').filter((b) => b.classList.contains('c-btn-primary'));
+    const primaries = screen.getAllByRole('button').filter((b) => b.getAttribute('data-variant') === 'filled');
     expect(primaries.map((b) => b.textContent)).toEqual(['Save changes']);
-    expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('c-btn');
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('mantine-Button-root');
   });
 
   it('in New team, Next is the primary until the last step', () => {
     setup({ mode: 'create' });
     const foot = document.querySelector('.c-sheet-foot') as HTMLElement;
-    const primaries = within(foot).getAllByRole('button').filter((b) => b.classList.contains('c-btn-primary'));
+    const primaries = within(foot).getAllByRole('button').filter((b) => b.getAttribute('data-variant') === 'filled');
     expect(primaries.map((b) => b.textContent)).toEqual(['Next']);
   });
 });

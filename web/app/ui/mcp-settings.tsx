@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { McpApprovals } from './mcp-approvals';
 import { McpHistory } from './mcp-history';
+import { Button } from '@mantine/core';
 
 type Server = { name: string; type: 'http' | 'stdio'; url?: string; command?: string };
 type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; error?: string };
@@ -87,7 +88,7 @@ export function McpSettings() {
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem ?? 'Reading MCP servers…'}</p>;
   return <section className="c-controls" aria-label="MCP servers">
     <McpApprovals />
-    <button className="c-btn" type="button" onClick={() => setShowHistory((value) => !value)}>{showHistory ? 'Hide approval history' : 'Show approval history'}</button>
+    <Button variant="default" type="button" onClick={() => setShowHistory((value) => !value)}>{showHistory ? 'Hide approval history' : 'Show approval history'}</Button>
     {showHistory && <McpHistory />}
     {problem && <p className="c-meta" role="alert">{problem}</p>}
     {Object.values(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added.</p>}
@@ -97,38 +98,38 @@ export function McpSettings() {
       return <section key={server.name} aria-label={server.name}>
         <h3>{server.name}</h3><p className="c-meta">{server.type === 'http' ? server.url : server.command}</p>
         <div className="c-crow">
-          <button className="c-btn" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'inspect')}>Inspect {server.name}</button>
+          <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'inspect')}>Inspect {server.name}</Button>
           {server.type === 'http' && (signIn?.pending
-            ? <button className="c-btn" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'cancel_login')}>Cancel sign-in</button>
-            : <button className="c-btn" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'login')}>Sign in</button>)}
-          {server.type === 'http' && !signIn?.pending && <button className="c-btn" type="button" disabled={busy !== null} onClick={() => setLogout(server.name)}>Sign out</button>}
-          <button className="c-btn" type="button" disabled={busy !== null} onClick={() => setRemove(server.name)}>Remove</button>
+            ? <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'cancel_login')}>Cancel sign-in</Button>
+            : <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'login')}>Sign in</Button>)}
+          {server.type === 'http' && !signIn?.pending && <Button variant="default" type="button" disabled={busy !== null} onClick={() => setLogout(server.name)}>Sign out</Button>}
+          <Button variant="default" type="button" disabled={busy !== null} onClick={() => setRemove(server.name)}>Remove</Button>
         </div>
         {signIn?.pending && <p className="c-meta">Waiting for sign-in…</p>}
         {signIn?.finished && <p className="c-meta">Sign-in finished.</p>}
         {signIn?.error && <p role="alert" className="c-meta">{signIn.error}</p>}
         {result && <div><p className="c-meta">{result.state}{result.error ? ` · ${result.error}` : ''}</p>
           {result.tools.length ? <><ul>{result.tools.map((tool) => <li key={tool}>{tool}</li>)}</ul>
-            <button className="c-btn" type="button" onClick={() => void chooseTools(server.name)}>Choose project tools</button></> : <p className="c-meta">No tools reported.</p>}</div>}
+            <Button variant="default" type="button" onClick={() => void chooseTools(server.name)}>Choose project tools</Button></> : <p className="c-meta">No tools reported.</p>}</div>}
         {grantServer === server.name && projects && <div role="group" aria-label={`Project access for ${server.name}`}>
           <label>Project <select className="c-field" value={project} onChange={(event) => { const id = event.target.value; setProject(id); setGrants(catalog.projects?.[id]?.[server.name] ?? []); }}>
             <option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select></label>
           {project && result?.tools.map((tool) => <label key={tool}><input type="checkbox" checked={grants.includes(tool)} onChange={(event) => setGrants((current) => event.target.checked ? [...current, tool] : current.filter((item) => item !== tool))} />{tool}</label>)}
-          <button className="c-btn" type="button" disabled={!project || busy !== null} onClick={() => void saveTools()}>Save tool access</button>
-          <button className="c-btn" type="button" onClick={() => setGrantServer(null)}>Cancel</button>
+          <Button variant="default" type="button" disabled={!project || busy !== null} onClick={() => void saveTools()}>Save tool access</Button>
+          <Button variant="default" type="button" onClick={() => setGrantServer(null)}>Cancel</Button>
         </div>}
       </section>;
     })}
     {logout && <div role="dialog" aria-modal="true" aria-label="Sign out of MCP server"><p>Sign out of {logout}?</p>
-      <button className="c-btn" type="button" onClick={() => setLogout(null)}>Cancel</button>
-      <button className="c-btn" type="button" onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</button></div>}
+      <Button variant="default" type="button" onClick={() => setLogout(null)}>Cancel</Button>
+      <Button variant="default" type="button" onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</Button></div>}
     {remove && <div role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove}?</p>
-      <button className="c-btn" type="button" onClick={() => setRemove(null)}>Cancel</button>
-      <button className="c-btn" type="button" onClick={() => void action(remove, 'remove')}>Remove server</button></div>}
+      <Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
+      <Button variant="default" type="button" onClick={() => void action(remove, 'remove')}>Remove server</Button></div>}
     <h3 className="c-group-label">Add server</h3>
     <p className="c-meta">Choose a provider to fill its server details, or enter your own. Slack sign-in may require an app registration.</p>
-    <div className="c-crow" style={{ flexWrap: 'wrap' }}>{presets.map((preset) => <button className="c-btn" type="button" key={preset.name} onClick={() => { setKind('http'); setName(preset.name); setUrl(preset.url); }}>Use {preset.label}</button>)}</div>
+    <div className="c-crow" style={{ flexWrap: 'wrap' }}>{presets.map((preset) => <Button variant="default" type="button" key={preset.name} onClick={() => { setKind('http'); setName(preset.name); setUrl(preset.url); }}>Use {preset.label}</Button>)}</div>
     <label className="c-field-row">Transport <select className="c-field" value={kind} onChange={(e) => setKind(e.target.value as 'http' | 'stdio')}><option value="http">Remote HTTP</option><option value="stdio">Local executable</option></select></label>
     <label className="c-field-row">Name <input className="c-field" value={name} onChange={(e) => setName(e.target.value)} /></label>
     {kind === 'http' ? <label className="c-field-row">Server URL <input className="c-field" type="url" value={url} onChange={(e) => setUrl(e.target.value)} /></label> : <>
@@ -136,6 +137,6 @@ export function McpSettings() {
       <label>Arguments, one per line <textarea className="c-field" value={args} onChange={(e) => setArgs(e.target.value)} /></label>
       <label><input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I trust this executable</label>
     </>}
-    <button className="c-btn" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</button>
+    <Button variant="default" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button>
   </section>;
 }

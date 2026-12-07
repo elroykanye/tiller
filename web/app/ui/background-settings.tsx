@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
+import { Button } from '@mantine/core';
 
 type Chat = { id: string; title: string; archived?: boolean };
 type Task = { task_id: string; script: string; phase: string; elapsed_ms: number; status?: { success: boolean; code: number | null; stopped: boolean } | null };
@@ -45,19 +46,19 @@ export function BackgroundSettings() {
   return <section className="c-controls" aria-label="Background tasks">
     <label className="c-field-row">Chat <select className="c-field" aria-label="Chat" value={chat} disabled={busy} onChange={(event) => setChat(event.target.value)}><option value="">Choose chat</option>{chats.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
     {error && <p role="alert" className="c-meta">{error}</p>}
-    {chat && <button className="c-btn" type="button" disabled={busy} onClick={() => setRound((value) => value + 1)}>Refresh tasks</button>}
+    {chat && <Button variant="default" type="button" disabled={busy} onClick={() => setRound((value) => value + 1)}>Refresh tasks</Button>}
     {chat && !tasks && !error && <p className="c-meta">Reading tasks…</p>}
     {tasks?.length === 0 && <p className="c-meta">No background tasks for this chat.</p>}
     {tasks?.map((task) => <section key={task.task_id} aria-label={task.script}>
       <p><code>{task.script}</code> · {task.phase} · {task.elapsed_ms} ms{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>Show output</button>
-      {(task.phase === 'Starting' || task.phase === 'Running') && <button className="c-btn" type="button" disabled={busy} onClick={() => setStopping(task.task_id)}>Stop</button>}
+      <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>Show output</Button>
+      {(task.phase === 'Starting' || task.phase === 'Running') && <Button variant="default" type="button" disabled={busy} onClick={() => setStopping(task.task_id)}>Stop</Button>}
       {output?.id === task.task_id && <div><pre className="c-diff-text">{output.value.text}</pre>{output.value.truncated && <p className="c-meta">Showing the end of the output.</p>}</div>}
     </section>)}
     {stopping && <div role="dialog" aria-modal="true" aria-label="Stop background task"><p>Stop this task and its child processes?</p>
-      <button className="c-btn" type="button" onClick={() => setStopping(null)}>Cancel</button>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => void act({ action: 'stop', task_id: stopping }, 'stop')}>Stop task</button></div>}
+      <Button variant="default" type="button" onClick={() => setStopping(null)}>Cancel</Button>
+      <Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'stop', task_id: stopping }, 'stop')}>Stop task</Button></div>}
     {chat && <div><label>Command in this chat's project <input className="c-field" value={command} onChange={(event) => setCommand(event.target.value)} /></label>
-      <button className="c-btn" type="button" disabled={busy || !command.trim()} onClick={() => void act({ action: 'start', command }, 'start')}>Start background task</button></div>}
+      <Button variant="default" type="button" disabled={busy || !command.trim()} onClick={() => void act({ action: 'start', command }, 'start')}>Start background task</Button></div>}
   </section>;
 }

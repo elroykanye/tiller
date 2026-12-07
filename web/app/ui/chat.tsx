@@ -5,7 +5,7 @@ import { useDiffHighlight, lineText } from './diff-highlight';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
-import { RingProgress } from '@mantine/core';
+import { RingProgress, Button } from '@mantine/core';
 import { Kbd } from './frame-parts';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean; scope?: string };
@@ -41,10 +41,10 @@ function CardFoot({ question, entry, onAnswer, policy }: { question: string; ent
     <div className="c-card-foot">
       <span className="c-card-q">{question}</span>
       {answersFor(entry, policy).map((a) => (
-        <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}${a.ghost ? ' c-btn-ghost' : ''}`} aria-label={a.scope} data-tip={a.scope}
+        <Button variant={a.primary ? 'filled' : a.ghost ? 'subtle' : 'default'} key={a.label} type="button" aria-label={a.scope} data-tip={a.scope}
           onClick={() => onAnswer(entry.id, a.answer)}>
           {a.label}
-        </button>
+        </Button>
       ))}
     </div>
   );

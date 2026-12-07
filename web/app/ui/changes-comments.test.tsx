@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { ChangesView } from './changes-view';
 import { parseUnifiedDiff } from './conversation';
@@ -38,10 +38,10 @@ it('opens the comment form inside the diff under its line, focused, with Cancel 
   const box = within(rows[at]).getByRole('textbox', { name: 'Comment' });
   expect(box).toHaveFocus();
   expect(box).toHaveAttribute('placeholder', 'Comment on line 1…');
-  const buttons = within(rows[at]).getAllByRole('button').map((b) => [b.textContent, b.className]);
+  const buttons = within(rows[at]).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-variant')]);
   expect(buttons.map(([t]) => t)).toEqual(['Cancel', 'Add comment']);
-  expect(buttons[1][1]).toContain('c-btn-primary');
-  expect(buttons[0][1]).toContain('c-btn-ghost');
+  expect(buttons[1][1]).toBe('filled');
+  expect(buttons[0][1]).toBe('subtle');
 });
 it('shows a saved comment under its line and counts the drafts in the review bar', async () => {
   const comments = [{ id: 'c', path: 'a.ts', oldLine: null, newLine: 1, lineText: 'new', text: 'Why?', sent: false }];
@@ -52,7 +52,7 @@ it('shows a saved comment under its line and counts the drafts in the review bar
   expect(rows[at]).toHaveTextContent(/^You/);
   const bar = screen.getByRole('group', { name: 'Review' });
   expect(bar).toHaveTextContent('1 comment ready to send');
-  expect(within(bar).getByRole('button', { name: 'Send 1 to the agent' })).toHaveClass('c-btn-primary');
+  expect(within(bar).getByRole('button', { name: 'Send 1 to the agent' })).toHaveAttribute('data-variant', 'filled');
   rerender(<ChangesView changes={changes} branch={null} applied={null} reviewing={false} comments={[]} onAddComment={vi.fn()} />);
   expect(screen.queryByRole('group', { name: 'Review' })).toBeNull();
 });

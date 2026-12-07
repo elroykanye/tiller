@@ -99,7 +99,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
       <div className="c-etabs-tools">
         <input ref={quickOpen} className="c-field c-etabs-find" type="search" aria-label="Find a file to open" placeholder="Find a file  ·  Ctrl P" value={filter} onChange={(event) => setFilter(event.target.value)} />
         {tabs.length > 0 && <details className="c-code-browse" open={browsing} onToggle={(event) => setBrowsing((event.currentTarget as HTMLDetailsElement).open)}>
-          <summary className="c-btn">Browse folders</summary>
+          <summary className="c-code-browse-btn">Browse folders</summary>
           <div className="c-code-pop"><ProjectFileTree project={project} onOpen={(path) => { open(path); setBrowsing(false); }} beforeRename={beforeRename} /></div>
         </details>}
       </div>
@@ -125,8 +125,8 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
     </div>)}
     {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes" className="c-code-confirm">
       <p>Discard unsaved changes to {closing}?</p>
-      <button type="button" className="c-btn" autoFocus onClick={() => setClosing(null)}>Keep editing</button>
-      <button type="button" className="c-btn" onClick={() => close(closing)}>Discard changes</button>
+      <Button variant="default" type="button" autoFocus onClick={() => setClosing(null)}>Keep editing</Button>
+      <Button variant="default" type="button" onClick={() => close(closing)}>Discard changes</Button>
     </div>}
   </section>;
 }

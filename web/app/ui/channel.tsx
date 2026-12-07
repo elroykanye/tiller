@@ -7,6 +7,7 @@ import { request } from '../../lib/runner';
 import { threadsFor, type Thread } from './channel-thread';
 import { Icon } from './team-icons';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
+import { Button } from '@mantine/core';
 
 /** HH:MM of an ISO time in the team's configured time zone; invariant digits. */
 export function teamClock(iso: string, timeZone: string): string {
@@ -155,7 +156,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
                 placeholder={team.lanes[0] ? `Message the manager, or start with @${team.lanes[0].name} to message a lane directly` : 'Message the manager'}
                 onChange={(e) => { setDraft(e.target.value); setError(null); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } }} />
-              <button type="button" className="c-btn c-btn-primary" onClick={send}><Icon name="send" /> Send</button>
+              <Button variant="filled" type="button" onClick={send}><Icon name="send" /> Send</Button>
             </div>
             {error && <div className="c-chan-err" role="alert">{error}</div>}
           </div>

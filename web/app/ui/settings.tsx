@@ -20,6 +20,7 @@ import { PiProjectOptions } from './pi-project-options';
 import { BackgroundSettings } from './background-settings';
 import { PiLaunchSettings } from './pi-launch-settings';
 import { WorkspaceOperations } from './workspace-operations';
+import { Button } from '@mantine/core';
 
 export const SETTINGS_GROUPS = [
   { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions'] },
@@ -124,7 +125,7 @@ function AccountsSection() {
         return (
           <div key={p} role="group" aria-label={p}>
             <Row label={NAMES[p]}>{on ? 'Signed in' : (
-              <button type="button" className="c-btn" disabled={pending === p} onClick={() => signIn(p)}>{pending === p ? 'Signing in…' : `Sign in to ${NAMES[p]}`}</button>
+              <Button variant="default" type="button" disabled={pending === p} onClick={() => signIn(p)}>{pending === p ? 'Signing in…' : `Sign in to ${NAMES[p]}`}</Button>
             )}</Row>
             {note && <p className="c-meta">{note}</p>}
           </div>

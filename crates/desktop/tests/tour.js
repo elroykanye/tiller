@@ -254,7 +254,7 @@
     // A control's label on more than one line (run 4 frame 135-900: "Return for another pass" on four lines).
     const wrapped = [];
     // Action controls only (buttons, tabs, segments); a list row such as a task in the sidebar may wrap its title.
-    for (const b of scope.querySelectorAll('.c-btn, .mantine-Button-root, [role="tab"], .mantine-SegmentedControl-label, .c-seg-opt')) {
+    for (const b of scope.querySelectorAll('.mantine-Button-root, [role="tab"], .mantine-SegmentedControl-label, .c-seg-opt')) {
       if (!visible(b) || tourOwned(b) || !b.textContent.trim()) continue;
       const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
       for (let t = walk.nextNode(); t; t = walk.nextNode()) {
@@ -306,10 +306,28 @@
     const mainBox = document.querySelector('main');
     if (mainBox && visible(mainBox)) {
       const edge = mainBox.getBoundingClientRect().right;
-      const past = [...mainBox.querySelectorAll('button, .c-btn')].filter(visible).filter(b => !b.closest('[data-drawer="true"], .c-lanes, .c-diff'))
+      const past = [...mainBox.querySelectorAll('button, [role="button"]')].filter(visible).filter(b => !b.closest('[data-drawer="true"], .c-lanes, .c-diff'))
         .filter(b => b.getBoundingClientRect().right > edge + 1).map(b => label(b) || b.textContent.trim().slice(0, 20));
       if (past.length) out.push(`[geometry] ${past.length} button(s) past the task pane's right edge: ${past.slice(0, 4).join(', ')}`);
     }
+    // An action button sized to its label (Manager, 7 Dec: Code's Back stretched across the whole pane as a flex-column
+    // child). Flagged when wider than 2.5x its text plus padding and icons, or wider than half its parent. Tabs, options,
+    // menu items and list rows (a task, a file, a card) are rows by design and are left out.
+    const wide = [];
+    for (const b of document.querySelectorAll('button, summary, [role="button"]')) {
+      if (!visible(b) || tourOwned(b) || b.matches('[role="tab"], [role="option"], [role="menuitem"], [role="radio"], [role="switch"]')) continue;
+      if (b.closest('nav[aria-label="Tasks"], [role="listbox"], [role="menu"], [role="tablist"], .c-rf, .c-bc, .c-bl, .c-diff, [data-lane]')) continue;
+      const text = b.textContent.trim();
+      if (!text) continue;
+      const r = b.getBoundingClientRect(), s = getComputedStyle(b), parent = b.parentElement;
+      const icons = [...b.querySelectorAll('svg')].reduce((w, i) => w + i.getBoundingClientRect().width + 6, 0);
+      const need = textWidth(text, s) + parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) + icons;
+      const pr = parent?.getBoundingClientRect();
+      const ofParent = pr && pr.width > 0 ? r.width / pr.width : 0;
+      if (r.width > 2.5 * need || (ofParent > 0.5 && r.width > need + 48))
+        wide.push(`"${text.slice(0, 30)}" ${Math.round(r.width)}px for ${Math.round(need)}px of label (${Math.round(ofParent * 100)}% of its parent) in ${where(b)}`);
+    }
+    if (wide.length) out.push(`[geometry] ${wide.length} button(s) wider than their label: ${wide.slice(0, 6).join(' | ')}`);
     // A toolbar is one row (Manager, run 5 frame 181: the Files panel's five buttons wrapped to two rows at 900px).
     for (const bar of [...document.querySelectorAll('[role="toolbar"]')].filter(visible)) {
       // A vertical toolbar (the rail) wraps when its buttons spread across columns, a horizontal one across rows (run 6: the rail was misread).
