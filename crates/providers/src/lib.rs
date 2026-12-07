@@ -72,6 +72,7 @@ pub struct SubscriptionModels {
     pub default_gpt: String,
     pub default_claude: String,
     pub context_labels: HashMap<String, String>,
+    pub available: Vec<Value>,
 }
 
 pub struct ChatTools<'a> {
@@ -669,78 +670,62 @@ impl Engine {
         }
     }
 
-    /// Discover supported subscription model IDs without loading user/project extensions.
+    /// Ask Pi for configured models, including provider extensions, without starting a session.
     pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
         let mut command = self.pi_command();
         command.current_dir(&self.assets).args([
-            "--offline",
+            "--mode",
+            "rpc",
+            "--no-session",
             "--no-approve",
-            "--no-extensions",
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-context-files",
-            "--no-themes",
         ]);
         if self.claude_bridge.is_file() {
             command.arg("--extension").arg(&self.claude_bridge);
         }
-        let output = tokio::time::timeout(
-            Duration::from_secs(15),
-            command.arg("--list-models").output(),
-        )
-        .await
-        .map_err(|_| "Pi’s model catalog timed out.")?
-        .map_err(|_| "Could not start Pi to list models.")?;
-        if !output.status.success() {
-            return Err("Pi could not list its subscription models.".into());
-        }
+        let mut rpc = PiRpc::spawn(command)?;
+        let response = rpc.request("get_available_models", serde_json::json!({}), Duration::from_secs(15)).await?;
+        let rows = response["models"].as_array().ok_or("Pi returned an invalid model catalog.")?;
         let mut models = SubscriptionModels {
             gpt: Vec::new(),
             claude: Vec::new(),
-            default_gpt: Self::default_model("GPT"),
-            default_claude: Self::default_model("Claude"),
+            default_gpt: String::new(),
+            default_claude: String::new(),
             context_labels: HashMap::new(),
+            available: Vec::new(),
         };
-        for row in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut columns = row.split_whitespace();
-            let Some(namespace) = columns.next() else {
+        fn valid(value: &Value) -> Option<&str> {
+            value.as_str().filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+        }
+        for row in rows {
+            let (Some(namespace), Some(id)) = (valid(&row["provider"]), valid(&row["id"])) else {
                 continue;
             };
-            let destination = match namespace {
-                "openai-codex" => &mut models.gpt,
-                "claude-code-cli" => &mut models.claude,
-                _ => continue,
-            };
-            if let Some(id) = columns.next().filter(|id| {
-                !id.starts_with('-')
-                    && id.len() <= 128
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            }) {
-                destination.push(id.to_owned());
-                if let Some(context) = columns.next().filter(|label| {
-                    !label.is_empty()
-                        && label.len() <= 16
-                        && label.bytes().any(|byte| byte.is_ascii_digit())
-                        && label
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || b".kKmM".contains(&byte))
-                }) {
-                    models
-                        .context_labels
-                        .insert(format!("{namespace}/{id}"), context.to_owned());
-                }
+            match namespace {
+                "openai-codex" => models.gpt.push(id.to_owned()),
+                "claude-code-cli" => models.claude.push(id.to_owned()),
+                _ => (),
             }
+            if let Some(context) = row["contextWindow"].as_u64().filter(|n| *n > 0) {
+                models.context_labels.insert(format!("{namespace}/{id}"), context.to_string());
+            }
+            // Provider configuration may contain secret headers: expose model metadata only.
+            let name = row["name"].as_str().filter(|name| name.len() <= 512 && !name.chars().any(char::is_control));
+            let input = row["input"].as_array().map(|values| values.iter().filter_map(Value::as_str).filter(|value| *value == "text" || *value == "image").collect::<Vec<_>>());
+            models.available.push(serde_json::json!({"provider":namespace,"id":id,"name":name,
+                "contextWindow":row["contextWindow"].as_u64(),"maxTokens":row["maxTokens"].as_u64(),
+                "reasoning":row["reasoning"].as_bool(),"input":input}));
         }
         for choices in [&mut models.gpt, &mut models.claude] {
             choices.sort();
             choices.dedup();
         }
-        if models.gpt.is_empty() && models.claude.is_empty() {
-            return Err("Pi did not report subscription models.".into());
+        if models.available.is_empty() {
+            return Err("Pi did not report any available models.".into());
         }
+        let settings = self.settings();
+        let default = |configured: Option<String>, choices: &[String]| configured.filter(|id| choices.contains(id)).or_else(|| choices.first().cloned()).unwrap_or_default();
+        models.default_gpt = default(settings.gpt_model, &models.gpt);
+        models.default_claude = default(settings.claude_model, &models.claude);
         Ok(models)
     }
 
@@ -2287,6 +2272,28 @@ mod tests {
         ContextUsage, PiEvents, ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity,
     };
     use std::path::Path;
+
+    #[tokio::test]
+    async fn model_catalog_comes_from_pi_rpc_and_retains_extension_providers() {
+        let state = tempfile::tempdir().unwrap();
+        let script = state.path().join("fake-pi.sh");
+        std::fs::write(&script, r#"#!/bin/sh
+case "$*" in *--list-models*) printf 'openai-codex stale-model\n'; exit 0;; esac
+case "$*" in *'--mode rpc'*) ;; *) exit 2;; esac
+read -r request
+case "$request" in *get_available_models*) ;; *) exit 3;; esac
+printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"fresh-gpt","contextWindow":200000,"headers":{"Authorization":"fixture-secret"}},{"provider":"claude-code-cli","id":"fresh-claude","contextWindow":100000},{"provider":"custom","id":"custom-model","contextWindow":32000}]}}'
+"#).unwrap();
+        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
+        let catalog = engine.subscription_models().await.unwrap();
+        assert_eq!(catalog.gpt, vec!["fresh-gpt"]);
+        assert_eq!(catalog.claude, vec!["fresh-claude"]);
+        assert_eq!(catalog.context_labels["openai-codex/fresh-gpt"], "200000");
+        let json = serde_json::to_value(catalog).unwrap();
+        assert!(json["available"].as_array().unwrap().iter().any(|model| model["provider"] == "custom" && model["id"] == "custom-model"));
+        assert!(!json.to_string().contains("fixture-secret"));
+    }
 
     #[test]
     fn tool_activity_reports_safe_paths() {
