@@ -349,6 +349,9 @@ async function soloTask() {
   await realClick(sidebarNewChat(), 'New chat in the sidebar');
   const home = await waitFor(() => main.querySelector('#c-home-text'), 'New chat did not open the chats home');
   inputValue(home, title);
+  // Spec row 1: the chat starts in the mode picked on the home, and the engine reports that mode on the run it started.
+  await realClick(segment(main, 'Plan'), 'Plan mode on the chats home');
+  await waitFor(() => segment(main, 'Plan')?.getAttribute('aria-checked') === 'true', 'A real click did not pick Plan mode for the new chat');
   await realClick(named(main, 'button', 'Start chat'), 'Start chat for a solo chat');
   await waitFor(() => !main.querySelector('#c-home-text') || main.querySelector('#c-home-text').value === '', 'Start chat did not start the solo chat: ' + (main.querySelector('.c-home [role="alert"]')?.textContent ?? 'no reason shown'));
   const row = await waitFor(() => [...document.querySelectorAll('nav[aria-label="Tasks"] [data-task]')].find(b => b.textContent.includes(title)), 'The solo task did not appear in the task list');
@@ -356,6 +359,17 @@ async function soloTask() {
   const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');
   await waitFor(() => log.textContent.includes(title), 'The solo conversation does not show the task you started: ' + log.textContent.slice(0, 200));
   await shot('solo-conversation');
+  // The engine applied Plan to this run, and the open chat's own mode switch changes the chat's mode in the engine.
+  const started = (await (await fetch('/api/state')).json()).runs.find(r => r.id === row.getAttribute('data-task'));
+  if (started?.permission !== 'plan_first') throw Error(`The engine started the chat in ${started?.permission ?? 'no reported mode'}, not plan_first`);
+  const chip = await waitFor(() => main.querySelector('button[aria-label^="Permission mode for this chat: Plan"]'), 'The open chat shows no mode switch reading Plan');
+  await realClick(chip, 'the open chat mode switch');
+  const chatMode = async () => (await (await fetch('/api/state')).json()).chats.find(c => c.id === started.chat_id)?.mode;
+  let mode = null;
+  for (let i = 0; i < 40 && mode !== 'allow_all'; i++) { mode = await chatMode(); if (mode !== 'allow_all') await new Promise(r => setTimeout(r, 250)); }
+  if (mode !== 'allow_all') throw Error(`The mode switch did not change the chat in the engine: it reports ${mode}`);
+  await waitFor(() => main.querySelector('button[aria-label^="Permission mode for this chat: Full auto"]'), 'The open chat does not show the mode the engine applied');
+  trace(`Started in Plan (run permission ${started.permission}); the open chat switch moved the engine chat to ${mode}`);
   // Audit #13: the model chip names the model the engine recorded on this run, never a frame-wide default.
   const runId = row.getAttribute('data-task');
   const recorded = (await (await fetch('/api/state')).json()).runs.find(r => r.id === runId)?.model;

@@ -766,6 +766,18 @@ async function tourWalk() {
     await T.step(`inbox ${name}`, () => T.click(item), () => q('main'));
     await closeDialogs();
   }
+  // Spec row 3: a question with choices pops up as a card (when the fixture has one waiting), and the bell opens Needs you.
+  const popup = q('.c-popup[role="dialog"]');
+  if (popup) await T.step('decision popup card', null, () => q('.c-popup[role="dialog"]'), { mayNotChange: true });
+  const bellButton = q('button[aria-label$="need you"]');
+  if (bellButton) { await T.step('needs you sheet', () => T.click(bellButton), () => dialog('Needs you') || anyDialog()); await closeDialogs(); }
+  // Spec row 4: PA lists every team of every project; its chat waits for the engine's PA session and says so.
+  const paButton = T.byLabel('PA: oversight of every team');
+  if (paButton) {
+    await T.step('PA oversight', () => T.click(paButton), () => q('main .c-pa'));
+    await T.click(T.byLabel('PA: oversight of every team'));
+    if (!q('.c-lanes') && T.startsWith('Board')) await T.click(T.startsWith('Board'));
+  }
   // The ask-before-edits lane's pending edit (Demo data): its needs-you toast, then Open from the toast to the task's
   // conversation with the edit card (Reject / Allow all edits / Allow), compared with the prototype's task-chat.
   const toast = () => q('[role="region"][aria-label="Notifications"]');
