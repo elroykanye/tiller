@@ -374,3 +374,11 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-desk .c-desk-row > textarea { align-self: start; }
 .c-desk .c-crow { align-items: center; }
 .c-desk .c-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.c-preview { /* The Preview panel (prototype panel-preview): the address, the page in a framed box, then the reasons. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
+.c-preview-bar { display: flex; gap: 6px; }
+.c-preview-bar .c-field { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; }
+.c-preview-frame { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.c-preview-empty { height: 200px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.c-models-h { /* Prototype settings-models head: the page's title and scope, with its "global" tag at the right. */ display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.c-models-h p { margin: 2px 0 0; }
+.c-models-h .c-tag { /* prototype .tag: a quiet bordered word. */ font: 400 11px var(--mono); color: var(--ink-3); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }

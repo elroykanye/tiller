@@ -81,15 +81,15 @@ function ModelsSection() {
   const { value, error } = useRead<Models>('settings/pi/models');
   return (
     <>
-      <h2 className="c-group-label">Default model per subscription</h2>
+      {/* The kinds of work first, as in the prototype; Pi's own defaults (what "Pi default" means) after them. */}
+      {value && <PiModelProfiles />}
+      <h2 className="c-group-label">Pi default model per subscription</h2>
       {error ? <Problem text={error} /> : !value ? <Lives>Reading Pi’s models…</Lives> : (
         <>
           <Row label="GPT" hint={counted(value.gpt.length, 'model')}><code>{value.default_gpt}</code></Row>
           <Row label="Claude" hint={counted(value.claude.length, 'model')}><code>{value.default_claude}</code></Row>
         </>
       )}
-      {value && <PiModelProfiles />}
-      <Lives>Each team lane chooses its own model in Team settings.</Lives>
     </>
   );
 }

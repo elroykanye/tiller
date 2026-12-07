@@ -35,7 +35,12 @@ export function PiModelProfiles() {
   };
   if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
   return <section className="c-controls" aria-label="Model profiles">
-    <h2 className="c-group-label">Models by kind of work</h2>
+    {/* Prototype settings-models: one heading for the page with its scope tag, a row per kind of work, then the fallback. */}
+    <div className="c-models-h">
+      <div><b>Model for each kind of work</b>
+        <p className="c-meta">Chats, builds and reviews use these. A team lane uses the model set for it in Team settings.</p></div>
+      <span className="c-tag">global</span>
+    </div>
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
       {roles.map((role) => {
         const title = role[0].toUpperCase() + role.slice(1);
@@ -59,6 +64,11 @@ export function PiModelProfiles() {
         </div>;
       })}
     </fieldset>
+    {/* The engine keeps the fallback per team (limits.exhaustion and smallerModels), so this row says where it is set. */}
+    <div className="c-srow" role="group" aria-label="Fallback">
+      <div><b>Fallback when a subscription limit is hit</b>
+        <p className="c-meta">Each team sets this in Team settings: pause the team, or switch to a smaller model.</p></div>
+    </div>
     {error && <p className="c-meta" role="alert">{error}</p>}{saved && <p className="c-meta" role="status">Model profiles saved.</p>}
     <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save model profiles'}</Button>
   </section>;
