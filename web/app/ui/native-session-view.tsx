@@ -21,9 +21,35 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const [notice, setNotice] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [confirmBack, setConfirmBack] = useState(false);
+  const [draftKeyReady, setDraftKeyReady] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
   const attempt = useRef<Attempt | null>(null);
   const endpoint = `v1/projects/${encodeURIComponent(project)}/sessions/${encodeURIComponent(session)}`;
+  const storageKey = `tiller.native-draft.v1:${encodeURIComponent(project)}:${encodeURIComponent(session)}`;
+  const persist = (value: string, pending: Attempt | null) => {
+    try {
+      if (value) localStorage.setItem(storageKey, JSON.stringify({ text: value, attempt: pending }));
+      else localStorage.removeItem(storageKey);
+      setDraftError(null);
+    } catch { setDraftError('Could not save this draft locally. Keep this window open; a previously sent message may reappear after restart.'); }
+  };
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const saved: unknown = raw ? JSON.parse(raw) : null;
+      if (saved !== null) {
+        if (typeof saved !== 'object' || Array.isArray(saved) || typeof (saved as { text?: unknown }).text !== 'string') throw new Error('Invalid draft');
+        const data = saved as { text: string; attempt?: Attempt | null };
+        const pending = data.attempt;
+        if (pending && (typeof pending.id !== 'string' || !/^[0-9a-f]{32}$/.test(pending.id) || typeof pending.text !== 'string' || !['send', 'steer', 'follow_up'].includes(pending.action))) throw new Error('Invalid draft request');
+        setText(data.text); attempt.current = pending?.text === data.text.trim() ? pending : null;
+      } else { setText(''); attempt.current = null; }
+      setDraftKeyReady(storageKey); setDraftError(null);
+    } catch { setDraftKeyReady(null); setDraftError('Could not read this session draft. Its saved contents have not been overwritten.'); }
+  }, [storageKey]);
+  useEffect(() => { if (draftKeyReady === storageKey) persist(text, attempt.current); }, [text, draftKeyReady, storageKey]);
+
   useEffect(() => {
     if (!active) return;
     let alive = true; let polling = false;
@@ -45,6 +71,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     if (queue && !running) return;
     if (!attempt.current || attempt.current.text !== value) attempt.current = { text: value, action, id: id() };
     const sent = attempt.current;
+    if (draftKeyReady === storageKey) persist(text, sent);
     setBusy(true); setError(null); setNotice(null);
     try {
       const result = await request<{ accepted?: boolean; status?: string }>(`${endpoint}/input`, { action: sent.action, request_id: sent.id, text: value });
@@ -88,6 +115,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
       <button className="c-btn" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>Allow edit</button></>}
     </article>)}
     {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
+    {draftError && <p className="c-meta" role="status">{draftError}</p>}
     {notice && <p className="c-meta" role="status">{notice}</p>}{error && <p className="c-meta" role="alert">{error}</p>}
     <label>Message <textarea className="c-field" value={text} disabled={!data || busy} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(event.altKey); }
