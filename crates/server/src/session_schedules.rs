@@ -141,7 +141,9 @@ pub(super) async fn edit(
             (id, if paused { "paused" } else { "resumed" })
         }
         Edit::Delete { id } => {
-            store.delete(id).map_err(problem)?;
+            if !store.delete(id).map_err(problem)? {
+                return Err(error(StatusCode::NOT_FOUND, "Schedule not found."));
+            }
             (id, "deleted")
         }
     };
@@ -327,6 +329,32 @@ mod delivery_tests {
     use super::*;
     use tiller_providers::PiRuntime;
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn deleting_a_missing_schedule_reports_not_found() {
+        let runtime = tempfile::tempdir().unwrap();
+        let chat = new_chat("schedule-test".into(), None);
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench { chats: vec![chat], ..Workbench::default() },
+        ).unwrap();
+        let pi = PiRuntime {
+            node: "/bin/false".into(),
+            cli: "/nonexistent".into(),
+            sdk: "/nonexistent".into(),
+            claude_bridge: "/nonexistent".into(),
+        };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let result = edit(
+            State(runner.app.clone()),
+            Path("schedule-test".into()),
+            headers,
+            Json(Edit::Delete { id: Uuid::new_v4() }),
+        ).await;
+        assert_eq!(result.unwrap_err().0, StatusCode::NOT_FOUND);
+    }
 
     #[tokio::test]
     async fn due_schedule_wakes_its_unattended_native_session() {
