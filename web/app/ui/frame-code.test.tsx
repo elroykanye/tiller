@@ -167,3 +167,35 @@ describe('the Code tab (audit #11)', () => {
     expect(within(tabs).getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
   });
 });
+
+it('sends a selected code passage to the current task and keeps the existing chat draft', async () => {
+  serve();
+  const user = userEvent.setup();
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Existing draft');
+  await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+  const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ selection: { anchor: 0, head: 21 } }));
+  await user.click(screen.getByRole('button', { name: 'Explain' }));
+  expect(onSend).toHaveBeenCalledWith(task.id, expect.stringContaining('src/app.ts'));
+  expect(onSend).toHaveBeenCalledWith(task.id, expect.stringContaining('export const app = 1;'));
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('Existing draft');
+});
+
+it('keeps a rejected code selection in the originating task draft', async () => {
+  serve();
+  const user = userEvent.setup();
+  const onSend = vi.fn().mockRejectedValue(new Error('Session offline'));
+  render(<CalmFrame workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} changes={{ [task.id]: edited('src/app.ts') }} />);
+  await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+  const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('Editor did not mount');
+  act(() => view.dispatch({ selection: { anchor: 0, head: 21 } }));
+  await user.click(screen.getByRole('button', { name: 'Fix' }));
+  expect(await screen.findByText(/Selection was not sent: Session offline/)).toBeInTheDocument();
+  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toContain('export const app = 1;');
+});

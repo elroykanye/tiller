@@ -175,6 +175,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [selectionSending, setSelectionSending] = useState(false);
+  const selectionInFlight = useRef(false);
   const [desk, chooseDesk] = useWorkspacePreference();
   const [visitedDesks, setVisitedDesks] = useState<{ project: string; kind: WorkspaceKind }[]>([]);
   useEffect(() => {
@@ -237,6 +239,19 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  const sendSelection = (action: string, path: string, text: string, fromLine: number, toLine: number) => {
+    if (!current || !routes.onSend || selectionInFlight.current) return;
+    const task = current.id;
+    const lines = fromLine === toLine ? `line ${fromLine}` : `lines ${fromLine}–${toLine}`;
+    const prompt = `${action === 'Add to task' ? 'Context' : action} · ${path}, ${lines} (editor selection):\n\n${text}`;
+    const preserve = () => setChatDrafts((drafts) => ({ ...drafts, [task]: [drafts[task], prompt].filter(Boolean).join('\n\n') }));
+    setMainMode('task'); setView('chat');
+    if (action === 'Add to task') { preserve(); return; }
+    selectionInFlight.current = true; setSelectionSending(true); setLocalNotice('Sending selection to the task…');
+    void Promise.resolve().then(() => routes.onSend!(task, prompt)).then(() => setLocalNotice(null)).catch((problem: unknown) => {
+      preserve(); setLocalNotice(`Selection was not sent: ${problem instanceof Error ? problem.message : String(problem)}. It was added to the task draft.`);
+    }).finally(() => { selectionInFlight.current = false; setSelectionSending(false); });
+  };
   const taskChanges: TaskChanges = (current && changes[current.id]) || { files: [] };
   // The tab counts the files the body lists, from the same read; blank until the session is read.
   const changed = taskChanges.files.length;
@@ -443,7 +458,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {sessionVisited && <div className="c-main-body" hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
           {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
             {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
-            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
+            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
           </div>}
           {desk !== 'developer' && !projectId && <div className="c-main-body"><p className="c-empty">Open a project to use this workspace.</p></div>}
           {visitedDesks.map((item) => <div className="c-main-body" key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>
