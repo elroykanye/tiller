@@ -1,7 +1,7 @@
 // The one Mantine theme for Tiller, built from tasks/active/_HARNESS/tiller-redesign/DESIGN.md (plan section 2a). Light and
 // Dark share every shape and size; only the colour tokens change, through Mantine's colour scheme. The Calm tokens keep
 // their names (--ground, --ink, --teal, ...) so a rule that reads them works the same in both schemes.
-import { createTheme, localStorageColorSchemeManager, type CSSVariablesResolver, type MantineColorsTuple } from '@mantine/core';
+import { ActionIcon, Button, Input, Kbd, createTheme, localStorageColorSchemeManager, type CSSVariablesResolver, type MantineColorsTuple } from '@mantine/core';
 
 import { COLOR_SCHEME_KEY } from './color-scheme-key';
 
@@ -56,6 +56,16 @@ export const theme = createTheme({
     md: '0 4px 18px -8px rgba(0,0,0,.12)',
     lg: '0 12px 32px -12px rgba(0,0,0,.22), 0 2px 6px -2px rgba(0,0,0,.08)',
     xl: '0 12px 32px -12px rgba(0,0,0,.22), 0 2px 6px -2px rgba(0,0,0,.08)',
+  },
+  // The layout tokens, measured from the prototype (spec/prototype-geometry.json): every title-bar, rail, toolbar and form
+  // control is 28px (.ib, .btn, select, input); the larger rows (New task, Settings sections) are 32px; a form's control
+  // column is one fixed width so labels and controls line up.
+  other: { controlHeight: 28, controlHeightLarge: 32, formControlWidth: 240 },
+  components: {
+    Button: Button.extend({ vars: () => ({ root: { '--button-height': '28px', '--button-fz': '12.5px', '--button-padding-x': '12px', '--button-radius': '8px' } }) }),
+    ActionIcon: ActionIcon.extend({ vars: (_theme, props) => ({ root: { '--ai-size': typeof props.size === 'number' ? undefined : '28px', '--ai-radius': '8px' } }) }),
+    Input: Input.extend({ vars: () => ({ wrapper: { '--input-height': '28px', '--input-fz': '12.5px', '--input-radius': '8px' } }) }),
+    Kbd: Kbd.extend({ vars: () => ({ root: { '--kbd-fz': '11px', '--kbd-padding': '2px 5px' } }) }),
   },
   // Static at rest: no hover or overlay motion (DESIGN.md "Don't animate hover, press or overlay entry").
   respectReducedMotion: true,
