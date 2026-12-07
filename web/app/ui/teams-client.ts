@@ -28,6 +28,8 @@ export interface TeamsClient {
   chats?(): Promise<{ chats: Chat[]; runs: Run[] }>;
   /** Changes a chat's own mode (POST /api/chats/{id} action mode); resolves to the mode the engine reports applied. */
   setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
+  /** Moves a chat to a model for its next turn (POST /api/chats/{id} action model, crates/server/src/lib.rs:1379-1449); the engine needs Pi's model id. */
+  setChatModel?(chatId: string, provider: 'GPT' | 'Claude', modelId: string): Promise<{ model: string; model_id: string }>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** Which teams PA may message (GET /api/v1/personal-assistant `configuration.teams`, personal_assistant.rs:4-17); none when unset. */
@@ -83,6 +85,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
+    setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     pa: () => call('/api/pa'),
     paGrants: async () => (await call<{ configuration: { teams?: PaGrant[] } | null }>('personal-assistant')).configuration?.teams ?? [],
     paInbox: async () => (await call<{ items?: PaInboxItem[] }>('/api/pa/inbox')).items ?? [],

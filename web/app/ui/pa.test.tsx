@@ -158,6 +158,49 @@ describe('the PA chat', () => {
   });
 });
 
+describe('PA’s model (Manager: PA starts on no invented default; same picker as other chats)', () => {
+  const catalog = { gpt: ['gpt-5.1', 'gpt-5.2'], claude: ['sonnet'], default_gpt: 'gpt-5.1', default_claude: 'sonnet',
+    available: [{ provider: 'openai-codex', id: 'gpt-5.2', name: 'GPT-5.2' }] };
+  const paClient = (chat: Record<string, unknown>) => ({
+    pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
+    chats: vi.fn(async () => ({ chats: [{ id: 'pa-1', title: 'PA', busy: false, messages: [], ...chat }], runs: [] })),
+    paGrants: vi.fn(async () => []), sendChat: vi.fn(async () => ({})), models: vi.fn(async () => catalog),
+    setChatModel: vi.fn(async () => ({ model: 'GPT', model_id: 'gpt-5.2' })),
+  } as unknown as TeamsClient);
+
+  it('shows the model PA’s chat is on, from the engine, labelled with Pi’s names', async () => {
+    const c = paClient({ model: 'GPT', model_id: 'gpt-5.2' });
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
+    render(<Screen />);
+    const pick = await screen.findByRole('combobox', { name: 'Model' });
+    await waitFor(() => expect(pick).toHaveValue('openai-codex/gpt-5.2'));
+    expect([...pick.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Pi default (openai-codex)', 'gpt-5.1', 'GPT-5.2', 'Pi default (claude-code-cli)', 'sonnet']);
+  });
+
+  it('moves PA to the chosen model through the chat route, with Pi’s own default id for a provider default', async () => {
+    const c = paClient({ model: 'Claude', model_id: null });
+    const user = userEvent.setup();
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
+    render(<Screen />);
+    const pick = await screen.findByRole('combobox', { name: 'Model' });
+    await waitFor(() => expect(pick).toHaveValue('claude-code-cli/'));
+    await user.selectOptions(pick, 'openai-codex/gpt-5.2');
+    expect(c.setChatModel).toHaveBeenCalledWith('pa-1', 'GPT', 'gpt-5.2');
+    await user.selectOptions(pick, 'openai-codex/');
+    expect(c.setChatModel).toHaveBeenLastCalledWith('pa-1', 'GPT', 'gpt-5.1');
+  });
+
+  it('shows the engine’s reason when the model cannot be changed', async () => {
+    const c = paClient({ model: 'GPT', model_id: 'gpt-5.1' });
+    (c.setChatModel as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Restore this chat before changing its model.'));
+    const user = userEvent.setup();
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
+    render(<Screen />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Model' }), 'claude-code-cli/sonnet');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Restore this chat before changing its model.');
+  });
+});
+
 describe('reading every project for PA', () => {
   const snap = (teams: Team[]): Snapshot => ({ ...structuredClone(mockSnapshot), teams });
   it('reads each project’s team snapshot and keeps the project with each team', async () => {

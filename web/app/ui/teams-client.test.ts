@@ -126,6 +126,12 @@ describe('PA and approval routes', () => {
     expect(await setup({ configuration: null }).c.paGrants!()).toEqual([]);
   });
 
+  it('moves a chat to a model through the chat route (lib.rs:1379-1449)', async () => {
+    const { f, c } = setup({ chat: { model: 'GPT', model_id: 'gpt-5.1' }, applies: 'next_turn', pending: false });
+    expect(await c.setChatModel!('pa 1', 'GPT', 'gpt-5.1')).toEqual({ model: 'GPT', model_id: 'gpt-5.1' });
+    expect(sent(f)).toEqual({ url: '/api/chats/pa%201', method: 'POST', body: { action: 'model', provider: 'GPT', model_id: 'gpt-5.1' } });
+  });
+
   it('reads PA recommendations and answers one with its choice id', async () => {
     const { f, c } = setup({ items: [{ id: 'r1' }] });
     expect(await c.paInbox!()).toEqual([{ id: 'r1' }]);

@@ -12,6 +12,11 @@ import type { ChatMode } from './chats-home';
 export type Family = 'GPT' | 'Claude';
 const FAMILY: Record<string, Family> = { 'openai-codex': 'GPT', 'claude-code-cli': 'Claude' };
 
+/** The Pi provider behind an engine family, as the engine reports a chat's model. */
+export function providerOfFamily(family: string): string | null {
+  return Object.keys(FAMILY).find((p) => FAMILY[p] === family) ?? null;
+}
+
 /** A choice: a provider Pi lists and one of its model ids, or null for Pi's default on that provider. */
 export type RunPick = { provider: string; id: string | null };
 

@@ -9,11 +9,12 @@
 // - The oversight is what each team's own snapshot reports, read across every project (GET v1/projects/{id}/teams).
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
-import type { Team } from '../../lib/teams-api';
+import type { Model, Team } from '../../lib/teams-api';
 import type { Attention } from './attention';
 import { DecisionCard } from './decision-card';
 import { budgetText, teamManagerState } from './team-model';
-import { newRequestId, type PaGrant, type TeamsClient } from './teams-client';
+import { ModelPicker, providerOfFamily, startArgs, type RunPick } from './run-model';
+import { newRequestId, type PaGrant, type PiModels, type TeamsClient } from './teams-client';
 
 export type PaRow = { projectId: string; projectName: string; team: Team };
 export type PaOverview = {
@@ -39,18 +40,31 @@ export type PaChat = {
   /** The engine's grants, or null while unread. */
   grants: PaGrant[] | null;
   send: (text: string) => Promise<unknown>;
+  /** The model PA's chat is on, as the engine reports it; null until read. */
+  pick?: RunPick | null;
+  /** Pi's models, their names, and why there are none. */
+  models?: Model[];
+  names?: Record<string, string>;
+  modelsProblem?: string | null;
+  /** Moves PA to a model through the chat's own route; Pi's default resolves to the id Pi is set to for that provider. */
+  setModel?: (pick: RunPick) => Promise<unknown>;
 };
 
 /** Opens the engine's PA chat while PA is shown and reads it every two seconds; undefined without a PA route. */
 export function usePaChat(client: TeamsClient | undefined, active: boolean): PaChat | undefined {
   const [chatId, setChatId] = useState<string | null>(null);
-  const [state, setState] = useState<Omit<PaChat, 'send'>>({ status: 'loading', error: null, messages: [], busy: false, grants: null });
+  const [state, setState] = useState<Omit<PaChat, 'send' | 'pick' | 'models' | 'names' | 'modelsProblem' | 'setModel'>>({ status: 'loading', error: null, messages: [], busy: false, grants: null });
+  const [pick, setPick] = useState<RunPick | null>(null);
+  const [catalog, setCatalog] = useState<PiModels | null>(null);
+  const [modelsProblem, setModelsProblem] = useState<string | null>(null);
   const model = useRef<string | null>(null);
   const supported = !!client?.pa && !!client.chats && !!client.sendChat;
   useEffect(() => {
     if (!active || !supported || !client) return;
     let alive = true;
     client.pa!().then((r) => { if (alive) setChatId(r.chatId); }, (e: unknown) => { if (alive) setState((s) => ({ ...s, status: 'failed', error: message(e) })); });
+    if (client.models) void client.models().then((m) => { if (alive) setCatalog(m); }, (e: unknown) => { if (alive) setModelsProblem(message(e)); });
+    else setModelsProblem('This engine does not list Pi\'s models.');
     if (client.paGrants) void client.paGrants().then((grants) => { if (alive) setState((s) => ({ ...s, grants })); }, () => {});
     return () => { alive = false; };
   }, [active, supported, client]);
@@ -59,6 +73,8 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     const chat = (await client.chats()).chats.find((c) => c.id === chatId);
     if (!chat) { setState((s) => ({ ...s, status: 'failed', error: 'The engine does not list the PA chat.' })); return; }
     model.current = chat.model;
+    const provider = providerOfFamily(chat.model);
+    setPick(provider ? { provider, id: chat.model_id ?? null } : null);
     setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text })) }));
   }, [client, chatId]);
   useEffect(() => {
@@ -74,7 +90,21 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     await read().catch(() => {});
     return sent;
   };
-  return { ...state, send };
+  const models: Model[] = catalog ? [...catalog.gpt.map((id) => ({ provider: 'openai-codex', id })), ...catalog.claude.map((id) => ({ provider: 'claude-code-cli', id }))] : [];
+  const names = Object.fromEntries((catalog?.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!]));
+  const problem = modelsProblem ?? (catalog && !models.length ? 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.' : null);
+  const setModel = client!.setChatModel ? async (next: RunPick) => {
+    if (!chatId) throw new Error('PA is not open yet. Try again in a moment.');
+    const [family] = startArgs(next);
+    // The route needs a concrete id, so Pi's default on a provider is sent as the id Pi reports it is set to.
+    const id = next.id ?? (family === 'GPT' ? catalog?.default_gpt : catalog?.default_claude);
+    if (!id) throw new Error('Pi names no default model for this provider.');
+    const done = await client!.setChatModel!(chatId, family, id);
+    model.current = done.model;
+    setPick(next);
+    return done;
+  } : undefined;
+  return { ...state, send, pick, models, names, modelsProblem: problem, setModel };
 }
 
 /** Reads every project's team snapshot while PA is open, and again every ten seconds. */
@@ -174,7 +204,13 @@ function PaComposer({ chat }: { chat?: PaChat }) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
   const open = chat?.status === 'live';
+  const choose = async (next: RunPick) => {
+    if (!chat?.setModel || changing) return;
+    setChanging(true); setProblem(null);
+    try { await chat.setModel(next); } catch (err) { setProblem(message(err)); } finally { setChanging(false); }
+  };
   const reason = !chat ? 'This engine has no PA route, so PA cannot be messaged here.'
     : chat.status === 'failed' ? chat.error ?? 'PA could not be opened.' : chat.status === 'loading' ? 'Opening PA…' : null;
   const submit = async (e?: FormEvent) => {
@@ -199,6 +235,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
         aria-describedby={reason ? 'c-pa-why' : undefined} placeholder={open ? 'Message PA. Enter sends.' : 'PA cannot be messaged.'} />
       <div className="c-crow">
         {reason && <p id="c-pa-why" className="c-meta c-pa-why">{reason}</p>}
+        {open && chat.setModel && <ModelPicker models={chat.models ?? []} names={chat.names} problem={chat.modelsProblem} pick={chat.pick ?? null} onPick={(p) => void choose(p)} disabled={changing} />}
         <Button variant="default" type="submit" disabled={!open || sending || !draft.trim()} {...(reason ? { 'aria-describedby': 'c-pa-why' } : {})}>{sending ? 'Sending…' : 'Send'}</Button>
       </div>
     </form>
