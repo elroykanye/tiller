@@ -42,6 +42,7 @@ it('asks before discarding an unsent message when leaving the session', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }));
   expect(screen.getByRole('dialog', { name: 'Discard session draft' })).toBeInTheDocument();
   expect(back).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Keep editing' })).toHaveFocus(); // the safe choice is the default (Manager, 7 Dec)
   fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
   expect(input).toHaveValue('draft');
 });

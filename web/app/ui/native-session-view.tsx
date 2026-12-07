@@ -98,7 +98,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   return <section aria-label="Pi session" className="c-controls">
     <div className="c-crow"><button className="c-btn" type="button" disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</button><h1>{title}</h1></div>
     {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
-      <button className="c-btn" type="button" onClick={() => setConfirmBack(false)}>Keep editing</button>
+      <button className="c-btn" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</button>
       <button className="c-btn" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</button></div>}
     {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}

@@ -104,7 +104,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
     </div>)}
     {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
       <p>Discard unsaved changes to {closing}?</p>
-      <button type="button" className="c-btn" onClick={() => setClosing(null)}>Keep editing</button>
+      <button type="button" className="c-btn" autoFocus onClick={() => setClosing(null)}>Keep editing</button>
       <button type="button" className="c-btn" onClick={() => close(closing)}>Discard changes</button>
     </div>}
   </section>;

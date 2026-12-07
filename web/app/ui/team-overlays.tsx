@@ -59,7 +59,7 @@ export function ConfirmSheet({ title, children, actions, onClose }: {
         </div>
         <div className="c-muted">{children}</div>
         <div className="c-sheet-foot">
-          <button type="button" className="c-btn" onClick={onClose}>Cancel</button>
+          <button type="button" className="c-btn" autoFocus onClick={onClose}>Cancel</button>
           {actions.map((a) => (
             <button key={a.label} type="button" className={`c-btn${a.primary ? ' c-btn-primary' : ''}`}
               onClick={() => { onClose(); a.onClick(); }}>{a.label}</button>

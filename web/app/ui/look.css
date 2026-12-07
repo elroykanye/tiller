@@ -140,6 +140,7 @@ body { margin: 0; }
 .c-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); }
 .c-card-foot .c-btn { white-space: nowrap; }
 .c-card-q { margin-right: auto; font-size: 12.5px; color: var(--ink-2); }
+.c-btn-danger { /* prototype .btn.danger: a destructive action in red text on the normal button. */ color: var(--red); }
 .c-btn-ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .c-btn-ghost:hover { background: var(--wash); }
 .c-add { color: var(--moss); font-family: var(--mono); }

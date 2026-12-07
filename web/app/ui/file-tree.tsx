@@ -80,7 +80,7 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
     {action && <div role="group" aria-label={label}>
       {action === 'delete' ? <p>Permanently delete {path}{selected?.kind === 'directory' ? ' and everything inside it' : ''}?</p> : <label>{label} <input className="c-field" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>}
       <button className="c-btn" type="button" disabled={busy || !path.trim()} onClick={() => void submit()}>{action === 'create_file' ? 'Create file' : action === 'create_directory' ? 'Create folder' : action === 'delete' ? 'Delete permanently' : 'Rename item'}</button>
-      <button className="c-btn" type="button" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
+      <button className="c-btn" type="button" autoFocus={action === 'delete'} disabled={busy} onClick={() => setAction(null)}>Cancel</button>
     </div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
     <FolderContents key={`${project}:${round}`} project={project} folder="" onOpen={onOpen} onSelect={setSelected} statuses={statuses} />

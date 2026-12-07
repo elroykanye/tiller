@@ -44,6 +44,7 @@ it('keeps an unsaved buffer when switching tabs and confirms before discarding i
   expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
   fireEvent.click(screen.getByRole('button', { name: 'Close a.txt' }));
   expect(screen.getByRole('dialog', { name: 'Discard unsaved changes' })).toHaveTextContent('a.txt');
+  expect(screen.getByRole('button', { name: 'Keep editing' })).toHaveFocus(); // the safe choice is the default (Manager, 7 Dec)
   fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
   expect(screen.getByRole('textbox', { name: 'Editing a.txt' })).toHaveTextContent('unsaved');
 });

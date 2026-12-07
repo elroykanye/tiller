@@ -53,6 +53,7 @@ it('requires confirmation before deleting a selected folder', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'docs' }));
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
   expect(screen.getByText('Permanently delete docs and everything inside it?')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus(); // the safe choice is the default (Manager, 7 Dec)
   expect(request).not.toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' });
   fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
   await vi.waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/tree', { action: 'delete', path: 'docs' }));

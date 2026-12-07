@@ -135,4 +135,17 @@ describe('LanePanel', () => {
     // The provider's own style tag aside, nothing is rendered.
     expect(container.querySelector(':not(style)')).toBeNull();
   });
+
+  // prototype.html:1401: the panel's own Stop now is `btn danger`; the confirm sheet keeps Stop now primary (1376), and its
+  // safe choice, Cancel, takes the focus when it opens (Manager decision (a), 7 Dec).
+  it('draws Stop now as danger, and its confirm focuses Cancel with Stop now still primary', async () => {
+    setup();
+    const stop = screen.getByRole('button', { name: 'Stop now' });
+    expect(stop).toHaveClass('c-btn-danger');
+    expect(stop).not.toHaveClass('c-btn-primary');
+    await userEvent.click(stop);
+    const sheet = screen.getByRole('dialog', { name: /Stop .* now\?/ });
+    expect(within(sheet).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    expect(within(sheet).getByRole('button', { name: 'Stop now' })).toHaveClass('c-btn-primary');
+  });
 });
