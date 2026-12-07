@@ -373,3 +373,9 @@ describe('the New chat button', () => {
     expect(rule).not.toMatch(/color:\s*#/);
   });
 });
+
+describe('the agent row', () => {
+  it('spaces Thinking, the model and the wait apart (native frame working-row, 5afb58f: "Thinking· Claude")', () => {
+    expect(ruleFor(css('look.css'), '.c-working-line')).toMatch(/gap:\s*[1-9]/);
+  });
+});

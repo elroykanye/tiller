@@ -440,6 +440,6 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0;
 }
 .c-working { /* The agent row between Send and the reply (chat.tsx Working): the dots, what the engine reports, the model, the wait. */ margin: 4px 0 10px; color: var(--ink-2); }
-.c-working-line { /* One line, as the channel's "working on it" row. */ display: flex; align-items: center; gap: 0; margin: 0; font-size: 13px; }
+.c-working-line { /* One line, as the channel's "working on it" row; the gap spaces its parts, since a flex item drops leading spaces. */ display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; }
 .c-working-stall { /* A stalled reply: the words and its two actions on one row. */ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .c-working-stall p { /* The stall sentence. */ margin: 0; font-size: 13px; }

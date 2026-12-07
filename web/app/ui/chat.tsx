@@ -164,7 +164,7 @@ export function Working({ model, live, seconds }: { model?: string | null; live?
       {live?.text
         ? <p className="c-say c-working-text">{live.text} {dots}</p>
         : <p className="c-working-line">{dots}<span>{live?.activity || 'Thinking'}</span>
-          {model && <span className="c-meta"> · {model}</span>}{seconds != null && <span className="c-meta"> · {seconds}s</span>}</p>}
+          {model && <span className="c-meta">· {model}</span>}{seconds != null && <span className="c-meta">· {seconds}s</span>}</p>}
     </div>
   );
 }
@@ -184,7 +184,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   conversation: Conversation;
   /** The engine's live report on the running turn: its activity text and the reply so far. */
   live?: LiveReply | null;
-  /** Sends the last message again (POST /api/chats/{id}/messages/{index} action retry); offered once a reply stalls. */
+  /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
   onRetry?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
   hasChanges?: boolean;
