@@ -89,3 +89,18 @@ describe('Settings fits the window (tour run 3: sections taller than the window,
     expect(ruleFor(css('look.css'), '.c-settings-nav')).toMatch(/overflow-y:\s*auto/);
   });
 });
+
+describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "ex", Return wrapped to 4 lines, empty tab badge)', () => {
+  it('keeps the diff column at least 360px wide, and stacks the files above it when the task pane is narrower', () => {
+    expect(ruleFor(css('look.css'), '.c-review')).toMatch(/grid-template-columns:\s*minmax\(0,\s*180px\)\s+minmax\(360px,\s*1fr\)/);
+    expect(ruleFor(css('frame.module.css'), '.body')).toMatch(/container-type:\s*inline-size/);
+    expect(css('look.css')).toMatch(/@container \(max-width: 620px\)\s*\{\s*\.c-review\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  });
+  it('never wraps a review bar button label', () => {
+    expect(ruleFor(css('look.css'), '.c-card-foot .c-btn')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleFor(css('look.css'), '.c-card-foot')).toMatch(/flex-wrap:\s*wrap/);
+  });
+  it('never squeezes a tab badge to an empty circle', () => {
+    expect(ruleFor(css('frame.module.css'), '.tab :global(.mantine-Badge-root)')).toMatch(/flex:\s*none/);
+  });
+});

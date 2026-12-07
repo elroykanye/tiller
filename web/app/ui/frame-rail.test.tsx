@@ -4,6 +4,7 @@
 // from the rail to Settings (the prototype keeps it under Settings).
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
+import { act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import type { Conversation } from './conversation';
@@ -47,7 +48,9 @@ describe('filled panels', () => {
   it.each(['Files', 'Search', 'Changes', 'History', 'Terminal', 'Context', 'Usage'])('%s shows its content, never the slot text, with its title once', async (name) => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={ws} projects={{ list: [{ id: 'p', name: 'p' }], current: 'p', pick: () => {}, added: () => {} }} />);
-    await user.click(within(rail()).getByRole('button', { name }));
+    // Changes is open from the start; clicking its button again would close it (prototype panel toggle).
+    const button = within(rail()).getByRole('button', { name });
+    if (button.getAttribute('aria-pressed') !== 'true') await user.click(button);
     expect(within(side()).queryByText('Coming in this build.')).toBeNull();
     expect(within(side()).getAllByRole('heading', { name })).toHaveLength(1);
   });
@@ -98,5 +101,45 @@ describe('Integrations lives in Settings', () => {
     const settings = screen.getByRole('dialog', { name: 'Settings' });
     await user.click(within(settings).getByRole('tab', { name: 'Integrations' }));
     expect(within(settings).getByRole('tabpanel', { name: 'Integrations' })).toBeInTheDocument();
+  });
+});
+
+// Run 4 item 2 (Manager): at a 900px window the side panel kept ~290px and squeezed the Changes diff to ~100px. As in the
+// prototype (panel(p) toggles), a second click on the open panel's rail button closes it; and when the window narrows
+// below 1000px the side panel folds to the rail so the task keeps the room. A panel opened again there stays open.
+describe('closing the side panel', () => {
+  const setWidth = (w: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: w }); window.dispatchEvent(new Event('resize')); };
+  const sideHeading = () => side().querySelector('h2');
+  it('closes on a second click of its rail button and opens again on a third', async () => {
+    setWidth(1360);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    const files = () => within(rail()).getByRole('button', { name: 'Files' });
+    await user.click(files());
+    expect(files()).toHaveAttribute('aria-pressed', 'true');
+    expect(sideHeading()).toHaveTextContent('Files');
+    await user.click(files());
+    expect(files()).toHaveAttribute('aria-pressed', 'false');
+    expect(sideHeading()).toBeNull();
+    await user.click(files());
+    expect(sideHeading()).toHaveTextContent('Files');
+  });
+  it('folds to the rail when the window narrows below 1000px, and stays open when reopened there', async () => {
+    setWidth(1360);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    expect(sideHeading()).not.toBeNull();
+    act(() => setWidth(900));
+    expect(sideHeading()).toBeNull();
+    expect(railPanels().every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true);
+    await user.click(within(rail()).getByRole('button', { name: 'Usage' }));
+    act(() => setWidth(880));
+    expect(sideHeading()).toHaveTextContent('Usage');
+  });
+  it('starts folded in a window that opens narrow', () => {
+    setWidth(900);
+    render(<CalmFrame workspace={ws} />);
+    expect(sideHeading()).toBeNull();
+    setWidth(1360);
   });
 });

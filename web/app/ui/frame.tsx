@@ -190,6 +190,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [panel, setPanel] = useState<PanelKey>('changes');
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
+  // The side panel on a task: open by default; a second click on its rail button closes it (prototype panel(p)). When the
+  // window narrows below 1000px it folds to the rail so the task keeps the room; a panel opened again there stays open.
+  const [taskPanel, setTaskPanel] = useState(true);
+  useEffect(() => {
+    let wasNarrow = false;
+    const fold = () => { const narrow = window.innerWidth < 1000; if (narrow && !wasNarrow) { setTaskPanel(false); setBoardPanel(false); } wasNarrow = narrow; };
+    fold();
+    window.addEventListener('resize', fold);
+    return () => window.removeEventListener('resize', fold);
+  }, []);
   const [editorRequest, setEditorRequest] = useState<{ path: string; line: number | null; nonce: number } | null>(null);
   const [openEditorFiles, setOpenEditorFiles] = useState<Record<string, string[]>>({});
   const [messageRequest, setMessageRequest] = useState<{ laneId: string; nonce: number } | null>(null);
@@ -438,16 +448,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   useEffect(() => { setCursor(0); }, [query, overlay]);
 
   const onBoard = mainMode === 'board' && team !== null;
-  const panelShown = !onBoard || boardPanel;
+  const panelShown = onBoard ? boardPanel : taskPanel;
   const pickPanel = (key: PanelKey) => {
     chooseDesk('developer');
-    if (!onBoard) { setPanel(key); return; }
+    if (!onBoard) { if (taskPanel && panel === key) { setTaskPanel(false); return; } setPanel(key); setTaskPanel(true); return; }
     if (boardPanel && panel === key && !laneId) { setBoardPanel(false); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
   const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
   // Open a panel in the side, also on the board (a status-bar item or the command menu).
-  const showPanel = (key: PanelKey) => { setPanel(key); setBoardPanel(true); setLaneId(null); };
+  const showPanel = (key: PanelKey) => { setPanel(key); setBoardPanel(true); setTaskPanel(true); setLaneId(null); };
   // Names beside the rail icons, remembered across restarts.
   const [railNames, setRailNames] = useLocalStorage<boolean>({ key: 'tiller.railNames', defaultValue: false, getInitialValueInEffect: false });
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
