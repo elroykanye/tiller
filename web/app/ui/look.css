@@ -261,4 +261,6 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-rhead h3 { margin: 0; font: 600 13px/1.55 var(--mono); }
 .c-rdiff { /* prototype .rdiff: one bordered, rounded block on the surface */ border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
 .c-rbar { /* prototype .rbar: pinned, 10px 22px, on the surface under a hairline */ flex: none; margin: 0; padding: 10px 22px; border-top: 1px solid var(--line); background: var(--surface); }
+.c-rbar > .c-meta { /* the label gives way first, so the buttons stay on the bar's one row (prototype .rbar .lbl) */ flex: 1 1 0; min-width: 120px; }
+.c-rbar > .c-crow-fill { display: none; }
 .c-panel-acts { margin-top: 12px; }
