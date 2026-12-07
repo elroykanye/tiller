@@ -286,6 +286,10 @@ async fn observe(app: &Arc<App>, mut w: Watch, now: u64) {
         {
             w.delivered = true;
             let _ = save(app, &w);
+            drop(_guard);
+            if app.engine.native_registry().get(&w.chat).is_ok() {
+                super::native_sessions::wake_addressed(app, &w.chat).await;
+            }
         }
     }
 }
@@ -342,4 +346,37 @@ async fn bucket_status(
     let time: String = serde_json::from_slice(&output.stdout)
         .map_err(|_| "S3 did not return an object modification time.")?;
     Ok(Some(("Object present in S3".into(), time)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiller_providers::PiRuntime;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn completed_watch_wakes_an_unattended_native_session() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let chat = new_chat(session.id.clone(), Some("p".into()));
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
+        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let fake_pi = runtime.path().join("record-pi.sh");
+        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/watch-started\"\n").unwrap();
+        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let watch = Watch { id: Uuid::new_v4(), chat: session.id.clone(), project: "p".into(), repository: "fixture/repo".into(), kind: "review".into(), number: 1, target: String::new(), start: 1, deadline: 2, interval: 30_000, next: 1, outcome: Some("Fixture event".into()), source_at: None, observed: Some(2), delivered: false, problem: None };
+        let watch_id = watch.id;
+        save(&runner.app, &watch).unwrap();
+        observe(&runner.app, watch, 2).await;
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(format!("watch:{watch_id}.json"));
+        assert!(mailbox.is_file(), "the result should reach the session mailbox");
+        let started = project.path().join("watch-started");
+        timeout(Duration::from_secs(3), async {
+            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.expect("the watch should wake an unattended session");
+        assert_eq!(fs::read_to_string(started).unwrap(), "headless");
+    }
 }
