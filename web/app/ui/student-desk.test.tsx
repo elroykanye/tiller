@@ -27,10 +27,11 @@ it('records an answer against the current attempt and displays the source explan
 });
 
 it('shows saved answers and explanations in study history', async () => {
-  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: null, attempt: '', grades: [], practice_history: [{ question: 'The sky is ____', answer: 'blue', explanation: 'The sky is blue.', assessment: 'got-it', reviewDate: '2027-01-01' }] });
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: null, attempt: '', grades: [], practice_history: [{ question: 'The sky is ____', answer: 'blue', explanation: 'The sky is blue.', source: { file: 'notes.pdf', locator: { page: 3, span: 'Lines 1–2' } }, assessment: 'got-it', reviewDate: '2027-01-01' }] });
   render(<StudentDesk project="p" />);
   expect(await screen.findByText('Your answer: blue')).toBeInTheDocument();
   expect(screen.getByText('Source explanation: The sky is blue.')).toBeInTheDocument();
+  expect(screen.getByText('notes.pdf · Page 3 · Lines 1–2')).toBeInTheDocument();
 });
 
 it('checks a quiz answer instead of asking for a self-assessment', async () => {

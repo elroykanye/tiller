@@ -6,7 +6,7 @@ import { FileTree } from './file-tree';
 
 type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string; page?: number } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
-type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; review_cards?: Record<string, { due: string; card: Card }>; practice_history?: { question: string; answer?: string; explanation?: string; assessment: string; reviewDate: string }[] };
+type Book = { deck: { title: string; cards: Card[] } | null; attempt: string; grades: Grade[]; review_cards?: Record<string, { due: string; card: Card }>; practice_history?: { question: string; answer?: string; explanation?: string; source?: Card['source']; assessment: string; reviewDate: string }[] };
 
 export function StudentDesk({ project }: { project: string }) {
   const generation = useRef(0);
@@ -64,6 +64,6 @@ export function StudentDesk({ project }: { project: string }) {
         </article>;
       })}
     </section>}
-    {book?.practice_history && book.practice_history.length > 0 && <section aria-label="Study history"><h2>Study history</h2><ul>{book.practice_history.map((item, index) => <li key={index}><p>{item.question} · {item.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {item.reviewDate}</p>{item.answer && <p>Your answer: {item.answer}</p>}{item.explanation && <p>Source explanation: {item.explanation}</p>}</li>)}</ul></section>}
+    {book?.practice_history && book.practice_history.length > 0 && <section aria-label="Study history"><h2>Study history</h2><ul>{book.practice_history.map((item, index) => <li key={index}><p>{item.question} · {item.assessment === 'got-it' ? 'Got it' : 'Review again'} · Next review {item.reviewDate}</p>{item.answer && <p>Your answer: {item.answer}</p>}{item.explanation && <p>Source explanation: {item.explanation}</p>}{item.source?.file && <p className="c-meta">{item.source.file}{item.source.locator?.page ? ` · Page ${item.source.locator.page}` : ''}{item.source.locator?.span ? ` · ${item.source.locator.span}` : ''}</p>}</li>)}</ul></section>}
   </section>;
 }

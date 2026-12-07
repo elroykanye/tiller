@@ -7107,6 +7107,7 @@ mod research_desk_route_tests {
         let book = post(address, json!({"action":"grade","attempt":book["attempt"],"card":card["id"],"assessment":"got-it","answer":"incorrect-answer"})).await;
         assert_eq!(book["grades"][0]["assessment"], "review");
         assert_eq!(book["practice_history"][0]["answer"], "incorrect-answer");
+        assert_eq!(book["practice_history"][0]["source"]["file"], "notes.txt");
         server.abort();
     }
 }
