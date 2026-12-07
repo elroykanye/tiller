@@ -2799,7 +2799,7 @@ pub(super) async fn settled(
     entry: &str,
     aborted: bool,
     reply: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let reg = app.engine.native_registry();
     let path = reg
         .directory(source)
@@ -2807,19 +2807,19 @@ pub(super) async fn settled(
         .join("team-binding.json");
     let binding: Binding = match fs::File::open(path) {
         Ok(f) => serde_json::from_reader(f).map_err(|_| "Invalid team binding")?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
     let Some(lane) = binding.lane else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(claim) = key.strip_prefix("peer:") else {
-        return Ok(());
+        return Ok(None);
     };
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
     let t = match store.team(&binding.project, &binding.team) {
         Ok(t) => t,
-        Err(Error::Missing(_)) => return Ok(()),
+        Err(Error::Missing(_)) => return Ok(None),
         Err(e) => return Err(format!("{e:?}")),
     };
     let Some(task) = t["tasks"]
@@ -2828,20 +2828,91 @@ pub(super) async fn settled(
         .iter()
         .find(|t| t["claim"] == claim && t["laneId"] == lane)
     else {
-        return Ok(());
+        return Ok(None);
     };
     let report = &task["report"];
-    let outcome = if aborted {
+    let mut outcome = if aborted {
         tiller_teams::Outcome::Interrupted
     } else {
         serde_json::from_value(report["outcome"].clone()).unwrap_or(tiller_teams::Outcome::Blocked)
     };
     let native = reg.get(source).map_err(|e| e.to_string())?;
+    let mut gate_failure = None;
+    if matches!(
+        outcome,
+        tiller_teams::Outcome::Complete | tiller_teams::Outcome::ReadyForReview
+    ) {
+        let lane_project = t["lanes"].as_array().into_iter().flatten()
+            .find(|item| item["id"]==lane).and_then(|item|item["projectId"].as_str())
+            .unwrap_or(&binding.project).to_owned();
+        let config = project_gate::read(app, &lane_project);
+        let checked = match config {
+            Ok(None) => None,
+            Ok(Some(gate)) => {
+                let mut result = project_gate::execute(
+                    &gate,
+                    &native.cwd,
+                    Duration::from_secs(gate.timeout_seconds),
+                )
+                .await
+                .unwrap_or_else(|e| project_gate::GateResult {
+                    passed: false,
+                    exit_code: None,
+                    timed_out: false,
+                    output: e,
+                });
+                if project_gate::read(app, &lane_project)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    != Some(&gate)
+                {
+                    result.passed = false;
+                    result.output = "gate configuration changed during verification".into();
+                }
+                Some(result)
+            }
+            Err(e) => Some(project_gate::GateResult {
+                passed: false,
+                exit_code: None,
+                timed_out: false,
+                output: e,
+            }),
+        };
+        if let Some(result) = checked {
+            ledger::append(&app.runtime, &[json!({"at":evidence_now(),"entity":"project_gate","action":"verify","project":lane_project,"team":binding.team,"chat":source,"entry":entry,"task":task["id"],"claim":claim,"exitCode":result.exit_code,"timedOut":result.timed_out,"passed":result.passed,"output":result.output})]).map_err(|e|e.to_string())?;
+            if !result.passed {
+                gate_failure = Some(result.reason());
+                outcome = tiller_teams::Outcome::Blocked;
+            }
+        }
+    }
+
     let history = reg.entries(source).map_err(|e| e.to_string())?;
     let changes = edit_counts(&history, entry, key);
-    let visual_required=verified_edits(&history,entry,key).is_some_and(|edits|edits.iter().any(|edit|
-        edit["message"]["details"]["verified"]["path"].as_str().and_then(|path|FsPath::new(path).extension()).and_then(|ext|ext.to_str())
-            .is_some_and(|ext|matches!(ext.to_ascii_lowercase().as_str(),"html"|"htm"|"tsx"|"jsx"|"vue"|"svelte"|"css"|"scss"|"less"|"svg"))));
+    let visual_required = verified_edits(&history, entry, key).is_some_and(|edits| {
+        edits.iter().any(|edit| {
+            edit["message"]["details"]["verified"]["path"]
+                .as_str()
+                .and_then(|path| FsPath::new(path).extension())
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "html"
+                            | "htm"
+                            | "tsx"
+                            | "jsx"
+                            | "vue"
+                            | "svelte"
+                            | "css"
+                            | "scss"
+                            | "less"
+                            | "svg"
+                    )
+                })
+        })
+    });
     let (branch, commit) = tokio::join!(
         project::current_branch(&native.cwd),
         project::revision(&native.cwd, "HEAD")
@@ -2869,13 +2940,13 @@ pub(super) async fn settled(
         claim: claim.into(),
         entry_id: entry.into(),
         outcome,
-        summary: report["summary"]
-            .as_str()
+        summary: gate_failure.as_deref().or_else(|| report["summary"].as_str())
             .unwrap_or(reply)
             .chars()
             .take(8000)
             .collect(),
         commit: commit.ok(),
+        gate_failure: gate_failure.clone(),
     };
     record(
         app,
@@ -2884,6 +2955,35 @@ pub(super) async fn settled(
         &format!("settled-{claim}"),
         result,
     )?;
+    Ok(gate_failure)
+}
+
+/// Recheck the currently configured gate before accepting a saved checkpoint.
+pub(super) async fn recheck_gate(app: &App, team: &str, task: &Value, _project: &str, cwd: &FsPath) -> Result<(), String> {
+    let point = &task["checkpoint"];
+    let session = point["sessionId"].as_str().ok_or("The task has no Pi session")?;
+    let entry = point["entryId"].as_str().ok_or("The task has no checkpoint")?;
+    let claim = point["claim"].as_str().ok_or("The task has no claim")?;
+    let task_id = task["id"].as_str().ok_or("The task has no ID")?;
+    let dir = app.engine.native_registry().directory(session).map_err(|e|e.to_string())?;
+    let binding: Binding = serde_json::from_slice(&fs::read(dir.join("team-binding.json")).map_err(|_|"The task has no team binding")?).map_err(|_|"Invalid team binding")?;
+    if binding.team != team { return Err("The task belongs to a different team".into()); }
+    let lane = binding.lane.ok_or("The task has no lane")?;
+    let board=Store::open(&app.runtime.join("teams")).and_then(|s|s.team(&binding.project,team)).map_err(|e|format!("{e:?}"))?;
+    let project=board["lanes"].as_array().into_iter().flatten().find(|item|item["id"]==lane)
+        .and_then(|item|item["projectId"].as_str()).unwrap_or(&binding.project);
+    let Some(gate) = project_gate::read(app, project)? else { return Ok(()); };
+    let mut result = project_gate::execute(&gate,cwd,Duration::from_secs(gate.timeout_seconds)).await
+        .unwrap_or_else(|output| project_gate::GateResult {passed:false,exit_code:None,timed_out:false,output});
+    if project_gate::read(app,project).ok().flatten().as_ref()!=Some(&gate) {
+        result.passed=false; result.output="gate configuration changed during verification".into();
+    }
+    ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"project_gate","action":"acceptance verification","project":project,"team":team,"chat":session,"entry":entry,"task":task_id,"claim":claim,"exitCode":result.exit_code,"timedOut":result.timed_out,"passed":result.passed,"output":result.output})]).map_err(|e|e.to_string())?;
+    if !result.passed {
+        let reason=result.reason();
+        record(app,&binding.project,team,&format!("gate-acceptance-{claim}-{entry}"),tiller_teams::RuntimeEvent::GateFailed {lane_id:lane,task_id:task_id.into(),session_id:session.into(),entry_id:entry.into(),claim:claim.into(),reason:reason.clone()})?;
+        return Err(reason);
+    }
     Ok(())
 }
 

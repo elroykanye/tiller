@@ -14,7 +14,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
     signal?.addEventListener('abort',cancel,{once:true});
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
-    socket.setTimeout(['review_record','verdict_run','team_verify','prepare_npm_dependencies','script_run'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
+    socket.setTimeout(['delivery_settled','team_review'].includes(operation)?3700000:['review_record','verdict_run','team_verify','prepare_npm_dependencies','script_run'].includes(operation)?900000:8000,()=>socket.destroy(Error('Tiller service timed out.')));
     socket.on('error',reject);
     socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{

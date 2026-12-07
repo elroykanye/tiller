@@ -145,11 +145,25 @@ pub(super) async fn verify_task_acceptance(app: &App, team: &str, task: &Value) 
     let native=registry.get(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
     let directory=registry.directory(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
     let project=fs::read_to_string(directory.join("project-id")).map_err(|_|conflict("The task has no project binding."))?;
-    let root=active_working_folder(app,&project,"").await?;
-    if root!=native.cwd || root.to_str()!=point["cwd"].as_str() {return Err(conflict("The task working folder changed."));}
+    let project_root=active_working_folder(app,&project,"").await?;
+    let root=native.cwd.clone();
+    if root.to_str()!=point["cwd"].as_str() {return Err(conflict("The task working folder changed."));}
+    if root!=project_root {
+        async fn common(dir:&FsPath)->Option<PathBuf> {
+            let out=tokio::process::Command::new("git").args(["rev-parse","--path-format=absolute","--git-common-dir"]).current_dir(dir).output().await.ok()?;
+            if !out.status.success() {return None;}
+            PathBuf::from(String::from_utf8(out.stdout).ok()?.trim()).canonicalize().ok()
+        }
+        let (worktree,project)=tokio::join!(common(&root),common(&project_root));
+        if worktree.is_none() || worktree!=project { return Err(conflict("The task working folder is not a worktree of this project.")); }
+    }
     if project::revision(&root,"HEAD").await.map_err(conflict)?!=commit
         || !project::clean_checkout(&root).await.map_err(conflict)?
     {return Err(conflict("The task files or commit changed after the checkpoint. Verify the current work first."));}
+    super::teams::recheck_gate(app,team,task,&project,&native.cwd).await.map_err(conflict)?;
+    if project::revision(&root,"HEAD").await.map_err(conflict)?!=commit || !project::clean_checkout(&root).await.map_err(conflict)? {
+        return Err(conflict("The project gate changed the task files or commit. Verify the current work first."));
+    }
     let ticket=task["sourceRef"].as_str().filter(|s|!s.trim().is_empty()).or_else(||task["id"].as_str())
         .ok_or_else(||conflict("The task has no ticket or ID."))?;
     if !passing_verdict(app,&project,ticket,commit,&root).await? {

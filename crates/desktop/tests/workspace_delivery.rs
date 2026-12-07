@@ -251,6 +251,15 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
     run_managed_chat_fixture("manager_plan_mode_requires_approval_before_dispatch", ManagedFixture::ManagerPlan);
 }
 
+#[test]
+fn team_gate_success_is_offered_after_real_pi_work() { run_managed_chat_fixture("team_gate_success_is_offered_after_real_pi_work", ManagedFixture::TeamHumanReview); }
+#[test]
+fn team_gate_acceptance_succeeds_on_real_pi() { run_managed_chat_fixture("team_gate_acceptance_succeeds_on_real_pi", ManagedFixture::TeamAutoReview); }
+#[test]
+fn team_gate_failure_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_failure_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
+#[test]
+fn team_gate_timeout_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_timeout_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
     SkillToggle,
@@ -303,6 +312,7 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
         return;
     }
     let root = tempfile::tempdir().unwrap();
+    if test_name.starts_with("team_gate_") { fs::write(root.path().join("gate-case"), test_name).unwrap(); }
     let agent = root.path().join("empty-pi-agent");
     fs::create_dir(&agent).unwrap();
     let claude = root.path().join("fixture-claude-auth");
@@ -2534,6 +2544,18 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         }
     }
     let project = request(router, "/api/projects", Some(json!({"path":folder,"check":"grep -q 'Hello, World!' hello-world.html"}))).await;
+    let gate_case=fs::read_to_string(root.join("gate-case")).ok();
+    if let Some(case)=&gate_case {
+        let script=root.join("fake-gate.sh");
+        let body=if case.contains("timeout") {"sleep 10\n"} else if case.contains("failure") {"printf 'fixture gate failed\\n'; exit 1\n"} else {"test -f hello-world.html || exit 3; printf 'fixture gate passed\\n'\n"};
+        fs::write(&script,body).unwrap();
+        let path=format!("/api/projects/{}/gate",project["id"].as_str().unwrap());
+        assert!(request(router,&path,None).await["gate"].is_null());
+        let response=router.clone().oneshot(Request::builder().uri(&path).method("PUT").header("origin",ORIGIN).header("content-type","application/json").body(Body::from(json!({"command":"/bin/sh","args":[script],"timeoutSeconds":1}).to_string())).unwrap()).await.unwrap();
+        assert!(response.status().is_success(), "gate PUT: {}", response.status());
+        assert_eq!(request(router,&path,None).await["gate"]["command"],"/bin/sh");
+    }
+
     let review_project=if cross {request(router,"/api/projects",Some(json!({"path":working,"check":"grep -q 'Hello, World!' hello-world.html"}))).await}else{project.clone()};
     let url = format!("/api/v1/projects/{}/teams", project["id"].as_str().unwrap());
     let commands = format!("{url}/commands");
@@ -2548,7 +2570,7 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     spec["lanes"].as_array_mut().unwrap().truncate(1);
     spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
     spec["lanes"][0]["mode"] = json!(if git||packages {"allow_all"}else{"allow_edits"});
-    spec["lanes"][0]["environment"] = json!("project");
+    spec["lanes"][0]["environment"] = json!(if gate_case.as_ref().is_some_and(|case| !case.contains("acceptance")) {"worktree"} else {"project"});
     if cross {spec["lanes"][0]["projectId"]=review_project["id"].clone();}
     let created = request(router, &commands, Some(json!({"requestId":"new-chat-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
@@ -2624,6 +2646,24 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         let failed = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|item|
             item["from"]==team["lanes"][0]["session"]["id"] && item["kind"]=="error" && item["text"].as_str().is_some_and(|text|text.contains("Fixture provider rejected lane request")))).await;
         assert!(failed["channel"].as_array().unwrap().iter().any(|item|item["kind"]=="error" && item["entryId"].is_string()));
+        return;
+    }
+    if let Some(case)=gate_case.as_ref().filter(|case| !case.contains("acceptance")) {
+        let failed=case.contains("failure") || case.contains("timeout");
+        let result=wait_team(router,&url,|team| if failed {team["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="gate_failure" && i["status"]=="pending")} else {team["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="task_review" && i["status"]=="pending")}).await;
+        let cwd=result["tasks"][0]["checkpoint"]["cwd"].as_str().unwrap();
+        assert_ne!(std::path::Path::new(cwd),working);
+        assert!(std::path::Path::new(cwd).join("hello-world.html").exists());
+        let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
+        let gate=ledger.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok()).find(|v|v["entity"]=="project_gate").expect("gate missing from ledger");
+        assert_eq!(gate["passed"],!failed);
+        if failed {
+            let expected=if case.contains("timeout") {"gate failed: timed out"} else {"gate failed: fixture gate failed"};
+            assert_eq!(result["tasks"][0]["state"],"blocked");
+            assert!(result["channel"].as_array().unwrap().iter().any(|i|i["text"]==expected));
+            assert!(result["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="gate_failure" && i["title"]==expected));
+            assert_eq!(gate["timedOut"],case.contains("timeout"));
+        } else { assert_eq!(result["tasks"][0]["state"],"ready_for_review"); assert_eq!(gate["exitCode"],0); }
         return;
     }
     let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
@@ -2753,6 +2793,12 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
             assert_eq!(record["by"],"manager");
             assert_eq!(record["acceptedBySessionId"],manager);
             assert!(record["acceptanceEntryId"].is_string());
+            if gate_case.as_ref().is_some_and(|case|case.contains("acceptance")) {
+                let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
+                let gates:Vec<Value>=ledger.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|row|row["entity"]=="project_gate").collect();
+                assert!(gates.iter().any(|row|row["action"]=="verify" && row["passed"]==true));
+                assert!(gates.iter().any(|row|row["action"]=="acceptance verification" && row["passed"]==true));
+            }
             return;
         }
         if let Some(decision)=decision {

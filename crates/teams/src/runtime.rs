@@ -188,7 +188,10 @@ pub enum RuntimeEvent {
         outcome: Outcome,
         summary: String,
         commit: Option<String>,
+        #[serde(default)]
+        gate_failure: Option<String>,
     },
+    GateFailed { lane_id: String, task_id: String, session_id: String, entry_id: String, claim: String, reason: String },
     Problem {
         lane_id: Option<String>,
         reason: String,
@@ -1115,6 +1118,7 @@ pub(crate) fn apply(
             outcome,
             summary,
             commit,
+            gate_failure,
         } => {
             let fallback_policy =
                 team["state"] == "active" && team["limits"]["exhaustion"] == "smaller";
@@ -1167,7 +1171,9 @@ pub(crate) fn apply(
             t["checkpoint"] = json!({"cwd":cwd,"sessionId":session_id,"claim":claim,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
             t["claim"] = Value::Null;
             t["progress"] = json!(summary);
-            if waiting && !stopped {
+            if gate_failure.is_some() {
+                t["state"] = json!("blocked");
+            } else if waiting && !stopped {
                 t["state"] = json!("blocked");
                 t["waitingForDecision"] = json!(true);
                 t["decisionIds"] = json!(decisions);
@@ -1200,6 +1206,40 @@ pub(crate) fn apply(
                 });
             }
             note(team, &session_id, "team", &summary, at, Some(&task_id));
+            if let Some(reason) = gate_failure {
+                return apply(team, RuntimeEvent::GateFailed {lane_id, task_id, session_id, entry_id, claim, reason}, 0, at);
+            }
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::GateFailed {
+            lane_id,
+            task_id,
+            session_id,
+            entry_id,
+            claim,
+            reason,
+        } => {
+            let t = find(team, "tasks", &task_id)?;
+            if t["checkpoint"]["sessionId"] != session_id
+                || t["checkpoint"]["entryId"] != entry_id
+                || t["checkpoint"]["claim"] != claim
+                || !matches!(t["state"].as_str(), Some("blocked" | "ready_for_review"))
+            {
+                return Err(conflict("Gate result belongs to a different checkpoint"));
+            }
+            t["progress"] = json!(reason);
+            t["state"] = json!("blocked");
+            for item in team["inbox"].as_array_mut().unwrap() {
+                if item["kind"] == "task_review" && item["taskId"] == task_id && item["status"] == "pending" { item["status"] = json!("superseded"); }
+            }
+            let l = find(team, "lanes", &lane_id)?;
+            if l["session"]["id"] != session_id || !l["taskId"].is_null() {
+                return Err(conflict("Gate result belongs to a different lane"));
+            }
+            l["state"] = json!("needs_you");
+            note(team, "service", "team", &reason, at, Some(&task_id));
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            team["inbox"].as_array_mut().unwrap().push(json!({"id":id(),"kind":"gate_failure","status":"pending","at":at,"sessionId":session_id,"entryId":entry_id,"taskId":task_id,"laneId":lane_id,"title":reason,"proposed":reason,"tried":"Project gate failed.","recommendation":"Fix the gate failure and retry the task.","choices":[{"id":"acknowledge","label":"Acknowledge"}]}));
             Ok(("task", task_id))
         }
         RuntimeEvent::Problem { lane_id, reason } => {
@@ -1309,12 +1349,45 @@ mod fallback_tests {
     }
 
     #[test]
+    fn failed_gate_blocks_work_and_creates_channel_and_needs_you_card() {
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"channel":[],"inbox":[],"lanes":[{"id":"lane","state":"idle","taskId":null,"session":{"id":"pi"}}],"tasks":[{"id":"task","state":"blocked","laneId":"lane","checkpoint":{"entryId":"entry","sessionId":"pi","claim":"claim"}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::GateFailed {
+                lane_id: "lane".into(),
+                task_id: "task".into(),
+                session_id: "pi".into(),
+                claim: "claim".into(),
+                entry_id: "entry".into(),
+                reason: "gate failed: fixture failure".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "blocked");
+        assert_eq!(team["channel"][0]["text"], "gate failed: fixture failure");
+        assert_eq!(team["inbox"][0]["kind"], "gate_failure");
+        assert_eq!(team["inbox"][0]["title"], "gate failed: fixture failure");
+        assert_eq!(team["inbox"][0]["status"], "pending");
+    }
+
+    #[test]
+    fn failed_acceptance_gate_supersedes_review_and_blocks_checkpoint() {
+        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"channel":[],"inbox":[{"id":"review","kind":"task_review","taskId":"task","status":"pending"}],"lanes":[{"id":"lane","state":"idle","taskId":null,"session":{"id":"pi"}}],"tasks":[{"id":"task","state":"ready_for_review","laneId":"lane","checkpoint":{"entryId":"entry","sessionId":"pi","claim":"claim"}}]});
+        apply(&mut team,RuntimeEvent::GateFailed{lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),claim:"claim".into(),entry_id:"entry".into(),reason:"gate failed: changed".into()},0,"now").unwrap();
+        assert_eq!(team["tasks"][0]["state"],"blocked");
+        assert_eq!(team["inbox"][0]["status"],"superseded");
+        assert_eq!(team["inbox"][1]["kind"],"gate_failure");
+    }
+
+    #[test]
     fn lane_cannot_declare_its_own_work_complete_without_review() {
         let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC","exhaustion":"pause"},
             "budget":{},"channel":[],"inbox":[],"lanes":[{"id":"lane","state":"running","taskId":"task",
             "session":{"id":"pi","cwd":"/project","model":{"provider":"test","id":"model"}}}],
             "tasks":[{"id":"task","state":"running","claim":"claim","laneId":"lane"}]});
-        apply(&mut team,RuntimeEvent::Settled {lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),entry_id:"entry".into(),claim:"claim".into(),outcome:Outcome::Complete,summary:"Implemented".into(),commit:Some("abc".into())},0,"now").unwrap();
+        apply(&mut team,RuntimeEvent::Settled {lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),entry_id:"entry".into(),claim:"claim".into(),outcome:Outcome::Complete,summary:"Implemented".into(),commit:Some("abc".into()),gate_failure:None},0,"now").unwrap();
         assert_eq!(team["tasks"][0]["state"],"ready_for_review");
         assert_eq!(team["tasks"][0]["checkpoint"]["entryId"],"entry");
     }
@@ -1449,6 +1522,7 @@ mod fallback_tests {
                     outcome: Outcome::Interrupted,
                     summary: "Paused mid-task".into(),
                     commit: None,
+                    gate_failure: None,
                 },
                 0,
                 "now",

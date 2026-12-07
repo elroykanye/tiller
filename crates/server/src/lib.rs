@@ -15,6 +15,7 @@ mod hooks;
 mod image_reference;
 mod integration_reference;
 mod ledger;
+mod project_gate;
 mod native_protocol;
 mod npm_dependencies;
 mod native_sessions;
@@ -7209,6 +7210,7 @@ impl Runner {
                 get(get_harness_settings).post(set_harness_settings),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
+            .route("/api/projects/{id}/gate", get(project_gate::get).put(project_gate::set))
             .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
             .route("/api/projects/{id}/find-files", get(find_project_files))
             .route("/api/projects/{id}/tree-status", get(project_tree_status))

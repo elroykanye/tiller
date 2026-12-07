@@ -1189,13 +1189,16 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && !personal_assistant::valid_mail(app,source,target,key,&original)
                 && !team_links::valid_mail(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
             let body=text("reply")?;
-            let completed = !turn_denied && args["aborted"] == false
+            let mut completed = !turn_denied && args["aborted"] == false
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")
                 && active_delivery.is_some_and(|active| active["id"] == event["id"])
                 && event["details"]["origin_entry"] == original["origin_entry"];
+            let mut gate_failure = None;
             if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
-                super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or("")).await?;
+                gate_failure = super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or("")).await?;
+                if gate_failure.is_some() { completed = false; }
             }
+            let body = gate_failure.as_deref().unwrap_or(body);
             let can_return = completed
                 && assignment_is_current(&registry,&original,event,source,&session.cwd,evidence_now())
                 && original["delivery"]["task"].as_str().is_some_and(peer_key);
