@@ -315,8 +315,9 @@
     // menu items and list rows (a task, a file, a card) are rows by design and are left out.
     const wide = [];
     for (const b of document.querySelectorAll('button, summary, [role="button"]')) {
-      if (!visible(b) || tourOwned(b) || b.matches('[role="tab"], [role="option"], [role="menuitem"], [role="radio"], [role="switch"]')) continue;
-      if (b.closest('nav[aria-label="Tasks"], [role="listbox"], [role="menu"], [role="tablist"], .c-rf, .c-bc, .c-bl, .c-diff, [data-lane]')) continue;
+      if (!visible(b) || tourOwned(b) || b.matches('[role="tab"], [role="option"], [role="menuitem"], [role="radio"], [role="switch"], [role="checkbox"], [role="treeitem"], details > summary')) continue;
+      // Rows by design: lists of tasks, files and steps; the lane panel's control grid fills its cells (prototype .lp).
+      if (b.closest('nav, ul, ol, [role="listbox"], [role="menu"], [role="tablist"], [role="tree"], .c-rf, .c-bc, .c-bl, .c-diff, .c-lp-ctl, [data-lane]')) continue;
       const text = b.textContent.trim();
       if (!text) continue;
       const r = b.getBoundingClientRect(), s = getComputedStyle(b), parent = b.parentElement;
