@@ -80,6 +80,7 @@ fn smoke(folder: &std::path::Path) {
     let result = Rc::new(RefCell::new(None));
     let response = Rc::clone(&result);
     let frame_window = window.clone();
+    let recommend_dir = state_dir.clone();
     let point_window = window.clone();
     let tooltip_failures: Rc<RefCell<Vec<String>>> = Default::default();
     let tooltips_seen = Rc::clone(&tooltip_failures);
@@ -128,6 +129,19 @@ fn smoke(folder: &std::path::Path) {
             if let Some(keys) = body.strip_prefix("TYPE ") {
                 let keys = keys.to_owned();
                 std::thread::spawn(move || real_type(&keys));
+                return;
+            }
+            // PARECOMMEND <projectId> writes one labelled fixture recommendation where the engine keeps PA's
+            // (pa_recommendations.rs path(): <runtime>/pa-recommendations/<id>.json), as PA's propose tool would, so the
+            // smoke can show its card. Only a PA session proposes in the product; this is test data in the smoke's own state.
+            if let Some(project) = body.strip_prefix("PARECOMMEND ") {
+                let folder = recommend_dir.join("pa-recommendations");
+                fs::create_dir_all(&folder).unwrap();
+                let id = "5e0c0000-0000-4000-8000-000000000001";
+                let row = serde_json::json!({"id":id,"sessionId":"5e0c0000-0000-4000-8000-000000000002","entryId":"smoke-entry",
+                    "projectId":project,"reason":"Smoke fixture: written by the native smoke to show a recommendation card.",
+                    "spec":{"name":"Smoke fixture team"},"status":"pending","recommended":"approve","createdAtMs":0});
+                fs::write(folder.join(format!("{id}.json")), serde_json::to_vec(&row).unwrap()).unwrap();
                 return;
             }
             // KEY <chord> presses one key through XTest (X keysym names, "shift+Tab"), as the tour does: a native <select>

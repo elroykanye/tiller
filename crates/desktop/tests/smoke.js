@@ -156,6 +156,38 @@ async function realInput() {
   trace('Real pointer input: New task, its Close, the bell (centre and edge), the theme toggle (edge and centre), the chip and an outside dismiss, the Files rail button and Settings all reacted');
 }
 
+// Row 4: PA is the engine's own chat (GET /api/pa). A real message is sent from its composer and the engine records it on
+// the PA chat; a recommendation (a labelled smoke fixture written where the engine keeps PA's) pops up as a card and stays
+// in Needs you, with the engine's own choices. It is left unanswered: only a real PA session can receive the decision.
+async function paSmoke() {
+  const main = document.querySelector('main');
+  await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar');
+  const box = await waitFor(() => { const b = main.querySelector('textarea[aria-label="Message PA"]'); return b && (!b.disabled || main.querySelector('#c-pa-why')?.textContent !== 'Opening PA…') && b; }, 'PA did not open', 200);
+  if (box.disabled) throw Error('PA could not be opened: ' + (main.querySelector('#c-pa-why')?.textContent ?? 'no reason shown'));
+  const pa = await (await fetch('/api/pa')).json();
+  const text = 'Smoke: which teams are working?';
+  inputValue(box, text);
+  await realClick(named(main, 'button', 'Send'), 'Send to PA');
+  const chatOf = async () => (await (await fetch('/api/state')).json()).chats.find(c => c.id === pa.chatId);
+  let chat = null;
+  for (let i = 0; i < 60 && !chat?.messages.some(m => m.text === text); i++) { chat = await chatOf(); if (!chat?.messages.some(m => m.text === text)) await pause(250); }
+  if (!chat?.messages.some(m => m.text === text)) throw Error('The engine did not record the message on the PA chat: ' + (main.querySelector('[role="alert"]')?.textContent ?? JSON.stringify(chat?.messages ?? null)));
+  await waitFor(() => main.querySelector('[role="log"][aria-label="PA conversation"]')?.textContent.includes(text), 'The PA conversation does not show the sent message', 100);
+  trace(`PA chat ${pa.chatId} (${chat.model}): the engine recorded "${text}"; ${chat.messages.length} messages, busy ${chat.busy}`);
+  await shot('pa-chat');
+  const projectId = new URLSearchParams(location.search).get('project');
+  window.ipc.postMessage('PARECOMMEND ' + projectId);
+  const popup = await waitFor(() => { const d = document.querySelector('[role="dialog"][aria-label="A decision for you"]'); return d?.querySelector('article[aria-label="Create Smoke fixture team?"]') && d; }, 'The PA recommendation did not pop up as a card', 150);
+  if (!/PA asks/.test(popup.textContent) || !named(popup, 'button', 'Create team') || !named(popup, 'button', 'Do not create')) throw Error('The PA card lacks its asker or the engine\'s choices: ' + popup.textContent);
+  await shot('pa-recommendation-card');
+  await realClick(named(popup, 'button', 'Later'), 'Later on the PA card');
+  await realClick(document.querySelector('button[aria-label$="need you"]'), 'the bell');
+  const needs = await waitFor(() => sheet('Needs you')?.querySelector('article[aria-label="Create Smoke fixture team?"]') && sheet('Needs you'), 'Needs you does not list the PA recommendation');
+  await shot('pa-needs-you');
+  await realClick(named(needs, 'button', 'Close'), 'Close on Needs you');
+  trace('PA recommendation (smoke fixture) popped up from PA with Create team / Do not create and stays in Needs you');
+}
+
 const menuItem = (menu, start) => [...menu.querySelectorAll('[role="menuitem"]')].find(i => i.textContent.startsWith(start));
 
 async function addProject(path, browse) {
@@ -267,12 +299,35 @@ async function calmSmoke() {
   }, 'Connectors did not read the engine\'s accounts', 200);
   const expected = 'GitHub,Slack,Jira,Gmail,Google Calendar,Linear,Figma,Confluence,Bitbucket';
   if (accounts.slice(0, 9).join() !== expected) throw Error('Connectors listed ' + accounts.join());
-  for (const [region, field] of [['Your script connectors', 'Command'], ['Keys', 'Key value']]) {
-    const sec = [...panel.querySelectorAll('section')].find(x => x.querySelector('h3')?.textContent === region);
-    const input = sec && [...sec.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent === field);
-    if (!input || !input.disabled) throw Error(`Connectors: ${region} ${field} is not shown disabled`);
-  }
-  trace('Connectors (in Settings) read ' + [...panel.querySelectorAll('ul[aria-label="Accounts"] > li')].map(g => g.textContent).join(' | ') + '; script connectors and keys disabled with the reason');
+  // Row 6: a script connector and a key are added through the engine (POST /api/connectors/scripts, PUT /api/keys/{name});
+  // the key's value is write-only and never shown. Without Jira the ticket board is an empty state with the reason.
+  const region = name => [...panel.querySelectorAll('section')].find(x => x.querySelector('h3')?.textContent === name);
+  const field = (sec, label) => [...sec.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent === label);
+  const scriptsSec = region('Your script connectors');
+  inputValue(field(scriptsSec, 'Name'), 'smoke-script');
+  inputValue(field(scriptsSec, 'Command'), '/usr/bin/true');
+  inputValue(field(scriptsSec, 'Keys it needs'), 'TILLER_SMOKE_KEY');
+  await realClick(named(scriptsSec, 'button', 'Add connector'), 'Add connector');
+  await waitFor(() => scriptsSec.querySelector('ul[aria-label="Script connectors"]')?.textContent.includes('smoke-script') || scriptsSec.querySelector('[role="alert"]'), 'Add connector got no answer from the engine', 100);
+  if (scriptsSec.querySelector('[role="alert"]')) throw Error('The engine refused the script connector: ' + scriptsSec.querySelector('[role="alert"]').textContent);
+  const listed = (await (await fetch('/api/connectors/scripts')).json()).scripts;
+  if (!listed.some(x => x.name === 'smoke-script' && x.command === '/usr/bin/true' && x.keys.join() === 'TILLER_SMOKE_KEY'))
+    throw Error('The engine does not list the added script connector: ' + JSON.stringify(listed));
+  trace('Script connector added through the engine: ' + JSON.stringify(listed));
+  const keysSec = region('Keys');
+  const fixtureValue = 'smoke-fixture-value-never-shown';
+  inputValue(field(keysSec, 'Key name'), 'TILLER_SMOKE_KEY');
+  inputValue(field(keysSec, 'Key value'), fixtureValue);
+  await realClick(named(keysSec, 'button', 'Save key'), 'Save key');
+  const keyOutcome = await waitFor(() => keysSec.querySelector('ul[aria-label="Stored keys"]')?.textContent.includes('TILLER_SMOKE_KEY') ? 'stored'
+    : keysSec.querySelector('[role="alert"]')?.textContent, 'Save key got no answer from the engine', 150);
+  if (field(keysSec, 'Key value').value !== '' && keyOutcome === 'stored') throw Error('The key value stayed in the field after the engine stored it');
+  if (document.body.innerText.includes(fixtureValue) || JSON.stringify(await (await fetch('/api/keys')).json()).includes(fixtureValue))
+    throw Error('A stored key value is visible or returned by the engine');
+  trace(`Key TILLER_SMOKE_KEY: ${keyOutcome === 'stored' ? 'stored in the keyring, listed by name with its user, value not shown or returned' : 'refused by the engine with "' + keyOutcome + '" (the smoke runs on a private session bus); the value is not shown'}`);
+  const board = region('Ticket board');
+  if (!board.textContent.includes('Jira is not connected, so there is no board to show.')) throw Error('Ticket board without Jira: ' + board.textContent);
+  trace('Ticket board without Jira: ' + board.textContent);
   await shot('connectors-light');
   // Phone access (row 7) reads the engine's own state through POST /api/phone {action:'status'}; it is never turned on here.
   [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Phone access').click();
@@ -310,6 +365,7 @@ async function calmSmoke() {
 
   await panes();
   await soloTask();
+  await paSmoke();
 
   // Plan 2a: the theme is Mantine's colour scheme, kept under tiller.theme; switched with a real click.
   await realClick(named(document, 'button', 'Switch to Dark'), 'Switch to Dark in the title bar');
