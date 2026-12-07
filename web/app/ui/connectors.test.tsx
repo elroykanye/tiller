@@ -192,3 +192,15 @@ describe('the ticket board', () => {
     expect(await within(section).findByRole('alert')).toHaveTextContent('No Jira site grants read:jira-work to this connection.');
   });
 });
+
+describe('row layout', () => {
+  it('puts each script’s and key’s parts in one spaced text group', async () => {
+    serve((url) => (url === '/api/integrations' ? all : url === '/api/connectors/scripts' ? { scripts: [{ name: 'jira', command: '/usr/bin/jira-cli', keys: ['JIRA_TOKEN'] }] }
+      : url === '/api/keys' ? { keys: [{ name: 'JIRA_TOKEN', usedBy: ['jira'] }] } : undefined));
+    render(<ConnectorsSection />);
+    const script = within(await screen.findByRole('list', { name: 'Script connectors' })).getByRole('listitem');
+    expect(script.querySelector('.c-conn-item-text')?.children).toHaveLength(3);
+    const key = within(await screen.findByRole('list', { name: 'Stored keys' })).getByRole('listitem');
+    expect(key.querySelector('.c-conn-item-text')?.children).toHaveLength(2);
+  });
+});

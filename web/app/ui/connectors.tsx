@@ -124,7 +124,7 @@ function ScriptConnectors() {
         <ul className="c-conn-list" aria-label="Script connectors">
           {scripts.map((x) => (
             <li key={x.name} className="c-palette-item">
-              <span><b>{x.name}</b><code className="c-meta">{x.command}</code>{x.keys.length > 0 && <span className="c-meta">Keys: {x.keys.join(', ')}</span>}</span>
+              <span className="c-conn-item-text"><b>{x.name}</b><code className="c-meta">{x.command}</code><span className="c-meta">{x.keys.length > 0 ? `Keys: ${x.keys.join(', ')}` : 'No keys'}</span></span>
               <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${x.name}`} onClick={() => void remove(x.name)}>Remove</Button>
             </li>
           ))}
@@ -171,7 +171,7 @@ function Keys() {
         <ul className="c-conn-list" aria-label="Stored keys">
           {keys.map((k) => (
             <li key={k.name} className="c-palette-item">
-              <span><b>{k.name}</b><span className="c-meta">{k.usedBy.length ? `Used by ${k.usedBy.join(', ')}` : 'Not used by any script'}</span></span>
+              <span className="c-conn-item-text"><b>{k.name}</b><span className="c-meta">{k.usedBy.length ? `Used by ${k.usedBy.join(', ')}` : 'Not used by any script'}</span></span>
               <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${k.name}`} onClick={() => void remove(k.name)}>Remove</Button>
             </li>
           ))}

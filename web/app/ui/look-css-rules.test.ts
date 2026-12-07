@@ -357,3 +357,11 @@ describe('the model picker (e523861)', () => {
     expect(ruleFor(css('look.css'), '.c-model-pick')).toMatch(/width:\s*auto/);
   });
 });
+
+// Native 0ca5210 frame connectors-light: a script row read "smoke-script/usr/bin/trueKeys: …" with no space between its parts.
+describe('a connector or key row (row 6)', () => {
+  it('spaces its name, command and keys apart', () => {
+    expect(ruleFor(css('look.css'), '.c-conn-item-text')).toMatch(/display:\s*flex/);
+    expect(ruleFor(css('look.css'), '.c-conn-item-text')).toMatch(/gap:/);
+  });
+});

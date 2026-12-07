@@ -435,3 +435,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   /* One Jira status category on the ticket board (row 6). */
   margin-top: 12px;
 }
+.c-conn-item-text {
+  /* A script connector's name, command and keys, or a key's name and users (row 6), spaced apart on one line. */
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0;
+}
