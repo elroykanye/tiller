@@ -122,6 +122,11 @@ fn team_lane_commits_its_real_pi_work_in_full_auto() {
 }
 
 #[test]
+fn full_auto_manager_accepts_only_after_real_pi_review_and_gate() {
+    run_managed_chat_fixture("full_auto_manager_accepts_only_after_real_pi_review_and_gate", ManagedFixture::TeamAutoReview);
+}
+
+#[test]
 fn projectless_task_runs_in_real_pi_without_fixture_files() {
     run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
 }
@@ -158,6 +163,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamAutoReview,
     TeamGit,
     TeamBudget,
     TeamFailure,
@@ -259,7 +265,7 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
@@ -291,6 +297,14 @@ export default pi => {{
                         };
                         if let Some(args)=args {return fixture_completion(messages.len(),Some(("review_record",args)),"").into_response();}
                         return fixture_completion(messages.len(),None,"Reviewer bootstrapped.").into_response();
+                    }
+                    if scenario == ManagedFixture::TeamAutoReview && !assignment && latest.contains("Fixture accept reviewed work") {
+                        if !invoked("team_review") {
+                            let task=fs::read_to_string(dossier.join("auto-review-task")).unwrap();
+                            let checkpoint=fs::read_to_string(dossier.join("auto-review-entry")).unwrap();
+                            return fixture_completion(messages.len(),Some(("team_review",json!({"taskId":task,"entryId":checkpoint,"note":"Reviewed the independent proof and gate."}))),"").into_response();
+                        }
+                        return fixture_completion(messages.len(),None,"Manager reviewed the work.").into_response();
                     }
                     if !assignment && latest.contains("Periodic team check") {
                         let answer=if scenario == ManagedFixture::TeamConcurrent {"Manager checked active lanes."} else {""};
@@ -334,7 +348,7 @@ export default pi => {{
                         let usage=json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}});
                         return (headers,body.replace("data: [DONE]",&format!("data: {usage}\n\ndata: [DONE]"))).into_response();
                     }
-                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamGit | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
+                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
                     if scenario == ManagedFixture::TeamAdopt && !assignment && latest.contains("Hello lane") {
@@ -342,9 +356,9 @@ export default pi => {{
                     }
                     let tool = if assignment && !invoked("write") {
                         Some(("write",json!({"path":"hello-world.html","content":PAGE})))
-                    } else if scenario == ManagedFixture::TeamGit && assignment && !invoked("git_stage") {
+                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) && assignment && !invoked("git_stage") {
                         Some(("git_stage",json!({"paths":["hello-world.html"]})))
-                    } else if scenario == ManagedFixture::TeamGit && assignment && !invoked("git_commit") {
+                    } else if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) && assignment && !invoked("git_commit") {
                         Some(("git_commit",json!({"paths":["hello-world.html"],"message":"Add hello world","author_name":"Fixture","author_email":"fixture@example.invalid"})))
                     } else if assignment && !invoked("team_finish") {
                         let path = dossier.join("approved-task");
@@ -352,7 +366,7 @@ export default pi => {{
                         let task=fs::read_to_string(path).unwrap();
                         Some(("team_finish",json!({"taskId":task,"outcome":if scenario==ManagedFixture::TeamChat {"complete"} else {"ready_for_review"},"summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
-                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if scenario==ManagedFixture::TeamGit {json!("FIXTURE-1")} else {Value::Null}}]})))
+                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview) {json!("FIXTURE-1")} else {Value::Null}}]})))
                     } else {None};
                     if scenario == ManagedFixture::Team && tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
                         return delayed_team_reply(dossier.join("release-team-stream"));
@@ -698,8 +712,8 @@ export default pi => {{
         server.abort();
         return;
     }
-    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit) {
-        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget,scenario == ManagedFixture::TeamGit).await;
+    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview) {
+        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget,matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview),scenario==ManagedFixture::TeamAutoReview).await;
         server.abort();
         return;
     }
@@ -1718,7 +1732,7 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     }).await.expect("Pi did not record both denied and allowed writes");
 }
 
-async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool, git: bool) {
+async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool, git: bool, automatic: bool) {
     let folder = root.join("conversation-project");
     fs::create_dir(&folder).unwrap();
     if git {
@@ -1827,6 +1841,24 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         let verdict=request(router,&format!("/api/projects/{}/verdict",project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
         assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
         let latest=request(router,&url,None).await["teams"][0].clone();
+        if automatic {
+            fs::write(root.join("auto-review-task"),latest["tasks"][0]["id"].as_str().unwrap()).unwrap();
+            fs::write(root.join("auto-review-entry"),latest["tasks"][0]["checkpoint"]["entryId"].as_str().unwrap()).unwrap();
+            say(router,&url,&commands,team_id,"automatic-review","Fixture accept reviewed work").await;
+            let accepted=match tokio::time::timeout(Duration::from_secs(35),wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete")).await {
+                Ok(team)=>team,
+                Err(_)=>{
+                    let team=request(router,&url,None).await;
+                    let history=request(router,&format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap()),None).await;
+                    panic!("manager did not accept verified work: board={team}, manager={history}");
+                }
+            };
+            let record=&accepted["tasks"][0]["reviews"][0];
+            assert_eq!(record["by"],"manager");
+            assert_eq!(record["acceptedBySessionId"],manager);
+            assert!(record["acceptanceEntryId"].is_string());
+            return;
+        }
         let acceptance=json!({"requestId":"accept-with-proof","teamId":team_id,"revision":latest["revision"],"command":{
             "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }});

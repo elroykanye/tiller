@@ -126,6 +126,13 @@ pub enum RuntimeEvent {
         lane_id: String,
         task_id: Option<String>,
     },
+    ManagerReview {
+        session_id: String,
+        entry_id: String,
+        task_id: String,
+        checkpoint_entry: String,
+        note: String,
+    },
     TaskEvidence {
         task_id: String,
         lane_id: String,
@@ -842,6 +849,21 @@ pub(crate) fn apply(
             });
             action["result"] = result;
             Ok(("task", action["taskId"].as_str().unwrap().into()))
+        }
+        RuntimeEvent::ManagerReview { session_id, entry_id, task_id, checkpoint_entry, note: review_note } => {
+            if team["state"] != "active" || team["manager"]["id"] != session_id
+                || !text(&entry_id,128) || !text(&review_note,4000)
+            {return Err(forbidden("Only the active manager may accept a reviewed task"));}
+            crate::commands::apply(team,&json!({"kind":"review_task","taskId":task_id,"entryId":checkpoint_entry,"accepted":true,"note":review_note}),ms,at)?;
+            let task=find(team,"tasks",&task_id)?;
+            let review=task["reviews"].as_array_mut().and_then(|rows|rows.last_mut()).ok_or_else(||conflict("Missing review record"))?;
+            review["by"]=json!("manager");
+            review["acceptedBySessionId"]=json!(session_id);
+            review["acceptanceEntryId"]=json!(entry_id);
+            task["progress"]=json!("Accepted by the manager after independent review and gate verification");
+            note(team,&session_id,"team",&format!("Accepted verified task {task_id}."),at,Some(&task_id));
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"]=json!(entry_id);
+            Ok(("task",task_id))
         }
         RuntimeEvent::ManagerAction {
             session_id,

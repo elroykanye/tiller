@@ -770,7 +770,7 @@ async fn bind(
     if lane.is_none() {
         // Fresh reviewer children inherit this profile; review_record itself
         // still checks that the caller is a reviewer with an exact commit.
-        tools.extend(["team_plan", "team_decide", "team_action", "team_pull", "review_record"])
+        tools.extend(["team_plan", "team_decide", "team_action", "team_review", "team_pull", "review_record"])
     } else {
         tools.push("bash");
         tools.extend([
@@ -1942,6 +1942,25 @@ pub(super) async fn native(
                 session_id: session.into(), entry_id: entry.into(), text: body, failed,
             });
             if result.is_ok() && let Some(id) = stream { app.team_streams.finish(session, id); }
+            result
+        }
+        "team_review" if binding.lane.is_none() => {
+            let task_id=args["taskId"].as_str().filter(|id|!id.is_empty()).ok_or("Choose a task")?;
+            let checkpoint=args["entryId"].as_str().filter(|id|!id.is_empty()).ok_or("Choose the current checkpoint")?;
+            let note=args["note"].as_str().filter(|note|!note.trim().is_empty() && note.len()<=4000 && !tiller_channel::private(note)).ok_or("Explain the review")?;
+            let _guard=app.release_push.lock().await;
+            let latest=store.team(&binding.project,&binding.team).map_err(|e|format!("{e:?}"))?;
+            let task=latest["tasks"].as_array().into_iter().flatten().find(|task|task["id"]==task_id).ok_or("Task not found")?;
+            if task["checkpoint"]["entryId"]!=checkpoint {return Err("The task checkpoint changed".into());}
+            team_pulls::verify_task_acceptance(app,task).await.map_err(|(_,Json(value))|value["error"].as_str().unwrap_or("Verification failed").to_owned())?;
+            let data=app.data.lock().await;
+            if !data.chats.iter().any(|chat|chat.id==session && !chat.archived && chat.mode==tiller_core::ChatMode::FullAuto) {
+                return Err("Only full auto lets the manager accept work. The operator must review it in the current mode.".into());
+            }
+            let result=record(app,&binding.project,&binding.team,&format!("manager-review-{request_id}"),tiller_teams::RuntimeEvent::ManagerReview {
+                session_id:session.into(),entry_id:entry.into(),task_id:task_id.into(),checkpoint_entry:checkpoint.into(),note:note.into(),
+            });
+            drop(data);
             result
         }
         "team_pull" if binding.lane.is_none() => {
