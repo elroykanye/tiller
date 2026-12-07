@@ -47,10 +47,9 @@ async fn registry_for(
     let cwd = project_root(app, pid).await?;
     let registry = Registry::at(&app.runtime);
     if registry.get(id).map_err(native_error)?.cwd != cwd {
-        return Err(error(
-            StatusCode::NOT_FOUND,
-            "Session belongs to another project.",
-        ));
+        let bound = registry.directory(id).ok().and_then(|dir|fs::read_to_string(dir.join("project-id")).ok()).is_some_and(|project|project==pid);
+        let member = app.data.lock().await.chats.iter().any(|chat|chat.id==id && !chat.archived && chat.project_id.as_deref()==Some(pid));
+        if !bound || !member {return Err(error(StatusCode::NOT_FOUND,"Session belongs to another project."));}
     }
     Ok(registry)
 }

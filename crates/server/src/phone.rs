@@ -84,6 +84,13 @@ pub(super) async fn configure(
                 .route("/chats", post(chats))
                 .route("/chat/{id}", post(transcript))
                 .route("/chat/{id}/send", post(send_text))
+                .route("/teams", post(teams))
+                .route("/team/{project}/{id}/channel", post(team_channel))
+                .route("/team/{project}/{id}/send", post(team_send))
+                .route("/sessions", post(sessions))
+                .route("/session/{id}", post(session_history))
+                .route("/edits", post(edits))
+                .route("/edits/{id}", post(edit_answer))
                 .layer(DefaultBodyLimit::max(12288))
                 .with_state(Arc::downgrade(&app));
             let worker = tokio::spawn(async move {
@@ -207,7 +214,7 @@ async fn send_text(
             run_model: model,
             auto: false,
             manual: false,
-            mode: Some("Plan".into()),
+            mode: None,
             review_model: None,
             references: vec![],
             request_id: Some(p.request_id),
@@ -263,4 +270,132 @@ async fn artifacts(
         header::HeaderValue::from_str(&app.ui_origin).map_err(|_| denied())?,
     );
     super::artifacts::handle(State(app), Path(id), headers, Json(action)).await
+}
+
+fn redacted(value: &mut Value) {
+    match value {
+        Value::String(text) if tiller_channel::private(text) => *text="[private content]".into(),
+        Value::Array(items) => items.iter_mut().for_each(redacted),
+        Value::Object(items) => items.values_mut().for_each(redacted),
+        _ => (),
+    }
+}
+fn internal_origin(app:&App)->Result<HeaderMap,Denied> {
+    let mut headers=HeaderMap::new();
+    headers.insert(header::ORIGIN,header::HeaderValue::from_str(&app.ui_origin).map_err(|_|denied())?);
+    Ok(headers)
+}
+async fn teams(State(weak):State<WeakApp>,h:HeaderMap)->ResultJson {
+    let app=authorized(weak,&h).await?;
+    let projects=app.data.lock().await.projects.iter().filter(|p|!p.archived && p.backup_folder.is_none()).map(|p|(p.id.clone(),p.name.clone())).collect::<Vec<_>>();
+    let mut teams=Vec::new();
+    for (id,name) in projects {
+        let Json(board)=super::teams::snapshot(State(Arc::clone(&app)),Path(id.clone())).await?;
+        for team in board["teams"].as_array().into_iter().flatten() {
+            teams.push(json!({"id":team["id"],"name":team["name"],"state":team["state"],"projectId":id,"projectName":name}));
+        }
+    }
+    let mut result=json!({"teams":teams});redacted(&mut result);Ok(Json(result))
+}
+async fn phone_team(app:&Arc<App>,project:&str,id:&str)->Result<Value,Denied> {
+    let Json(board)=super::teams::snapshot(State(Arc::clone(app)),Path(project.into())).await?;
+    board["teams"].as_array().into_iter().flatten().find(|team|team["id"]==id).cloned().ok_or_else(denied)
+}
+async fn team_channel(State(weak):State<WeakApp>,Path((project,id)):Path<(String,String)>,h:HeaderMap)->ResultJson {
+    let app=authorized(weak,&h).await?;let team=phone_team(&app,&project,&id).await?;
+    let messages=team["channel"].as_array().into_iter().flatten().rev().take(60).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>();
+    let mut result=json!({"id":id,"name":team["name"],"revision":team["revision"],"messages":messages});redacted(&mut result);Ok(Json(result))
+}
+async fn team_send(State(weak):State<WeakApp>,Path((project,id)):Path<(String,String)>,h:HeaderMap,Json(input):Json<SendText>)->ResultJson {
+    let app=authorized(weak,&h).await?;let team=phone_team(&app,&project,&id).await?;
+    if input.request_id.len()!=32 || !input.request_id.bytes().all(|b|b.is_ascii_hexdigit()) {return Err(error(StatusCode::BAD_REQUEST,"Invalid message request ID."));}
+    let request=tiller_teams::Request{request_id:input.request_id,team_id:Some(id),revision:team["revision"].as_u64(),command:json!({"kind":"message","to":"team","text":input.text})};
+    let headers=internal_origin(&app)?;
+    super::teams::command(State(app),Path(project),headers,Json(request)).await
+}
+async fn sessions(State(weak):State<WeakApp>,h:HeaderMap)->ResultJson {
+    let app=authorized(weak,&h).await?;
+    let data=app.data.lock().await;
+    let registry=app.engine.native_registry();
+    let mut result=json!({"sessions":data.chats.iter().filter(|chat|!chat.archived && registry.get(&chat.id).is_ok()).map(|chat|json!({"id":chat.id,"title":chat.title,"role":chat.role,"projectId":chat.project_id,"busy":chat.busy})).collect::<Vec<_>>()});
+    redacted(&mut result);Ok(Json(result))
+}
+async fn session_project(app:&App,id:&str)->Result<String,Denied> {
+    app.data.lock().await.chats.iter().find(|chat|chat.id==id&&!chat.archived).map(|chat|chat.project_id.clone().unwrap_or_else(||"no-project".into())).ok_or_else(denied)
+}
+async fn session_history(State(weak):State<WeakApp>,Path(id):Path<String>,h:HeaderMap)->ResultJson {
+    let app=authorized(weak,&h).await?;let project=session_project(&app,&id).await?;
+    let Json(mut history)=super::native_sessions::inspect(State(app),Path((project,id)),Query(super::native_sessions::Cursor{revision:None,entry:None})).await?;
+    if let Some(entries)=history["entries"].as_array_mut() {let count=entries.len().saturating_sub(60);entries.drain(..count);}
+    redacted(&mut history);Ok(Json(history))
+}
+async fn edits(State(weak):State<WeakApp>,h:HeaderMap)->ResultJson {
+    let app=authorized(weak,&h).await?;
+    let chats=app.data.lock().await.chats.iter().filter(|chat|!chat.archived).map(|chat|(chat.id.clone(),chat.project_id.clone().unwrap_or_else(||"no-project".into()))).collect::<Vec<_>>();
+    let registry=app.engine.native_registry();let mut pending=Vec::new();
+    for (session,project) in chats {
+        if registry.get(&session).is_err(){continue;}
+        let items=super::native_sessions::pending(&registry,&session).map_err(|_|error(StatusCode::CONFLICT,"Could not load pending edits."))?;
+        for mut item in items {item["projectId"]=json!(project);item["sessionId"]=json!(session);pending.push(item);}
+    }
+    let mut result=json!({"edits":pending});redacted(&mut result);Ok(Json(result))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhoneEdit {answer:String,epoch:String}
+async fn edit_answer(State(weak):State<WeakApp>,Path(id):Path<String>,h:HeaderMap,Json(input):Json<PhoneEdit>)->ResultJson {
+    let app=authorized(weak,&h).await?;
+    let approved=match input.answer.as_str(){"allow"=>true,"reject"=>false,"allow_lane"=>return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Allowing future lane edits from the phone is not available yet. Approve this edit instead.")),_=>return Err(error(StatusCode::BAD_REQUEST,"Choose allow or reject."))};
+    let chats=app.data.lock().await.chats.iter().filter(|chat|!chat.archived).map(|chat|(chat.id.clone(),chat.project_id.clone().unwrap_or_else(||"no-project".into()))).collect::<Vec<_>>();
+    let registry=app.engine.native_registry();let mut matching=Vec::new();
+    for (session,project) in chats {
+        if registry.get(&session).is_err(){continue;}
+        let pending=super::native_sessions::pending(&registry,&session).map_err(|_|error(StatusCode::CONFLICT,"Could not load pending edits."))?;
+        if pending.iter().any(|item|item["id"]==id && item["epoch"]==input.epoch){matching.push((session,project));}
+    }
+    if matching.len()!=1{return Err(error(StatusCode::CONFLICT,"The edit request expired or changed ownership."));}
+    let (session,project)=matching.pop().unwrap();
+    let answer:super::native_sessions::EditAnswer=serde_json::from_value(json!({"approved":approved,"epoch":input.epoch})).map_err(|_|denied())?;
+    let headers=internal_origin(&app)?;
+    super::native_sessions::edit_answer(State(app),Path((project,session,id)),headers,Json(answer)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn phone_reads_only_bound_native_worktree_sessions() {
+        let root=tempfile::tempdir().unwrap();let runtime=root.path().join("runtime");let project=root.path().join("project");let worktree=root.path().join("lane");
+        fs::create_dir(&project).unwrap();fs::create_dir(&worktree).unwrap();
+        let runner=Runner::open(&runtime,"tiller://app".into()).unwrap();let app=runner.app.clone();
+        let mut desktop=HeaderMap::new();desktop.insert(header::ORIGIN,"tiller://app".parse().unwrap());
+        let Json(created)=register_project(State(app.clone()),desktop,Json(RegisterProject{path:project.to_string_lossy().into(),check:None,verification_setup:None,verification_runtimes:None})).await.unwrap();
+        let project_id=created["id"].as_str().unwrap().to_owned();
+        let registry=app.engine.native_registry();let session=registry.create(&worktree).unwrap();registry.bind_project(&session.id,&project_id).unwrap();
+        app.data.lock().await.chats.push(new_chat(session.id.clone(),Some(project_id)));
+        let worker=tokio::spawn(std::future::pending::<()>()).abort_handle();
+        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),code:None,expires:0,key:Some("fixture-key".into()),worker});
+        let mut headers=HeaderMap::new();headers.insert(header::HOST,"100.64.0.1:88".parse().unwrap());headers.insert(header::ORIGIN,"http://100.64.0.1:88".parse().unwrap());headers.insert("x-tiller-phone","fixture-key".parse().unwrap());
+        let Json(list)=sessions(State(Arc::downgrade(&app)),headers.clone()).await.unwrap();assert_eq!(list["sessions"][0]["id"],session.id);
+        let Json(history)=session_history(State(Arc::downgrade(&app)),Path(session.id.clone()),headers.clone()).await.unwrap();assert_eq!(history["session"],session.id);
+        app.data.lock().await.chats[0].project_id=Some("another-project".into());
+        assert!(session_history(State(Arc::downgrade(&app)),Path(session.id),headers).await.is_err());
+    }
+    #[tokio::test]
+    async fn phone_routes_require_paired_key_and_hide_protected_text() {
+        let root=tempfile::tempdir().unwrap();
+        let runner=Runner::open(root.path(),"tiller://app".into()).unwrap();
+        let app=runner.app.clone();
+        let worker=tokio::spawn(std::future::pending::<()>()).abort_handle();
+        *app.remote.lock().await=Some(Remote{addr:"100.64.0.1:88".into(),code:None,expires:0,key:Some("fixture-key".into()),worker});
+        let mut headers=HeaderMap::new();headers.insert(header::HOST,"100.64.0.1:88".parse().unwrap());headers.insert(header::ORIGIN,"http://100.64.0.1:88".parse().unwrap());
+        assert!(sessions(State(Arc::downgrade(&app)),headers.clone()).await.is_err());
+        headers.insert("x-tiller-phone","wrong-key".parse().unwrap());
+        assert!(edits(State(Arc::downgrade(&app)),headers.clone()).await.is_err());
+        headers.insert("x-tiller-phone","fixture-key".parse().unwrap());
+        assert!(sessions(State(Arc::downgrade(&app)),headers.clone()).await.is_ok());
+        assert!(edits(State(Arc::downgrade(&app)),headers).await.is_ok());
+        let mut value=json!({"text":"api_key=01234567890123456789","nested":["ordinary"]});
+        redacted(&mut value);assert_eq!(value["text"],"[private content]");assert_eq!(value["nested"][0],"ordinary");
+    }
 }
