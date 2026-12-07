@@ -106,8 +106,9 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
 
   useEffect(() => { if (!preview) view.current?.requestMeasure(); }, [preview]);
 
-  return <section aria-label={`Editor ${path}`}>
-    <div className="c-crow"><code>{path}{dirty ? ' •' : ''}</code>
+  return <section aria-label={`Editor ${path}`} className="c-editor">
+    {/* prototype .crumb: the path in quiet type, with this editor's own actions at its end */}
+    <div className="c-crumb"><span className="c-crumb-path">{path.split('/').join(' › ')}{dirty ? ' •' : ''}</span>
       {/\.(md|markdown)$/i.test(path) && <button type="button" className="c-btn" disabled={!loaded} onClick={() => setPreview((value) => !value)}>{preview ? 'Edit Markdown' : 'Preview Markdown'}</button>}
       <button type="button" className="c-btn" disabled={!loaded || preview} onClick={() => setShowLine(true)}>Go to line</button>
       <button type="button" className="c-btn" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</button>
@@ -125,7 +126,7 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
     {selection && onSelection && <div className="c-crow" aria-label="Selection actions">{['Ask', 'Explain', 'Fix', 'Write a test', 'Add to task'].map((action) => <button key={action} type="button" className="c-btn" onClick={() => onSelection(action, path, selection.text, selection.fromLine, selection.toLine)}>{action}</button>)}</div>}
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!loaded && !error && <p className="c-meta">Opening file…</p>}
-    <div ref={host} hidden={preview} />
-    {preview && loaded && <MessageMarkdown text={content} project={project} sourcePath={path} />}
+    <div ref={host} className="c-editor-host" hidden={preview} />
+    {preview && loaded && <div className="c-editor-preview"><MessageMarkdown text={content} project={project} sourcePath={path} /></div>}
   </section>;
 }

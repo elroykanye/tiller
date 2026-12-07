@@ -1,6 +1,7 @@
 'use client';
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
+import { useDiffHighlight, lineText } from './diff-highlight';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
@@ -59,6 +60,7 @@ function Card({ label, icon, right, asking, children }: { label: string; icon: R
 }
 
 export function Diff({ file }: { file: DiffFile }) {
+  const tokens = useDiffHighlight(file);
   return (
     <div className="c-diff" role="table" aria-label={`Diff of ${file.path}`}>
       {file.lines.map((l, i) => (
@@ -66,7 +68,7 @@ export function Diff({ file }: { file: DiffFile }) {
           <span role="cell" className="c-diff-n">{l.old ?? ''}</span>
           <span role="cell" className="c-diff-n">{l.new ?? ''}</span>
           <span role="cell" className="c-diff-sign">{l.kind === 'added' ? '+' : l.kind === 'removed' ? '-' : ''}</span>
-          <span role="cell" className="c-diff-text">{l.text || ' '}</span>
+          <span role="cell" className="c-diff-text">{lineText(tokens?.[i], l.text)}</span>
         </div>
       ))}
     </div>

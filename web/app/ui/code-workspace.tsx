@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { CodeEditor } from './code-editor';
 import { ProjectFileTree } from './file-tree';
+import { X } from 'lucide-react';
 
 type Tab = { path: string; dirty: boolean };
 
@@ -30,6 +31,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
   useEffect(() => { if (activeProject) openFilesChange.current?.(project, tabs.map((tab) => tab.path)); }, [project, tabs, activeProject]);
   const [active, setActive] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -76,33 +78,48 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey
     setClosing(null);
   };
 
-  return <section aria-label="Code workspace">
-    <div className="c-crow">
-      <input ref={quickOpen} className="c-field" type="search" aria-label="Find a file to open" placeholder="Find a file" value={filter} onChange={(event) => setFilter(event.target.value)} />
+  const beforeRename = (source: string) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null;
+  const name = (path: string) => path.split('/').pop() || path;
+
+  return <section aria-label="Code workspace" className="c-code">
+    {/* prototype .etabs: one row of open files on the surface, the active one raised; finding a file sits at its end. */}
+    <div className="c-etabs">
+      <div role="tablist" aria-label="Open files" className="c-etabs-list">
+        {tabs.map((tab) => <span key={tab.path} className="c-etab" data-active={active === tab.path ? 'true' : 'false'}>
+          <button type="button" role="tab" aria-selected={active === tab.path} aria-label={tab.path} data-tip={tab.path} onClick={() => setActive(tab.path)}>
+            {name(tab.path)}{tab.dirty && <span className="c-etab-dot" aria-hidden="true" />}
+          </button>
+          <button type="button" className="c-etab-x" aria-label={`Close ${tab.path}`} onClick={() => tab.dirty ? setClosing(tab.path) : close(tab.path)}><X size={12} aria-hidden="true" /></button>
+        </span>)}
+      </div>
+      <div className="c-etabs-tools">
+        <input ref={quickOpen} className="c-field c-etabs-find" type="search" aria-label="Find a file to open" placeholder="Find a file  ·  Ctrl P" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        {tabs.length > 0 && <details className="c-code-browse" open={browsing} onToggle={(event) => setBrowsing((event.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="c-btn">Browse folders</summary>
+          <div className="c-code-pop"><ProjectFileTree project={project} onOpen={(path) => { open(path); setBrowsing(false); }} beforeRename={beforeRename} /></div>
+        </details>}
+      </div>
     </div>
-    {error && <p role="alert" className="c-meta">{error}</p>}
-    {searching && <p className="c-meta">Searching file names…</p>}
-    {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
-    {filter && incomplete && <p className="c-meta">Some folders could not be searched. Browse the tree to inspect them.</p>}
+    {(error || searching || filter) && <div className="c-code-results">
+      {error && <p role="alert" className="c-meta">{error}</p>}
+      {searching && <p className="c-meta">Searching file names…</p>}
+      {filter && limited && <p className="c-meta">Search reached its limit. Refine the name or browse folders for more files.</p>}
+      {filter && incomplete && <p className="c-meta">Some folders could not be searched. Browse the tree to inspect them.</p>}
+      {filter && <ul className="c-palette-list" aria-label="Matching files">
+        {paths.map((path) => <li key={path}>
+          <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>
+        </li>)}
+      </ul>}
+    </div>}
     {/* With no file open the tree is the way in, so it is shown open; once a file is open it folds under Browse folders. */}
-    {tabs.length === 0 ? <ProjectFileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
-      : <details><summary>Browse folders</summary><ProjectFileTree project={project} onOpen={open} beforeRename={(source) => tabs.some((tab) => tab.path === source || tab.path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} /></details>}
-    {filter && <ul className="c-palette-list" aria-label="Matching files">
-      {paths.map((path) => <li key={path}>
-        <button type="button" className="c-task" onClick={() => { open(path); setFilter(''); }}>{path}</button>
-      </li>)}
-    </ul>}
-    <div role="tablist" aria-label="Open files" className="c-views">
-      {tabs.map((tab) => <span key={tab.path}>
-        <button type="button" role="tab" aria-selected={active === tab.path} onClick={() => setActive(tab.path)}>{tab.path}{tab.dirty ? ' •' : ''}</button>
-        <button type="button" aria-label={`Close ${tab.path}`} onClick={() => tab.dirty ? setClosing(tab.path) : close(tab.path)}>×</button>
-      </span>)}
-    </div>
-    {tabs.length === 0 && <p className="c-empty">Find a file to open in the editor.</p>}
-    {tabs.map((tab) => <div key={tab.path} hidden={active !== tab.path}>
+    {tabs.length === 0 && <div className="c-code-pad">
+      <ProjectFileTree project={project} onOpen={(path) => { open(path); setBrowsing(false); }} beforeRename={beforeRename} />
+      <p className="c-empty">Find a file to open in the editor.</p>
+    </div>}
+    {tabs.map((tab) => <div key={tab.path} className="c-code-editor" hidden={active !== tab.path}>
       <CodeEditor project={project} path={tab.path} initialLine={initialPath === tab.path ? initialLine : null} navigationKey={initialPath === tab.path ? navigationKey : undefined} onSelection={onSelection} onDirtyChange={(dirty) => setTabs((current) => current.map((item) => item.path === tab.path ? { ...item, dirty } : item))} />
     </div>)}
-    {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
+    {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes" className="c-code-confirm">
       <p>Discard unsaved changes to {closing}?</p>
       <button type="button" className="c-btn" autoFocus onClick={() => setClosing(null)}>Keep editing</button>
       <button type="button" className="c-btn" onClick={() => close(closing)}>Discard changes</button>

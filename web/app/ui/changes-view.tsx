@@ -2,6 +2,7 @@
 // The Changes tab (prototype review.png): the files the task edited, verified by Pi, beside the selected file's diff.
 // A task ready for review gets Accept and Return, sent as review_task. Neither merges a branch, so nothing here says
 // merge; without a review route both stay disabled and say why.
+import { useDiffHighlight, lineText } from './diff-highlight';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { GitBranch } from 'lucide-react';
 import type { TaskChanges } from './changes';
@@ -149,11 +150,12 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
 }
 
 function ReviewDiff({ file, onSelect, below }: { file: DiffFile; onSelect?: (line: DiffLine) => void; below?: (line: DiffLine) => ReactNode }) {
+  const tokens = useDiffHighlight(file);
   return <div className="c-diff" role="table" aria-label={`Diff of ${file.path}`}>
     {file.lines.map((line, index) => <Fragment key={index}><div role="row" className={`c-diff-line c-diff-${line.kind}`} data-kind={line.kind}>
       <span role="cell" className="c-diff-n">{line.old ?? ''}</span><span role="cell" className="c-diff-n">{line.new ?? ''}</span>
       <span role="cell" className="c-diff-sign">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ''}</span>
-      <span role="cell" className="c-diff-text">{line.text || ' '}{onSelect && <button type="button" className="c-btn" aria-label={`Comment on ${line.new != null ? `new line ${line.new}` : `old line ${line.old}`}`} onClick={() => onSelect(line)}>+</button>}</span>
+      <span role="cell" className="c-diff-text">{lineText(tokens?.[index], line.text)}{onSelect && <button type="button" className="c-btn" aria-label={`Comment on ${line.new != null ? `new line ${line.new}` : `old line ${line.old}`}`} onClick={() => onSelect(line)}>+</button>}</span>
     </div>{below?.(line)}</Fragment>)}
   </div>;
 }
