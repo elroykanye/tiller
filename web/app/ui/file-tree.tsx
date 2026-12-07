@@ -34,7 +34,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
           else setExpanded((current) => open ? current.filter((item) => item !== entry.path) : [...current, entry.path]);
         }}>
           {entry.kind === 'directory' ? <>{open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}{open ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}</> : <File size={15} aria-hidden="true" />}
-          <span>{name}</span>{statuses[entry.path] && <span className={statuses[entry.path] === 'deleted' || statuses[entry.path] === 'conflict' ? 'c-failed' : statuses[entry.path] === 'modified' ? 'c-status-needs' : 'c-add'} aria-label={`Git status: ${statuses[entry.path]}`} title={`Working tree: ${statuses[entry.path]}`}>{statuses[entry.path] === 'untracked' ? 'U' : statuses[entry.path] === 'added' ? 'A' : statuses[entry.path] === 'conflict' ? '!' : statuses[entry.path] === 'deleted' ? 'D' : 'M'}</span>}
+          <span>{name}</span>{statuses[entry.path] && <span className={statuses[entry.path] === 'deleted' || statuses[entry.path] === 'conflict' ? 'c-failed' : statuses[entry.path] === 'modified' ? 'c-status-needs' : 'c-add'} aria-label={`Git status: ${statuses[entry.path]}`}>{statuses[entry.path] === 'untracked' ? 'U' : statuses[entry.path] === 'added' ? 'A' : statuses[entry.path] === 'conflict' ? '!' : statuses[entry.path] === 'deleted' ? 'D' : 'M'}</span>}
         </button>
         {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} statuses={statuses} />}
       </li>;

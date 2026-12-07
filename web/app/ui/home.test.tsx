@@ -130,7 +130,8 @@ describe('the app home', () => {
     expect(labels.some((l) => l.startsWith('Add project'))).toBe(true);
     expect(labels.some((l) => l.startsWith('Switch to Project B'))).toBe(true);
     expect(labels.some((l) => l.startsWith('Switch to Project A'))).toBe(false);
-    expect(labels.some((l) => /workspace|desk|Command Center/.test(l))).toBe(false);
+    for (const name of ['Developer workspace', 'Student workspace', 'Researcher workspace']) expect(labels.some((l) => l.startsWith(name))).toBe(true);
+    expect(labels.some((l) => /Command Center/.test(l))).toBe(false);
     await user.keyboard('Switch to Project B{Enter}');
     await waitFor(() => expect(c.snapshot).toHaveBeenCalledWith('b'));
   });
