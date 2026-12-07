@@ -2,7 +2,7 @@
 // It draws one Team from the engine snapshot and submits every action as an engine Command through `dispatch`; it never
 // changes team state itself. Panels (lane panel, wizard) are opened through the callbacks and mounted by the frame.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { EditPrompt, InboxItem, Lane, LaneSpec, Task, Team } from '../../lib/teams-api';
+import type { EditPrompt, InboxItem, Lane, Task, Team } from '../../lib/teams-api';
 import { StateSymbol } from './frame-parts';
 import { TeamChannel, teamClock } from './channel';
 import { Icon } from './team-icons';
@@ -10,7 +10,7 @@ import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
   envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions,
-  slotsText, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
+  nextLaneSpec, slotsText, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
 /** The answers an edit prompt takes, the same strings the chat card sends. */
@@ -166,16 +166,7 @@ export function TeamBoard(props: TeamBoardProps) {
     ...(t.laneId ? [{ label: 'Backlog', onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: null }) }] : []),
   ] });
 
-  const addLane = () => {
-    let n = 1;
-    while (team.lanes.some((l) => l.name === `Lane ${n}`)) n++;
-    const last = team.lanes[team.lanes.length - 1];
-    const spec: LaneSpec = {
-      name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: 'worktree', dockerImage: null,
-      mode: 'ask_edits', dailyTokens: last?.dailyTokens ?? team.limits.dailyTokens, deadline: null, showStatus: false,
-    };
-    dispatch({ kind: 'add_lane', spec });
-  };
+  const addLane = () => dispatch({ kind: 'add_lane', spec: nextLaneSpec(team) });
 
   const answer = (item: InboxItem, choice: { id: string; label: string }) => {
     const run = () => dispatch({ kind: 'answer', itemId: item.id, choiceId: choice.id });

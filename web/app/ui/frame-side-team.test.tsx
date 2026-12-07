@@ -1,0 +1,72 @@
+// The sidebar's team block (prototype.html teamSide()): always visible under the task groups, it names the team, opens
+// and closes the board, lists every lane with its state and model, counts decisions waiting on you, and adds a lane.
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from './test-render';
+import userEvent from '@testing-library/user-event';
+import { CalmFrame } from './frame';
+import { sampleWorkspace } from './sample';
+import { mockSnapshot } from './teams-mock';
+import { teamDecisions } from './team-model';
+
+const models = [{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-opus' }];
+const teams = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models };
+const nav = () => screen.getByRole('navigation', { name: 'Tasks' });
+const block = () => within(nav()).getByRole('region', { name: /^Team/ });
+
+describe('the team block in the sidebar', () => {
+  it('names the team and lists every lane with its state and model', () => {
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    const b = block();
+    expect(within(b).getByRole('heading', { name: /Team · Release sprint/ })).toBeInTheDocument();
+    // Lane states come from laneDisplayState over the mock snapshot (teams-mock.ts): Platform needs_you, Data idle, Review running.
+    expect(within(b).getByRole('button', { name: 'Platform, waiting on you: open its settings' })).toBeInTheDocument();
+    expect(within(b).getByRole('button', { name: 'Data, idle: open its settings' })).toHaveTextContent('claude-sonnet · ');
+    expect(within(b).getByRole('button', { name: 'Review, running: open its settings' })).toHaveTextContent('Opposite vendor');
+    const waiting = teamDecisions(mockSnapshot.teams[0], []).length;
+    expect(within(b).getByRole('button', { name: new RegExp(`^${waiting} waiting in Needs you`) })).toBeInTheDocument();
+  });
+
+  it('opens and closes the board from the block', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    await user.click(within(block()).getByRole('button', { name: 'Open board' }));
+    expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
+    await user.click(within(block()).getByRole('button', { name: 'Close board' }));
+    expect(within(screen.getByRole('main')).queryByRole('region', { name: 'Lane Platform' })).not.toBeInTheDocument();
+  });
+
+  it('opens a lane\'s settings on the board from its row, and marks the row', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    await user.click(within(block()).getByRole('button', { name: /^Data, idle/ }));
+    expect(screen.getByRole('complementary', { name: 'Lane Data settings' })).toBeInTheDocument();
+    expect(within(block()).getByRole('button', { name: /^Data, idle/ })).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('opens Needs you from the waiting row', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    await user.click(within(block()).getByRole('button', { name: /waiting in Needs you/ }));
+    expect(screen.getByRole('dialog', { name: 'Needs you' })).toBeInTheDocument();
+  });
+
+  it('adds a lane with the same spec the board uses', async () => {
+    const user = userEvent.setup();
+    const onTeamCommand = vi.fn(() => Promise.resolve());
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand }} />);
+    await user.click(within(block()).getByRole('button', { name: 'Add lane' }));
+    expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({ kind: 'add_lane', spec: expect.objectContaining({ name: 'Lane 1' }) }));
+  });
+
+  it('offers to set up a team when there is none, and opens the new-team wizard', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} team={{ ...teams, teams: [] }} />);
+    await user.click(within(block()).getByRole('button', { name: /Set up a manager and lanes/ }));
+    expect(screen.getByRole('heading', { name: 'New team' })).toBeInTheDocument();
+  });
+
+  it('shows no team block without team data', () => {
+    render(<CalmFrame workspace={sampleWorkspace} />);
+    expect(within(nav()).queryByRole('region', { name: /^Team/ })).not.toBeInTheDocument();
+  });
+});

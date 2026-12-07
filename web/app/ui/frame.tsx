@@ -16,7 +16,8 @@ import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
-import { teamDecisions, type Decision } from './team-model';
+import { nextLaneSpec, teamDecisions, type Decision } from './team-model';
+import { SideTeam } from './side-team';
 import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
@@ -512,6 +513,15 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 ))}
               </section>
             ))}
+            {team && (
+              <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
+                onBoard={mainMode === 'board'} selectedLaneId={laneId}
+                onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
+                onOpenNeeds={() => setOverlay('needs')}
+                onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
+                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
+                onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
+            )}
           </ScrollArea>
           <Group className={classes.sideFoot} justify="space-between" wrap="nowrap" role="note" aria-label="Task totals">
             <Text span size="xs">{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</Text>

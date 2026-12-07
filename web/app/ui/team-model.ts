@@ -87,6 +87,17 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   }));
   return [...plan, ...inbox, ...edits];
 }
+/** The next lane's spec, the same from every surface that adds one: the next free "Lane N", with the last lane's model and
+ * token limit (or the manager's model and the team limit for a first lane), in a worktree, asking before edits. */
+export function nextLaneSpec(team: Team): LaneSpec {
+  let n = 1;
+  while (team.lanes.some((l) => l.name === `Lane ${n}`)) n++;
+  const last = team.lanes[team.lanes.length - 1];
+  return {
+    name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: 'worktree', dockerImage: null,
+    mode: 'ask_edits', dailyTokens: last?.dailyTokens ?? team.limits.dailyTokens, deadline: null, showStatus: false,
+  };
+}
 export const askCount = (team: Team): number => Object.values(team.rules).filter((v) => v === 'ask').length;
 
 export function laneDisplayState(lane: Lane, team: Team): LaneShown {
