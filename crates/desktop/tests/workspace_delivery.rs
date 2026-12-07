@@ -270,6 +270,12 @@ fn team_gate_failure_blocks_real_pi_work() { run_managed_chat_fixture("team_gate
 fn team_gate_timeout_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_timeout_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
 
 #[test]
+fn manager_retry_plan_is_working_while_pi_answers() { run_managed_chat_fixture("manager_retry_plan_is_working_while_pi_answers", ManagedFixture::Team); }
+
+#[test]
+fn manager_running_turn_and_reply_have_one_pi_source() { run_managed_chat_fixture("manager_running_turn_and_reply_have_one_pi_source", ManagedFixture::TeamChat); }
+
+#[test]
 fn pa_uses_available_pi_default_when_only_gpt_is_connected() { run_managed_chat_fixture("pa_uses_available_pi_default_when_only_gpt_is_connected", ManagedFixture::PaDefault); }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -326,6 +332,11 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     }
     let root = tempfile::tempdir().unwrap();
     if test_name.starts_with("team_gate_") { fs::write(root.path().join("gate-case"), test_name).unwrap(); }
+    if test_name == "manager_retry_plan_is_working_while_pi_answers" {
+        fs::write(root.path().join("planning-fail-case"),"1").unwrap();
+        fs::write(root.path().join("manager-retry-case"),"1").unwrap();
+    }
+    if test_name == "manager_running_turn_and_reply_have_one_pi_source" { fs::write(root.path().join("manager-live-case"),"1").unwrap(); }
     if test_name == "manager_parks_once_when_plan_turn_settles_without_plan" { fs::write(root.path().join("planning-fail-case"),"1").unwrap(); }
     if test_name == "manager_plans_before_queued_channel_chat" { fs::write(root.path().join("planning-chat-case"),"1").unwrap(); }
     let agent = root.path().join("empty-pi-agent");
@@ -506,6 +517,18 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario==ManagedFixture::TeamChat && dossier.join("manager-live-case").exists() && latest.contains("Hello manager") {
+                        fs::write(dossier.join("manager-live-started"),"1").unwrap();
+                        while !dossier.join("manager-live-release").exists() {tokio::time::sleep(Duration::from_millis(25)).await;}
+                        return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
+                    }
+                    if scenario==ManagedFixture::Team && dossier.join("manager-retry-case").exists() && dossier.join("manager-retry-requested").exists() && fixture_pi::asks_for_plan(&latest) {
+                        fs::write(dossier.join("manager-retry-started"),"1").unwrap();
+                        while !dossier.join("manager-retry-release").exists() {tokio::time::sleep(Duration::from_millis(25)).await;}
+                        let turn=messages.iter().rposition(|m|m["role"]=="user").unwrap_or(0);
+                        let planned=messages[turn..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="team_plan");
+                        return fixture_completion(messages.len(),(!planned).then(||fixture_pi::team_plan_call(Value::Null)),"Submitted.").into_response();
+                    }
                     if scenario==ManagedFixture::Team && dossier.join("planning-fail-case").exists() && fixture_pi::asks_for_plan(&latest) {
                         return fixture_completion(messages.len(),None,fixture_pi::PLAN_FAIL_ANSWER).into_response();
                     }
@@ -2013,11 +2036,12 @@ async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
         "command":{"kind":"message","to":"team","text":"Hello manager"}}))).await;
     tokio::time::timeout(Duration::from_secs(45),async {
         loop {
-            let team=request(router,&url,None).await["teams"][0].clone();
-            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager.") {break;}
+            let history=request(router,&history_route,None).await;
+            if history["entries"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager.") {break;}
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.unwrap();
+    assert!(!request(router,&url,None).await["teams"][0]["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager."));
     let history=request(router,&history_route,None).await;
     assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
     assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager."));
@@ -2635,6 +2659,31 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     assert_eq!(changed["chat"]["mode"], "plan_first");
     assert!(initial["plan"].is_null());
     say(router,&url,&commands,team_id,"hello","Hello manager").await;
+    if root.join("manager-live-case").exists() {
+        tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-live-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("manager did not start its turn");
+        let active=request(router,&url,None).await["teams"][0].clone();
+        assert_eq!(active["manager"]["status"],"working","manager status during its real Pi turn: {active}");
+        let history_url=format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap());
+        fs::write(root.join("manager-live-release"),"1").unwrap();
+        let history=tokio::time::timeout(Duration::from_secs(45),async {loop {
+            let history=request(router,&history_url,None).await;
+            if history["entries"].as_array().unwrap().iter().any(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.") {break history;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("manager reply did not reach Pi history");
+        let rows=history["entries"].as_array().unwrap();
+        assert_eq!(rows.iter().filter(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.").count(),1);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let after=request(router,&url,None).await["teams"][0].clone();
+        assert_eq!(after["channel"].as_array().unwrap().iter().filter(|row|row["text"]=="Hello from manager.").count(),0,"a second completed reply appeared in the channel: {after}");
+        // Read the two sources in both orders: the result remains one persisted reply.
+        for session_first in [true,false] {
+            let (session,board)=if session_first {(request(router,&history_url,None).await,request(router,&url,None).await)} else {let board=request(router,&url,None).await;let session=request(router,&history_url,None).await;(session,board)};
+            let count=session["entries"].as_array().unwrap().iter().filter(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.").count()
+                +board["teams"][0]["channel"].as_array().unwrap().iter().filter(|row|row["text"]=="Hello from manager.").count();
+            assert_eq!(count,1);
+        }
+        return;
+    }
     if budget {
         let stopped=wait_team(router,&url,|team|team["state"]=="paused" && team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="budget" && item["status"]=="pending")).await;
         assert!(stopped["budget"]["used"].as_u64().unwrap()>=10);
@@ -2645,8 +2694,15 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
         assert_eq!(resumed["budget"]["limit"],limit);
         return;
     }
-    let chatted = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager.")).await;
+    let history_url=format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap());
+    tokio::time::timeout(Duration::from_secs(60),async {loop {
+        let history=request(router,&history_url,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager.") {break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("manager did not answer in its Pi session");
+    let chatted=request(router,&url,None).await["teams"][0].clone();
     assert!(chatted["tasks"].as_array().unwrap().is_empty());
+    assert!(!chatted["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager."));
     request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":if human_review {"allow_edits"}else{"allow_all"}}))).await;
     say(router,&url,&commands,team_id,"build","Build a simple hello world page.").await;
     let planned = wait_team(router,&url,|team|!team["tasks"].as_array().unwrap().is_empty()).await;
@@ -2926,7 +2982,18 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let again=request(router,&url,None).await["teams"][0].clone();
         assert_eq!(failures(&again),1);
+        if root.join("manager-retry-case").exists() {fs::write(root.join("manager-retry-requested"),"1").unwrap();}
         send_current(router,&url,&commands,again,json!({"kind":"retry_plan"}),"retry-plan",|t|t["planningStopped"]==true).await;
+        if root.join("manager-retry-case").exists() {
+            tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-retry-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("retry plan did not start");
+            let active=request(router,&url,None).await["teams"][0].clone();
+            assert_eq!(active["manager"]["status"],"working","manager status during a retried plan: {active}");
+            fs::write(root.join("manager-retry-release"),"1").unwrap();
+            let planned=wait_for(router,&url,|team|team["state"]=="awaiting_approval" && team["plan"]["entryId"].is_string()).await;
+            assert_ne!(planned["planningStopped"],true);
+            return;
+        }
+
         let next=request(router,&url,None).await["teams"][0].clone();
         assert_ne!(next["planningStopped"],true);
         assert_eq!(next["planGeneration"],1);

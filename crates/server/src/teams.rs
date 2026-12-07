@@ -1185,7 +1185,7 @@ pub(super) fn planning_gate(app: &App, session: &str, key: &str) -> Result<Value
     Ok(json!({"allowed":allowed,"waiting_for_slot":!allowed}))
 }
 fn manager_status(owner: Option<&Value>, waking: bool, parked: bool) -> &'static str {
-    if owner.is_some_and(|o|o["busy"]==true) { "working" }
+    if owner.is_some_and(|o|o["busy"]==true || o["task"].as_str().is_some_and(|task|!task.trim().is_empty())) { "working" }
     else if waking { "starting" }
     else if parked || owner.is_none() { "stopped" }
     else { "idle" }
@@ -2082,6 +2082,11 @@ pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Val
     Ok(json!({"allowed":team["state"]=="active" && lane["state"]=="running"}))
 }
 
+fn post_manager_reply(manager: bool, delivery: Option<&Value>) -> bool {
+    !(manager && delivery.is_some_and(|entry| entry["details"]["source"] == "human"
+        && entry["details"]["key"].as_str().is_some_and(|key| key.starts_with("team-letter-"))))
+}
+
 fn channel_reply(reply: &Value) -> Option<(String, bool)> {
     let failed = matches!(reply["stopReason"].as_str(), Some("error" | "aborted"));
     let mut body = reply["content"].as_array().into_iter().flatten()
@@ -2153,6 +2158,10 @@ pub(super) async fn native(
                 if let Some(id) = stream { app.team_streams.finish(session, id); }
                 return Ok(Value::Null);
             };
+            if !post_manager_reply(binding.lane.is_none(),active_delivery) {
+                if let Some(id) = stream { app.team_streams.finish(session,id); }
+                return Ok(Value::Null);
+            }
             let key = format!("turn-{:x}", Sha256::digest(format!("{session}/{entry}").as_bytes()));
             let result = record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::TurnMessage {
                 session_id: session.into(), entry_id: entry.into(), text: body, failed,
@@ -3232,8 +3241,27 @@ mod manager_defect_tests {
         assert!(!manager_delivery_waits(&json!({"state":"planning","planningStopped":true})));
     }
     #[test]
+    fn manager_human_reply_uses_pi_entry_for_either_arrival_order() {
+        let delivery=json!({"details":{"key":"team-letter-123","source":"human"}});
+        assert!(!post_manager_reply(true,Some(&delivery)));
+        for session_first in [false,true] {
+            let entry=json!({"entry":"pi-reply","text":"Hello"});
+            let letter=post_manager_reply(true,Some(&delivery)).then(||json!({"entryId":"pi-reply","text":"Hello"}));
+            let arrivals = if session_first { [Some(&entry), letter.as_ref()] } else { [letter.as_ref(), Some(&entry)] };
+            let mut visible=0;
+            for arrival in arrivals {
+                visible+=usize::from(arrival.is_some());
+                assert!(visible<=1,"the reply appeared twice during delivery");
+            }
+            assert_eq!(visible,1);
+        }
+        assert!(post_manager_reply(true,None));
+        assert!(post_manager_reply(false,Some(&delivery)));
+    }
+    #[test]
     fn manager_status_reports_real_owner_and_wake() {
         assert_eq!(manager_status(Some(&json!({"busy":true})),false,false),"working");
+        assert_eq!(manager_status(Some(&json!({"busy":false,"task":"Planning the project"})),false,true),"working");
         assert_eq!(manager_status(None,true,false),"starting");
         assert_eq!(manager_status(None,false,true),"stopped");
         assert_eq!(manager_status(Some(&json!({"busy":false})),false,false),"idle");

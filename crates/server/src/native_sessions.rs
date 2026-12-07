@@ -272,10 +272,19 @@ fn session_entry_row(e: &Value, inherited: &std::collections::HashMap<String,Str
     let m=&e["message"];
     if e["type"]!="message" && e["type"]!="custom_message"{return None}
     let content=if e["type"]=="custom_message"{&e["content"]}else{&m["content"]};
-    let text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
+    let mut text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
         .filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n"));
+    let assistant_failed=m["role"]=="assistant" && matches!(m["stopReason"].as_str(),Some("error"|"aborted"));
+    if assistant_failed {
+        let reason=m["errorMessage"].as_str().filter(|reason|!reason.trim().is_empty())
+            .unwrap_or(if m["stopReason"]=="aborted" {"The run was stopped."} else {"Pi reported an error."});
+        if !text.is_empty() {text.push('\n');}
+        text.push_str(reason);
+        if tiller_channel::private(&text) { text="The Pi reply contains protected content. Open the session to view it.".into(); }
+    }
+    let error=if assistant_failed {json!(true)} else {m["isError"].clone()};
     let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
-    Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":m["isError"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}))
+    Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}))
 }
 
 #[derive(Deserialize)]
@@ -1025,6 +1034,16 @@ mod mail_expiry_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+    #[test]
+    fn failed_assistant_reply_keeps_its_error_in_session_history() {
+        let entry=json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});
+        let row=session_entry_row(&entry,&std::collections::HashMap::new()).unwrap();
+        assert_eq!(row["error"],true);
+        assert_eq!(row["text"],"Model unavailable");
+        let sensitive=json!({"id":"entry","type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"api_key=01234567890123456789","content":[]}});
+        let hidden=session_entry_row(&sensitive,&std::collections::HashMap::new()).unwrap();
+        assert!(!hidden["text"].as_str().unwrap().contains("01234567890123456789"));
+    }
     #[test]
     fn reply_row_preserves_pi_entry_timestamp() {
         let entry=json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}});
