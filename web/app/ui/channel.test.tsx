@@ -158,3 +158,19 @@ describe('TeamChannel', () => {
     });
   });
 });
+
+describe('a reply still arriving', () => {
+  it('shows the text so far with the working dots, then the settled reply without them', () => {
+    const t = team();
+    t.channel = [{ id: 'live-1', from: 'manager', to: 'human', at: '2026-12-07T10:14:00+01:00', text: 'Reading the repo', taskId: null, entryId: null, streaming: true, sessionId: 's-manager', sequence: 3 }];
+    const { rerender } = render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    const live = screen.getByText(/Reading the repo/);
+    expect(live).toHaveAttribute('data-streaming', 'true');
+    expect(live.querySelector('.c-typing')).not.toBeNull();
+    t.channel = [{ id: 'e-9', from: 'manager', to: 'human', at: '2026-12-07T10:14:00+01:00', text: 'Reading the repo. Two lanes will do.', taskId: null, entryId: 'e-9' }];
+    rerender(<TeamChannel team={structuredClone(t)} dispatch={vi.fn()} />);
+    const done = screen.getByText('Reading the repo. Two lanes will do.');
+    expect(done).not.toHaveAttribute('data-streaming');
+    expect(document.querySelector('.c-typing')).toBeNull();
+  });
+});

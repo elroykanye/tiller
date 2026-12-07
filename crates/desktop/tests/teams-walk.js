@@ -112,9 +112,11 @@ async function teamsWalk() {
   await frame('c5-who-decides');
   await walkClick('Next', wizard);
 
-  // C6: limits: one lane at once.
-  const one = await walkWait(() => [...wizard.querySelectorAll('[aria-label="Lanes running at once"] [role="radio"]')].find(r => r.textContent.trim() === '1'), 'No running-at-once choice');
-  one.click();
+  // C6: limits: every lane runs at once (no slot choice since 373ee7c); the budget is chosen, never a default.
+  if (wizard.querySelector('[aria-label="Lanes running at once"]')) throw Error('The wizard still offers a running-at-once limit');
+  const budgetC6 = await walkWait(() => wizard.querySelector('select[aria-label="Daily token budget"]'), 'No budget choice on Limits');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(budgetC6, '1000000');
+  budgetC6.dispatchEvent(new Event('change', { bubbles: true }));
   await frame('c6-limits');
   const hasModels = !wizard.textContent.includes('No models are available');
   await walkClick('Create team', wizard);
@@ -132,11 +134,11 @@ async function teamsWalk() {
   const laneNames = created.lanes.map(l => l.name);
   if (created.source?.kind !== 'goal' || created.source.text !== 'Write hello.txt with one line.') throw Error('The persisted source differs: ' + JSON.stringify(created.source));
   if (laneNames.join(',') !== 'Builder,Checker') throw Error('The persisted lanes differ: ' + laneNames.join(','));
-  if (created.limits?.slots !== 1) throw Error('The persisted slot limit differs: ' + JSON.stringify(created.limits));
+  if (created.limits?.dailyTokens !== 1000000) throw Error('The persisted budget differs: ' + JSON.stringify(created.limits));
   const builder = created.lanes[0];
   if (builder.scope !== 'src/' || builder.environment !== environment || builder.mode !== mode)
     throw Error('The persisted Builder differs: ' + JSON.stringify({ scope: builder.scope, environment: builder.environment, mode: builder.mode, wanted: { environment, mode } }));
-  trace(`C3 C4 C6 the engine persisted Walk team: goal source, lanes ${laneNames.join(' and ')} (Extra removed; Builder owns src/, runs in ${environment}, permissions ${mode}), 1 at once, manager ${JSON.stringify(created.managerModel)}`);
+  trace(`C3 C4 C6 the engine persisted Walk team: goal source, lanes ${laneNames.join(' and ')} (Extra removed; Builder owns src/, runs in ${environment}, permissions ${mode}), budget 1M, manager ${JSON.stringify(created.managerModel)}`);
   await walkWait(() => document.querySelector('section[aria-label="Lane Builder"]'), 'The board did not show the created team');
   trace('C7 creating the team opens its board');
   await frame('c7-board-after-create');
@@ -235,7 +237,6 @@ async function teamsLive(teams) {
   walkSet(names[1], 'Writer');
   await walkClick('Next', wizard);
   await walkClick('Next', wizard);
-  (await walkWait(() => [...wizard.querySelectorAll('[aria-label="Lanes running at once"] [role="radio"]')].find(r => r.textContent.trim() === '1'), 'No running-at-once choice')).click();
   // A team has no budget until one is chosen (no invented default): the walk chooses 2M, as a person would.
   const budget = await walkWait(() => wizard.querySelector('select[aria-label="Daily token budget"]'), 'No budget choice on Limits');
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(budget, '2000000');

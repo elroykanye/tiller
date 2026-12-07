@@ -140,13 +140,6 @@ export function budgetSteps(b: Budget): boolean[] | null {
 }
 export const budgetHot = (b: Budget): boolean => b.limit > 0 && b.used / b.limit > 0.8;
 
-/** Running-at-once (TEAMS-API.md): the engine's capacity, else lanes that hold a task or a mail slot. */
-export function slotsText(team: Team): string {
-  const occupied = team.capacity?.occupied ?? team.lanes.filter((l) => l.taskId || l.mailSlot).length;
-  const limit = team.capacity?.limit ?? team.limits.slots;
-  return `${occupied} of ${counted(limit, 'slot')}`;
-}
-
 export function laneName(team: Team, laneId: string | null): string {
   if (!laneId) return 'Manager';
   return team.lanes.find((l) => l.id === laneId)?.name ?? team.removedLanes?.find((l) => l.id === laneId)?.name ?? 'a removed lane';

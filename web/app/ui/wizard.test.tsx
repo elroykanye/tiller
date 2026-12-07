@@ -76,14 +76,14 @@ describe('New team', () => {
     expect((within(live).getByRole('radio', { name: 'Manager' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Enforced by Tiller, not by the manager’s prompt/)).toBeTruthy();
     await next();
-    await userEvent.click(screen.getByRole('radio', { name: '2' }));
+    expect(screen.queryByRole('radiogroup', { name: 'Lanes running at once' })).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
-    expect(screen.getByText('Manager + 1 lane · 5 kinds of action ask you · 2 at once')).toBeTruthy();
+    expect(screen.getByText('Manager + 1 lane · 5 kinds of action ask you')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(sent(p)).toEqual([{ kind: 'create', spec: {
       name: 'Sprint 51', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship the restore fix' },
       jobs: ['hourly', 'idle', 'handover', 'morning'], rules: { ...team().rules, cmd: 'manager' },
-      limits: { slots: 2, dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
+      limits: { dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
       lanes: [{ name: 'Lane 1', model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'docker', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false }],
     } }]);
     expect(p.onClose).toHaveBeenCalled();
@@ -163,10 +163,10 @@ describe('Team settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove Data' }));
     await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
-    await userEvent.click(screen.getByRole('radio', { name: '4' }));
+    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '5000000');
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(sent(p)).toEqual([
-      { kind: 'configure', changes: { limits: { ...t.limits, slots: 4 } } },
+      { kind: 'configure', changes: { limits: { ...t.limits, dailyTokens: 5_000_000 } } },
       { kind: 'remove_lane', laneId: 'ln-data' },
       { kind: 'add_lane', spec: { name: 'Lane 1', model: { strategy: 'opposite_vendor' }, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false } },
     ]);

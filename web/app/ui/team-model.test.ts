@@ -4,7 +4,7 @@ import type { Lane, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import {
   askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, letterAuthor, modelLabel, needsYouCount,
-  openInbox, parseMention, ruleTag, slotsText, sourceLabel, teamManagerState,
+  openInbox, parseMention, ruleTag, sourceLabel, teamManagerState,
 } from './team-model';
 
 const team = (): Team => structuredClone(mockSnapshot.teams[0]);
@@ -48,12 +48,6 @@ describe('labels', () => {
     expect(budgetText({ day: 'd', used: 182_000, limit: 400_000, estimated: false })).toBe('182k / 400k');
     expect(budgetText({ day: 'd', used: 439_000, limit: 2_000_000, estimated: true }, 'today')).toBe('~439k / 2M today');
     expect(budgetText({ day: 'd', used: 5_000, limit: 0, estimated: false })).toBe('5k used · no daily cap');
-  });
-  it('slots come from capacity, else from limits and lanes holding a task or mail slot', () => {
-    const t = team();
-    expect(slotsText(t)).toBe('3 of 3 slots');
-    t.capacity = { occupied: 1, limit: 4 };
-    expect(slotsText(t)).toBe('1 of 4 slots');
   });
   it('counts the rules that ask you', () => {
     expect(askCount(team())).toBe(6);

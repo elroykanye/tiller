@@ -8,7 +8,8 @@ export type Rules = Record<Rule, Authority>;
 export type Job = 'hourly' | 'idle' | 'morning' | 'handover';
 export type Source = { kind: 'jira'; query: string } | { kind: 'goal'; text: string } | { kind: 'picked'; taskIds: Id[] };
 export interface Limits {
-  slots: number;
+  /** No longer a limit (373ee7c: lanes all run at once); the engine still accepts and stores it. */
+  slots?: number;
   dailyTokens: number;
   exhaustion: 'pause' | 'smaller';
   smallerModels: Record<string, Model>;
@@ -68,6 +69,8 @@ export interface InboxItem {
 export interface Letter {
   id: Id; from: Id | 'human' | 'service'; to: Id | 'team'; at: string;
   text: string; taskId: Id | null; entryId: Id | null;
+  /** A Pi reply still arriving (GET teams): replaced by the final entry when it settles. */
+  streaming?: boolean; sessionId?: Id; sequence?: number;
 }
 export interface Team {
   id: Id; projectId: Id; revision: number; name: string;

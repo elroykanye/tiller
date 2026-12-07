@@ -29,7 +29,7 @@ interface WState {
   step: number; tpl: string | null; name: string; managerModel: Model | null;
   source: SourceKind; query: string; goal: string; picked: string[];
   jobs: Job[]; rules: Rules; lanes: WLane[];
-  slots: number; dailyTokens: number; exhaustion: 'pause' | 'smaller'; smallerModels: Record<string, Model>; timezone: string;
+  slots?: number; dailyTokens: number; exhaustion: 'pause' | 'smaller'; smallerModels: Record<string, Model>; timezone: string;
 }
 
 const STEPS = ['Start from', 'Manager', 'Lanes', 'Who decides', 'Limits'];
@@ -64,7 +64,7 @@ function initial(p: TeamWizardProps): WState {
     step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'jira',
     query: 'sprint in openSprints() AND assignee = currentUser()', goal: '', picked: [], jobs: ['hourly', 'idle', 'handover'],
     // No budget until you choose one (MGR 7 Dec: a budget nobody set is an invented number); 0 means not chosen.
-    rules: { ...AUTH_DEFAULT }, lanes: [], slots: 3, dailyTokens: 0, exhaustion: 'pause', smallerModels: {},
+    rules: { ...AUTH_DEFAULT }, lanes: [], dailyTokens: 0, exhaustion: 'pause', smallerModels: {},
     timezone: p.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   if (p.mode === 'edit' && p.team) {
@@ -93,7 +93,8 @@ export function TeamWizard(props: TeamWizardProps) {
   const source = (): Source => w.source === 'jira' ? { kind: 'jira', query: w.query }
     : w.source === 'goal' ? { kind: 'goal', text: w.goal } : { kind: 'picked', taskIds: w.picked };
   const limits = () => ({
-    slots: w.slots, dailyTokens: w.dailyTokens, exhaustion: w.exhaustion,
+    // Every lane runs at once (spec: no slot limits); an existing team keeps its stored value so a save changes nothing else.
+    ...(edit && w.slots !== undefined ? { slots: w.slots } : {}), dailyTokens: w.dailyTokens, exhaustion: w.exhaustion,
     smallerModels: w.exhaustion === 'smaller' ? Object.fromEntries(providersInUse.map((p) => [p, w.smallerModels[p]])) : (edit ? w.smallerModels : {}),
     timezone: w.timezone,
   });
@@ -263,10 +264,6 @@ export function TeamWizard(props: TeamWizardProps) {
       case 3: return (<><h3>Who decides</h3><p>For each kind of action: the manager decides, it asks you, or nobody may do it.</p>{authTable()}</>);
       default: return (<>
         <h3>Limits</h3>
-        <div className="c-fld"><div className="c-label">Lanes running at once</div>
-          <div className="c-seg" role="radiogroup" aria-label="Lanes running at once" style={{ width: 240 }}>
-            {[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" role="radio" className="c-seg-opt" aria-checked={w.slots === n} onClick={() => up({ slots: n })}>{n}</button>)}
-          </div></div>
         <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
           <select id="wz-budget" className="c-field" aria-label="Daily token budget" value={w.dailyTokens} onChange={(e) => up({ dailyTokens: Number(e.target.value) })}>
             {!w.dailyTokens && <option value={0} disabled>Choose a budget</option>}
@@ -324,7 +321,7 @@ export function TeamWizard(props: TeamWizardProps) {
             <Button variant="subtle" type="button" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</Button>
             <Button variant="subtle" type="button" data-tip="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</Button>
           </>}
-          <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you · {w.slots} at once</span>
+          <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you</span>
           {w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
           {w.step < 4 && <Button variant={edit ? 'default' : 'filled'} type="button"  onClick={() => go(w.step + 1)}>Next</Button>}
           {(w.step === 4 || edit) && <Button variant="filled" type="button" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}

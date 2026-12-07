@@ -122,7 +122,9 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChan
                     <span className="c-msg-w" data-who={m.from === 'human' ? 'you' : undefined}>
                       {who}{to && <> <small>→ {to}</small></>}
                     </span>
-                    <span>{m.text}</span>
+                    {/* A Pi reply still arriving (snapshot streaming: true): its text so far, with the working dots. */}
+                    <span data-streaming={m.streaming || undefined} aria-live={m.streaming ? 'polite' : undefined}>{m.text || (m.streaming ? 'working on it' : '')}
+                      {m.streaming && <> <span className="c-typing" aria-hidden="true"><i /><i /><i /></span></>}</span>
                   </li>
                   {thread?.replies.map((r) => (
                     <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
