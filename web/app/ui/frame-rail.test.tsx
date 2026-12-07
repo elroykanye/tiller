@@ -14,7 +14,8 @@ const ws: CalmWorkspace = { sample: false, project: 'p', spendToday: '$1.20', ta
   { id: 'a', title: 'Fix restore', state: 'running', note: 'turn 2', project: 'p', lane: 'Platform', branch: 'task/a' },
 ] };
 const chat: Conversation = { running: true, contextPercent: 42, entries: [] };
-const NINE = ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview'];
+// The prototype's nine, then Records (spec section 5, row 5), which the prototype predates.
+const NINE = ['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Records'];
 const rail = () => screen.getByRole('toolbar', { name: 'Panels' });
 const railPanels = () => within(rail()).getAllByRole('button').filter((b) => b.hasAttribute('data-panel'));
 const side = () => screen.getByRole('complementary', { name: 'Side panel' });
@@ -240,5 +241,13 @@ describe('the side panel drawer in a narrow window', () => {
     expect(drawer()).toBeNull();
     expect(usage()).toHaveFocus();
     setWidth(1360);
+  });
+});
+
+describe('Records in the rail (row 5)', () => {
+  it('opens the project’s records in the side panel', async () => {
+    render(<CalmFrame opensOn="task" workspace={ws} projects={{ list: [{ id: 'p1', name: 'tiller' }], current: 'p1', pick: () => {}, added: () => {} }} />);
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Records' }));
+    expect(within(side()).getByRole('region', { name: 'Records' })).toBeInTheDocument();
   });
 });

@@ -135,7 +135,7 @@ describe('the Calm frame', () => {
     const { user } = setup();
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
     expect(within(strip).getAllByRole('button').filter((b) => b.hasAttribute('data-panel')).map((b) => b.getAttribute('aria-label')))
-      .toEqual(['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview']);
+      .toEqual(['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Records']);
     const side = screen.getByRole('complementary', { name: 'Side panel' });
     for (const name of ['Files', 'Search', 'Terminal']) {
       await user.click(within(strip).getByRole('button', { name }));

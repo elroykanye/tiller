@@ -4,7 +4,7 @@
 // and remember their sizes.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, Sparkles,
+  Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, NotebookText, Sparkles,
   PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
 import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
@@ -33,6 +33,7 @@ import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewC
 import { CodeWorkspace } from './code-workspace';
 import { ChatsHome, type ChatMode } from './chats-home';
 import { PaScreen, usePaOverview } from './pa';
+import { RecordsPanel } from './records';
 import type { TeamsClient } from './teams-client';
 import { request } from '../../lib/runner';
 import { counted } from './words';
@@ -65,6 +66,8 @@ export const PANELS = [
   { key: 'context', label: 'Context', icon: Gauge },
   { key: 'usage', label: 'Usage', icon: ChartColumn },
   { key: 'preview', label: 'Preview', icon: Globe },
+  // Records (spec section 5, row 5): the ledger, decisions, handovers and standing rules. The prototype predates it.
+  { key: 'records', label: 'Records', icon: NotebookText },
 ] as const;
 /** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
 const COMING: ReadonlySet<string> = new Set(['preview']);
@@ -597,6 +600,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
                 : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
                 : panel === 'usage' ? <UsagePanel />
+                : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} teams={team?.teams ?? []} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
                 : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>

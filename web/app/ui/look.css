@@ -358,3 +358,9 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-decision-tag { /* The recommended choice's label, beside its button. */ padding: 1px 6px; border-radius: 6px; background: var(--teal-soft); color: var(--teal); font-size: 11px; font-weight: 600; }
 .c-popup { /* The decision popup: a card at the top right under the title bar, clear of the toasts and the composer. */ position: fixed; right: 20px; top: 52px; z-index: 300; width: 400px; max-width: calc(100vw - 40px); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-float); }
 .c-needs-card { /* A decision inside Needs you: the same card, separated like rows. */ padding: 10px 4px; border-bottom: 1px solid var(--line); }
+.c-records { /* Records in the side panel (spec row 5): the tab choice, then one list. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
+.c-records .c-seg-opt { /* Four tabs fit the 364px panel on one line. */ flex: 1; padding: 0 6px; white-space: nowrap; }
+.c-records-list { /* One record per row, with when and what. */ list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.c-records-list > li { padding-bottom: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.c-records-note { /* A handover note keeps its own line breaks. */ margin: 4px 0 0; white-space: pre-wrap; }
+.c-records-rules { width: 100%; resize: vertical; }
