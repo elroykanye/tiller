@@ -105,3 +105,7 @@
   .meter { display: none; }
 }
 
+.right { position: relative; }
+.drawer { /* Below 1000px an opened panel lies over the task pane beside the rail, so the task keeps its full width. */
+  position: absolute; top: 0; bottom: 0; right: 100%; width: min(364px, calc(100vw - 300px)); z-index: 20; display: flex;
+  background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-row, 0 8px 24px rgba(0, 0, 0, .12)); }

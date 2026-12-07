@@ -143,3 +143,54 @@ describe('closing the side panel', () => {
     setWidth(1360);
   });
 });
+
+// Manager decision (a), run 5: below 1000px an opened side panel is a drawer over the task pane, not a column, so the task
+// keeps its full width. Esc, a click outside or the same rail button closes it; Esc and the button give focus back to the
+// rail button.
+describe('the side panel drawer in a narrow window', () => {
+  const setWidth = (w: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: w }); window.dispatchEvent(new Event('resize')); };
+  const drawer = () => document.querySelector('[data-drawer="true"]');
+  it('opens over the task pane below 1000px and as a column above it', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    const { unmount } = render(<CalmFrame workspace={ws} />);
+    await user.click(within(rail()).getByRole('button', { name: 'Files' }));
+    expect(drawer()).not.toBeNull();
+    expect(drawer()).toHaveTextContent('Files');
+    expect(side()).toContainElement(drawer() as HTMLElement);
+    unmount();
+    setWidth(1360);
+    render(<CalmFrame workspace={ws} />);
+    expect(drawer()).toBeNull();
+    expect(side().querySelector('h2')).not.toBeNull();
+  });
+  it('closes on Esc and gives focus back to its rail button', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    await user.click(within(rail()).getByRole('button', { name: 'Search' }));
+    expect(drawer()).not.toBeNull();
+    await user.click(drawer()!.querySelector('h2')!);
+    await user.keyboard('{Escape}');
+    expect(drawer()).toBeNull();
+    expect(within(rail()).getByRole('button', { name: 'Search' })).toHaveFocus();
+    expect(within(rail()).getByRole('button', { name: 'Search' })).toHaveAttribute('aria-pressed', 'false');
+    setWidth(1360);
+  });
+  it('closes on a click outside it and on a second click of its rail button', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    const usage = () => within(rail()).getByRole('button', { name: 'Usage' });
+    await user.click(usage());
+    expect(drawer()).not.toBeNull();
+    await user.click(screen.getByRole('heading', { level: 1 }));
+    expect(drawer()).toBeNull();
+    await user.click(usage());
+    expect(drawer()).not.toBeNull();
+    await user.click(usage());
+    expect(drawer()).toBeNull();
+    expect(usage()).toHaveFocus();
+    setWidth(1360);
+  });
+});

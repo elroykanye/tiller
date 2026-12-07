@@ -194,9 +194,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // The side panel on a task: open by default; a second click on its rail button closes it (prototype panel(p)). When the
   // window narrows below 1000px it folds to the rail so the task keeps the room; a panel opened again there stays open.
   const [taskPanel, setTaskPanel] = useState(true);
+  // Below 1000px a panel opened again is a drawer over the task pane, not a column (Manager decision, run 5).
+  const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     let wasNarrow = false;
-    const fold = () => { const narrow = window.innerWidth < 1000; if (narrow && !wasNarrow) { setTaskPanel(false); setBoardPanel(false); } wasNarrow = narrow; };
+    const fold = () => { const now = window.innerWidth < 1000; if (now && !wasNarrow) { setTaskPanel(false); setBoardPanel(false); } wasNarrow = now; setNarrow(now); };
     fold();
     window.addEventListener('resize', fold);
     return () => window.removeEventListener('resize', fold);
@@ -465,7 +467,62 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
   const sideOpen = lanePanelShown || panelShown;
   // Pane sizes are kept per arrangement (with or without the side panel) and survive a restart.
-  const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: sideOpen ? ['side', 'main', 'right'] : ['side', 'main'] });
+  const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: sideOpen && !narrow ? ['side', 'main', 'right'] : ['side', 'main'] });
+  // What the side panel shows: the lane panel on the board, else the picked panel.
+  const sideContent = (<>
+              {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
+                <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
+                  onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
+              ) : (
+              <div className={classes.panel}>
+                <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title></div>
+                <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
+              {panel === 'changes' && current && taskChanges.files.length > 0 ? (
+                <>
+                  <ul className="c-palette-list" aria-label="Changed files in this task">
+                    {taskChanges.files.map((f) => (
+                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
+                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
+                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
+                      </button></li>
+                    ))}
+                  </ul>
+                  {applied && <p className="c-meta">{applied}</p>}
+                </>
+              ) : panel === 'changes' && current && applied
+                ? <p className="c-meta">{applied}</p>
+                : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
+                : panel === 'comments' ? (currentComments.length
+                  ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
+                  : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
+                : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
+                : panel === 'usage' ? <UsagePanel />
+                : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
+                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
+                : !projectId ? <p className="c-meta">Add a project first.</p>
+                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
+                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
+                : <InteractiveTerminal key={projectId} project={projectId} />}
+                </div></ScrollArea>
+              </div>
+              )}
+  </>);
+  // The drawer closes on Esc (focus back to its rail button), on a click outside it and the rail, or on its rail button.
+  const sideRef = useRef<HTMLElement>(null);
+  const closeSide = useCallback(() => { setLaneId(null); setBoardPanel(false); setTaskPanel(false); }, []);
+  const drawerOpen = narrow && sideOpen;
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault(); closeSide();
+      sideRef.current?.querySelector<HTMLElement>(`[data-panel="${panel}"]`)?.focus();
+    };
+    const onDown = (e: MouseEvent) => { if (sideRef.current && !sideRef.current.contains(e.target as Node)) closeSide(); };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown); };
+  }, [drawerOpen, closeSide, panel]);
   // The icon rail; each hint is drawn in the page by Mantine, never as a native tooltip window.
   const rail = (
     <div className={classes.strip} role="toolbar" aria-label="Panels" aria-orientation="vertical" data-names={railNames ? 'true' : 'false'}>
@@ -672,52 +729,20 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           </div>)}
           </main>
         </Panel>
-        {sideOpen && <>
+        {sideOpen && !narrow && <>
         <Separator className={classes.divider} aria-label="Resize the side panel" />
         <Panel id="right" defaultSize="364px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
           <aside className={classes.right} aria-label="Side panel">
-              {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
-                <LanePanel team={shownTeam} laneId={laneId} dispatch={sendTeam(shownTeam.id)} onClose={() => setLaneId(null)}
-                  onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
-              ) : (
-              <div className={classes.panel}>
-                <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title></div>
-                <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
-              {panel === 'changes' && current && taskChanges.files.length > 0 ? (
-                <>
-                  <ul className="c-palette-list" aria-label="Changed files in this task">
-                    {taskChanges.files.map((f) => (
-                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
-                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
-                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
-                      </button></li>
-                    ))}
-                  </ul>
-                  {applied && <p className="c-meta">{applied}</p>}
-                </>
-              ) : panel === 'changes' && current && applied
-                ? <p className="c-meta">{applied}</p>
-                : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
-                : panel === 'comments' ? (currentComments.length
-                  ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
-                  : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
-                : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
-                : panel === 'usage' ? <UsagePanel />
-                : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
-                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
-                : !projectId ? <p className="c-meta">Add a project first.</p>
-                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
-                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
-                : <InteractiveTerminal key={projectId} project={projectId} />}
-                </div></ScrollArea>
-              </div>
-              )}
+              {sideContent}
             {rail}
           </aside>
         </Panel>
         </>}
         </PanelGroup>
-        {!sideOpen && <aside className={classes.right} aria-label="Side panel">{rail}</aside>}
+        {(!sideOpen || narrow) && <aside ref={sideRef} className={classes.right} aria-label="Side panel">
+          {sideOpen && <div className={classes.drawer} data-drawer="true">{sideContent}</div>}
+          {rail}
+        </aside>}
       </div>
 
       <footer className={classes.status} role="contentinfo">
