@@ -301,9 +301,9 @@ async fn wake_managers(app: &Arc<App>) {
             }).collect::<Vec<_>>()
     };
     for (chat, key, text) in pending {
-        let _ = deliver_message(
+        let delivered = deliver_message(
             app.clone(),
-            chat,
+            chat.clone(),
             Input {
                 text,
                 chat_model: "GPT".into(),
@@ -320,7 +320,10 @@ async fn wake_managers(app: &Arc<App>) {
             },
             true,
         )
-        .await;
+        .await.is_ok();
+        if delivered && app.engine.native_registry().get(&chat).is_ok() {
+            super::native_sessions::wake_addressed(app, &chat).await;
+        }
     }
 }
 
@@ -329,6 +332,32 @@ mod delivery_tests {
     use super::*;
     use tiller_providers::PiRuntime;
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn lane_status_wakes_an_unattended_native_manager() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let mut chat = new_chat(session.id.clone(), Some("p".into()));
+        chat.role = tiller_core::SessionRole::Manager;
+        add_message(&mut chat, "Tiller", "Lane finished the fixture.", Some("fixture-run".into()));
+        chat.messages.last_mut().unwrap().assignment_status = Some("completed".into());
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
+        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let fake_pi = runtime.path().join("record-pi.sh");
+        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/manager-started\"\n").unwrap();
+        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        wake_managers(&runner.app).await;
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join("assignment:fixture-run:0.json");
+        assert!(mailbox.is_file(), "the status should reach the manager mailbox");
+        let started = project.path().join("manager-started");
+        timeout(Duration::from_secs(3), async {
+            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.expect("the status should wake the manager");
+        assert_eq!(fs::read_to_string(started).unwrap(), "headless");
+    }
 
     #[tokio::test]
     async fn deleting_a_missing_schedule_reports_not_found() {
