@@ -41,10 +41,8 @@ pub(super) enum Action {
         id: Uuid,
     },
 }
-fn folder(app: &App, project: &str) -> PathBuf {
-    app.runtime
-        .join("continuity")
-        .join(format!("{:x}", Sha256::digest(project.as_bytes())))
+fn folder(app: &App, project: &str) -> io::Result<PathBuf> {
+    record_paths::resolve(&app.runtime,project)
 }
 pub(super) fn atomic(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap();
@@ -184,7 +182,7 @@ pub(super) fn native_handover(
         taken_by: None,
         taken_at: None,
     };
-    save_handover(&folder(app, project), &item).map_err(|e| e.to_string())?;
+    save_handover(&folder(app, project).map_err(|e|e.to_string())?, &item).map_err(|e| e.to_string())?;
     Ok(json!({"handover":item.id,"session":session}))
 }
 pub(super) fn snapshot(app: &App, chat: &Chat, reason: &str) -> io::Result<()> {
@@ -261,7 +259,7 @@ pub(super) fn snapshot(app: &App, chat: &Chat, reason: &str) -> io::Result<()> {
     sections.push(format!("## Current work and latest evidence\n{recent}"));
     let body = sections.join("\n\n");
     save_handover(
-        &folder(app, project),
+        &folder(app, project)?,
         &Handover {
             entry: None,
             id: Uuid::new_v4(),
@@ -276,7 +274,7 @@ pub(super) fn snapshot(app: &App, chat: &Chat, reason: &str) -> io::Result<()> {
     )
 }
 pub(super) fn context(app: &App, project: &str, chat: &str) -> String {
-    let dir = folder(app, project);
+    let Ok(dir) = folder(app, project) else{return String::new()};
     let all = notes(&dir).unwrap_or_default();
     let latest = handovers(&dir)
         .unwrap_or_default()
@@ -322,7 +320,7 @@ pub(super) async fn handle(
         .and_then(|c| Some((c.project_id.clone()?, c.model.clone())))
         .ok_or_else(|| error(StatusCode::CONFLICT, "Open a project chat."))?;
     super::pi_runtime::project_root(&app, &project).await?;
-    let dir = folder(&app, &project);
+    let dir = folder(&app, &project).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?;
     let event = match &action {
         Action::Save { name, .. } => Some(("memory", "saved", name.clone())),
         Action::Handover { .. } => Some(("handover", "created", id.clone())),
@@ -379,7 +377,7 @@ pub(super) async fn read_note(app: &App, chat: &str, name: &str) -> Result<Value
     super::pi_runtime::project_root(app, &project)
         .await
         .map_err(|_| "The project is unavailable.")?;
-    let entries = notes(&folder(app, &project)).map_err(|e| e.to_string())?;
+    let entries = notes(&folder(app, &project).map_err(|e|e.to_string())?).map_err(|e| e.to_string())?;
     let n = entries
         .iter()
         .find(|n| n.name == name)
@@ -391,7 +389,7 @@ pub(super) async fn read_note(app: &App, chat: &str, name: &str) -> Result<Value
 pub(super) fn action_rules(app: &App, project: &str, action: &str) -> io::Result<Vec<Value>> {
     let service = action.split('_').next().unwrap_or(action);
     let when = evidence_now();
-    let dir = folder(app, project);
+    let dir = folder(app, project)?;
     let notes = notes(&dir)?;
     let matched: Vec<_> = notes
         .iter()

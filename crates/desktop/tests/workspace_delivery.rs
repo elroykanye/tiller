@@ -2320,6 +2320,14 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     assert_eq!(fs::read_to_string(working.join("hello-world.html")).unwrap(), PAGE);
     assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
     if git {
+        let pid=review_project["id"].as_str().unwrap();
+        let location=request(router,&format!("/api/projects/{pid}/records-location"),None).await;
+        assert_eq!(location["adjacent"],true,"Git project records should be adjacent: {location}");
+        let records=std::path::PathBuf::from(location["path"].as_str().unwrap());
+        let lane_session=done["lanes"][0]["session"]["id"].as_str().unwrap();
+        request(router,&format!("/api/chats/{lane_session}/continuity"),Some(json!({"action":"handover","body":"Fixture handover for the next turn."}))).await;
+        assert!(records.join("handovers").is_dir());
+        assert!(!records.starts_with(&working));
         let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&working).output().unwrap();
         let contents=Command::new("git").args(["show","HEAD:hello-world.html"]).current_dir(&working).output().unwrap();
         assert!(head.status.success() && contents.status.success(),"Pi did not commit its page");

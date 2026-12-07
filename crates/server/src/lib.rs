@@ -31,6 +31,7 @@ mod pi_runtime;
 mod project;
 mod project_roots;
 mod project_inspector;
+mod record_paths;
 mod release_verdict;
 mod reviewer_receipts;
 mod routing;
@@ -4097,6 +4098,7 @@ async fn register_project(
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?;
     let mut data = app.data.lock().await;
     let before = data.projects.clone();
+    let already_registered=data.projects.iter().any(|project|project.root==root);
     let id = if let Some(existing) = data
         .projects
         .iter_mut()
@@ -4140,7 +4142,15 @@ async fn register_project(
         data.projects = before;
         return Err(problem);
     }
-    Ok(Json(json!({"id":id})))
+    let records=if !already_registered {record_paths::ensure(&app.runtime,&id,&path)} else {record_paths::resolve(&app.runtime,&id)};
+    Ok(Json(json!({"id":id,"recordsLocation":records.as_ref().ok(),"recordsWarning":records.err().map(|e|e.to_string())})))
+}
+
+async fn project_records_location(State(app):State<Arc<App>>,Path(id):Path<String>)->ResultJson {
+    let data=app.data.lock().await;
+    let project=data.projects.iter().find(|p|p.id==id && !p.archived).ok_or_else(||error(StatusCode::NOT_FOUND,"Project not found."))?;
+    let location=record_paths::resolve(&app.runtime,&id).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?;
+    Ok(Json(json!({"path":location,"adjacent":location.parent()==FsPath::new(&project.root).parent(),"privateProfile":location.starts_with(&app.runtime)})))
 }
 
 #[derive(Deserialize)]
@@ -6830,6 +6840,11 @@ impl Runner {
         let file = runtime.join("state.json");
         let mut data = load(&file)?;
         native_sessions::hydrate(&tiller_native_sessions::Registry::at(&runtime), &mut data)?;
+        for project in data.projects.iter().filter(|p|!p.archived && p.backup_folder.is_none()) {
+            if let Err(problem)=record_paths::ensure(&runtime,&project.id,FsPath::new(&project.root)) {
+                eprintln!("Could not prepare project records: {}",problem.kind());
+            }
+        }
         for chat in &mut data.chats {
             chat.busy = false;
             for exchange in chat
@@ -7150,6 +7165,7 @@ impl Runner {
             )
             .route("/api/verification/preflight", post(verification::preflight))
             .route("/api/projects", post(register_project))
+            .route("/api/projects/{id}/records-location",get(project_records_location))
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/runs/preview", post(preview_project_run))
