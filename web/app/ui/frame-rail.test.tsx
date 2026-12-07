@@ -206,9 +206,22 @@ describe('the side panel drawer in a narrow window', () => {
     await user.click(within(rail()).getByRole('button', { name: 'Files' }));
     expect(scrim()).not.toBeNull();
     expect(scrim()).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('main')).toContainElement(scrim() as HTMLElement); // the task pane only, never the sidebar
     await user.pointer({ keys: '[MouseLeft]', target: scrim() as Element });
     expect(drawer()).toBeNull();
     expect(scrim()).toBeNull();
+    setWidth(1360);
+  });
+  // Run 7 step 211 at 900: with a drawer open, a click on New task landed on a window-wide scrim and the sheet never opened.
+  it('lets one click on the sidebar close the drawer and do what it was aimed at', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} projects={{ list: [{ id: 'p1', name: 'p' }], current: 'p1', pick: () => {}, added: () => {} }} />);
+    await user.click(within(rail()).getByRole('button', { name: 'Usage' }));
+    expect(drawer()).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: /^New task/ }));
+    expect(drawer()).toBeNull();
+    expect(await screen.findByRole('dialog', { name: 'New task' })).toBeInTheDocument();
     setWidth(1360);
   });
   it('closes on a click outside it and on a second click of its rail button', async () => {

@@ -634,6 +634,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         <Separator className={classes.divider} aria-label="Resize the task list" />
         <Panel id="main" minSize="360px">
           <main className={classes.main}>
+            {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
+            {drawerOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" />}
             {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
               <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
@@ -741,7 +743,6 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
         </>}
         </PanelGroup>
         {(!sideOpen || narrow) && <aside ref={sideRef} className={classes.right} aria-label="Side panel">
-          {sideOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" onMouseDown={closeSide} />}
           {sideOpen && <div className={classes.drawer} data-drawer="true">{sideContent}</div>}
           {rail}
         </aside>}

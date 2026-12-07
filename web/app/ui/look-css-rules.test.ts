@@ -105,10 +105,11 @@ describe('the narrow drawer stands apart from the pane it covers (Manager, run 6
     expect(rule).toMatch(/box-shadow:\s*var\(--shadow-float\)/);
     expect(rule).toMatch(/border-left:\s*1px solid var\(--line-strong\)/);
   });
-  it('lays a light scrim, under the drawer, over the panes to its left', () => {
+  it('lays a light scrim, under the drawer, over the task pane alone (run 7: a window-wide scrim ate the New task click)', () => {
     const rule = ruleFor(css('frame.module.css'), '.scrim');
     expect(rule).toMatch(/position:\s*absolute/);
-    expect(rule).toMatch(/right:\s*100%/);
+    expect(rule).toMatch(/inset:\s*0/);
+    expect(ruleFor(css('frame.module.css'), '.main')).toMatch(/position:\s*relative/);
     expect(rule).toMatch(/z-index:\s*19/);
     expect(rule).toMatch(/background:\s*rgba\(0,\s*0,\s*0,\s*\.12\)/);
   });
