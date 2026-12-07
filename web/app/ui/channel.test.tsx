@@ -121,6 +121,16 @@ describe('TeamChannel', () => {
       expect(request).toHaveBeenCalledWith(`v1/projects/${mockSnapshot.teams[0].projectId}/sessions/${mockSnapshot.teams[0].manager!.id}`);
     });
 
+    it("reads a lane's answer from the project its session lives in, not the team's (tour frame 116)", async () => {
+      vi.mocked(request).mockClear();
+      vi.mocked(request).mockResolvedValue(pi([]));
+      const t = team();
+      t.lanes[0].session = { ...t.lanes[0].session!, projectId: 'lane-worktree-project' };
+      t.channel.push({ id: 'mine', from: 'human', to: t.lanes[0].id, at: '2026-12-07T10:13:00+01:00', text: 'run the tests', taskId: null, entryId: null });
+      render(<TeamChannel team={t} dispatch={vi.fn()} />);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(`v1/projects/lane-worktree-project/sessions/${t.lanes[0].session!.id}`));
+    });
+
     it('shows a failed run inline with a way to change the model', async () => {
       vi.mocked(request).mockResolvedValue(pi([mail('hello'), said("The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account.", true)]));
       const onChangeModel = vi.fn();

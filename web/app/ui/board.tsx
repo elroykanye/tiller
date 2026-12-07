@@ -30,7 +30,7 @@ export interface TeamBoardProps {
   onSelectLane: (laneId: string | null) => void;
   onOpenTask: (taskId: string) => void;
   /** Opens an agent's own Pi session (the manager's or a lane's) as a chat. */
-  onOpenChat?: (sessionId: string, title: string) => void;
+  onOpenChat?: (sessionId: string, title: string, projectId: string) => void;
   onNewTeam: () => void;
   onTeamSettings: () => void;
   /** Opens the Who-decides table; defaults to Team settings. */
@@ -277,7 +277,7 @@ export function TeamBoard(props: TeamBoardProps) {
           if (t && t.laneId !== l.id) dispatch({ kind: 'move_task', taskId: id, laneId: l.id }); }}>
         <div className="c-lh">
           {l.session && onOpenChat
-            ? <button type="button" className="c-lname" data-tip={`Open ${l.name}'s chat`} onClick={() => onOpenChat(l.session!.id, `${team.name} · ${l.name}`)}>{l.name}</button>
+            ? <button type="button" className="c-lname" data-tip={`Open ${l.name}'s chat`} onClick={() => onOpenChat(l.session!.id, `${team.name} · ${l.name}`, l.session!.projectId ?? team.projectId)}>{l.name}</button>
             : <button type="button" className="c-lname" data-tip="Lane settings" onClick={() => onSelectLane(l.id)}>{l.name}</button>}
           <button type="button" className="c-dots" aria-label={`${held ? 'Resume' : 'Pause'} ${l.name}`} data-tip={held ? 'Resume' : 'Pause after this turn'}
             onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: l.id })}><Icon name={held ? 'play' : 'pause'} /></button>
@@ -346,7 +346,7 @@ export function TeamBoard(props: TeamBoardProps) {
         <div className="c-lanes">
           <section className="c-lane c-lane-mgr" aria-label="Manager">
             <div className="c-lh"><LaneState state={mst} label={MANAGER_LABEL[mst]} />{team.manager && onOpenChat
-              ? <button type="button" className="c-lname" data-tip="Open the manager's chat" onClick={() => onOpenChat(team.manager!.id, `${team.name} · Manager`)}>Manager</button>
+              ? <button type="button" className="c-lname" data-tip="Open the manager's chat" onClick={() => onOpenChat(team.manager!.id, `${team.name} · Manager`, team.manager!.projectId ?? team.projectId)}>Manager</button>
               : <span className="c-lname">Manager</span>}</div>
             <div className="c-lmeta"><div className="c-lmeta-r">{team.managerModel.id} · {sourceLabel(team.source)}</div></div>
             <div className="c-sect"><span>Needs you</span><b>{needs}</b></div>

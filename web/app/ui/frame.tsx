@@ -734,7 +734,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
               <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
-                onOpenTask={openTask} onOpenChat={(id, title) => { setSessionOpen((previous) => ({ id, project: shownTeam?.projectId ?? projectId ?? '', title, nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode('sessions'); }}
+                onOpenTask={openTask} onOpenChat={(id, title, project) => { setSessionOpen((previous) => ({ id, project, title, nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode('sessions'); }}
                 onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
                 pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
                 onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />

@@ -244,10 +244,11 @@ describe('manager column', () => {
     const t = team();
     setup({ team: t, onOpenChat });
     await userEvent.click(within(screen.getByRole('region', { name: 'Manager' })).getByRole('button', { name: 'Manager' }));
-    expect(onOpenChat).toHaveBeenLastCalledWith(t.manager!.id, `${t.name} · Manager`);
+    expect(onOpenChat).toHaveBeenLastCalledWith(t.manager!.id, `${t.name} · Manager`, t.projectId);
     const withSession = t.lanes.find((l) => l.session)!;
+    withSession.session = { ...withSession.session!, projectId: 'lane-project' };
     await userEvent.click(within(col(withSession.name)).getByRole('button', { name: withSession.name }));
-    expect(onOpenChat).toHaveBeenLastCalledWith(withSession.session!.id, `${t.name} · ${withSession.name}`);
+    expect(onOpenChat).toHaveBeenLastCalledWith(withSession.session!.id, `${t.name} · ${withSession.name}`, 'lane-project');
   });
   it('a lane with no session yet opens its settings from its name instead', async () => {
     const t = team();

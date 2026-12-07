@@ -30,12 +30,13 @@ export interface TeamChannelProps {
   onChangeModel?: (laneId: string | null) => void;
 }
 
-type Target = { key: string; laneId: string | null; name: string; session: string };
+type Target = { key: string; laneId: string | null; name: string; session: string; projectId: string };
 /** Who a message you sent went to: the manager for the team, or the @-named lane; null once that agent has no session. */
 function targetOf(team: Team, to: string): Target | null {
-  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id } : null;
+  // A session lives in its own project (a lane's worktree project), not always the team's: read it there (tour frame 116).
+  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id, projectId: team.manager.projectId ?? team.projectId } : null;
   const lane = team.lanes.find((l) => l.id === to);
-  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id } : null;
+  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id, projectId: lane.session.projectId ?? team.projectId } : null;
 }
 
 /** Reads, from Pi, the sessions your messages went to, so each answer shows under the message it answers. While one
@@ -50,7 +51,8 @@ function useThreads(team: Team): Map<string, Thread & { target: Target }> {
     if (!key) return;
     let alive = true;
     const load = () => { for (const session of key.split(',')) {
-      void request<NativeSessionInspection>(`v1/projects/${encodeURIComponent(team.projectId)}/sessions/${encodeURIComponent(session)}`)
+      const project = targets.get(session)?.projectId ?? team.projectId;
+      void request<NativeSessionInspection>(`v1/projects/${encodeURIComponent(project)}/sessions/${encodeURIComponent(session)}`)
         .then((r) => { if (alive && r && r.session === session) setRead((m) => ({ ...m, [session]: r })); }, () => {});
     } };
     load();
