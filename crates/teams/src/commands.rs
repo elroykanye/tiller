@@ -693,6 +693,21 @@ pub(crate) fn apply(
         "answer" => {
             let key = field(c, "itemId", 128)?;
             let choice = field(c, "choiceId", 128)?;
+            let budget_change = {
+                let item = team["inbox"].as_array().into_iter().flatten().find(|item|item["id"]==key)
+                    .ok_or_else(|| conflict("Decision is unavailable"))?;
+                if item["kind"] == "budget" && choice != "keep_paused" {
+                    let new_limit = item["choices"].as_array().into_iter().flatten()
+                        .find(|row|row["id"]==choice).and_then(|row|row["limit"].as_u64())
+                        .ok_or_else(|| conflict("Choose a proposed budget"))?;
+                    if team["state"] != "paused" || team["budget"]["day"] != item["budgetDay"]
+                        || team["budget"]["limit"] != item["previousLimit"]
+                        || team["budget"]["used"].as_u64().is_none_or(|used| used >= new_limit)
+                        || team["budget"]["limit"].as_u64().is_none_or(|limit| limit >= new_limit)
+                    { return Err(conflict("The budget changed; review the current limit before continuing")); }
+                    Some(new_limit)
+                } else { None }
+            };
             let item = find(team, "inbox", key)?;
             if item["status"] != "pending"
                 || !item["choices"]
@@ -709,6 +724,14 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid decision note"));
             }
             item["answerNote"] = c["note"].clone();
+            let is_budget = item["kind"] == "budget";
+            if let Some(limit) = budget_change {
+                team["budget"]["limit"] = json!(limit);
+                team["limits"]["dailyTokens"] = json!(limit);
+                apply(team, &json!({"kind":"resume_team"}), ms, at)?;
+                return Ok(("inbox", key.into()));
+            }
+            if is_budget { return Ok(("inbox", key.into())); }
             if let Some(pull_id) = item["pullActionId"].as_str().map(str::to_owned) {
                 let action = find(team, "pullActions", &pull_id)?;
                 if action["status"] != "awaiting_approval" || action["decisionId"] != key {

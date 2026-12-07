@@ -1942,7 +1942,9 @@ pub(super) async fn native(
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|v| v.timestamp_millis())
                 .unwrap_or(evidence_now() as i64);
-            store
+            let crossed = team["state"] == "active" && team["budget"]["used"].as_u64().zip(team["budget"]["limit"].as_u64())
+                .is_some_and(|(used,limit)|used < limit && used.saturating_add(tokens) >= limit);
+            let result = store
                 .record(
                     &binding.project,
                     &binding.team,
@@ -1955,7 +1957,9 @@ pub(super) async fn native(
                     },
                     ms,
                 )
-                .map_err(|e| format!("{e:?}"))
+                .map_err(|e| format!("{e:?}"))?;
+            if crossed { operations::alert(app, "A team reached its token budget and needs your decision."); }
+            Ok(result)
         }
         "team_message" | "team_decide" | "team_finish" => {
             if tiller_channel::private(&args.to_string()) {

@@ -112,6 +112,11 @@ fn failed_lane_pi_turn_is_visible_in_team_channel() {
 }
 
 #[test]
+fn real_pi_usage_pauses_team_until_budget_decision() {
+    run_managed_chat_fixture("real_pi_usage_pauses_team_until_budget_decision", ManagedFixture::TeamBudget);
+}
+
+#[test]
 fn projectless_task_runs_in_real_pi_without_fixture_files() {
     run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
 }
@@ -148,6 +153,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamBudget,
     TeamFailure,
     ManagerPlan,
     TeamAdopt,
@@ -247,7 +253,7 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
@@ -303,6 +309,11 @@ export default pi => {{
                             while !release.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
                             return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
                         }
+                    }
+                    if scenario == ManagedFixture::TeamBudget && !assignment && latest.contains("Hello manager") {
+                        let (headers, body)=fixture_completion(messages.len(),None,"Hello from manager.");
+                        let usage=json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}});
+                        return (headers,body.replace("data: [DONE]",&format!("data: {usage}\n\ndata: [DONE]"))).into_response();
                     }
                     if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
@@ -664,8 +675,8 @@ export default pi => {{
         server.abort();
         return;
     }
-    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure) {
-        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure).await;
+    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget) {
+        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget).await;
         server.abort();
         return;
     }
@@ -1684,7 +1695,7 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     }).await.expect("Pi did not record both denied and allowed writes");
 }
 
-async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool) {
+async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool) {
     let folder = root.join("conversation-project");
     fs::create_dir(&folder).unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
@@ -1695,6 +1706,7 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"conversation"});
     spec["jobs"] = json!(["idle"]);
+    if budget { spec["limits"]["dailyTokens"]=json!(10); spec["limits"]["exhaustion"]=json!("smaller"); }
     spec["lanes"].as_array_mut().unwrap().truncate(1);
     spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
     spec["lanes"][0]["mode"] = json!("allow_edits");
@@ -1725,6 +1737,16 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path, fa
     assert_eq!(changed["chat"]["mode"], "plan_first");
     assert!(initial["plan"].is_null());
     say(router,&url,&commands,team_id,"hello","Hello manager").await;
+    if budget {
+        let stopped=wait_team(router,&url,|team|team["state"]=="paused" && team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="budget" && item["status"]=="pending")).await;
+        assert!(stopped["budget"]["used"].as_u64().unwrap()>=10);
+        let item=stopped["inbox"].as_array().unwrap().iter().find(|item|item["kind"]=="budget").unwrap();
+        let limit=item["choices"][0]["limit"].as_u64().unwrap();
+        request(router,&commands,Some(json!({"requestId":"allow-budget","teamId":team_id,"revision":stopped["revision"],"command":{"kind":"answer","itemId":item["id"],"choiceId":"raise_25"}}))).await;
+        let resumed=wait_team(router,&url,|team|team["state"]=="active").await;
+        assert_eq!(resumed["budget"]["limit"],limit);
+        return;
+    }
     let chatted = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager.")).await;
     assert!(chatted["tasks"].as_array().unwrap().is_empty());
     request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":"allow_all"}))).await;
