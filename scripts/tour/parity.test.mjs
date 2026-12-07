@@ -76,6 +76,8 @@ test('the wizard screens skip the task-view rows, with the board behind them by 
     assert.equal(applies(row(name), { prototype: 'task-chat' }), true, name);
   }
   assert.equal(applies(row('task title'), { prototype: 'wizard-0' }), true);
+  assert.equal(applies(row('Board'), { prototype: 'wizard-0' }), false);
+  assert.equal(applies(row('Board'), { prototype: 'board' }), true);
 });
 
 test('a row kept to one check is compared only on frames tagged with it', () => {

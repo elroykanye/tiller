@@ -11,7 +11,9 @@ export const PARITY = [
   // moved to the status bar (Manager, frame 120). So the search's and Board's x follow from content, not from a defect;
   // every other measure (y, height, font, colours, padding) is still compared.
   ['titlebar', 'search', { text: /^Search files/ }, { text: /^Search files/ }, { ignore: ['x'] }],
-  ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }, { ignore: ['x'] }],
+  // On the New team wizard Tiller's board is open behind the sheet, so Board is pressed where the prototype's task view
+  // leaves it unpressed (by design, Manager 7 Dec); it is compared on every other screen.
+  ['titlebar', 'Board', { text: 'Board' }, { text: /^Board/ }, { ignore: ['x'], except: /^wizard-/ }],
   ['sidebar', 'task list', { root: true }, { root: true }],
   // The prototype's New task is Tiller's New chat (TILLER-SPEC-0.1.0 row 1: Tiller opens on the chats home).
   ['sidebar', 'New task', { text: 'New task', tag: 'button' }, { text: /^New chat/ }],
