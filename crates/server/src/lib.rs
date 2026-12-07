@@ -2441,6 +2441,32 @@ mod chat_reference_tests {
 
 fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
+        // Resolve missing branch metadata without holding the queue or workspace locks.
+        let candidates = {
+            let jobs = app.jobs.lock().await;
+            let data = app.data.lock().await;
+            if operations::held(&app).is_some() { return; }
+            run_queue::dispatchable(&data, jobs.iter().map(|(id, job)| (id.as_str(), job.project.as_deref())))
+                .into_iter().filter_map(|id| {
+                    let run = data.runs.iter().find(|run| run.id == id && run.base_branch.is_none())?;
+                    let root = run.workspace_root.as_ref()?;
+                    let project = data.projects.iter().find(|project| Some(&project.id) == run.project_id.as_ref() && !project.archived && project.backup_folder.is_none() && &project.root == root)?;
+                    Some((id, project.root.clone(), run.base_revision.clone()))
+                }).collect::<Vec<_>>()
+        };
+        let mut branches = HashMap::new();
+        for (id, root, revision) in candidates {
+            let path = FsPath::new(&root);
+            let probe = async {
+                let canonical = tokio::fs::canonicalize(path).await.ok()?;
+                if canonical != path { return None; }
+                project::starting_branch(path, revision.as_deref()).await
+            };
+            // Metadata must not hold up a task indefinitely on a slow filesystem.
+            if let Ok(Some(branch)) = tokio::time::timeout(std::time::Duration::from_secs(1), probe).await {
+                branches.insert(id, (root, revision, branch));
+            }
+        }
         let mut jobs = app.jobs.lock().await;
         let mut data = app.data.lock().await;
         if operations::held(&app).is_some() {
@@ -2454,20 +2480,33 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
         if chosen.is_empty() {
             return;
         }
+        let current_roots: HashMap<_, _> = data.projects.iter()
+            .filter(|project| !project.archived && project.backup_folder.is_none())
+            .map(|project| (project.id.clone(), project.root.clone())).collect();
         let mut admitted = Vec::new();
         for id in chosen {
             if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
                 let previous = run.evidence.clone();
+                let previous_branch = run.base_branch.clone();
+                if run.base_branch.is_none()
+                    && let Some((root, revision, branch)) = branches.get(&id)
+                    && run.workspace_root.as_ref() == Some(root)
+                    && run.project_id.as_ref().and_then(|id| current_roots.get(id)) == Some(root)
+                    && &run.base_revision == revision
+                {
+                    run.base_branch = Some(branch.clone());
+                }
                 run.status = "Running".into();
                 run.evidence.begin(RunPhase::Preparing, evidence_now());
-                admitted.push((id, run.project_id.clone(), previous));
+                admitted.push((id, run.project_id.clone(), previous, previous_branch));
             }
         }
         if let Err(problem) = persist(&app, &mut data) {
-            for (id, _, evidence) in admitted {
+            for (id, _, evidence, previous_branch) in admitted {
                 if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
                     run.status = "Queued".into();
                     run.evidence = evidence;
+                    run.base_branch = previous_branch;
                 }
             }
             if !app.queue_retry_pending.swap(true, Ordering::Relaxed) {
@@ -2483,7 +2522,7 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
             }
             return;
         }
-        for (id, project, _) in admitted {
+        for (id, project, _, _) in admitted {
             let launch_app = Arc::clone(&app);
             let worker_id = id.clone();
             let worker = tokio::spawn(async move {
@@ -7295,5 +7334,33 @@ mod run_base_branch_tests {
         let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers).await.unwrap();
         assert!(view["baseBranch"].is_null());
         occupied.abort();
+    }
+}
+
+#[cfg(test)]
+mod queued_chat_base_tests {
+    use super::*;
+    #[tokio::test]
+    async fn queued_chat_run_records_its_branch_when_admitted() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(project.path()).status().unwrap().success());
+        git(&["init", "-q", "-b", "chat-work"]);
+        fs::write(project.path().join("note.txt"), "fixture").unwrap();
+        git(&["add", "note.txt"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1})).unwrap();
+        let chat = new_chat("chat".into(), Some("p".into()));
+        let run = Run { id: "r".into(), chat_id: "chat".into(), project_id: Some("p".into()), workspace_root: Some(project.path().to_string_lossy().into_owned()), status: "Queued".into(), queue_order: Some(1), mode: "Build".into(), model: "GPT".into(), goal: "Fixture".into(), ..Run::default() };
+        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], runs: vec![run] }).unwrap();
+        // A nonfunctional local binary prevents any model-provider request.
+        let fake_pi = PiRuntime { node: "/bin/false".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        schedule(Arc::clone(&runner.app)).await;
+        let data = runner.app.data.lock().await;
+        let value = serde_json::to_value(&data.runs[0]).unwrap();
+        assert_eq!(value["base_branch"], "chat-work");
+        drop(data);
+        for job in runner.app.jobs.lock().await.values() { job.abort.abort(); }
     }
 }
