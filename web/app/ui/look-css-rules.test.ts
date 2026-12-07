@@ -99,6 +99,29 @@ describe('the code editor scrolls under a scrollbar you can see (Manager plan af
   });
 });
 
+describe('the board header at a narrow window (run 6 frame 235-900: Stop cut off, the pane scrolled sideways)', () => {
+  it('wraps its action buttons inside the pane instead of running past it', () => {
+    const rule = ruleFor(css('look-team.css'), '.c-team-btns');
+    expect(rule).toMatch(/flex-wrap:\s*wrap/);
+    expect(rule).toMatch(/min-width:\s*0/);
+    expect(rule).not.toMatch(/flex:\s*none/);
+  });
+});
+
+describe('a field beside a button (run 6: research "New claim" input 33px, 10px below its 28px Add claim)', () => {
+  it('draws single-line inputs at the 28px control height (prototype inputs: padding 5px 9px at 12.5px)', () => {
+    const rule = ruleFor(css('look.css'), '.calm input.c-field');
+    expect(rule).toMatch(/height:\s*28px/);
+    expect(rule).toMatch(/padding-top:\s*0/);
+    expect(rule).toMatch(/padding-bottom:\s*0/);
+  });
+  it('centres a labelled field on the row of buttons it sits in', () => {
+    const rule = ruleFor(css('look.css'), '.c-crow > label');
+    expect(rule).toMatch(/display:\s*inline-flex/);
+    expect(rule).toMatch(/align-items:\s*center/);
+  });
+});
+
 describe('a button label never breaks (run 5: "Edit Markdown", "Go to line", "Add claim", "Export notebook" on two lines)', () => {
   it('keeps every .c-btn label on one line, and lets a row of them wrap whole buttons instead', () => {
     expect(ruleFor(css('look.css'), '.c-btn')).toMatch(/white-space:\s*nowrap/);

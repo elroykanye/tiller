@@ -169,6 +169,8 @@ body { margin: 0; }
 .c-cbox textarea { width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
 .c-cbox textarea::placeholder { color: var(--ink-3); }
 .c-crow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.c-crow > label { /* A labelled field centres on its row of buttons (run 6: the research inputs sat 10px low). */ display: inline-flex; align-items: center; gap: 6px; }
+.calm input.c-field { /* Single-line inputs at the 28px control height, like the buttons and selects beside them. */ height: 28px; padding-top: 0; padding-bottom: 0; }
 .c-crow-fill { flex: 1; }
 .c-file-acts { /* The Files panel actions: one row of icon buttons, never wrapped. */ flex-wrap: nowrap; gap: 2px; }
 .c-ib:disabled { opacity: .45; cursor: default; background: none; }
