@@ -99,11 +99,11 @@ async function realInput() {
   const start = named(main, 'button', 'Start chat');
   if (!start.disabled) throw Error('Start chat is on with an empty composer');
   // The model comes from Pi (e523861): the picker's provider groups and ids are exactly what the engine reports from Pi's
-  // get_available_models right now, never a fixed GPT/Claude pair. A native <select> is not real-clicked: WebKitGTK opens
+  // get_available_models right now, never a fixed GPT/Claude pair, each model labelled with Pi's own name for it. A native <select> is not real-clicked: WebKitGTK opens
   // a GTK popup that holds the pointer, so the contents are checked against the engine's own read instead.
   const catalog = await (await fetch('/api/settings/pi/models')).json();
   const expected = [['openai-codex', catalog.gpt], ['claude-code-cli', catalog.claude]].filter(([, ids]) => ids && ids.length)
-    .map(([p, ids]) => [p, [`Pi default (${p})`, ...ids]]);
+    .map(([p, ids]) => [p, [`Pi default (${p})`, ...ids.map(id => catalog.available?.find(r => r.provider === p && r.id === id)?.name?.trim() || id)]]);
   const picker = await waitFor(() => main.querySelector('select[aria-label="Model"]'), 'The chats home shows no model picker though Pi lists models');
   const shown = [...picker.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
   if (JSON.stringify(shown) !== JSON.stringify(expected)) throw Error(`The model picker differs from Pi's list: ${JSON.stringify(shown)} vs ${JSON.stringify(expected)}`);

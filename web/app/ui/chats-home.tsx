@@ -27,6 +27,8 @@ export type ChatsHomeProps = {
   /** Pi's models (get_available_models) and why the list is empty, if it is; the pick in force and its setter. */
   models: Model[];
   modelsProblem?: string | null;
+  /** Pi's display name per "provider/id". */
+  modelNames?: Record<string, string>;
   pick: RunPick | null;
   onPick: (pick: RunPick) => void;
   mode: ChatMode;
@@ -51,7 +53,7 @@ export type ChatsHomeProps = {
 };
 
 export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
-  { folder, where = 'folder', onWhere, text, onText, models, modelsProblem, pick, onPick, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo, twoProviders = [], sample = false }, composer,
+  { folder, where = 'folder', onWhere, text, onText, models, modelNames, modelsProblem, pick, onPick, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo, twoProviders = [], sample = false }, composer,
 ) {
   const canStart = folder !== '' && text.trim() !== '' && !busy && (pick !== null || sample);
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -67,7 +69,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           {onWhere && folder
             ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
             : <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>}
-          <ModelPicker models={models} problem={modelsProblem} pick={pick} onPick={onPick} />
+          <ModelPicker models={models} names={modelNames} problem={modelsProblem} pick={pick} onPick={onPick} />
           <Segmented label="Mode" value={mode} onChange={onMode} options={CHAT_MODES} disabled={!modeAvailable}
             describedBy={modeAvailable ? undefined : 'c-home-mode-why'} />
           <span className="c-crow-fill" />

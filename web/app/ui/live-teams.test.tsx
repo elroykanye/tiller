@@ -453,6 +453,15 @@ describe('Pi\'s model list (Manager on 1239b0e: never a fixed list)', () => {
     expect(result.current.team?.models).toEqual([]);
   });
 
+  it('keeps Pi\'s own model names apart from the models, so team commands still carry only provider and id', async () => {
+    // GET /api/settings/pi/models `available` rows are {provider,id,name,…} (crates/providers/src/lib.rs:733-737).
+    const c = Object.assign(fake(), { models: vi.fn(async () => ({ gpt: ['gpt-5.1'], claude: ['sonnet'], default_gpt: 'gpt-5.1', default_claude: 'sonnet',
+      available: [{ provider: 'openai-codex', id: 'gpt-5.1', name: 'GPT-5.1' }, { provider: 'claude-code-cli', id: 'sonnet', name: null }] })) });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.team?.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5.1' }, { provider: 'claude-code-cli', id: 'sonnet' }]));
+    expect(result.current.team?.modelNames).toEqual({ 'openai-codex/gpt-5.1': 'GPT-5.1' });
+  });
+
   it('passes Pi\'s model id to the start route with its family', async () => {
     const c = fake();
     const { result } = await live(c);

@@ -55,12 +55,15 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [models, setModels] = useState<Model[]>([]);
   // Why Pi's list is empty, as the engine said it; shown where the model is chosen, never replaced by a fixed list.
   const [modelsProblem, setModelsProblem] = useState<string | null>(null);
+  // Pi's display name per "provider/id", kept apart from the models so a team command carries only provider and id.
+  const [modelNames, setModelNames] = useState<Record<string, string>>({});
   useEffect(() => {
     let live = true;
     if (!client.models) { setModelsProblem('This engine does not list Pi\'s models.'); return; }
     client.models().then((m) => {
       if (!live) return;
       setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
+      setModelNames(Object.fromEntries((m.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!])));
       setModelsProblem(m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.');
     }).catch((err) => { if (live) setModelsProblem(err instanceof Error ? err.message : String(err)); });
     return () => { live = false; };
@@ -302,7 +305,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   }, [snapshot, natives, solos, sessionErrors, project, loose]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
-    team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, modelsProblem, pendingEdits: snapshot.pendingEdits ?? [] } : null };
+    team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, modelNames, modelsProblem, pendingEdits: snapshot.pendingEdits ?? [] } : null };
 }
 
 /** A solo task's chat carries its own mode, which the engine reports per chat. */

@@ -169,7 +169,9 @@ export type ChatRoutes = {
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
 export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; pendingEdits?: EditPrompt[];
   /** Why Pi's model list is empty (its read failed or it listed none); null when it was read. */
-  modelsProblem?: string | null };
+  modelsProblem?: string | null;
+  /** Pi's display name per "provider/id" (live-teams.ts); an id with none shows as itself. */
+  modelNames?: Record<string, string> };
 
 const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
 
@@ -809,7 +811,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.body}>
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
-                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} twoProviders={providersOf(piModels)} sample={!routes.onStartTask && !routes.onStartChat} models={piModels} modelsProblem={team?.modelsProblem} pick={pick} onPick={setTaskPick} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} twoProviders={providersOf(piModels)} sample={!routes.onStartTask && !routes.onStartChat} models={piModels} modelNames={team?.modelNames} modelsProblem={team?.modelsProblem} pick={pick} onPick={setTaskPick} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
@@ -1020,7 +1022,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               {shownTeam && <Segmented label="Run" value={taskWhere} onChange={setTaskWhere}
                 options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
               {(taskWhere === 'solo' || !shownTeam) && <>
-                <ModelPicker models={piModels} problem={team?.modelsProblem} pick={pick} onPick={setTaskPick} />
+                <ModelPicker models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pick} onPick={setTaskPick} />
                 <Segmented label="Permissions" value={chatMode} onChange={setChatMode} options={CHAT_MODES} disabled={!routes.chatModes}
                   describedBy={routes.chatModes ? undefined : 'c-nt-mode-why'} />
                 {!routes.chatModes && <p id="c-nt-mode-why" className="c-meta">The engine does not take a task&apos;s mode yet, so it runs as your project is set up.</p>}

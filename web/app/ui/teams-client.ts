@@ -47,7 +47,9 @@ export type PaInboxItem = { id: string; kind: string; title: string; proposed: s
 export type ConnectorApproval = { id: string; project: string; owner: string; kind: string; request: { nonce?: string; tool?: string; input?: unknown } };
 /** A chat's mode as the engine names it (POST /api/runs and /api/projects/{id}/runs `permission`, echoed back). */
 export type Permission = 'allow_all' | 'allow_edits' | 'plan_first';
-export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
+export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string;
+  /** Pi's own rows, with the model's display name when Pi gives one (crates/providers/src/lib.rs:733-737). */
+  available?: { provider: string; id: string; name?: string | null }[] };
 
 /** A stable 32-character lowercase hex ID per human intent (reused on a retry of the same intent). */
 export function newRequestId(): string {

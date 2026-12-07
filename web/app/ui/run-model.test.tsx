@@ -27,6 +27,13 @@ describe('the model comes from Pi', () => {
     ]);
   });
 
+  it('labels each model with Pi\'s own name for it, and with its id where Pi gives none', () => {
+    render(<CalmFrame workspace={sampleWorkspace} team={{ ...team(both), modelNames: { 'openai-codex/gpt-5.1': 'GPT-5.1' } }} routes={{ onStartTask: vi.fn() }} />);
+    const options = [...screen.getByRole('combobox', { name: 'Model' }).querySelectorAll('option')].map((o) => [o.value, o.textContent]);
+    expect(options).toEqual([['openai-codex/', 'Pi default (openai-codex)'], ['openai-codex/gpt-5-codex', 'gpt-5-codex'], ['openai-codex/gpt-5.1', 'GPT-5.1'],
+      ['claude-code-cli/', 'Pi default (claude-code-cli)'], ['claude-code-cli/sonnet', 'sonnet']]);
+  });
+
   it('Enter starts on the first provider\'s Pi default: the family only, no model id', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();

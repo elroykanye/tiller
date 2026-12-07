@@ -1,7 +1,8 @@
 'use client';
 // The model a chat or task starts on, from Pi's get_available_models (the engine's /api/settings/pi/models), never from a
 // fixed list. The choice is grouped by Pi's provider names, each with "Pi default (<provider>)" first (the closed
-// select shows only the option, so it names the provider) (no model id: the engine uses
+// select shows only the option, so it names the provider), then each model under Pi's own name for it, or its id where
+// Pi gives none (no model id for the default: the engine uses
 // the model Pi is set to for that provider, so Enter keeps your defaults). The engine's start routes take the family and
 // Pi's model id; the family is the engine's wire value for the two providers it can start (crates/server/src/lib.rs:224,
 // teams.rs:573-574), not a label shown to anyone.
@@ -34,8 +35,8 @@ export function startArgs(pick: RunPick, mode?: ChatMode): [Family, ChatMode?, s
 }
 
 /** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. */
-export function ModelPicker({ models, problem, pick, onPick, disabled }: {
-  models: Model[]; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
+export function ModelPicker({ models, names, problem, pick, onPick, disabled }: {
+  models: Model[]; /** Pi's display name per "provider/id"; an id with none shows as itself. */ names?: Record<string, string>; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
 }) {
   const providers = providersOf(models);
   if (!providers.length || !pick) {
@@ -47,7 +48,7 @@ export function ModelPicker({ models, problem, pick, onPick, disabled }: {
       {providers.map((p) => (
         <optgroup key={p} label={p}>
           <option value={`${p}/`}>Pi default ({p})</option>
-          {models.filter((m) => m.provider === p).map((m) => <option key={m.id} value={`${p}/${m.id}`}>{m.id}</option>)}
+          {models.filter((m) => m.provider === p).map((m) => <option key={m.id} value={`${p}/${m.id}`}>{names?.[`${p}/${m.id}`] ?? m.id}</option>)}
         </optgroup>
       ))}
     </select>
