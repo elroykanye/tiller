@@ -288,6 +288,32 @@
       if (!root) return null;
       return [...root.querySelectorAll(sel)].find(e => visible(e) && ((e.getAttribute('aria-label') || '').startsWith(prefix) || e.textContent.trim().startsWith(prefix))) || null;
     },
+    // An opened file: the visible editor in the main pane's Code view, labelled "Editor <path>", showing the file's words
+    // (Markdown may be a preview, so the words, not the markup). The same check the native smoke makes.
+    editor(path, words) {
+      const ed = [...document.querySelectorAll(`main [role="tabpanel"][aria-label="Code"] section[aria-label="Editor ${path}"]`)].find(visible);
+      return ed && ed.textContent.includes(words) ? ed : null;
+    },
+    // The side panel as a person sees it: which rail panel is picked, the panel's width, and whether panel and rail are on screen.
+    sideState() {
+      const aside = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(visible);
+      const rail = document.querySelector('[role="toolbar"][aria-label="Panels"]');
+      const r = aside && aside.getBoundingClientRect(), rr = rail && rail.getBoundingClientRect();
+      const picked = rail && [...rail.querySelectorAll('button[aria-pressed="true"]')].map(b => b.getAttribute('aria-label')).join(',');
+      return { picked: picked || '', width: r ? Math.round(r.width) : 0, inside: !!r && r.width > 0 && r.right <= innerWidth + 1,
+        rail: !!rr && rr.width > 0 && rr.right <= innerWidth + 1 };
+    },
+    // Opening a file must not touch the side panel (prototype openCode): click, wait for the editor, then compare.
+    async openKeepingSide(el, path, words) {
+      const before = T.sideState();
+      const changed = await T.click(el);
+      const ed = await T.waitFor(() => T.editor(path, words));
+      if (!ed) throw Error(`${path} did not open in the Code view`);
+      const after = T.sideState();
+      if (after.picked !== before.picked || !after.inside || !after.rail || Math.abs(after.width - before.width) > 1)
+        throw Error(`opening ${path} changed the side panel: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+      return changed;
+    },
     async waitFor(read, attempts = 60) { for (let i = 0; i < attempts; i++) { let v = null; try { v = read(); } catch { v = null; } if (v) return v; await sleep(100); } return null; },
     // A real click: ring, then an XTest press at the element's centre. Returns whether anything changed.
     async click(el) {
@@ -465,8 +491,8 @@ async function tourWalk() {
   await T.step('open README.md from Files', async () => {
     const file = await T.waitFor(() => [...side().querySelectorAll('button,[role="treeitem"],a')].find(b => b.textContent.trim() === 'README.md' || (b.getAttribute('aria-label') || '') === 'README.md'));
     if (!file) throw Error('Files does not list README.md');
-    return T.click(file);
-  }, () => [...document.querySelectorAll('main, aside')].map(r => r.querySelector('[aria-label="README.md"], [data-path="README.md"]')).find(Boolean) || null);
+    return T.openKeepingSide(file, 'README.md', 'Demo garden');
+  }, () => T.editor('README.md', 'Demo garden'));
   await T.step('Search panel', () => T.click(railButton('Search')), () => side(), { mayNotChange: true });
   await T.step('search the project', async () => {
     const box = await T.waitFor(() => side()?.querySelector('input'));
@@ -478,8 +504,8 @@ async function tourWalk() {
   await T.step('open a search result', async () => {
     const hit = await T.waitFor(() => [...side().querySelectorAll('button,li,[role="option"],a')].find(b => /course\.md/.test(b.textContent)));
     if (!hit) throw Error('Search found no course.md for Lavender');
-    return T.click(hit);
-  }, () => q('main'));
+    return T.openKeepingSide(hit, 'course.md', 'Lavender grows');
+  }, () => T.editor('course.md', 'Lavender grows'));
   await T.step('Ctrl K', () => T.key('ctrl+k'), () => anyDialog(), { prototype: 'palette' });
   await T.step('Ctrl K search', () => T.type('math'), () => anyDialog());
   await T.step('Ctrl K open', () => T.key('Return'), () => q('main'));
@@ -616,8 +642,8 @@ async function nativeTour() {
     const side = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible);
     const file = side && await T.waitFor(() => [...side.querySelectorAll('button,[role="treeitem"],a')].find(b => b.textContent.trim() === 'README.md'));
     if (!file) throw Error('Files does not list README.md');
-    return T.click(file);
-  }, () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible));
+    return T.openKeepingSide(file, 'README.md', 'Demo garden');
+  }, () => T.editor('README.md', 'Demo garden'));
   window.ipc.postMessage('PASS');
 }
 

@@ -27,6 +27,16 @@ const openPanel = async label => {
   return sidePanel();
 };
 const sheet = name => document.querySelector(`[role="dialog"][aria-label="${name}"]`);
+// A file opens in the main pane's Code view, in an editor section labelled "Editor <path>"; Markdown may show as a preview,
+// so the check reads the words, not the "#". On a miss it says what the Code view held instead.
+const editorShows = (path, words, message) => waitFor(() => {
+  const ed = document.querySelector(`main [role="tabpanel"][aria-label="Code"]:not([hidden]) section[aria-label="Editor ${path}"]`);
+  return ed && ed.textContent.includes(words) ? ed : null;
+}, message).catch(error => {
+  const code = document.querySelector('main [role="tabpanel"][aria-label="Code"]');
+  trace(`Code view ${code ? (code.hidden ? 'hidden' : 'shown') + ', sections: ' + [...code.querySelectorAll('section[aria-label]')].map(s => s.getAttribute('aria-label')).join(', ') + '; text: ' + code.textContent.slice(0, 160) : 'not mounted'}`);
+  throw error;
+});
 const chip = () => document.querySelector('header button[aria-label^="Project "], header button[aria-label="Choose project"]');
 // A Mantine segmented choice: a visually hidden radio input whose visible part is its label.
 const segment = (root, text) => [...root.querySelectorAll('input[type="radio"]')].find(r => r.labels?.[0]?.textContent.trim() === text);
@@ -39,6 +49,20 @@ const projectsMenu = async () => {
 // A real click: the harness moves the X pointer to the control's centre (or an inset point) and presses and releases
 // button 1 through XTest. It passes only if a trusted click reached that control, and records what was under the pointer.
 const describeEl = el => el ? el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') : 'nothing';
+// Opening a file must leave the side panel as it was (prototype openCode: the Code view opens, the panel stays): the same
+// panel still picked on the rail, the side panel and rail still on screen, and the same width to the pixel.
+const sideState = label => {
+  const aside = sidePanel(), rail = document.querySelector('[role="toolbar"][aria-label="Panels"]');
+  const r = aside?.getBoundingClientRect(), rr = rail?.getBoundingClientRect();
+  return { picked: panelButton(label)?.getAttribute('aria-pressed') === 'true', width: r ? Math.round(r.width) : 0,
+    inside: !!r && r.width > 0 && r.right <= innerWidth + 1, rail: !!rr && rr.width > 0 && rr.right <= innerWidth + 1 };
+};
+const sideKept = (label, before, what) => {
+  const after = sideState(label);
+  if (!after.picked || !after.inside || !after.rail || Math.abs(after.width - before.width) > 1)
+    throw Error(`${what} changed the side panel: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+  return after;
+};
 async function realClick(el, label, at = 'centre') {
   if (!el) throw Error('Real click: no ' + label + ' on screen');
   const r = el.getBoundingClientRect();
@@ -169,9 +193,11 @@ async function calmSmoke() {
   const files = await waitFor(() => panel.querySelector('ul[aria-label="Project files"]'), 'Files did not list the project');
   await waitFor(() => named(files, 'button', 'README.md'), 'Files does not list README.md');
   await shot('files-light');
-  named(files, 'button', 'README.md').click();
-  await waitFor(() => panel.querySelector('section[aria-label="README.md"]')?.textContent.includes('# Desktop Markdown'), 'The file view did not show README.md');
-  trace('Files listed the project and opened README.md');
+  const filesBefore = sideState('Files');
+  await realClick(named(files, 'button', 'README.md'), 'README.md in the Files panel');
+  await editorShows('README.md', 'Desktop Markdown', 'A click on README.md in Files did not open it in the Code view');
+  const filesAfter = sideKept('Files', filesBefore, 'Opening README.md from Files');
+  trace(`Files listed the project and opened README.md in the Code view; Files stayed open at ${filesAfter.width}px with the rail on screen`);
   await shot('file-view-light');
 
   panel = await openPanel('Search');
@@ -180,28 +206,43 @@ async function calmSmoke() {
   named(panel, 'button', 'Search').click();
   const hit = await waitFor(() => [...panel.querySelectorAll('ul[aria-label="Matches"] button')].find(b => b.textContent.startsWith('course.md:1')), 'Search found no hit in course.md', 200);
   await shot('search-light');
+  const searchBefore = sideState('Search');
   hit.click();
-  await waitFor(() => sidePanel()?.querySelector('section[aria-label="course.md"]')?.textContent.includes('Lavender grows'), 'A search hit did not open its file');
-  trace('Search found course.md:1 and the hit opened the file');
+  await editorShows('course.md', 'Lavender grows', 'A search hit did not open its file in the Code view');
+  const searchAfter = sideKept('Search', searchBefore, 'Opening a search hit');
+  trace(`Search found course.md:1 and the hit opened the file in the Code view; Search stayed open at ${searchAfter.width}px`);
 
   panel = await openPanel('Terminal');
-  inputValue(panel.querySelector('input[aria-label="Command"]'), 'cat course.md');
-  await waitFor(() => !named(panel, 'button', 'Run').disabled, 'Run stayed disabled');
-  named(panel, 'button', 'Run').click();
-  await waitFor(() => panel.querySelector('[role="log"]')?.textContent.includes('Lavender grows best'), 'The terminal command produced no output', 300);
-  if (panel.querySelector('[role="log"]').textContent.includes('Exited with an error')) throw Error('cat course.md failed');
+  // The terminal is interactive (a real shell in the project folder): open one, click into it, type, read its screen.
+  // The terminal loads on demand ("Opening terminal…"): wait for its tabs or its New terminal button first.
+  await waitFor(() => panel.querySelector('[role="tab"][aria-selected="true"]') || named(panel, 'button', 'New terminal'), 'The terminal panel did not load', 200);
+  if (!panel.querySelector('[role="tab"][aria-selected="true"]')) await realClick(named(panel, 'button', 'New terminal'), 'New terminal');
+  await waitFor(() => panel.querySelector('[role="tab"][aria-selected="true"]'), 'New terminal opened no terminal', 200);
+  const screenOf = () => panel.querySelector('[aria-label="Terminal"]');
+  await waitFor(() => screenOf()?.querySelector('.xterm-screen, canvas, .xterm-rows'), 'The terminal drew no screen', 200);
+  await realClick(screenOf(), 'the terminal screen');
+  window.ipc.postMessage('TYPE cat course.md');
+  await waitFor(() => (screenOf()?.textContent ?? '').includes('Lavender grows best'), 'The terminal command produced no output', 300)
+    .catch(error => { trace('Terminal screen reads: ' + (screenOf()?.textContent ?? 'nothing').slice(-200)); throw error; });
   trace('Terminal ran a command in the project folder and showed its output');
   await shot('terminal-light');
 
   await openPanel('Changes');
   await shot('changes-light');
 
-  // The five panels whose content the in-task stream builds open as a plain slot that says so.
-  for (const label of ['Comments', 'History', 'Context', 'Usage', 'Preview']) {
+  // Comments and Preview are still slots that say so; History, Context and Usage are real panels and must show their own content.
+  for (const label of ['Comments', 'Preview']) {
     const slot = await openPanel(label);
     if (!slot.textContent.includes('Coming in this build.')) throw Error(label + ' does not say it is coming in this build: ' + slot.textContent.slice(0, 120));
   }
-  trace('Comments, History, Context, Usage and Preview open as slots that say they are coming in this build');
+  const real = [];
+  for (const label of ['History', 'Context', 'Usage']) {
+    const opened = await openPanel(label);
+    const body = await waitFor(() => { const t = opened.textContent.replace(label, '').trim(); return t.length > 0 ? t : null; }, label + ' opened empty');
+    if (body.includes('Coming in this build.')) throw Error(label + ' still says it is coming in this build');
+    real.push(`${label}: "${body.slice(0, 60)}"`);
+  }
+  trace('Comments and Preview say they are coming in this build; ' + real.join('; '));
   // Panel names beside the rail icons: a real click shows them, and the choice is kept under tiller.railNames.
   await realClick(named(document, 'button', 'Show panel names'), 'Show panel names on the rail');
   await waitFor(() => named(document, 'button', 'Hide panel names') && panelButton('Usage')?.textContent === 'Usage', 'The rail did not show its panel names');
@@ -345,13 +386,18 @@ async function soloTask() {
   const tabs = main.querySelector('[role="tablist"][aria-label="Task views"]');
   await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Code')), 'the Code tab');
   const code = await waitFor(() => main.querySelector('[role="tabpanel"][aria-label="Code"]'), 'The Code tab did not open');
-  const opened = await waitFor(() => code.querySelector('section[aria-label]') ?? code.querySelector('ul[aria-label="Project files"] button'), 'Code shows neither a file nor the file chooser', 150);
+  // A file shows as an editor labelled "Editor <path>"; the "Code workspace" section around it is not a file.
+  const opened = await waitFor(() => code.querySelector('section[aria-label^="Editor "]') ?? code.querySelector('ul[aria-label="Project files"] button'), 'Code shows neither a file nor the file chooser', 150);
   if (opened.tagName === 'BUTTON') {
+    // The chooser's tree sits under "Browse folders", closed at first: open it the way a person does.
+    const browse = code.querySelector('details');
+    if (browse && !browse.open) await realClick(browse.querySelector('summary'), 'Browse folders in the Code tab chooser');
+    await waitFor(() => browse?.open, 'Browse folders did not open');
     named(code, 'button', 'README.md')?.scrollIntoView({ block: 'center' });
     await realClick(named(code, 'button', 'README.md'), 'README.md in the Code tab chooser');
-    await waitFor(() => code.querySelector('section[aria-label="README.md"]')?.textContent.includes('# Desktop Markdown'), 'Code did not open README.md from its chooser');
+    await editorShows('README.md', 'Desktop Markdown', 'Code did not open README.md from its chooser');
   }
-  const file = code.querySelector('section[aria-label]').getAttribute('aria-label');
+  const file = code.querySelector('section[aria-label^="Editor "]').getAttribute('aria-label').slice('Editor '.length);
   await shot('code-tab');
   trace(`Code tab opened ${file} ${opened.tagName === 'BUTTON' ? 'from its chooser (the task changed no file)' : 'as the file the task changed'}`);
   await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Conversation')), 'the Conversation tab');
