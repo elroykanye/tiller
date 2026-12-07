@@ -92,7 +92,7 @@
 .railButton[aria-pressed='true'] { color: var(--ink); background: var(--sunk); }
 
 .status { display: flex; align-items: center; gap: 16px; padding: 0 12px; white-space: nowrap; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11.5px; line-height: 1.55; }
-.status > * { display: inline-flex; align-items: center; gap: 4px; }
+.status > * { display: inline-flex; align-items: center; gap: 5px; }
 .needs { color: var(--orange); }
 .sideFoot { margin: 0 -10px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--ink-3); }
 .statusItem { display: inline-flex; align-items: center; gap: 4px; color: inherit; font-size: 11.5px; }

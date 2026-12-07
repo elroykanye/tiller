@@ -554,7 +554,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     <Box className={`calm ${classes.frame}`} data-calm-root>
       <header className={classes.titlebar} role="banner">
         <div className={classes.tbLeft}>
-        <Group gap={8} wrap="nowrap" className={classes.brand}><TillerMark />Tiller</Group>
+        <Group gap={8} wrap="nowrap" className={classes.brand}><TillerMark size={20} />Tiller</Group>
         <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
           onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}
           leftSection={<Folder size={15} aria-hidden="true" />} rightSection={<ChevronDown size={14} aria-hidden="true" />}>{hasProject ? projectName : 'Choose project'}</Button>
@@ -754,18 +754,18 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       <footer className={classes.status} role="contentinfo">
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
-        {workspace.sample && <Text span size="xs" c="dimmed">Sample data</Text>}
+        {workspace.sample && <span>Sample data</span>}
         {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
         {current?.branch && <UnstyledButton className={classes.statusItem} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
-          <GitBranch size={12} aria-hidden="true" /> {current.branch}</UnstyledButton>}
+          <GitBranch size={13} aria-hidden="true" /> {current.branch}</UnstyledButton>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${counted(lineCounts.added + lineCounts.removed, 'line')} changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
-          <Text span size="xs">{applied}</Text></UnstyledButton>}
+          {applied}</UnstyledButton>}
         <Group gap={16} ml="auto" wrap="nowrap">
-          {needs > 0 && <Text span size="xs" fw={600} className={classes.needs}><Bell size={12} aria-hidden="true" /> {needs} needs you</Text>}
-          <Text span size="xs">{running} running</Text>
+          {needs > 0 && <span className={classes.needs}><Bell size={13} aria-hidden="true" /> {needs} needs you</span>}
+          <span>{running} running</span>
           {chatNow?.contextPercent != null && <UnstyledButton className={classes.statusItem} aria-label={`Context ${chatNow.contextPercent}%`} onClick={() => showPanel('context')}>Context {chatNow.contextPercent}%</UnstyledButton>}
           {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
-          {modeLabel && <Text span size="xs" className={classes.statusLow}>{modeLabel}</Text>}
+          {modeLabel && <span className={classes.statusLow}>{modeLabel}</span>}
         </Group>
       </footer>
 

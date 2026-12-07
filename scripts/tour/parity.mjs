@@ -62,7 +62,10 @@ export const compare = (p, a, styleOf = (el) => el.style) => {
   const ps = styleOf(p), as = styleOf(a);
   if (family(ps['font-family']) !== family(as['font-family'])) out.push(`font ${family(as['font-family'])} vs ${family(ps['font-family'])}`);
   for (const k of ['font-size', 'font-weight', 'line-height', 'color', 'background-color', 'border-top-left-radius', 'padding-left', 'padding-top'])
-    if ((ps[k] || '') !== (as[k] || '')) out.push(`${k} ${as[k]} vs ${ps[k]}`);
+    if (!sameStyle(ps[k] || '', as[k] || '')) out.push(`${k} ${as[k]} vs ${ps[k]}`);
   return out;
 };
+
+// Two computed values are the same when they differ only in float rounding (17.825001px vs 17.825px).
+const sameStyle = (a, b) => a === b || (/^-?[\d.]+px$/.test(a) && /^-?[\d.]+px$/.test(b) && Math.abs(parseFloat(a) - parseFloat(b)) < 0.01);
 
