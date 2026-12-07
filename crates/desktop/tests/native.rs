@@ -112,6 +112,11 @@ fn smoke(folder: &std::path::Path) {
                 }
                 return;
             }
+            if let Some(keys) = body.strip_prefix("TYPE ") {
+                let keys = keys.to_owned();
+                std::thread::spawn(move || real_type(&keys));
+                return;
+            }
             if let Some(point) = body.strip_prefix("POINT ") {
                 let mut xy = point.split(' ').map(|n| n.parse::<i32>().expect("POINT x y"));
                 let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
@@ -201,6 +206,29 @@ fn real_move(x: i32, y: i32) {
         assert!(!display.is_null(), "real pointer input needs an X11 display");
         (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
         (xlib.XFlush)(display);
+        (xlib.XCloseDisplay)(display);
+    }
+}
+
+/// Type simple ASCII and Enter through XTest on the private test display.
+fn real_type(text: &str) {
+    use std::ffi::CString;
+    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
+    let xlib = Xlib::open().expect("libX11 for real keyboard input");
+    let xtst = Xf86vmode::open().expect("libXtst for real keyboard input");
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        assert!(!display.is_null(), "real keyboard input needs an X11 display");
+        for ch in text.chars().chain(std::iter::once('\n')) {
+            let name = match ch { '\n' => "Return".to_owned(), ' ' => "space".to_owned(), c if c.is_ascii_lowercase() => c.to_string(), _ => panic!("unsupported test key") };
+            let keysym = (xlib.XStringToKeysym)(CString::new(name).unwrap().as_ptr());
+            let keycode = (xlib.XKeysymToKeycode)(display, keysym);
+            assert_ne!(keycode, 0, "test key is unavailable");
+            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 1, 0);
+            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 0, 0);
+            (xlib.XFlush)(display);
+            std::thread::sleep(Duration::from_millis(15));
+        }
         (xlib.XCloseDisplay)(display);
     }
 }

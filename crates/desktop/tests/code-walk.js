@@ -43,6 +43,11 @@ async function walk() {
   const side = await waitFor(() => document.querySelector('aside[aria-label="Side panel"]'), 'Side panel missing');
   await click(await waitFor(() => named(side, 'button', 'New terminal'), 'New terminal missing'), 'New terminal');
   await waitFor(() => side.textContent.includes(`Working folder: ${window.testProject}`), 'Terminal did not show its project folder', 300);
+  await click(await waitFor(() => side.querySelector('.xterm-screen'), 'Terminal screen missing'), 'terminal screen');
+  window.ipc.postMessage('TYPE cd src');
+  await waitFor(() => side.textContent.includes(`Working folder: ${window.testProject}/src`), 'Terminal cwd did not follow cd', 300);
+  window.ipc.postMessage('TYPE pwd');
+  await waitFor(() => side.querySelector('.xterm-rows')?.textContent.includes(`${window.testProject}/src`), 'Terminal did not show pwd output', 300);
   window.ipc.postMessage('PASS');
 }
 window.addEventListener('DOMContentLoaded', () => { walk().catch(error => { window.ipc.postMessage(`TRACE Main at failure: ${document.querySelector('main')?.innerText}`); window.ipc.postMessage(`FRAME code-failure`); window.ipc.postMessage(`FAIL ${error.message}`); }); });
