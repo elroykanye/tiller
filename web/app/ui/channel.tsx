@@ -1,8 +1,10 @@
 // The team channel (prototype.html: the .chan strip under the board; drawChan and chanSend). Letters are the engine's
 // team.channel; a message is a `message` command. Replies come from the manager and lanes through the engine, never
 // from this component.
-import { useEffect, useRef, useState } from 'react';
-import type { Team } from '../../lib/teams-api';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import type { NativeSessionInspection, Team } from '../../lib/teams-api';
+import { request } from '../../lib/runner';
+import { threadsFor, type Thread } from './channel-thread';
 import { Icon } from './team-icons';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 
@@ -22,15 +24,58 @@ export interface TeamChannelProps {
   dispatch: Dispatch;
   /** Set by a lane's "Message" action: puts the text in the field and focuses it. Change the nonce to repeat. */
   prefill?: { text: string; nonce: number } | null;
+  /** Opens where a failed agent's model is chosen: a lane's settings, or Team settings for the manager. */
+  onChangeModel?: (laneId: string | null) => void;
 }
 
-export function TeamChannel({ team, dispatch, prefill }: TeamChannelProps) {
+type Target = { key: string; laneId: string | null; name: string; session: string };
+/** Who a message you sent went to: the manager for the team, or the @-named lane; null once that agent has no session. */
+function targetOf(team: Team, to: string): Target | null {
+  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id } : null;
+  const lane = team.lanes.find((l) => l.id === to);
+  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id } : null;
+}
+
+/** Reads, from Pi, the sessions your messages went to, so each answer shows under the message it answers. While one
+ *  of them runs it is read every 1.5 s, otherwise every 8 s. A read that fails leaves the channel as the engine sent it. */
+function useThreads(team: Team): Map<string, Thread & { target: Target }> {
+  const targets = new Map<string, Target>();
+  for (const l of team.channel) if (l.from === 'human') { const t = targetOf(team, l.to); if (t) targets.set(t.session, t); }
+  const key = [...targets.keys()].sort().join(',');
+  const busy = [team.manager, ...team.lanes.map((l) => l.session)].some((s) => s && targets.has(s.id) && (s.status === 'working' || s.status === 'starting'));
+  const [read, setRead] = useState<Record<string, NativeSessionInspection>>({});
+  useEffect(() => {
+    if (!key) return;
+    let alive = true;
+    const load = () => { for (const session of key.split(',')) {
+      void request<NativeSessionInspection>(`v1/projects/${encodeURIComponent(team.projectId)}/sessions/${encodeURIComponent(session)}`)
+        .then((r) => { if (alive && r && r.session === session) setRead((m) => ({ ...m, [session]: r })); }, () => {});
+    } };
+    load();
+    const timer = setInterval(load, busy ? 1500 : 8000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [key, busy, team.projectId, team.channel.length]);
+  const out = new Map<string, Thread & { target: Target }>();
+  for (const [session, target] of targets) {
+    const inspected = read[session];
+    if (!inspected) continue;
+    const mine = team.channel.filter((l) => l.from === 'human' && targetOf(team, l.to)?.session === session);
+    const posted = new Set(team.channel.filter((l) => l.from !== 'human').map((l) => l.text.trim()));
+    for (const [id, thread] of threadsFor(mine, inspected, posted)) out.set(id, { ...thread, target });
+  }
+  return out;
+}
+
+export function TeamChannel({ team, dispatch, prefill, onChangeModel }: TeamChannelProps) {
   const [min, setMin] = useState(false);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
+  const threads = useThreads(team);
+  const lastMine = [...team.channel].reverse().find((l) => l.from === 'human');
+  const replyCount = [...threads.values()].reduce((n, t) => n + t.replies.length + (t.working ? 1 : 0), 0);
 
   useEffect(() => {
     if (!prefill) return;
@@ -44,7 +89,7 @@ export function TeamChannel({ team, dispatch, prefill }: TeamChannelProps) {
   useEffect(() => {
     const b = box.current;
     if (b && stick.current) b.scrollTop = b.scrollHeight;
-  }, [team.channel.length]);
+  }, [team.channel.length, replyCount]);
 
   const send = () => {
     if (!draft.trim()) return;
@@ -72,14 +117,34 @@ export function TeamChannel({ team, dispatch, prefill }: TeamChannelProps) {
             {team.channel.map((m) => {
               const who = letterAuthor(team, m.from);
               const to = letterTarget(team, m.to);
+              const thread = threads.get(m.id);
+              const target = m.from === 'human' ? targetOf(team, m.to) : null;
+              const fresh = m.id === lastMine?.id;
               return (
-                <li key={m.id} className="c-msg">
-                  <time dateTime={m.at}>{teamClock(m.at, team.limits.timezone)}</time>
-                  <span className="c-msg-w" data-who={m.from === 'human' ? 'you' : undefined}>
-                    {who}{to && <> <small>→ {to}</small></>}
-                  </span>
-                  <span>{m.text}</span>
-                </li>
+                <Fragment key={m.id}>
+                  <li className="c-msg">
+                    <time dateTime={m.at}>{teamClock(m.at, team.limits.timezone)}</time>
+                    <span className="c-msg-w" data-who={m.from === 'human' ? 'you' : undefined}>
+                      {who}{to && <> <small>→ {to}</small></>}
+                    </span>
+                    <span>{m.text}</span>
+                  </li>
+                  {thread?.replies.map((r) => (
+                    <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
+                      <time />
+                      <span className="c-msg-w">{thread.target.name}</span>
+                      {r.failed
+                        ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
+                          {onChangeModel && <button type="button" className="c-ghl" onClick={() => onChangeModel(thread.target.laneId)}>Change model</button>}</span>
+                        : <span className="c-msg-reply">{r.text}</span>}
+                    </li>
+                  ))}
+                  {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
+                    <span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> working on it</span></li>}
+                  {fresh && target && !thread?.working && !thread?.replies.length && (
+                    <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{thread?.delivered ? `Delivered to ${target.name} · waiting for a reply` : `Sent · waiting for ${target.name} to pick it up`}</span></li>
+                  )}
+                </Fragment>
               );
             })}
             {!team.channel.length && <li className="c-lnote">No messages yet.</li>}

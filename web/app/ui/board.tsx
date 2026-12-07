@@ -382,7 +382,7 @@ export function TeamBoard(props: TeamBoardProps) {
           {team.lanes.map(laneCol)}
           <button type="button" className="c-addcol" onClick={addLane}><Icon name="plus" /><span>Add lane</span></button>
         </div>
-        <TeamChannel team={team} dispatch={dispatch} prefill={prefill} />
+        <TeamChannel team={team} dispatch={dispatch} prefill={prefill} onChangeModel={(laneId) => laneId ? onSelectLane(laneId) : onTeamSettings()} />
       </div>
       {overlay?.kind === 'menu' && <TeamMenu label={overlay.label} items={overlay.items} anchor={overlay.anchor} onClose={close} />}
       {overlay?.kind === 'confirm' && <ConfirmSheet title={overlay.title} actions={overlay.actions} onClose={close}>{overlay.body}</ConfirmSheet>}

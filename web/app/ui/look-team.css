@@ -171,3 +171,12 @@ button.c-lname:hover { color: var(--teal); }
 .c-sheet:has(> .c-wz) { /* prototype team sheet: 940px, head, steps and footer flush to the edges */ width: min(940px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
 .c-sheet:has(> .c-wz) > .c-sheet-head { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .c-sheet:has(> .c-wz) > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
+.c-msg[data-reply='true'] .c-msg-reply { /* an agent's answer keeps its paragraphs */ white-space: pre-wrap; }
+.c-msg-fail { color: var(--red); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.c-msg-state { color: var(--ink-3); font-style: italic; }
+.c-typing { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: middle; }
+.c-typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-3); animation: c-typing 1s infinite ease-in-out; }
+.c-typing i:nth-child(2) { animation-delay: .15s; }
+.c-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes c-typing { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .c-typing i { animation: none; opacity: .6; } }
