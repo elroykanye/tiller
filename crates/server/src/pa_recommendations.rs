@@ -12,6 +12,75 @@ fn read(app: &App, id: &str) -> Result<Value, String> {
     serde_json::from_slice(&fs::read(path(app, id)?).map_err(|_| "Recommendation not found")?)
         .map_err(|_| "Invalid recommendation".into())
 }
+
+pub(super) fn decision_allowed(app: &App, session: &str, key: &str) -> bool {
+    let Some(id) = key
+        .strip_prefix("pa-decision:")
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return false;
+    };
+    let Ok(row) = read(app, &id.to_string()) else {
+        return false;
+    };
+    if row["sessionId"] != session
+        || !matches!(row["status"].as_str(), Some("approved" | "rejected"))
+    {
+        return false;
+    }
+    let Ok(Some(config)) = personal_assistant::load(app) else {
+        return false;
+    };
+    if config.session_id != session {
+        return false;
+    }
+    let registry = app.engine.native_registry();
+    let Ok(dir) = registry.directory(session) else {
+        return false;
+    };
+    let Ok(bytes) = fs::read(dir.join("mail").join(format!("{key}.json"))) else {
+        return false;
+    };
+    let Ok(mail) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    mail["source"] == "service"
+        && mail["target"] == session
+        && mail["key"] == key
+        && mail["delivery"]["paDecision"] == id.to_string()
+        && mail["delivery"]["status"] == row["status"]
+}
+
+async fn notify_decision(app: &Arc<App>, row: &Value) -> Result<(), String> {
+    let session = row["sessionId"].as_str().ok_or("PA session is missing")?;
+    let id = row["id"].as_str().ok_or("Recommendation ID is missing")?;
+    let status = row["status"]
+        .as_str()
+        .filter(|s| matches!(*s, "approved" | "rejected"))
+        .ok_or("Recommendation is undecided")?;
+    let message = if status == "approved" {
+        format!(
+            "Team recommendation was approved. Team ID: {}.",
+            row["teamId"].as_str().unwrap_or("unavailable")
+        )
+    } else {
+        "Team recommendation was rejected.".into()
+    };
+    app.engine
+        .native_registry()
+        .enqueue_with(
+            session,
+            &format!("pa-decision:{id}"),
+            "service",
+            row["entryId"].as_str(),
+            &message,
+            json!({"paDecision":id,"status":status}),
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+    native_sessions::wake_addressed(app, session).await;
+    Ok(())
+}
 pub(super) async fn templates(app: &App, session: &str, args: &Value) -> Result<Value, String> {
     personal_assistant::status(app, session).await?;
     let project = args["projectId"].as_str().ok_or("Choose a project")?;
@@ -104,6 +173,9 @@ pub(super) async fn decide(
     let mut row = read(&app, &id).map_err(|e| error(StatusCode::NOT_FOUND, e))?;
     if row["status"] != "pending" {
         if (row["status"] == "approved") == decision.approved {
+            notify_decision(&app, &row)
+                .await
+                .map_err(|e| error(StatusCode::CONFLICT, e))?;
             return Ok(Json(row));
         }
         return Err(error(
@@ -149,5 +221,8 @@ pub(super) async fn decide(
             "Could not save the decision.",
         )
     })?;
+    notify_decision(&app, &row)
+        .await
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
     Ok(Json(row))
 }

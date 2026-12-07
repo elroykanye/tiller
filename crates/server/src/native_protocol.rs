@@ -689,7 +689,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         personal_assistant::status(app,source).await?;
         if let Some(reason)=operations::held(app) {return Ok(json!({"allowed":false,"reason":reason}));}
         let key=call.args["key"].as_str().ok_or("Missing delivery ID")?;
-        if !personal_assistant::reply_allowed(app,source,key) {return Err("This message has no current PA grant".into());}
+        if !personal_assistant::reply_allowed(app,source,key) && !pa_recommendations::decision_allowed(app,source,key) {return Err("This message has no current PA grant".into());}
         return Ok(json!({"allowed":true}));
     }
     let project = {

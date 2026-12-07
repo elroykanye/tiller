@@ -320,6 +320,8 @@ export default pi => {{
             async move {
                 let messages = body["messages"].as_array().unwrap();
                 if scenario==ManagedFixture::PaRecommendation {
+                    let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if latest.contains("Team recommendation was approved") {return fixture_completion(messages.len(),None,"PA noted the approved team.").into_response();}
                     let invoked=|tool:&str|messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]==tool);
                     let project=fs::read_to_string(dossier.join("recommended-project")).unwrap();
                     if !invoked("pa_team_templates") {return fixture_completion(messages.len(),Some(("pa_team_templates",json!({"projectId":project}))),"").into_response();}
@@ -1890,6 +1892,12 @@ async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
     let teams=request(router,&url,None).await;
     assert_eq!(teams["teams"].as_array().unwrap().len(),1);
     assert_eq!(teams["teams"][0]["name"],"Fixture recommended team");
+    let history_url=format!("/api/v1/projects/no-project/sessions/{id}");
+    tokio::time::timeout(Duration::from_secs(60),async {loop {
+        let history=request(router,&history_url,None).await;
+        if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="PA noted the approved team.") {break;}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }}).await.expect("Approved recommendation did not wake its PA session");
 }
 
 async fn manager_link_fixture(router:&Router,root:&std::path::Path) {
