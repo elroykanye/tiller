@@ -125,6 +125,8 @@ struct App {
     watch_update: Mutex<()>,
     outbox_update: Mutex<()>,
     remote: Mutex<Option<phone::Remote>>,
+    update_state: Mutex<Value>,
+    update_cache: Mutex<Option<(std::time::Instant,Value)>>,
     operations: SyncMutex<operations::Policy>,
     operations_update: Mutex<()>,
     applying: Mutex<()>,
@@ -241,9 +243,95 @@ async fn jira_board(State(app): State<Arc<App>>, Query(query): Query<JiraBoardQu
 }
 
 async fn get_update(State(app): State<Arc<App>>) -> ResultJson {
-    let value=app.integrations.latest_tiller_release(env!("CARGO_PKG_VERSION")).await
-        .map_err(|reason|error(StatusCode::BAD_GATEWAY,reason))?;
+    let stale=app.runtime.join("updates");
+    if fs::symlink_metadata(&stale).is_ok_and(|m|m.is_dir()) {cleanup_stale_updates(&stale);}
+    let mut cache=app.update_cache.lock().await;
+    let mut value=if let Some((_,value))=cache.as_ref().filter(|(at,_)|at.elapsed()<std::time::Duration::from_secs(900)) {value.clone()} else {
+        let value=app.integrations.latest_tiller_release(env!("CARGO_PKG_VERSION")).await.map_err(|reason|error(StatusCode::BAD_GATEWAY,reason))?;
+        *cache=Some((std::time::Instant::now(),value.clone()));value
+    };
+    drop(cache);
+    value["install"]=app.update_state.lock().await.clone();
     Ok(Json(value))
+}
+fn cleanup_stale_updates(root:&FsPath) {
+    let Ok(entries)=fs::read_dir(root) else {return};
+    for entry in entries.flatten() {
+        let name=entry.file_name();let Some(name)=name.to_str() else {continue};
+        if !name.starts_with("update-"){continue;}
+        let Ok(kind)=entry.file_type() else {continue};if !kind.is_dir(){continue;}
+        if entry.metadata().ok().and_then(|m|m.modified().ok()).and_then(|m|m.elapsed().ok()).is_some_and(|age|age>std::time::Duration::from_secs(86400)) {let _=fs::remove_dir_all(entry.path());}
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateAction {action:String}
+async fn install_update(State(app):State<Arc<App>>,headers:HeaderMap,Json(input):Json<UpdateAction>)->ResultJson {
+    origin(&app,&headers)?;
+    if input.action!="install" {return Err(error(StatusCode::BAD_REQUEST,"Choose install."));}
+    let mut state=app.update_state.lock().await;
+    if matches!(state["state"].as_str(),Some("checking"|"downloading"|"installing")) {return Err(error(StatusCode::CONFLICT,"An update is already in progress."));}
+    if !FsPath::new("/usr/bin/pkexec").is_file() || !FsPath::new("/usr/bin/apt-get").is_file() || !FsPath::new("/usr/bin/dpkg-deb").is_file() {
+        return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Installing updates requires the system package manager and graphical authorization."));
+    }
+    *state=json!({"state":"checking"});drop(state);
+    tokio::spawn(async move {
+        let result=run_update(&app).await;
+        *app.update_state.lock().await=match result {Ok(())=>json!({"state":"installed","message":"Update installed. Restart Tiller to use it."}),Err(reason)=>json!({"state":"error","message":reason})};
+    });
+    Ok(Json(json!({"started":true,"state":"checking"})))
+}
+async fn run_update(app:&App)->Result<(),String> {
+    use std::os::unix::fs::{DirBuilderExt,PermissionsExt};
+    let arch=match std::env::consts::ARCH {"x86_64"=>"amd64","aarch64"=>"arm64",_=>return Err("This architecture has no Tiller package.".into())};
+    let asset=app.integrations.tiller_update_asset(arch).await?;
+    let current=semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_|"Invalid installed version.")?;
+    let latest=semver::Version::parse(&asset.version).map_err(|_|"The latest release has an invalid version.")?;
+    if latest<=current {return Err("The installed version is already up to date.".into());}
+    let root=app.runtime.join("updates");fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).map_err(|_|"Could not create the private update folder.")?;
+    let meta=fs::symlink_metadata(&root).map_err(|_|"Could not inspect the update folder.")?;
+    if !meta.is_dir() || meta.permissions().mode()&0o077!=0  {return Err("The update folder is not private.".into());}
+    cleanup_stale_updates(&root);
+    let stage=tempfile::Builder::new().prefix("update-").tempdir_in(&root).map_err(|_|"Could not prepare the update.")?;
+    let package=stage.path().join("tiller.deb");
+    *app.update_state.lock().await=json!({"state":"downloading","version":asset.version});
+    app.integrations.download_tiller_update(&asset,&package).await?;
+    verify_update_package(&package,arch,&asset.version).await?;
+    *app.update_state.lock().await=json!({"state":"installing","version":asset.version});
+    let persistent=stage.keep();
+    let result=tokio::process::Command::new("/usr/bin/pkexec").arg("/usr/bin/apt-get").args(["-y","install","--"]).arg(persistent.join("tiller.deb")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await;
+    let _=fs::remove_dir_all(&persistent);
+    match result {Ok(status) if status.success()=>Ok(()),Ok(_)=>Err("The system package manager did not install the update.".into()),Err(_)=>Err("Could not start the system package manager.".into())}
+}
+
+async fn verify_update_package(package:&FsPath,arch:&str,version:&str)->Result<(),String> {
+    for (field,expected) in [("Package","tiller"),("Architecture",arch),("Version",version)] {
+        let output=tokio::time::timeout(std::time::Duration::from_secs(15),tokio::process::Command::new("/usr/bin/dpkg-deb").args(["--field"]).arg(package).arg(field).output()).await.map_err(|_|"Package inspection timed out.")?.map_err(|_|"Could not inspect the release package.")?;
+        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim()!=expected {return Err("The release package identity does not match this computer.".into());}
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod update_install_tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejects_unknown_action_and_parallel_install_without_launching_processes() {
+        let root=tempfile::tempdir().unwrap();let runner=Runner::open(root.path(),"tiller://app".into()).unwrap();let app=runner.app.clone();
+        let mut headers=HeaderMap::new();headers.insert(header::ORIGIN,"tiller://app".parse().unwrap());
+        let invalid=install_update(State(app.clone()),headers.clone(),Json(UpdateAction{action:"other".into()})).await.unwrap_err();assert_eq!(invalid.0,StatusCode::BAD_REQUEST);
+        *app.update_state.lock().await=json!({"state":"downloading"});
+        let busy=install_update(State(app),headers,Json(UpdateAction{action:"install".into()})).await.unwrap_err();assert_eq!(busy.0,StatusCode::CONFLICT);
+    }
+    #[tokio::test]
+    async fn inspects_real_debian_package_identity_without_installing_it() {
+        if !FsPath::new("/usr/bin/dpkg-deb").is_file(){return;}
+        let root=tempfile::tempdir().unwrap();let package=root.path().join("fixture");fs::create_dir_all(package.join("DEBIAN")).unwrap();
+        fs::write(package.join("DEBIAN/control"),"Package: tiller\nVersion: 0.2.0\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n").unwrap();
+        let archive=root.path().join("fixture.deb");let status=tokio::process::Command::new("/usr/bin/dpkg-deb").arg("--build").arg(package).arg(&archive).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.unwrap();assert!(status.success());
+        assert!(verify_update_package(&archive,"amd64","0.2.0").await.is_ok());
+        assert!(verify_update_package(&archive,"arm64","0.2.0").await.is_err());
+        assert!(verify_update_package(&archive,"amd64","0.3.0").await.is_err());
+    }
 }
 
 async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
@@ -6969,6 +7057,8 @@ impl Runner {
             watch_update: Mutex::new(()),
             outbox_update: Mutex::new(()),
             remote: Mutex::new(None),
+            update_state: Mutex::new(json!({"state":"idle"})),
+            update_cache: Mutex::new(None),
             applying: Mutex::new(()),
             release_push: Mutex::new(()),
             checkout_changes: Mutex::new(()),
@@ -7019,7 +7109,7 @@ impl Runner {
                 .route("/api/v1/projects/{pid}/sessions/{id}/history", post(native_sessions::history))
                 .route("/api/chats/{id}/outbox", post(outbox::handle))
                 .route("/api/phone", post(phone::configure))
-                .route("/api/update", get(get_update))
+                .route("/api/update", get(get_update).post(install_update))
                 .route("/api/chats/{id}/watchers", post(watchers::handle))
                 .route(
                     "/api/projects/{id}/compute",
