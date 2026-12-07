@@ -78,6 +78,8 @@ body { margin: 0; }
 .c-sheet-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .c-field { width: 100%; background: var(--ground); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 9px; font: 400 12.5px/1.5 var(--sans); caret-color: var(--teal); }
 .c-field:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+.c-field:disabled { /* A field that cannot take input looks it: sunk, quiet text and border, no text cursor. */ background: var(--sunk); color: var(--ink-3); border-color: var(--line); cursor: not-allowed; }
+.c-field:disabled::placeholder { color: var(--ink-3); opacity: 0.7; }
 .c-label { display: block; margin-bottom: 6px; font: 400 11px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
 .c-palette-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .c-palette-item { /* A row spans its list, with a gap between the item and its hint (frame 119). */ display: flex; justify-content: space-between; gap: 12px; width: 100%; text-align: left; padding: 7px 9px; border-radius: 8px; cursor: pointer; }
@@ -358,20 +360,26 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-decision-tag { /* The recommended choice's label, beside its button. */ padding: 1px 6px; border-radius: 6px; background: var(--teal-soft); color: var(--teal); font-size: 11px; font-weight: 600; }
 .c-popup { /* The decision popup: a card at the top right under the title bar, clear of the toasts and the composer. */ position: fixed; right: 20px; top: 52px; z-index: 300; width: 400px; max-width: calc(100vw - 40px); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-float); }
 .c-needs-card { /* A decision inside Needs you: the same card, separated like rows. */ padding: 10px 4px; border-bottom: 1px solid var(--line); }
-.c-records { /* Records in the side panel (spec row 5): the tab choice, then one list. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
+.c-records { /* Records in the side panel (spec row 5): the tab choice, then one list that scrolls inside the panel. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; }
+.c-records > .c-records-list { /* The list scrolls; the tabs and Older activity stay in view. */ flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .c-records .c-seg-opt { /* Four tabs fit the 364px panel on one line. */ flex: 1; padding: 0 6px; white-space: nowrap; }
 .c-records-list { /* One record per row, with when and what. */ list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
-.c-records-list > li { padding-bottom: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.c-records-list > li { /* A row keeps its height: in the column list it must not shrink under the next row. */ flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.c-records-row-meta { /* When, and the task the line is about. */ font-size: 11.5px; }
 .c-records-note { /* A handover note keeps its own line breaks. */ margin: 4px 0 0; white-space: pre-wrap; }
 .c-records-rules { width: 100%; resize: vertical; }
 .c-connectors { /* Settings, Connectors (row 6): accounts, your script connectors, keys and the ticket board, one under another. */ display: grid; gap: 20px; }
 .c-connectors section { display: grid; gap: 8px; align-content: start; }
 .c-conn-list { list-style: none; margin: 0; padding: 0; }
+.c-connectors .c-field-row { /* Every field starts at one edge: a fixed label column, then the field. */ display: grid; grid-template-columns: 168px minmax(0, 360px); justify-content: start; align-items: center; gap: 12px; max-width: none; }
+.c-connectors .c-field-row > label { white-space: nowrap; color: var(--ink-2); font-size: 13px; }
+.c-connectors section > .mantine-Button-root { justify-self: start; }
 .c-phone-code { /* The one-time pairing code, read off the screen and typed on the phone. */ font: 500 15px var(--mono); letter-spacing: .04em; padding: 2px 6px; border-radius: 6px; background: var(--sunk); }
 .c-desk { /* The Student and Researcher desks (row 8, frames 132 and 135): one column of labelled fields, buttons on their own rows. */ display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
 .c-desk .c-desk-row { /* A label beside its field, the label kept on one line. */ display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: center; gap: 12px; flex: 1; min-width: 0; }
 .c-desk .c-desk-row > span { white-space: nowrap; color: var(--ink-2); font-size: 13px; }
 .c-desk .c-desk-row > textarea { align-self: start; }
+.c-desk .c-desk-claim { /* A claim is a sentence: it wraps over two lines instead of scrolling out of a one-line field at 900px (Manager, frame 299). */ resize: vertical; min-height: 0; }
 .c-desk .c-crow { align-items: center; }
 .c-desk .c-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .c-preview { /* The Preview panel (prototype panel-preview): the address, the page in a framed box, then the reasons. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }

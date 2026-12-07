@@ -24,8 +24,10 @@ const when = (ms: number | string | undefined) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
-export function RecordsPanel({ project, teams, read = readEngine }: {
+export function RecordsPanel({ project, teams, titles = {}, read = readEngine }: {
   project: string;
+  /** Task titles by the engine's chat id, so a ledger line names the task it is about rather than a raw id. */
+  titles?: Record<string, string>;
   /** The open project's teams, as the engine's snapshot reports them. */
   teams: Team[];
   /** The engine read (GET /api/<path>); injectable for tests. */
@@ -53,6 +55,9 @@ export function RecordsPanel({ project, teams, read = readEngine }: {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); }
   };
 
+  // The task a ledger line is about: its chat, or the entry itself when the entry is a chat. Unknown ids are left out,
+  // never shown raw.
+  const taskOf = (e: LedgerEntry) => (e.chat && titles[e.chat]) || (e.id && titles[String(e.id)]) || null;
   const answered = teams.flatMap((t) => t.inbox.filter((i) => i.status !== 'pending').map((item) => ({ item, team: t })))
     .sort((a, b) => (b.item.at ?? '').localeCompare(a.item.at ?? ''));
   const notes = teams.flatMap((t) => t.lanes.filter((l) => l.handover?.trim()).map((lane) => ({ lane, team: t })));
@@ -75,8 +80,8 @@ export function RecordsPanel({ project, teams, read = readEngine }: {
           <ul className="c-records-list" aria-label="Activity">
             {ledger.entries.map((e, i) => (
               <li key={e.offset ?? i}>
-                <time className="c-meta">{when(e.at)}</time> <span>{[e.entity, e.action].filter(Boolean).join(' ')}</span>
-                {e.id && <span className="c-meta"> · {String(e.id).slice(0, 12)}</span>}
+                <span>{[e.entity, e.action].filter(Boolean).join(' ')}</span>
+                <span className="c-records-row-meta c-meta"><time>{when(e.at)}</time>{taskOf(e) && <> · {taskOf(e)}</>}</span>
               </li>
             ))}
           </ul>

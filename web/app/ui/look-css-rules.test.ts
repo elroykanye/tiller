@@ -10,11 +10,12 @@ describe('selected and clipped states', () => {
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
     expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
   });
-  it('the lane permissions tag is cut short with an ellipsis inside the card', () => {
+  it('the lane permissions tag wraps inside the card, never cut short with an ellipsis (Manager, frames 127 to 136)', () => {
     const rule = ruleFor(css('look-team.css'), '.c-rule-tag');
-    expect(rule).toMatch(/text-overflow:\s*ellipsis/);
-    expect(rule).toMatch(/overflow:\s*hidden/);
+    expect(rule).not.toMatch(/text-overflow:\s*ellipsis/);
+    expect(rule).not.toMatch(/white-space:\s*nowrap/);
     expect(rule).toMatch(/min-width:\s*0/);
+    expect(ruleFor(css('look-team.css'), '.c-inb-who')).toMatch(/flex-wrap:\s*wrap/);
   });
 });
 
@@ -273,6 +274,14 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   });
   it('keeps the search caret inside the field padding (no native search box)', () => {
     expect(ruleFor(look(), "input[type='search'].c-field")).toMatch(/appearance:\s*none/);
+  });
+});
+
+describe('Connectors (Manager review of frame 109)', () => {
+  it('starts every form field at one edge and draws a disabled field as disabled', () => {
+    expect(ruleFor(css('look.css'), '.c-connectors .c-field-row')).toMatch(/grid-template-columns:\s*\d+px/);
+    expect(ruleFor(css('look.css'), '.c-field:disabled')).toMatch(/background:\s*var\(--sunk\)/);
+    expect(ruleFor(css('look.css'), '.c-field:disabled')).toMatch(/cursor:\s*not-allowed/);
   });
 });
 

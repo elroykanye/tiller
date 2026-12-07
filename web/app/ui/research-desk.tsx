@@ -71,7 +71,7 @@ export function ResearchDesk({ project }: { project: string }) {
     <h1>Research</h1><p className="c-meta">Track claims, link passages and export your notebook.</p>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening research notebook…</p>}
-    <div className="c-crow"><label className="c-desk-row"><span>New claim</span><input className="c-field" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+    <div className="c-crow"><label className="c-desk-row"><span>New claim</span><textarea className="c-field c-desk-claim" rows={2} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
       <Button variant="default" type="button" disabled={busy || !title.trim()} onClick={() => void act({ action: 'claim', title })}>Add claim</Button></div>
     <div className="c-crow"><label className="c-desk-row"><span>Export format</span><select className="c-field" value={format} onChange={(event) => setFormat(event.target.value)}>{[['md', 'Markdown'], ['tex', 'LaTeX'], ['docx', 'Word'], ['pdf', 'PDF'], ['bib', 'BibTeX'], ['ris', 'RIS'], ['csl', 'CSL JSON']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <Button variant="default" type="button" disabled={!book || busy || book.claims.length === 0} aria-describedby={book && book.claims.length === 0 ? 'c-research-export-why' : undefined} onClick={() => void exportReport()}>Export notebook</Button></div>

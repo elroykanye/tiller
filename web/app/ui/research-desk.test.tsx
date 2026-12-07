@@ -12,6 +12,14 @@ it('creates a claim in the project notebook', async () => {
   await waitFor(() => expect(request).toHaveBeenCalledWith('projects/p/notebook', { action: 'claim', title: 'A claim' }));
 });
 
+it('takes a claim in a field that wraps, so a long claim is never clipped at 900px (Manager, frame 299)', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ claims: [] });
+  render(<ResearchDesk project="p" />);
+  const box = await screen.findByLabelText('New claim');
+  expect(box.tagName).toBe('TEXTAREA');
+  expect(box).toHaveAttribute('rows', '2');
+});
+
 it('searches references and imports selected evidence into the claim', async () => {
   const claim = { id: 'c', revision: 'r', title: 'A claim', draft: '', assessment: 'unverified', sources: [], citations: [] };
   vi.mocked(request).mockReset().mockResolvedValueOnce({ claims: [claim] })

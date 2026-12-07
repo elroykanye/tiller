@@ -28,6 +28,18 @@ describe('the activity ledger', () => {
     expect(read).toHaveBeenCalledWith('activity?project=p1');
   });
 
+  it('names the task a line is about, never a raw id', async () => {
+    const read = vi.fn(async () => page([
+      { at: AT, entity: 'chat', id: 'bb1b7b24-5842-4c1e', action: 'created', chat: 'bb1b7b24-5842-4c1e', offset: 3 },
+      { at: AT, entity: 'artifact', id: 'unknown-77aa', action: 'saved', offset: 2 },
+    ]));
+    render(<RecordsPanel project="p1" teams={[]} titles={{ 'bb1b7b24-5842-4c1e': 'Tour: add a notes file' }} read={read} />);
+    const rows = within(await screen.findByRole('list', { name: 'Activity' })).getAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('Tour: add a notes file');
+    expect(rows[0]).not.toHaveTextContent('bb1b7b24');
+    expect(rows[1]).not.toHaveTextContent('unknown-77aa');
+  });
+
   it('pages back with the engine’s cursor', async () => {
     const read = vi.fn()
       .mockResolvedValueOnce(page([{ at: AT, entity: 'artifact', id: 'a', action: 'created', offset: 200 }], 101))

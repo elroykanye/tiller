@@ -71,8 +71,6 @@ export const PANELS = [
   // Records (spec section 5, row 5): the ledger, decisions, handovers and standing rules. The prototype predates it.
   { key: 'records', label: 'Records', icon: NotebookText },
 ] as const;
-/** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
-const COMING: ReadonlySet<string> = new Set<string>();
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
@@ -367,6 +365,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const chooseTheme = useCallback((next: Theme) => setColorScheme(next), [setColorScheme]);
 
   // On the home no task is open: the main pane is the composer and the recent chats.
+  // Task titles by every id the engine may name a task by (the task id and its chat id), for the Records ledger.
+  const recordTitles = useMemo(() => Object.fromEntries(workspace.tasks.flatMap((t) => {
+    const chat = chats[t.id]?.historyChatId;
+    return chat ? [[t.id, t.title], [chat, t.title]] : [[t.id, t.title]];
+  })), [workspace.tasks, chats]);
   const current = mainMode === 'home' || mainMode === 'pa' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   useEffect(() => {
     if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
@@ -609,10 +612,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'comments' ? (currentComments.length
                   ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
                   : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
-                : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
                 : panel === 'preview' ? <PreviewPanel />
                 : panel === 'usage' ? <UsagePanel />
-                : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} teams={team?.teams ?? []} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
+                : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} teams={team?.teams ?? []} titles={recordTitles} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
                 : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
