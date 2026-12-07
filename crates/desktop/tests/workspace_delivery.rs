@@ -1958,8 +1958,9 @@ async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
     for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
     spec["name"]=json!("Fixture recommended team");spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
     fs::write(root.join("recommended-project"),pid).unwrap();fs::write(root.join("recommended-spec.json"),serde_json::to_vec(&spec).unwrap()).unwrap();
-    let chat=request(router,"/api/chats",Some(json!({"model":"GPT"}))).await;let id=chat["id"].as_str().unwrap();
-    request(router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[]}))).await;
+    let chat=request(router,"/api/pa",None).await;let id=chat["chatId"].as_str().unwrap();
+    assert_eq!(chat["sessionId"],id);assert_eq!(request(router,"/api/pa",None).await["chatId"],id);
+    request(router,&format!("/api/chats/{id}"),Some(json!({"action":"provider","provider":"GPT"}))).await;
     request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Recommend a team for this project.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
     let proposed=tokio::time::timeout(Duration::from_secs(60),async {loop {
         let rows=request(router,"/api/v1/personal-assistant/recommendations",None).await;
@@ -1968,11 +1969,13 @@ async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
     }}).await.expect("Pi did not propose a team");
     assert_eq!(proposed["spec"],spec);
     assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty(),"A recommendation must not create a team");
-    let decision=format!("/api/v1/personal-assistant/recommendations/{}",proposed["id"].as_str().unwrap());
-    let approved=request(router,&decision,Some(json!({"approved":true}))).await;
+    let inbox=request(router,"/api/pa/inbox",None).await;
+    assert_eq!(inbox["items"][0]["kind"],"new_team");assert_eq!(inbox["items"][0]["spec"],spec);
+    let decision=format!("/api/pa/inbox/{}",proposed["id"].as_str().unwrap());
+    let approved=request(router,&decision,Some(json!({"choiceId":"approve"}))).await;
     assert_eq!(approved["status"],"approved");assert!(approved["teamId"].is_string());
-    assert_eq!(request(router,&decision,Some(json!({"approved":true}))).await,approved);
-    assert_eq!(call(router,&decision,Some(json!({"approved":false}))).await.0,StatusCode::CONFLICT);
+    assert_eq!(request(router,&decision,Some(json!({"choiceId":"approve"}))).await,approved);
+    assert_eq!(call(router,&decision,Some(json!({"choiceId":"reject"}))).await.0,StatusCode::CONFLICT);
     let teams=request(router,&url,None).await;
     assert_eq!(teams["teams"].as_array().unwrap().len(),1);
     assert_eq!(teams["teams"][0]["name"],"Fixture recommended team");

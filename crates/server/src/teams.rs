@@ -2522,7 +2522,7 @@ pub(super) async fn native(
     }
 }
 
-fn team_status(team: &Value, lane: Option<&str>, args: &Value) -> Result<Value, String> {
+pub(super) fn team_status(team: &Value, lane: Option<&str>, args: &Value) -> Result<Value, String> {
     let section = args["section"].as_str().unwrap_or("overview");
     if section == "overview" {
         let own = team["lanes"]

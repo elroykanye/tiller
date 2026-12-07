@@ -446,7 +446,7 @@ fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
-    "pa_status", "pa_message", "pa_team_templates", "pa_recommend_team",
+    "pa_status", "pa_team_details", "pa_message", "pa_team_templates", "pa_recommend_team",
     "team_status", "team_contact", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
     "review_record",
     "public_page",
@@ -956,7 +956,7 @@ impl Engine {
             .chain(SESSION_PROJECT_TOOLS.iter().copied())
             .collect::<Vec<_>>()
             .join(",");
-        if projectless_pa {tools="pa_status,pa_message,pa_team_templates,pa_recommend_team".into();}
+        if projectless_pa {tools="pa_status,pa_team_details,pa_message,pa_team_templates,pa_recommend_team".into();}
         if let Some(mcp) = connectors {
             self.mcp_environment(&mut command, mcp);
             command
@@ -1440,7 +1440,7 @@ impl Engine {
             }
         }
         if matches!(access,ToolAccess::None) && managed.as_ref().is_some_and(|dir|dir.join("pa-enabled").exists()) {
-            tools.extend(["pa_status","pa_message","pa_team_templates","pa_recommend_team"]);
+            tools.extend(["pa_status","pa_team_details","pa_message","pa_team_templates","pa_recommend_team"]);
         }
         if has_mcp || native_mcp {
             tools.push("mcp__*");

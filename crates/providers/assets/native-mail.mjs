@@ -57,7 +57,8 @@ export function installMail(pi,lease){
         return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
       }});
   }
-  register('pa_status','Inspect the teams explicitly granted to this personal assistant, including their manager, activity and budget.',{});
+  register('pa_status','Inspect all open teams, their managers, activity and budgets. Messaging requires a per-team grant.',{});
+  register('pa_team_details','Inspect an open team’s overview, or page its tasks, lanes, inbox or channel.',{projectId:txt,teamId:txt,section:txt,id:txt,offset:{type:'integer',minimum:0}},['projectId','teamId']);
   register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);
   register('pa_team_templates','List available team templates in an open project before recommending a team.',{projectId:txt},['projectId']);
   register('pa_recommend_team','Recommend a new team for operator approval. Supply the complete spec from a team template; this does not create the team.',{projectId:txt,reason:txt,spec:{type:'object'}},['projectId','reason','spec']);

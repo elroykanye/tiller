@@ -158,6 +158,36 @@ pub(super) async fn list(State(app): State<Arc<App>>) -> ResultJson {
     }
     Ok(Json(json!({"recommendations":rows})))
 }
+
+pub(super) async fn inbox(State(app): State<Arc<App>>) -> ResultJson {
+    let Json(rows) = list(State(app)).await?;
+    let items=rows["recommendations"].as_array().into_iter().flatten().filter(|row|row["status"]=="pending").map(|row|json!({
+        "id":row["id"],"kind":"new_team","title":format!("Create {}?",row["spec"]["name"].as_str().unwrap_or("team")),
+        "proposed":row["reason"],"recommendation":"Approve the proposed team if its settings match your intent.",
+        "choices":[{"id":"approve","label":"Create team"},{"id":"reject","label":"Do not create"}],
+        "spec":row["spec"],"projectId":row["projectId"],"sessionId":row["sessionId"],"entryId":row["entryId"]
+    })).collect::<Vec<_>>();
+    Ok(Json(json!({"items":items})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Choice {
+    choice_id: String,
+}
+pub(super) async fn choose(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(choice): Json<Choice>,
+) -> ResultJson {
+    let approved = match choice.choice_id.as_str() {
+        "approve" => true,
+        "reject" => false,
+        _ => return Err(error(StatusCode::BAD_REQUEST, "Choose approve or reject.")),
+    };
+    decide(State(app), Path(id), headers, Json(Decision { approved })).await
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Decision {

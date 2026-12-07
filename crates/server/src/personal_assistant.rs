@@ -32,6 +32,89 @@ pub(super) async fn get(State(app): State<Arc<App>>) -> ResultJson {
     ))
 }
 
+/// The PA is a normal projectless Pi chat, created once on first use.
+pub(super) async fn get_or_create(State(app): State<Arc<App>>, headers: HeaderMap) -> ResultJson {
+    origin(&app, &headers)?;
+    let _serial = app.decision_update.lock().await;
+    let config = match load(&app).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))? {
+        Some(config) => config,
+        None => {
+            if !app.engine.has_native_runtime() {
+                return Err(error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The PA needs the bundled Pi runtime.",
+                ));
+            }
+            let Json(created) = create_chat(
+                State(app.clone()),
+                headers,
+                Some(Json(ChatOptions::default())),
+            )
+            .await?;
+            let id = created["id"]
+                .as_str()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The PA chat was not created.",
+                    )
+                })?
+                .to_owned();
+            let dir = app
+                .engine
+                .native_registry()
+                .directory(&id)
+                .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+            let config = Config {
+                session_id: id.clone(),
+                teams: Vec::new(),
+            };
+            continuity::atomic(&dir.join("pa-enabled"), b"1").map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not enable the PA session.",
+                )
+            })?;
+            continuity::atomic(
+                &app.runtime.join("personal-assistant.json"),
+                &serde_json::to_vec(&config).unwrap(),
+            )
+            .map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not save PA settings.",
+                )
+            })?;
+            let mut data = app.data.lock().await;
+            if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == id) {
+                chat.title = "PA".into();
+                chat.agent_kind = Some("personal_assistant".into());
+            }
+            persist(&app, &mut data).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The PA was created, but its role could not be saved.",
+                )
+            })?;
+            config
+        }
+    };
+    let data = app.data.lock().await;
+    let chat = data
+        .chats
+        .iter()
+        .find(|chat| chat.id == config.session_id && !chat.archived)
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The PA chat is unavailable. Choose another PA chat.",
+            )
+        })?;
+    Ok(Json(
+        json!({"chatId":chat.id,"sessionId":config.session_id,"state":if chat.busy {"working"}else{"idle"}}),
+    ))
+}
+
 pub(super) async fn set(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -141,21 +224,40 @@ pub(super) async fn status(app: &App, session: &str) -> Result<Value, String> {
     let store = tiller_teams::Store::open(&app.runtime.join("teams"))
         .map_err(|_| "Team storage is unavailable")?;
     let mut teams = Vec::new();
-    for grant in config.teams {
+    for (project_id, team_id) in store
+        .team_keys()
+        .map_err(|_| "Team storage is unavailable")?
+    {
         if !data
             .projects
             .iter()
-            .any(|p| p.id == grant.project_id && !p.archived && p.backup_folder.is_none())
+            .any(|p| p.id == project_id && !p.archived && p.backup_folder.is_none())
         {
             continue;
         }
-        if let Ok(team) = store.team(&grant.project_id, &grant.team_id) {
-            teams.push(json!({"projectId":grant.project_id,"teamId":grant.team_id,"canMessage":grant.can_message,
+        if let Ok(team) = store.team(&project_id, &team_id) {
+            let can_message = config.teams.iter().any(|grant| {
+                grant.project_id == project_id && grant.team_id == team_id && grant.can_message
+            });
+            teams.push(json!({"projectId":project_id,"teamId":team_id,"canMessage":can_message,
                 "name":team["name"],"state":team["state"],"managerId":team["manager"]["id"],"budget":team["budget"],
                 "laneCount":team["lanes"].as_array().map_or(0,Vec::len),"taskCount":team["tasks"].as_array().map_or(0,Vec::len)}));
         }
     }
     Ok(json!({"teams":teams}))
+}
+
+pub(super) async fn team_details(app: &App, session: &str, args: &Value) -> Result<Value, String> {
+    status(app, session).await?;
+    let project = args["projectId"].as_str().ok_or("Choose a project")?;
+    let team = args["teamId"].as_str().ok_or("Choose a team")?;
+    teams::access(app, project)
+        .await
+        .map_err(|_| "Open the project first")?;
+    let board = tiller_teams::Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(project, team))
+        .map_err(|_| "Team is unavailable")?;
+    teams::team_status(&board, None, args)
 }
 
 /// A PA grant is a messaging relationship, never a filesystem grant.

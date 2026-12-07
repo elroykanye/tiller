@@ -671,6 +671,10 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         let status=personal_assistant::status(app,source).await?;
         return if call.operation=="pa_status" {Ok(status)} else {Ok(json!({"allowed":true}))};
     }
+    if call.operation=="pa_team_details" || (call.operation=="check_effect" && call.args["tool"]=="pa_team_details") {
+        personal_assistant::status(app,source).await?;
+        return if call.operation=="pa_team_details" {personal_assistant::team_details(app,source,&call.args).await} else {Ok(json!({"allowed":true}))};
+    }
     if call.operation=="pa_message" || (call.operation=="check_effect" && call.args["tool"]=="pa_message") {
         personal_assistant::status(app,source).await?;
         if !human_turn || turn_denied {return Err("PA delegation requires a current human request with no denied tool calls".into());}
