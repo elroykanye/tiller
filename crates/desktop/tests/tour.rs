@@ -100,11 +100,19 @@ fn tour_reply(messages: &[Value]) -> (Option<(&'static str, Value)>, Option<&'st
         let task: String = latest.split("taskId").nth(1).unwrap_or_default()
             .trim_start_matches(|c: char| c == '\\' || c == '"' || c == ':' || c.is_whitespace())
             .chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        // Each of the plan's three tasks does and reports its own work, picked by the title the assignment carries.
+        let (path, content, summary) = if latest.contains("README links") {
+            ("LINKS.md", "# Links\n\nEvery README link was checked by a lane.\n", "Checked the README links; all of them resolve.")
+        } else if latest.contains("helper names") {
+            ("HELPERS.md", "# Helper names\n\n- double and triple read clearly.\n", "Reviewed the helper names; double and triple read clearly.")
+        } else {
+            ("CHANGELOG.md", "# Changelog\n\n- Demo entry written by a lane.\n", "Wrote the demo CHANGELOG entry for review.")
+        };
         return match steps {
             0 => (Some(("read", json!({"path":"README.md"}))), None, String::new()),
-            1 => (Some(("write", json!({"path":"CHANGELOG.md","content":"# Changelog\n\n- Demo entry written by a lane.\n"}))), None, String::new()),
+            1 => (Some(("write", json!({"path":path,"content":content}))), None, String::new()),
             2 if !invoked("team_finish") => (Some(("team_finish", json!({"taskId":task,"outcome":"ready_for_review",
-                "summary":"Wrote the demo CHANGELOG entry for review."}))), None, String::new()),
+                "summary":summary}))), None, String::new()),
             _ => (None, None, "Finished the demo lane task.".into()),
         };
     }
@@ -400,5 +408,13 @@ fn fixture_self_check() {
     let (next, _, _) = tour_reply(&escaped);
     assert_eq!(next.expect("team_finish after read and write").1["taskId"], "28230ff6-0f0b-459a-a69c-5a080d5ca811",
         "team_finish must name the task from the engine's escaped assignment");
-    println!("fixture self-check: a lane's second assignment finishes task-b, and the escaped assignment names its task");
+    // Each lane task reports its own work (Manager, run 6 frame 201: every lane task read "Wrote the demo CHANGELOG entry").
+    let titled = |title: &str| json!({"role":"user","content":format!("Assigned project task. {{\"message\":\"Work on the approved team task.\n{{\\\"task\\\":\\\"{title}\\\",\\\"taskId\\\":\\\"t\\\"}}\"}}")});
+    let summaries: Vec<String> = ["Write the demo CHANGELOG entry", "Check the README links", "Review the helper names"].iter().map(|t| {
+        let (next, _, _) = tour_reply(&[titled(t), call("read"), tool(), call("write"), tool()]);
+        next.expect("team_finish after read and write").1["summary"].as_str().unwrap_or_default().to_string()
+    }).collect();
+    let mut unique = summaries.clone(); unique.sort(); unique.dedup();
+    assert_eq!(unique.len(), 3, "each lane task needs its own summary, got {summaries:?}");
+    println!("fixture self-check: a lane's second assignment finishes task-b, the escaped assignment names its task, and each lane task has its own summary");
 }
