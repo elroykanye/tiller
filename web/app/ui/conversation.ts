@@ -179,7 +179,7 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
   };
   for (const n of native.entries ?? []) {
     if (n.type === 'custom_message') {
-      if (n.text) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: n.text });
+      if (n.text) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: deliveredMail(n.text) ?? n.text });
     } else if (n.role === 'user') {
       const mail = n.text ? deliveredMail(n.text) : null;
       if (mail) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: mail });
