@@ -9,6 +9,9 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use tiller_desktop::ORIGIN;
 use tiller_server::{PiRuntime, Runner};
 use tower::ServiceExt;
+#[path = "common/fixture_pi.rs"]
+mod fixture_pi;
+use fixture_pi::fixture_completion;
 
 const PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><title>Hello World</title></head><body><h1>Hello, World!</h1></body></html>\n";
 
@@ -408,24 +411,9 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
   }});
 "#, go=json!(root.join("worker-shutdown-go")),ready=json!(root.join("worker-shutdown-ready")))
     } else { String::new() };
-    fs::write(
-        &provider,
-        format!(
-            r#"
-import {{existsSync,writeFileSync}} from 'node:fs';
-export default pi => {{
-  for (const id of {provider_ids}) pi.registerProvider(id,{{
-    baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'fixture-local',api:'openai-completions',
-    models:['fixture-chat','fixture-alt'].map(id=>({{id,name:id,reasoning:false,input:['text'],
-      cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}))
-  }});
-{fixture_gate}
-}};
-"#,
-            provider_ids=if scenario==ManagedFixture::PaDefault { "['openai-codex']" } else { "['openai-codex','claude-code-cli','fixture-provider']" }
-        ),
-    )
-    .unwrap();
+    fixture_pi::write_provider(&provider, port,
+        if scenario==ManagedFixture::PaDefault { "['openai-codex']" } else { "['openai-codex','claude-code-cli','fixture-provider']" },
+        &fixture_gate);
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let endpoint = Router::new().route("/v1/chat/completions", axum::routing::post({
@@ -518,8 +506,8 @@ export default pi => {{
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
-                    if scenario==ManagedFixture::Team && dossier.join("planning-fail-case").exists() && latest.contains("team-plan") {
-                        return fixture_completion(messages.len(),None,"I cannot propose a plan without a clear goal.").into_response();
+                    if scenario==ManagedFixture::Team && dossier.join("planning-fail-case").exists() && fixture_pi::asks_for_plan(&latest) {
+                        return fixture_completion(messages.len(),None,fixture_pi::PLAN_FAIL_ANSWER).into_response();
                     }
                     if scenario == ManagedFixture::TeamFailure && assignment {
                         return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"Fixture provider rejected lane request","type":"invalid_request_error"}}))).into_response();
@@ -663,7 +651,7 @@ export default pi => {{
                         let task=fs::read_to_string(path).unwrap();
                         Some(("team_finish",json!({"taskId":task,"outcome":if scenario==ManagedFixture::TeamChat {"complete"} else {"ready_for_review"},"summary":"Wrote hello-world.html for operator review."})))
                     } else if !assignment && !invoked("team_plan") {
-                        Some(("team_plan",json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview|ManagedFixture::TeamCrossReview) {json!("FIXTURE-1")} else {Value::Null}}]})))
+                        Some(fixture_pi::team_plan_call(if matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview|ManagedFixture::TeamCrossReview) {json!("FIXTURE-1")} else {Value::Null}))
                     } else {None};
                     if scenario == ManagedFixture::Team && tool.is_none() && !assignment && !dossier.join("release-team-stream").exists() {
                         return delayed_team_reply(dossier.join("release-team-stream"));
@@ -780,8 +768,6 @@ export default pi => {{
     let mut bundled = tiller_desktop::install_pi(&state).unwrap();
     // Inject a provider extension into this disposable bundle before either
     // provider can make an API request. The real Pi CLI still runs every turn.
-    let cli = bundled.sdk.with_file_name("cli.js");
-    fs::rename(&cli, cli.with_file_name("fixture-cli-original.js")).unwrap();
     let barrier = if root.join("planning-chat-case").exists() { format!(r#"
 import {{existsSync,readdirSync,writeFileSync}} from 'node:fs';
 const base={}; const release={};
@@ -795,23 +781,9 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(rel
   if(!existsSync(release))throw Error('planning and chat mail were not both queued');
 }}
 "#,json!(state.join("native-v1")),json!(root.join("planning-chat-release"))) } else { String::new() };
-    fs::write(&cli, format!(
-        "{}\nif (process.argv.includes('openai-codex') || process.argv.includes('fixture-provider')) process.argv.push('--extension', {});\nawait import('./fixture-cli-original.js');\n",
-        barrier,json!(provider)
-    )).unwrap();
-    bundled.claude_bridge = provider;
+    fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
-    fs::create_dir(&assets).unwrap();
-    fs::write(
-        assets.join("tiller-pi-launch.json"),
-        json!({
-            "gpt_model":"fixture-chat","claude_model":"fixture-chat","offline_catalog":true,
-            "context_files":false,"project_resources":scenario==ManagedFixture::SkillToggle,"native_mcp":false,
-            "extensions":false,"skills":scenario==ManagedFixture::SkillToggle,"capture_requests":false
-        })
-        .to_string(),
-    )
-    .unwrap();
+    fixture_pi::write_launch(&state, scenario==ManagedFixture::SkillToggle);
     let restart_pi=PiRuntime {node:bundled.node.clone(),cli:bundled.cli.clone(),sdk:bundled.sdk.clone(),claude_bridge:bundled.claude_bridge.clone()};
     let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
     fs::write(assets.join("connect.mjs"),
@@ -3065,24 +3037,6 @@ impl hyper::body::Body for DelayedTeamReply {
 fn delayed_team_reply(release: std::path::PathBuf) -> axum::response::Response {
     axum::http::Response::builder().header("content-type", "text/event-stream")
         .body(Body::new(DelayedTeamReply { stage: 0, release, timer: Box::pin(tokio::time::sleep(Duration::from_millis(25))) })).unwrap()
-}
-
-fn fixture_completion(
-    turn: usize,
-    tool: Option<(&str, Value)>,
-    answer: &str,
-) -> ([(&'static str, &'static str); 1], String) {
-    let (delta, reason) = if let Some((name, arguments)) = tool {
-        (json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fixture_{turn}"),
-            "type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}), "tool_calls")
-    } else {
-        (json!({"role":"assistant","content":answer}), "stop")
-    };
-    let first = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
-        "model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-    let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
-        "model":"fixture-chat","choices":[{"index":0,"delta":{},"finish_reason":reason}]});
-    ([("content-type","text/event-stream")], format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
 }
 
 fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Value)>, &'static str) {

@@ -35,6 +35,7 @@ async function teamsWalk() {
   };
   const first = await teams();
   if (window.verifyTeamsLive) return teamsLive(teams);
+  if (window.verifyTeamsParked) return teamsParked(project, teams);
   trace(`C17 (desktop side, docs/TEAMS-API.md) Calm reads the registered project's teams endpoint (cursor ${first.cursor}, ${first.teams.length} teams, ${first.templates.length} templates)`);
 
   // C16: a live project is not labelled as sample data.
@@ -420,5 +421,71 @@ async function teamsLive(teams) {
   const after = await now();
   trace('Live team stopped: ' + settledStop.state + ' ' + JSON.stringify(lanesBrief(settledStop)) + '; one minute later: ' + after.state + ' ' + JSON.stringify(lanesBrief(after)));
   if (!after.lanes.every(l => ['stopped', 'pausing'].includes(l.state))) throw Error('A stopped lane came back: ' + JSON.stringify(lanesBrief(after)));
+  window.ipc.postMessage('PASS');
+}
+
+// The parked walk (TILLER_VERIFY_TEAMS_PARKED, Manager 7 Dec): the Manager runs for real in the bundled Pi against the
+// fixture model of workspace_delivery.rs (common/fixture_pi.rs), which answers the planning request without a plan, so the
+// engine parks it (planningStopped, 699bb00). The walk frames the banner, clicks Request a new plan with the real pointer,
+// frames the banner gone while the new plan is being made, and frames a Manager reply row with the time Pi wrote it.
+async function teamsParked(project, teams) {
+  const board = await walkWait(() => { const b = walkButton('Board: manager and lanes'); return b && !b.disabled && b; }, 'Calm did not read the engine for the project');
+  const spec = structuredClone((await teams()).templates.find(t => t.id === 'review').spec);
+  spec.limits.dailyTokens = 1000000;
+  spec.lanes = spec.lanes.slice(0, 1);
+  Object.assign(spec.lanes[0], { dailyTokens: 200000, model: { provider: 'claude-code-cli', id: 'fixture-chat' }, mode: 'allow_edits', environment: 'project' });
+  spec.managerModel = { provider: 'openai-codex', id: 'fixture-chat' };
+  spec.source = { kind: 'goal', text: 'Build a hello world page' };
+  spec.jobs = ['idle'];
+  const reply = await fetch(`/api/v1/projects/${project}/teams/commands`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: 'parked-walk', teamId: null, revision: null, command: { kind: 'create', spec } }) });
+  if (!reply.ok) throw Error('Creating the parked team returned ' + reply.status + ': ' + await reply.text());
+  const { teamId } = await reply.json();
+  const now = async () => (await teams()).teams.find(t => t.id === teamId);
+  const brief = t => JSON.stringify({ state: t.state, planningStopped: t.planningStopped, plan: !!t.plan, manager: t.manager && { status: t.manager.status, wakePending: t.manager.wakePending },
+    channel: (t.channel ?? []).slice(-4).map(l => [l.from, l.to, l.at, l.text.slice(0, 80)]) });
+  board.click();
+  const parked = await walkWait(async () => { const t = await now(); return t.planningStopped === true && t.manager?.status === 'stopped' && t; },
+    'The Manager did not park the plan within 90 seconds', 900).catch(async e => { throw Error(e.message + '. Engine: ' + brief(await now())); });
+  const banner = await walkWait(() => document.querySelector('[role="alert"][aria-label="Planning stopped"]'), 'The board showed no Planning stopped banner for the parked team');
+  if (!/The Manager stopped before proposing a plan/.test(banner.textContent)) throw Error('The banner reads: ' + banner.textContent);
+  // The banner is one line above the letters; the letters keep the channel's free height (it once took the 1fr row).
+  const bannerHeight = Math.round(banner.getBoundingClientRect().height);
+  const letters = Math.round(document.querySelector('section[aria-label="Team channel"] .c-msgs').getBoundingClientRect().height);
+  trace(`Parked banner ${bannerHeight} px high; the letters below it ${letters} px`);
+  if (bannerHeight > 64) throw Error('The Planning stopped banner is ' + bannerHeight + ' px high, taking the letters\' room (' + letters + ' px)');
+  await frame('parked-banner');
+  trace(`Parked: the engine reports planningStopped ${parked.planningStopped}, Manager ${parked.manager.status}; the banner reads "${banner.textContent.trim()}"`);
+
+  // retry_plan through the real pointer; the fixture holds the next planning answer until RELEASEPLAN, so the banner's
+  // absence is framed while the new plan is being made, not after the fixture parks it again.
+  const retry = [...banner.querySelectorAll('button')].find(b => b.textContent.trim() === 'Request a new plan');
+  await realClick(retry, 'Request a new plan on the Planning stopped banner');
+  const retried = await walkWait(async () => { const t = await now(); return t.planningStopped !== true && t; }, 'Request a new plan did not reach the engine')
+    .catch(async e => { throw Error(e.message + '. Engine: ' + brief(await now())); });
+  await walkWait(() => !document.querySelector('[aria-label="Planning stopped"]'), 'The banner stayed after Request a new plan');
+  await frame('parked-banner-cleared');
+  trace(`Request a new plan: the engine reports planningStopped ${retried.planningStopped}, plan generation ${retried.planGeneration}, Manager ${retried.manager?.status}; the banner is gone`);
+
+  // A message to the Manager while the new plan is being made; once the fixture lets the plan through, the Manager answers
+  // it, and the reply sits under the message with the time Pi wrote it.
+  const box = await walkWait(() => document.querySelector('input[aria-label="Message the team"]'), 'No channel composer');
+  walkSet(box, 'Status in one line, please.');
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await walkWait(async () => (await now()).channel.some(l => l.from === 'human' && l.text === 'Status in one line, please.'), 'The message did not reach the engine');
+  window.ipc.postMessage('RELEASEPLAN');
+  // The answer shows either as a reply under the message (the Manager's session entry, with the engine's `at`) or, when the
+  // engine has already posted the same text as a Manager letter, as that letter (channel-thread.ts drops the repeat). Both
+  // carry the time; the trace says which one this run showed.
+  const row = await walkWait(() => [...document.querySelectorAll('li.c-msg')].find(li => li.querySelector('time[datetime]') && li.textContent.includes('Manager fixture reply: noted.')),
+    'No Manager reply row with a time within 90 seconds', 900).catch(async e => {
+      const panel = document.querySelector('section[aria-label="Team channel"]') ?? document.body;
+      await frame('parked-no-reply');
+      throw Error(e.message + '. Engine: ' + brief(await now()) + '; the channel shows: ' + panel.textContent.slice(-300));
+    });
+  const time = row.querySelector('time[datetime]');
+  row.scrollIntoView({ block: 'center' });
+  await frame('parked-manager-reply-at');
+  trace(`Manager reply row (${row.dataset.reply === 'true' ? 'a reply under the message, from the session entry' : 'a Manager letter in the channel'}): "${row.textContent.trim().slice(0, 140)}" with <time datetime="${time.getAttribute('datetime')}"> shown as "${time.textContent}"; engine: ${brief(await now())}`);
   window.ipc.postMessage('PASS');
 }

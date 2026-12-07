@@ -9,6 +9,8 @@ use tokio::runtime::Runtime;
 use wry::{WebContext, WebViewBuilderExtUnix};
 #[path = "common/xinput.rs"]
 mod xinput;
+#[path = "common/fixture_pi.rs"]
+mod fixture_pi;
 use xinput::{real_click, real_drag, real_key, real_move, real_type};
 
 fn main() {
@@ -51,7 +53,18 @@ fn smoke(folder: &std::path::Path) {
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.join("state");
     let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
-    let pi = install_pi(&state_dir).unwrap();
+    let mut pi = install_pi(&state_dir).unwrap();
+    // TILLER_VERIFY_TEAMS_PARKED: the Manager runs for real against the fixture model of workspace_delivery.rs
+    // (common/fixture_pi.rs), which answers the planning request without a plan, so the engine parks the plan.
+    let parked = std::env::var_os("TILLER_VERIFY_TEAMS_PARKED").is_some();
+    let release_plan = state_dir.join("parked-release-plan");
+    if parked {
+        let port = runtime.block_on(parked_model(release_plan.clone()));
+        let provider = folder.join("fixture-provider.mjs");
+        fixture_pi::write_provider(&provider, port, "['openai-codex','claude-code-cli','fixture-provider']", "");
+        fixture_pi::wrap_cli(&mut pi, &provider, "");
+        fixture_pi::write_launch(&state_dir, false);
+    }
     let test_native_session = if verify_code {
         let registry = tiller_native_sessions::Registry::at(&state_dir);
         let session = registry.create(&project).unwrap();
@@ -68,7 +81,7 @@ fn smoke(folder: &std::path::Path) {
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
     // The desktop starts queued work and the teams loop at launch (service.rs). Only the live walk starts them here: in the
     // deterministic walk a manager would try to run without a sign-in and race the walk's own commands.
-    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() {
+    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked {
         runtime.block_on(runner.start_queued());
     }
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err(), "a second runner opened the same state");
@@ -90,7 +103,7 @@ fn smoke(folder: &std::path::Path) {
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
@@ -124,6 +137,12 @@ fn smoke(folder: &std::path::Path) {
                 if !shown.is_empty() {
                     tooltip_failures.borrow_mut().push(label.to_owned());
                 }
+                return;
+            }
+            // RELEASEPLAN lets the fixture model answer the Manager's second planning request (parked walk), which it holds
+            // so the walk can frame the board while the requested plan is still being made.
+            if body == "RELEASEPLAN" {
+                fs::write(&release_plan, "1").unwrap();
                 return;
             }
             if let Some(keys) = body.strip_prefix("TYPE ") {
@@ -237,6 +256,44 @@ fn smoke(folder: &std::path::Path) {
     }
     println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings with the bundled Pi, project switch and dark theme passed.");
 }
+
+/// The parked walk's fixture model on a local port: the first planning request gets the planning-fail answer; the next
+/// (after Request a new plan) is held until the walk sends RELEASEPLAN and then proposes the Team fixture's plan; anything
+/// else gets a one-line Manager reply.
+async fn parked_model(release: std::path::PathBuf) -> u16 {
+    use axum::{Json, response::IntoResponse, routing::post};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let plans = Arc::new(AtomicUsize::new(0));
+    let endpoint = axum::Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+        let (plans, release) = (Arc::clone(&plans), release.clone());
+        async move {
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let latest = messages.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default();
+            if fixture_pi::asks_for_plan(&latest) {
+                // The first plan fails (the parked case); the requested new plan waits for RELEASEPLAN and is then the
+                // Team fixture's own plan.
+                if plans.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return fixture_pi::fixture_completion(messages.len(), None, fixture_pi::PLAN_FAIL_ANSWER).into_response();
+                }
+                for _ in 0..1200 {
+                    if release.exists() { break; }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+                let planned = messages[turn..].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+                    .any(|c| c["function"]["name"] == "team_plan");
+                let tool = (!planned).then(|| fixture_pi::team_plan_call(serde_json::Value::Null));
+                return fixture_pi::fixture_completion(messages.len(), tool, "Submitted.").into_response();
+            }
+            fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    port
+}
+const PARKED_REPLY: &str = "Manager fixture reply: noted.";
 
 /// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".
 fn files_named(dir: &std::path::Path, names: &[&str], depth: usize, found: &mut Vec<String>) {

@@ -41,6 +41,7 @@ cat crates/desktop/tests/teams-walk.js crates/desktop/tests/smoke.js > "$scratch
 node --check "$scratch/init.js"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 # TILLER_VERIFY_TEAMS=1 runs the Calm teams walk instead of the app smoke; TILLER_NATIVE_FRAMES=<dir> saves frames.
+# TILLER_VERIFY_TEAMS_PARKED=1 (with TILLER_VERIFY_TEAMS=1) runs the Manager for real against the fixture model and walks the parked plan.
 env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
   HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_DATA_HOME="$scratch/home/.local/share" XDG_CACHE_HOME="$scratch/home/.cache" \
   DISPLAY="$display" GDK_BACKEND=x11 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 \
