@@ -48,7 +48,15 @@ export const PARITY = [
   // port), so the running count's x follows from its neighbours; its y, size and style are still compared.
   ['status', 'running', { text: /\d+ running/ }, { text: /\d+ running/ }, { ignore: ['x'] }],
   // The dialog: .sheet, or .palette for the command menu (the prototype's own classes).
-  ['overlay', 'sheet', { path: /div\.(sheet|palette)$/, tag: 'div' }, { role: 'dialog' }],
+  // byScreen: the sheet's height is accepted on three screens, by decision, with the numbers (native 328ece4):
+  // - settings-models 519 vs 531.5 and settings-pi 592.2 vs 519: our sheet follows its section's content under the
+  //   prototype's own rules (.settings min-height 460, .sbody max-height 62vh = 533 at 860 high, so 57 + 533 + 2 = 592 is
+  //   the cap). Our Models section is shorter than the prototype's and our Compaction section longer than its Pi section;
+  //   the content is not padded to match (Manager, 7 Dec).
+  // - newtask 319 vs 520: plan 3.10 is split (Manager, 7 Dec), and the team sheet's right column has only Run, Model and
+  //   Permissions, so it is shorter than the prototype's by design.
+  ['overlay', 'sheet', { path: /div\.(sheet|palette)$/, tag: 'div' }, { role: 'dialog' },
+    { byScreen: { 'settings-models': { ignore: ['h'] }, 'settings-pi': { ignore: ['h'] }, newtask: { ignore: ['h'] } } }],
   ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
 ];
 // Whole-region pixel differences, per prototype screen. The New team wizard opens from the board, so its main and rail
@@ -67,6 +75,8 @@ export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region
 /** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
  *  prototype screens it matches. */
 export const applies = (opts, frame) => (!opts?.only || (frame.checks ?? []).includes(opts.only)) && !(opts?.except && opts.except.test(frame.prototype ?? ''));
+/** A row's compare options on one prototype screen: its own, with that screen's byScreen entry over them. */
+export const optsFor = (opts, screen) => ({ ...(opts ?? {}), ...(opts?.byScreen?.[screen ?? ''] ?? {}) });
 export const matches = (v, m) => (m instanceof RegExp ? m.test(v ?? '') : v === m);
 export const find = (items, m, side) => {
   if (!items || !items.length) return null;

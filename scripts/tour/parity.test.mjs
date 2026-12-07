@@ -151,3 +151,15 @@ test('the status branch row matches only the lane branch the engine mints, never
   assert.equal(find([lane], row[3], 'app'), lane);
   assert.equal(find([{ tag: 'button', label: 'Branch task/fix-session-restore', box: {} }], row[3], 'app'), null);
 });
+
+// Native 328ece4 (Manager, 7 Dec): the Settings sheet follows its section's content under the prototype's own rules, so
+// its height on Models and Pi is accepted on those screens only; a row's other measures, and other screens, still compare.
+test('a row can accept one measure on named screens only (byScreen), and keeps it everywhere else', async () => {
+  const { optsFor } = await import('./parity.mjs');
+  const row = PARITY.find(([r, n]) => r === 'overlay' && n === 'sheet');
+  const p = { path: '#overlay > div.scrim > div.sheet', tag: 'div', box: { x: 250, y: 103.2, w: 860, h: 531.5 }, style: {} };
+  const a = { tag: 'div', role: 'dialog', box: { x: 250, y: 103.2, w: 860, h: 519 }, style: {} };
+  assert.deepEqual(compare(p, a, (el) => el.style, optsFor(row[4], 'settings-models')), []);
+  assert.deepEqual(compare(p, a, (el) => el.style, optsFor(row[4], 'settings-look')), ['h 519 vs 531.5']);
+  assert.deepEqual(compare(p, { ...a, box: { ...a.box, x: 260 } }, (el) => el.style, optsFor(row[4], 'settings-models')), ['x 260 vs 250']);
+});
