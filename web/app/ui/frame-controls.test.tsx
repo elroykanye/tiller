@@ -67,6 +67,18 @@ describe('controls that cannot act yet', () => {
     expect(mode).toHaveAccessibleDescription(/does not take a chat's mode yet/);
     expect(visible(document.getElementById(mode.getAttribute('aria-describedby')!)!)).toBe(true);
   });
+
+  it('offers the chat mode once the engine takes it, and starts the chat in the mode chosen', async () => {
+    const onStartTask = vi.fn(async () => 'r1');
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask, chatModes: true }} />);
+    const mode = screen.getByRole('radiogroup', { name: 'Mode' });
+    for (const r of within(mode).getAllByRole('radio')) expect(r).toBeEnabled();
+    expect(screen.queryByText(/does not take a chat's mode yet/)).toBeNull();
+    await user.click(within(mode).getByRole('radio', { name: 'Plan' }));
+    await user.type(screen.getByRole('textbox', { name: 'Start a chat' }), 'Plan the release{Enter}');
+    expect(onStartTask).toHaveBeenCalledWith('Plan the release', 'GPT', 'plan_first');
+  });
 });
 
 describe('the chats home (spec row 1)', () => {

@@ -25,7 +25,9 @@ export type ChatEntry =
   | { kind: 'ask-plan'; id: string; by: string; steps: string[]; answer: string | null };
 
 /** The permission a task runs under: the mode of the lane it is on, as the engine reports it. */
-export interface Policy { mode: PermissionMode; lane: string; laneId: string; teamId: string }
+/** Who a permission mode belongs to: a team lane (lane settings), or a chat of its own (POST /api/chats/{id} mode). */
+export type Policy = { mode: PermissionMode; lane: string; laneId: string; teamId: string; chatId?: never }
+  | { mode: 'allow_all' | 'allow_edits' | 'plan_first'; lane: string; chatId: string; laneId?: never; teamId?: never };
 
 export interface Conversation {
   running: boolean;

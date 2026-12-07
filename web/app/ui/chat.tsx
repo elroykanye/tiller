@@ -5,6 +5,7 @@ import { useDiffHighlight, lineText } from './diff-highlight';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
+import { CHAT_MODES } from './chats-home';
 import { RingProgress, Button } from '@mantine/core';
 import { Kbd } from './frame-parts';
 
@@ -13,7 +14,7 @@ type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolea
 const editAnswers = (policy: Policy | null | undefined): Answer[] => [
   { label: 'Reject', answer: 'Rejected', ghost: true },
   // prototype wording "Allow all edits"; the button's name and tip still say the exact scope (audit: scope before approval).
-  ...(policy ? [{ label: 'Allow all edits', scope: `Allow, and let ${policy.lane} edit without asking`, answer: 'Allowed, and this lane edits without asking' }] : []),
+  ...(policy?.laneId ? [{ label: 'Allow all edits', scope: `Allow, and let ${policy.lane} edit without asking`, answer: 'Allowed, and this lane edits without asking' }] : []),
   { label: 'Allow', answer: 'Allowed', primary: true },
 ];
 const COMMAND_ANSWERS: Answer[] = [
@@ -143,12 +144,14 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const feedRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const policy = conversation.policy ?? null;
-  const label = (m: PermissionMode) => PERMISSION_MODES.find((x) => x.value === m)?.label ?? m;
+  // A chat of its own takes the three chat modes; a lane takes the lane modes.
+  const modes: { value: PermissionMode; label: string }[] = policy?.chatId ? CHAT_MODES : PERMISSION_MODES;
+  const label = (m: PermissionMode) => modes.find((x) => x.value === m)?.label ?? m;
   const canChange = !!policy && !!onModeChange && !modePending;
   const nextMode = () => {
     if (!canChange) return;
-    const i = PERMISSION_MODES.findIndex((m) => m.value === policy.mode);
-    onModeChange(PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length].value);
+    const i = modes.findIndex((m) => m.value === policy.mode);
+    onModeChange(modes[(i + 1) % modes.length].value);
   };
 
   useEffect(() => { feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length]);

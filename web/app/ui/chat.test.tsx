@@ -176,6 +176,13 @@ describe('the composer', () => {
     await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
 
+  it('switches a chat’s own mode, and offers no lane-wide edit answer there', async () => {
+    const onModeChange = vi.fn();
+    render(<Harness start={base({ policy: { mode: 'allow_all', lane: 'this chat', chatId: 'c7' } })} onModeChange={onModeChange} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Permission mode for this chat: Full auto. Change' }));
+    expect(onModeChange).toHaveBeenCalledWith('allow_edits');
+  });
+
   it('stops the agent with Esc while it runs, and not when idle', async () => {
     const user = userEvent.setup();
     const onStop = vi.fn();

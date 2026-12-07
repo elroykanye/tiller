@@ -39,6 +39,21 @@ describe('the teams client', () => {
     expect(sent(f, 0)).toEqual({ url: '/api/runs', method: 'POST', body: { task: 'Explain photosynthesis', model: 'GPT' } });
   });
 
+  it('asks the engine for the chat mode on either start route, and returns the mode it applied', async () => {
+    const a = setup({ runId: 'r1', chatId: 'c1', permission: 'plan_first' });
+    expect(await a.c.startRun!('p1', 'Plan it', 'GPT', 'plan_first')).toEqual({ runId: 'r1', chatId: 'c1', permission: 'plan_first' });
+    expect(sent(a.f, 0).body).toEqual({ task: 'Plan it', model: 'GPT', permission: 'plan_first' });
+    const b = setup({ chatId: 'c7', runId: null, permission: 'allow_edits' });
+    await b.c.startChat!('Explain', 'Claude', 'allow_edits');
+    expect(sent(b.f, 0).body).toEqual({ task: 'Explain', model: 'Claude', permission: 'allow_edits' });
+  });
+
+  it('changes an open chat’s mode through the chat route and returns the mode the engine applied', async () => {
+    const { f, c } = setup({ chat: { title: 'x', pinned: false, archived: false, mode: 'plan_first' } });
+    expect(await c.setChatMode!('c 1', 'plan_first')).toBe('plan_first');
+    expect(sent(f, 0)).toEqual({ url: '/api/chats/c%201', method: 'POST', body: { action: 'mode', mode: 'plan_first' } });
+  });
+
   it('reads the engine chats and runs from its state', async () => {
     const { f, c } = setup({ chats: [{ id: 'c7' }], runs: [], projects: [] });
     expect(await c.chats!()).toEqual({ chats: [{ id: 'c7' }], runs: [] });

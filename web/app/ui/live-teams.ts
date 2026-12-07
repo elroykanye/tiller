@@ -5,13 +5,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Command, Model, NativeConversation, Snapshot, SoloConversation, SoloTask, Team } from '../../lib/teams-api';
 import type { TaskChanges } from './changes';
-import type { Conversation } from './conversation';
+import type { Conversation, Policy } from './conversation';
 import type { ChatRoutes, TeamData } from './frame';
 import type { CalmTask, CalmWorkspace } from './sample';
 import { conversationFromRun } from './conversation';
 import type { Chat, Run } from '../../lib/runner';
 import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, soloChanges, soloConversations, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
 import { newRequestId, type TeamsClient } from './teams-client';
+import { CHAT_MODES, type ChatMode } from './chats-home';
 
 const ALLOW_ALL = 'Allowed, and this lane edits without asking';
 /** Task ids of chats with no folder: the engine's chat id behind this prefix, so they never collide with a run id. */
@@ -30,6 +31,13 @@ export type LiveTeams = {
   team: TeamData | null;
 };
 
+/** The chat started, but not in the mode asked: say so with the engine's mode, never show the asked one as applied. */
+function appliedAsAsked(asked: ChatMode | undefined, applied: ChatMode | null | undefined) {
+  if (!asked || applied === asked) return;
+  const word = (m: ChatMode | null | undefined) => CHAT_MODES.find((c) => c.value === m)?.label ?? 'its default mode';
+  throw new Error(`The engine started the chat in ${word(applied)}, not ${word(asked)}.`);
+}
+
 export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number } = {}): LiveTeams {
   const pollMs = opts.pollMs ?? 2000;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -37,7 +45,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
   const [solos, setSolos] = useState<Record<string, SoloConversation>>({});
   // Chats with no folder (managed Pi chats): not in any project's snapshot, read from the engine state.
-  const [loose, setLoose] = useState<{ chats: Chat[]; runs: Run[] }>({ chats: [], runs: [] });
+  // Chats outside any folder, and every chat's own mode as the engine reports it (solo chats included).
+  const [loose, setLoose] = useState<{ chats: Chat[]; runs: Run[]; modes: Record<string, ChatMode | undefined> }>({ chats: [], runs: [], modes: {} });
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
@@ -109,7 +118,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       ...(client.soloConversation ? (snap.soloTasks ?? []).map((solo) => readOne(`solo:${solo.id}`, () => client.soloConversation!(project, solo.id),
         (read) => setSolos((all) => ({ ...all, [solo.id]: read })))) : []),
       ...(client.chats ? [readOne('loose-chats', () => client.chats!(), (read) => setLoose({
-        chats: read.chats.filter((c) => !c.project_id && !c.archived), runs: read.runs.filter((r) => !r.project_id) }))] : []),
+        chats: read.chats.filter((c) => !c.project_id && !c.archived), runs: read.runs.filter((r) => !r.project_id),
+        modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])) }))] : []),
     ]);
   }, [client, project]);
 
@@ -200,9 +210,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   };
 
   const routes: Required<ChatRoutes> = {
-    onStartChat: (title, model) => post(async () => {
+    chatModes: true,
+    onStartChat: (title, model, mode) => post(async () => {
       if (!client.startChat) throw new Error('This engine cannot start a chat without a folder.');
-      return LOOSE + (await client.startChat(title, model)).chatId;
+      const started = await client.startChat(title, model, mode);
+      appliedAsAsked(mode, started.permission);
+      return LOOSE + started.chatId;
     }),
     onSend: (taskId, text) => post(async () => {
       const chat = looseOf(taskId);
@@ -236,9 +249,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),
-    onStartTask: (title, model) => post(async () => {
+    onStartTask: (title, model, mode) => post(async () => {
       if (!client.startRun) throw new Error('This engine cannot start a solo task.');
-      return (await client.startRun(project, title, model)).runId;
+      const started = await client.startRun(project, title, model, mode);
+      appliedAsAsked(mode, started.permission);
+      return started.runId;
     }),
     onAnswer: (taskId, cardId, answer) => post(async () => {
       const { team } = find(taskId);
@@ -251,24 +266,45 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       await answerEdit(cardId, answer);
     }),
     onAnswerEdit: (editId, answer) => post(() => answerEdit(editId, answer)),
+    onChatMode: (taskId, mode) => post(async () => {
+      const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      if (!chatId) throw new Error('This task has no chat of its own; its mode is set in its lane settings.');
+      if (!client.setChatMode) throw new Error('This engine cannot change a chat’s mode.');
+      const applied = await client.setChatMode(chatId, mode);
+      if (applied !== mode) {
+        const word = (m: ChatMode | null) => CHAT_MODES.find((c) => c.value === m)?.label ?? 'its default mode';
+        throw new Error(`The engine kept the chat in ${word(applied)}, not ${word(mode)}.`);
+      }
+    }),
   };
 
   const views = useMemo(() => {
     const looseTasks: CalmTask[] = loose.chats.map((c) => ({ id: LOOSE + c.id, title: c.title, state: c.busy ? 'running' : 'done',
       note: c.busy ? 'Chat · no folder · working' : 'Chat · no folder', project: '', lane: null, branch: null }));
-    const looseChats = Object.fromEntries(loose.chats.map((c) => [LOOSE + c.id, conversationFromRun(c, loose.runs)]));
+    const chatPolicy = (chatId: string): Policy | null => {
+      const mode = loose.modes[chatId];
+      return mode ? { mode, lane: 'this chat', chatId } : null;
+    };
+    const looseChats = Object.fromEntries(loose.chats.map((c) => [LOOSE + c.id, { ...conversationFromRun(c, loose.runs), policy: chatPolicy(c.id) }]));
     if (!snapshot) return { workspace: { sample: false, project, tasks: looseTasks, spendToday: '' }, conversations: looseChats, changes: {} };
     const workspace = workspaceFromSnapshot(snapshot, { project, sample: false });
     return {
       workspace: { ...workspace, tasks: [...workspace.tasks, ...looseTasks] },
       conversations: { ...withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
-        ...withSoloReadErrors(snapshot, soloConversations(snapshot, solos), sessionErrors), ...looseChats },
+        ...withSoloPolicies(snapshot, withSoloReadErrors(snapshot, soloConversations(snapshot, solos), sessionErrors), chatPolicy), ...looseChats },
       changes: { ...changesFromSnapshot(snapshot, natives), ...soloChanges(snapshot, solos) },
     };
   }, [snapshot, natives, solos, sessionErrors, project, loose]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
     team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };
+}
+
+/** A solo task's chat carries its own mode, which the engine reports per chat. */
+function withSoloPolicies(snapshot: Snapshot, conversations: Record<string, Conversation>, policy: (chatId: string) => Policy | null): Record<string, Conversation> {
+  const out = { ...conversations };
+  for (const solo of snapshot.soloTasks ?? []) if (out[solo.id]) out[solo.id] = { ...out[solo.id], policy: policy(solo.chatId) };
+  return out;
 }
 
 /** Marks each task whose session read failed, keeping the entries of the last read that worked. */

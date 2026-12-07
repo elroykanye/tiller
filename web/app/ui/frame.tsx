@@ -152,9 +152,13 @@ export type ChatRoutes = {
   onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
   /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
    * when the engine names one, so the home can open the chat once it is listed. */
-  onStartTask?: (title: string, model: 'GPT' | 'Claude') => void | Promise<unknown>;
+  onStartTask?: (title: string, model: 'GPT' | 'Claude', mode?: ChatMode) => void | Promise<unknown>;
   /** Starts a chat with no folder (a managed Pi chat). Resolves to its task id so the home can open it once listed. */
-  onStartChat?: (title: string, model: 'GPT' | 'Claude') => void | Promise<unknown>;
+  onStartChat?: (title: string, model: 'GPT' | 'Claude', mode?: ChatMode) => void | Promise<unknown>;
+  /** The engine starts a chat in the mode asked (and echoes it), so the home offers the mode picker. */
+  chatModes?: boolean;
+  /** Changes an open chat's own mode (a solo or folderless chat); resolves once the engine applied it. */
+  onChatMode?: (taskId: string, mode: ChatMode) => Done;
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
@@ -346,7 +350,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     if (!start) { setLocalNotice('Sample data: nothing was sent.'); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
-      const id = await start(title, taskModel);
+      const id = await (routes.chatModes ? start(title, taskModel, chatMode) : start(title, taskModel));
       setTaskText('');
       if (typeof id === 'string') setOpenWhenListed(id);
     } catch (err) {
@@ -757,7 +761,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               <div className={classes.body}>
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
-                  model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
@@ -802,8 +806,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                       onModeChange={(next) => {
                         const policy = chats[current.id].policy;
                         if (!policy) return;
-                        if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
                         const task = current.id;
+                        if (policy.chatId) {
+                          if (!routes.onChatMode) { setLocalNotice('Sample data: nothing was sent.'); return; }
+                          setModeAsked((all) => ({ ...all, [task]: next }));
+                          setLocalNotice(null);
+                          void Promise.resolve(routes.onChatMode(task, next as ChatMode))
+                            .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
+                          return;
+                        }
+                        if (!policy.teamId || !policy.laneId) return;
+                        if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
                         setModeAsked((all) => ({ ...all, [task]: next }));
                         setLocalNotice(null);
                         // A refused change clears the pending label; the live source keeps the error in the status line.

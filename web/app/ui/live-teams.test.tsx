@@ -22,11 +22,12 @@ const fake = (snap: Snapshot = mockSnapshot) => {
     input: vi.fn(async (_p: string, _s: string, _i: SessionInput) => ({ accepted: true })),
     stop: vi.fn(async (_p: string, _s: string, _e: string) => ({})),
     answerEdit: vi.fn(async (_p: string, _s: string, _id: string, _a: EditAnswer) => ({})),
-    startRun: vi.fn(async (_p: string, _t: string, _m: 'GPT' | 'Claude') => ({ runId: 'r9', chatId: 'c9' })),
-    startChat: vi.fn(async (_t: string, _m: 'GPT' | 'Claude') => ({ chatId: 'c7', runId: null })),
+    startRun: vi.fn(async (_p: string, _t: string, _m: 'GPT' | 'Claude', mode?: string) => ({ runId: 'r9', chatId: 'c9', ...(mode ? { permission: mode } : {}) })),
+    startChat: vi.fn(async (_t: string, _m: 'GPT' | 'Claude', mode?: string) => ({ chatId: 'c7', runId: null as string | null, ...(mode ? { permission: mode } : {}) })),
     sendChat: vi.fn(async (_c: string, _m: ChatMessage) => ({})),
+    setChatMode: vi.fn(async (_c: string, mode: string) => mode),
     chats: vi.fn(async () => ({ runs: [], chats: [
-      { id: 'c7', project_id: null, title: 'Explain photosynthesis', model: 'GPT' as const, busy: true, messages: [{ speaker: 'You', text: 'Explain photosynthesis' }] },
+      { id: 'c7', project_id: null, title: 'Explain photosynthesis', model: 'GPT' as const, busy: true, mode: 'allow_edits', messages: [{ speaker: 'You', text: 'Explain photosynthesis' }] },
       { id: 'c8', project_id: 'pi-workbench', title: 'A project chat', model: 'GPT' as const, busy: false, messages: [] },
       { id: 'c9x', project_id: null, title: 'Archived', model: 'GPT' as const, busy: false, messages: [], archived: true },
     ] as never })),
@@ -54,7 +55,7 @@ describe('chats with no folder (managed Pi chats, edb3415)', () => {
     const { result } = await live(c);
     let id: unknown;
     await act(async () => { id = await result.current.routes.onStartChat('Explain photosynthesis', 'GPT'); });
-    expect(c.startChat).toHaveBeenCalledWith('Explain photosynthesis', 'GPT');
+    expect(c.startChat).toHaveBeenCalledWith('Explain photosynthesis', 'GPT', undefined);
     expect(id).toBe('chat:c7');
     await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
     await act(() => result.current.routes.onSend!('chat:c7', 'and in C4 plants?'));
@@ -148,7 +149,7 @@ describe('useLiveTeams', () => {
     let id: unknown;
     await act(async () => { id = await result.current.routes.onStartTask('Write the notes', 'GPT'); });
     expect(id).toBe('r9');
-    expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write the notes', 'GPT');
+    expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Write the notes', 'GPT', undefined);
     await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
   });
 
@@ -400,5 +401,46 @@ describe('solo tasks in the live source (audit #6)', () => {
     await act(async () => { result.current.retry(); });
     await waitFor(() => expect(result.current.conversations.r1.readError).toBe('run gone'));
     expect(result.current.conversations.r1.entries.map((e) => (e as { text: string }).text)).toEqual(['ask r1']);
+  });
+});
+
+describe('the chat mode on start', () => {
+  it('says the engine takes a mode, and starts either kind of chat in the mode chosen', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    expect(result.current.routes.chatModes).toBe(true);
+    await act(async () => { await result.current.routes.onStartTask('Plan it', 'GPT', 'plan_first'); });
+    expect(c.startRun).toHaveBeenCalledWith('pi-workbench', 'Plan it', 'GPT', 'plan_first');
+    await act(async () => { await result.current.routes.onStartChat('Explain', 'Claude', 'allow_edits'); });
+    expect(c.startChat).toHaveBeenCalledWith('Explain', 'Claude', 'allow_edits');
+  });
+
+  it('reports a chat the engine started in another mode than the one asked, never claiming the asked one', async () => {
+    const c = fake();
+    c.startRun.mockImplementationOnce(async () => ({ runId: 'r9', chatId: 'c9', permission: 'allow_all' }));
+    const { result } = await live(c);
+    let err: unknown;
+    await act(async () => { try { await result.current.routes.onStartTask('Plan it', 'GPT', 'plan_first'); } catch (e) { err = e; } });
+    expect(String(err)).toContain('The engine started the chat in Full auto, not Plan.');
+  });
+});
+
+describe('the mode of an open chat', () => {
+  it('shows a folderless chat in the mode the engine reports for it', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations['chat:c7']?.policy).toEqual({ mode: 'allow_edits', lane: 'this chat', chatId: 'c7' }));
+  });
+
+  it('changes it through the chat route, and refuses an engine that applied another mode', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    await act(async () => { await result.current.routes.onChatMode('chat:c7', 'plan_first'); });
+    expect(c.setChatMode).toHaveBeenCalledWith('c7', 'plan_first');
+    c.setChatMode.mockImplementationOnce(async () => 'allow_all');
+    let err: unknown;
+    await act(async () => { try { await result.current.routes.onChatMode('chat:c7', 'plan_first'); } catch (e) { err = e; } });
+    expect(String(err)).toContain('The engine kept the chat in Full auto, not Plan.');
   });
 });

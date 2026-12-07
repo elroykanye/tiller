@@ -13,7 +13,7 @@ export interface TeamsClient {
   /** The models Pi offers per subscription (the local runner's provider settings; no teams route lists models). */
   models?(): Promise<PiModels>;
   /** A solo task: a project run outside any team (engine request 6), on one subscription. */
-  startRun?(projectId: string, task: string, model: 'GPT' | 'Claude'): Promise<{ runId: string; chatId: string }>;
+  startRun?(projectId: string, task: string, model: 'GPT' | 'Claude', permission?: Permission): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
@@ -23,10 +23,14 @@ export interface TeamsClient {
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
-  startChat?(task: string, model: 'GPT' | 'Claude'): Promise<{ chatId: string; runId: string | null }>;
+  startChat?(task: string, model: 'GPT' | 'Claude', permission?: Permission): Promise<{ chatId: string; runId: string | null; permission?: Permission | null }>;
   /** The engine's chats and runs (GET /api/state), for the chats that belong to no folder. */
   chats?(): Promise<{ chats: Chat[]; runs: Run[] }>;
+  /** Changes a chat's own mode (POST /api/chats/{id} action mode); resolves to the mode the engine reports applied. */
+  setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
 }
+/** A chat's mode as the engine names it (POST /api/runs and /api/projects/{id}/runs `permission`, echoed back). */
+export type Permission = 'allow_all' | 'allow_edits' | 'plan_first';
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
 /** A stable 32-character lowercase hex ID per human intent (reused on a retry of the same intent). */
@@ -54,12 +58,13 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
     models: () => call('/api/settings/pi/models'),
-    startRun: (p, task, model) => call(`/api/projects/${e(p)}/runs`, { task, model }),
+    startRun: (p, task, model, permission) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}) }),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
-    startChat: (task, model) => call('/api/runs', { task, model }),
+    startChat: (task, model, permission) => call('/api/runs', { task, model, ...(permission ? { permission } : {}) }),
+    setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     chats: async () => { const s = await call<{ chats?: Chat[]; runs?: Run[] }>('/api/state'); return { chats: s.chats ?? [], runs: s.runs ?? [] }; },
   };
 }

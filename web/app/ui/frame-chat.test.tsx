@@ -106,3 +106,18 @@ describe('each task shows its own session model (audit #13)', () => {
     expect(screen.queryByText('claude-opus')).toBeNull();
   });
 });
+
+describe('a chat’s own mode (spec row 1: the mode switch on every chat)', () => {
+  const withMode = { ...sampleConversations, explain: { running: false, contextPercent: null, entries: [], policy: { mode: 'allow_all' as const, lane: 'this chat', chatId: 'c-explain' } } };
+  it('goes to the chat route, not a lane setting, and shows the change pending until the engine reports it', async () => {
+    const user = userEvent.setup();
+    const onChatMode = vi.fn(() => new Promise<void>(() => {}));
+    const onTeamCommand = vi.fn();
+    render(<CalmFrame workspace={sampleWorkspace} conversations={withMode} routes={{ onChatMode, onTeamCommand }} />);
+    await user.click(task(/Explain the restore flow/));
+    await user.click(screen.getByRole('button', { name: 'Permission mode for this chat: Full auto. Change' }));
+    expect(onChatMode).toHaveBeenCalledWith('explain', 'allow_edits');
+    expect(onTeamCommand).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /Permission mode for this chat/ })).toBeDisabled();
+  });
+});
