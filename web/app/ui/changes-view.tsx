@@ -34,6 +34,12 @@ export function FileCounts({ added, removed }: { added: number | null; removed: 
     : <span className="c-diffstat"><span className="c-add">+{added}</span> <span className="c-rem">−{removed}</span></span>;
 }
 
+// A changed file as the prototype .rf row: the status letter, the path (its end kept in view) and the line counts, on one line.
+// The side panel and the Changes tab list draw the same row.
+export function FileRow({ status, path, added, removed }: { status: keyof typeof FILE_LETTER; path: string; added: number | null; removed: number | null }) {
+  return <><span className="c-rf-b" data-status={status}>{FILE_LETTER[status]}</span>{' '}<span className="c-rf-name" data-tip={path}><bdi>{path}</bdi></span>{' '}<FileCounts added={added} removed={removed} /></>;
+}
+
 export function ChangesView({ changes, branch, applied, reviewing, onReview, initialPath = null, comments = [], onAddComment, onDeleteComment, onSendComments, sendingComments = false }: {
   changes: TaskChanges; branch: string | null; applied: string | null; reviewing: boolean; onReview?: (accepted: boolean) => void;
   /** The file to open first, e.g. picked in the side panel. */
@@ -86,10 +92,8 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
                 else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
               }}>
               {files.map((f, i) => (
-                <li key={f.path} id={`${why}-f${i}`} role="option" aria-selected={i === at} className="c-palette-item" onClick={() => setPicked(i)}>
-                  <span className="c-diffstat">{FILE_LETTER[f.status]}</span>{' '}
-                  <span className="c-task-note-text c-path-start" data-tip={f.path}><bdi>{f.path}</bdi></span>{' '}
-                  <FileCounts added={f.added} removed={f.removed} />
+                <li key={f.path} id={`${why}-f${i}`} role="option" aria-selected={i === at} className="c-rf" onClick={() => setPicked(i)}>
+                  <FileRow status={f.status} path={f.path} added={f.added} removed={f.removed} />
                 </li>
               ))}
             </ul>

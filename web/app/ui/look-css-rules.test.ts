@@ -90,6 +90,20 @@ describe('Settings fits the window (tour run 3: sections taller than the window,
   });
 });
 
+describe('a changed file row (prototype .rf, Manager run 5 frame 045)', () => {
+  it('is one centred line in regular 12px mono, with a 12px bold status letter', () => {
+    const rf = ruleFor(css('look.css'), '.c-rf');
+    expect(rf).toMatch(/display:\s*flex/);
+    expect(rf).toMatch(/align-items:\s*center/);
+    expect(rf).toMatch(/font:\s*400 12px(\/[0-9.]+)? var\(--mono\)/);
+    expect(rf).toMatch(/padding:\s*6px 8px/);
+    const b = ruleFor(css('look.css'), '.c-rf-b');
+    expect(b).toMatch(/font-weight:\s*700/);
+    expect(b).toMatch(/width:\s*12px/);
+    expect(ruleFor(css('look.css'), '.c-rf-name')).toMatch(/flex:\s*1/);
+  });
+});
+
 describe('the diff card scrolls only sideways, with a scrollbar you can see (Manager, run 5 frames 045 and 181)', () => {
   it('never scrolls a diff vertically inside its card: the card is as tall as its lines', () => {
     const rule = ruleFor(css('look.css'), '.c-diff');

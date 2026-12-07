@@ -86,8 +86,13 @@ body { margin: 0; }
 .c-palette-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .c-palette-item { display: flex; justify-content: space-between; padding: 7px 9px; border-radius: 8px; cursor: pointer; }
 .c-palette-item[aria-selected='true'] { background: var(--sunk); }
-/* A path cut at its start, so the file name stays visible (with .c-task-note-text). */
-.c-path-start { direction: rtl; text-align: left; margin: 0 8px; }
+.c-rf { /* A changed file row (prototype .rf): letter, path, counts on one centred line in regular mono; the path keeps its end in view. */ display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border-radius: 8px; color: var(--ink-2); font: 400 12px/1.5 var(--mono); text-align: left; cursor: pointer; }
+.c-rf:hover { background: var(--raised); }
+.c-rf[aria-selected='true'] { background: var(--sunk); color: var(--ink); }
+.c-rf-b { /* Calm look: M in ink, A in moss. */ font-weight: 700; width: 12px; flex: none; color: var(--ink); }
+.c-rf-b[data-status='added'] { color: var(--moss); }
+.c-rf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.c-rf .c-diffstat { flex: none; }
 .c-palette-none { padding: 7px 9px; }
 .c-settings { display: grid; grid-template-columns: 180px 1fr; gap: 16px; min-height: 320px; }
 .c-settings-sheet { /* The Settings sheet (prototype .settings: a 200px nav, the body scrolls): a fixed height, so a long section

@@ -27,7 +27,7 @@ import dynamic from 'next/dynamic';
 import { ProjectFileTree } from './file-tree';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
-import { ChangesView, CommentBox, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
+import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { request } from '../../lib/runner';
 import { counted } from './words';
@@ -481,9 +481,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <>
                   <ul className="c-palette-list" aria-label="Changed files in this task">
                     {taskChanges.files.map((f) => (
-                      <li key={f.path}><button type="button" className="c-task" onClick={() => openFile(f.path)}>
-                        <span className="c-task-title"><span className="c-diffstat">{FILE_LETTER[f.status]}</span>&nbsp;<code>{f.path}</code></span>{' '}
-                        <span className="c-task-note"><FileCounts added={f.added} removed={f.removed} /></span>
+                      <li key={f.path}><button type="button" className="c-rf" onClick={() => openFile(f.path)}>
+                        <FileRow status={f.status} path={f.path} added={f.added} removed={f.removed} />
                       </button></li>
                     ))}
                   </ul>

@@ -19,6 +19,24 @@ const changes: Record<string, TaskChanges> = { icon: { files: [
 const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
 
 describe('the Changes tab in the frame', () => {
+  it('draws the side panel and centre file rows as one prototype .rf row: letter, regular name, counts (Manager, run 5 frame 045)', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} changes={changes} />);
+    await user.click(tab(/Changes/));
+    const side = screen.getByRole('list', { name: 'Changed files in this task' });
+    const centre = screen.getByRole('listbox', { name: 'Changed files' });
+    const shape = (row: Element) => [...row.children].map((c) => c.className.split(' ')[0]);
+    const sideRows = [...side.querySelectorAll('.c-rf')], centreRows = [...centre.querySelectorAll('.c-rf')];
+    expect(sideRows).toHaveLength(2);
+    expect(centreRows).toHaveLength(2);
+    for (const row of [...sideRows, ...centreRows]) {
+      expect(shape(row)).toEqual(['c-rf-b', 'c-rf-name', 'c-diffstat']);
+      expect(row.querySelector('code')).toBeNull(); // a <code> name was bold mono beside a regular centre list
+    }
+    expect(sideRows.map((r) => r.textContent)).toEqual(centreRows.map((r) => r.textContent));
+    expect(sideRows[0]).toHaveTextContent('M src/icon.rs +2 −1');
+  });
+
   it('counts the changed files on the tab and shows them with their diff', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={ws} changes={changes} />);
