@@ -17,7 +17,8 @@ function serve() {
   reads.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     reads.push(url);
-    const body = url === '/api/desktop/shell' ? { tabs: [] }
+    const body = url === '/api/v1/command-center' ? { sessions: [] }
+      : url === '/api/desktop/shell' ? { tabs: [] }
       : url === '/api/projects/p1/tree?path=' ? { entries: [{ path: 'README.md', kind: 'file' }, { path: 'src', kind: 'directory' }] }
       : url === '/api/projects/p1/tree-status' ? { entries: {} }
       : url === '/api/projects/p1/search?query=needle&path=' ? { hits: [{ path: 'src/app.ts', line: 2, excerpt: 'needle' }], limited: false }
@@ -102,6 +103,15 @@ describe('the Code tab (audit #11)', () => {
     const editor = await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
     const view = EditorView.findFromDOM(editor);
     expect(view?.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
+  });
+
+  it('opens actual session usage and explains unavailable subscription spend', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} />);
+    await user.click(screen.getByRole('button', { name: 'Usage' }));
+    expect(await screen.findByText('No Pi sessions reported.')).toBeInTheDocument();
+    expect(screen.getByText(/Subscription spend is not reported by Pi/)).toBeInTheDocument();
   });
 
   it('offers an interactive terminal in the selected project', async () => {
