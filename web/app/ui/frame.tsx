@@ -540,6 +540,16 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           <ScrollArea className={classes.sideList} type="hover" scrollbars="y" scrollbarSize={6}>
+            {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
+            {team && (
+              <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
+                onBoard={mainMode === 'board'} selectedLaneId={laneId}
+                onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
+                onOpenNeeds={() => setOverlay('needs')}
+                onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
+                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
+                onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
+            )}
             {groups.map((g) => (
               <section key={g.label} className={classes.group}>
                 <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
@@ -556,15 +566,6 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 ))}
               </section>
             ))}
-            {team && (
-              <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
-                onBoard={mainMode === 'board'} selectedLaneId={laneId}
-                onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
-                onOpenNeeds={() => setOverlay('needs')}
-                onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
-                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
-                onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
-            )}
           </ScrollArea>
           <Group className={classes.sideFoot} justify="space-between" wrap="nowrap" role="note" aria-label="Task totals">
             <Text span size="xs">{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</Text>
@@ -625,7 +626,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 </div>
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
-                    <ChatView conversation={chats[current.id]}
+                    <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
                       draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                       onModeChange={(next) => {

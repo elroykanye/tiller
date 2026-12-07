@@ -169,9 +169,9 @@ describe('the composer', () => {
     const user = userEvent.setup();
     render(<Harness start={base({ policy: null })} onModeChange={vi.fn()} />);
     expect(screen.queryByRole('button', { name: /Permission mode/ })).toBeNull();
-    // Unknown is said quietly in the key hints, never as the composer's loudest chip (frame review, run 3).
+    // An unknown permission is not shown at all: no chip and no "unknown" hint (Manager, run 4 item 7).
     expect(screen.queryByText(/Permission not reported/)).toBeNull();
-    expect(screen.getByRole('note', { name: 'Composer keys' })).toHaveTextContent('Permission: unknown');
+    expect(screen.getByRole('note', { name: 'Composer keys' })).not.toHaveTextContent(/Permission/);
     await user.click(screen.getByRole('textbox', { name: 'Message' }));
     await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
@@ -299,11 +299,20 @@ describe('the model chip (audit #13)', () => {
     render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);
     expect(screen.getByText('claude-opus')).toBeInTheDocument();
   });
-  it('says the model is unknown in the key hints rather than naming a default or showing a chip', () => {
+  it('shows nothing for an unknown model: no default named, no chip, no "unknown" hint', () => {
     render(<ChatView conversation={conv()} onAnswer={vi.fn()} />);
     expect(screen.queryByText(/Model not reported/)).toBeNull();
-    expect(screen.getByRole('note', { name: 'Composer keys' })).toHaveTextContent('Model: unknown');
+    expect(screen.getByRole('note', { name: 'Composer keys' })).not.toHaveTextContent(/Model/);
     expect(screen.queryByText(/GPT-5 Codex/)).toBeNull();
+  });
+  // Run 4 item 7 (frame 047): a stopped task with no changes offered to "ask about the changes".
+  it('offers to ask about the changes only when the task has some', () => {
+    const { rerender } = render(<ChatView conversation={conv()} onAnswer={vi.fn()} onSend={vi.fn()} hasChanges={false} />);
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Follow up  ·  @ to add context');
+    rerender(<ChatView conversation={conv()} onAnswer={vi.fn()} onSend={vi.fn()} hasChanges />);
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Follow up, or ask about the changes  ·  @ to add context');
+    rerender(<ChatView conversation={conv()} onAnswer={vi.fn()} onSend={vi.fn()} />);
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Follow up  ·  @ to add context');
   });
   it('says nothing about a model or permission that is reported, in the hints', () => {
     render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);

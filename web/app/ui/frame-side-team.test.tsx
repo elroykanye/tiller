@@ -84,3 +84,14 @@ describe('the board and the side panel', () => {
     expect(side().querySelector('h2')).toBeNull();
   });
 });
+
+// Run 4 item 8 (frames at 1360x860): the team block sat under every group and was cut off at the bottom. The prototype
+// draws it first (prototype.html renderSide: html = teamSide(), then the groups).
+describe('where the team block sits', () => {
+  it('comes before the task groups in the sidebar list', () => {
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    const firstGroup = within(nav()).getAllByRole('heading', { level: 2 }).find((h) => !block().contains(h));
+    expect(firstGroup).toBeDefined();
+    expect(block().compareDocumentPosition(firstGroup!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

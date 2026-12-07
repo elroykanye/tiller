@@ -118,8 +118,10 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
  * onSend (also steers while the agent runs), onQueue and onStop are given only when the engine has a route for them.
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer, draft }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onAnswer, draft, hasChanges = false }: {
   conversation: Conversation;
+  /** Whether the task has measured changes; only then does the composer offer to ask about them. */
+  hasChanges?: boolean;
   /** Optional owner-managed draft survives navigation between workspaces. */
   draft?: { text: string; setText: (text: string) => void; clearIfUnchanged?: (text: string) => void };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
@@ -172,7 +174,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         <div className="c-cbox">
           <textarea aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
-              : `${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : 'Follow up, or ask about the changes'}  ·  @ to add context`}
+              : `${conversation.running ? 'Steer the agent, or queue a follow-up with Alt ↵' : hasChanges ? 'Follow up, or ask about the changes' : 'Follow up'}  ·  @ to add context`}
             onChange={(ev) => setText(ev.target.value)}
             onKeyDown={(ev) => {
               if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
@@ -205,9 +207,6 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             <span key={word} data-unavailable={ok ? 'false' : 'true'} data-tip={ok ? undefined : NOT_CONNECTED}><Kbd>{k}</Kbd> {word}{!ok && <span className="c-sr"> (not connected yet)</span>}</span>
             )
           ))}
-          {/* An unreported model or permission is said here, quietly; the chips above show only what the engine reported. */}
-          {!conversation.model && <span className="c-hints-keep">Model: unknown</span>}
-          {!policy && <span className="c-hints-keep">Permission: unknown</span>}
           {conversation.contextPercent != null && <span className="c-hints-right c-hints-keep">{conversation.contextPercent}% of context used</span>}
         </div>
       </div>
