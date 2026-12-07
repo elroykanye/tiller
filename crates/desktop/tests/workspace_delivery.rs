@@ -111,8 +111,14 @@ fn projectless_task_runs_in_real_pi_without_fixture_files() {
     run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
 }
 
+#[test]
+fn project_run_permissions_enforce_real_pi_tools() {
+    run_managed_chat_fixture("project_run_permissions_enforce_real_pi_tools", ManagedFixture::RunPermissions);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    RunPermissions,
     Projectless,
     Team,
     TeamChat,
@@ -277,6 +283,14 @@ export default pi => {{
                 let steering = users.iter().any(|text| text.contains("Start the live input fixture"));
                 let turn = messages.iter().filter(|message| message["role"] == "tool").count();
                 let latest = users.last().map(String::as_str).unwrap_or_default();
+                if latest.contains("PERMISSION_FIXTURE") {
+                    let tool = match turn {
+                        0 => Some(("write", json!({"path":"permission-fixture.txt","content":"written by Pi\n"}))),
+                        1 => Some(("bash", json!({"command":"printf permission-fixture"}))),
+                        _ => None,
+                    };
+                    return fixture_completion(turn, tool, "Permission fixture finished.").into_response();
+                }
                 let independent = latest.contains("Complete the independent session fixture");
                 let long = latest.contains("Run the sustained process fixture");
                 let tool = if long && turn == 0 {
@@ -346,6 +360,48 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::RunPermissions {
+        for mode in ["plan_first", "allow_edits", "allow_all"] {
+            let folder = root.join(format!("permission-{mode}"));
+            fs::create_dir(&folder).unwrap();
+            let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+            let project = project["id"].as_str().unwrap();
+            let started = request(&router, &format!("/api/projects/{project}/runs"), Some(json!({
+                "task":"PERMISSION_FIXTURE", "model":"GPT", "permission":mode
+            }))).await;
+            assert_eq!(started["permission"], mode);
+            let run = started["runId"].as_str().unwrap();
+            let chat = started["chatId"].as_str().unwrap();
+            let session = format!("/api/v1/projects/{project}/sessions/{chat}");
+            let mut denied = false;
+            tokio::time::timeout(Duration::from_secs(45), async {
+                loop {
+                    let state = request(&router, "/api/state", None).await;
+                    let current = state["runs"].as_array().unwrap().iter().find(|item| item["id"] == run).unwrap();
+                    if current["status"] != "Queued" && current["status"] != "Running" {
+                        assert_eq!(current["status"], "Completed", "{current}");
+                        break;
+                    }
+                    if mode == "allow_edits" && !denied {
+                        let history = request(&router, &session, None).await;
+                        if let Some(approval) = history["approvals"].as_array().unwrap().first() {
+                            assert_eq!(approval["tool"], "bash", "{approval}");
+                            let id = approval["id"].as_str().unwrap();
+                            request(&router, &format!("{session}/edits/{id}"), Some(json!({
+                                "approved":false, "epoch":approval["epoch"]
+                            }))).await;
+                            denied = true;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(folder.join("permission-fixture.txt").exists(), mode != "plan_first");
+            if mode == "allow_edits" { assert!(denied, "Edit auto did not ask about the command"); }
+        }
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::Projectless {
         let started = request(&router, "/api/runs", Some(json!({
             "task":"Complete the independent session fixture", "model":"GPT"

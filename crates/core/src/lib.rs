@@ -240,8 +240,21 @@ impl SessionRole {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatMode {
+    #[default]
+    #[serde(rename = "allow_all", alias = "full_auto")]
+    FullAuto,
+    #[serde(rename = "allow_edits", alias = "edit_auto")]
+    EditAuto,
+    #[serde(rename = "plan_first", alias = "plan")]
+    Plan,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(default)]
+    pub mode: ChatMode,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub agent_parent: Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -297,6 +310,8 @@ pub struct ReviewReceipt {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<ChatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_receipt: Option<ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

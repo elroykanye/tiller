@@ -541,7 +541,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     if addressed.is_empty() {
         return None;
     }
-    let provider = {
+    let (provider, mode) = {
         let data = app.data.lock().await;
         let chat = data
             .chats
@@ -553,10 +553,12 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         if !open {
             return None;
         }
-        chat.model.clone()
+        (chat.model.clone(), chat.mode)
     };
-    let (ready,allow_edits)=super::teams::headless_access(app,id).ok()?;
+    let (ready,team_edits)=super::teams::headless_access(app,id).ok()?;
     if !ready{return None;}
+    let is_team = registry.directory(id).ok()?.join("team-binding.json").exists();
+    let allow_edits = if is_team { team_edits } else { mode != tiller_core::ChatMode::Plan };
     let mut command = app
         .engine
         .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None).await

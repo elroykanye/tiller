@@ -88,6 +88,30 @@ export default function nativeOwner(pi) {
   }
   const approvals=join(lease.dir,'approvals');
   mkdirSync(approvals,{recursive:true,mode:0o700});
+  async function askApproval(payload,ctx){
+    const bytes=JSON.stringify(payload);
+    if(Buffer.byteLength(bytes)>512*1024)throw Error('This request is too large to review.');
+    const pending=join(approvals,payload.id+'.pending.json');
+    writeFileSync(pending+'.tmp',bytes,{mode:0o600,flag:'wx'});
+    renameSync(pending+'.tmp',pending);
+    try{
+      if(process.env.TILLER_NATIVE_SURFACE!=='terminal')return await waitForAnswer(approvals,payload.id,ctx.signal);
+      const controller=new AbortController();
+      const interrupted=()=>controller.abort();
+      ctx.signal?.addEventListener('abort',interrupted,{once:true});
+      const answer=join(approvals,payload.id+'.answer.json');
+      try{
+        const ui=ctx.ui.confirm('Review '+payload.tool+' · '+payload.path,payload.patch,{signal:controller.signal}).then(choice=>{
+          if(controller.signal.aborted)return false;
+          const temporary=join(approvals,randomUUID()+'.tmp');
+          writeFileSync(temporary,JSON.stringify({approved:choice,session:payload.session,entry:payload.entry,epoch:lease.epoch,at:Date.now()}),{flag:'wx',mode:0o600,flush:true});
+          try{linkSync(temporary,answer);}catch(e){if(e.code!=='EEXIST')throw e;}finally{unlinkSync(temporary);}
+          return JSON.parse(readFileSync(answer,'utf8')).approved===true;
+        });
+        return await Promise.race([ui,waitForAnswer(approvals,payload.id,controller.signal)]);
+      }finally{controller.abort();ctx.signal?.removeEventListener('abort',interrupted);}
+    }finally{renameSync(pending,join(approvals,payload.id+'.closed.json'));}
+  }
   let timer;
   const expected=new Map();
   const activeTools=new Map();
@@ -143,20 +167,33 @@ export default function nativeOwner(pi) {
   pi.on('session_before_fork',()=>({cancel:true}));
   pi.on('tool_call',async(event,ctx)=>{
     try {
-    let reviewRequired=false;
+    let reviewRequired=false, commandReview=false;
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
     if (!['read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
-        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:teamBinding && event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
+        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
+        commandReview=authorization.command_review_required===true;
         grant=authorization.root;
         if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
           commandRoots.set(event.toolCallId,authorization.command_roots);
       }catch(error){
         pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId});
         return {block:true,reason:'Could not authorize '+event.toolName+': '+error.message};
+      }
+    }
+    if(commandReview){
+      const entry=ctx.sessionManager.getLeafId();
+      if(!entry)return {block:true,reason:'A native history entry is required for approval.'};
+      const id=randomUUID();
+      const detail=event.toolName==='bash' ? event.input.command : JSON.stringify(event.input);
+      const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
+        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,patch:'Approve '+event.toolName+':\n'+detail,requested_ms:Date.now()};
+      if(!await askApproval(payload,ctx)){
+        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});
+        return {block:true,reason:'Command denied or approval expired.'};
       }
     }
     if(!edit)return;
@@ -187,43 +224,14 @@ export default function nativeOwner(pi) {
     if(!entry)return {block:true,reason:'A native history entry is required to request an edit.'};
     const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
       tool:event.toolName,call:event.toolCallId,path:grant?full:relative(root,full),before,input:event.input,patch:diff??generateUnifiedPatch(path,original,content),requested_ms:Date.now()};
-    const bytes=JSON.stringify(payload);
-    if(Buffer.byteLength(bytes)>512*1024)return {block:true,reason:'Split this change into smaller reviewable edits.'};
-    const pending=join(approvals,id+'.pending.json');
-    writeFileSync(pending+'.tmp',bytes,{mode:0o600,flag:'wx'});
-    renameSync(pending+'.tmp',pending);
-    let approved=false;
-    try{
-      if(process.env.TILLER_NATIVE_SURFACE==='terminal'){
-        const controller=new AbortController();
-        const interrupted=()=>controller.abort();
-        ctx.signal?.addEventListener('abort',interrupted,{once:true});
-        const answer=join(approvals,id+'.answer.json');
-        try{
-          const ui=ctx.ui.confirm('Review '+event.toolName+' · '+payload.path,payload.patch,{signal:controller.signal}).then(choice=>{
-            if(controller.signal.aborted)return false;
-            const temporary=join(approvals,randomUUID()+'.tmp');
-            writeFileSync(temporary,JSON.stringify({approved:choice,session:payload.session,entry,epoch:lease.epoch,at:Date.now()}),{flag:'wx',mode:0o600,flush:true});
-            try{linkSync(temporary,answer);}catch(e){if(e.code!=='EEXIST')throw e;}finally{unlinkSync(temporary);}
-            return JSON.parse(readFileSync(answer,'utf8')).approved===true;
-          });
-          approved=await Promise.race([ui,waitForAnswer(approvals,id,controller.signal)]);
-        }finally{
-          controller.abort();
-          ctx.signal?.removeEventListener('abort',interrupted);
-        }
-      }else{
-        approved=await waitForAnswer(approvals,id,ctx.signal);
-      }
-      if(!approved){pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});return {block:true,reason:'Edit denied or approval expired. The file was left unchanged.'};}
+    {
+      if(!await askApproval(payload,ctx)){pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});return {block:true,reason:'Edit denied or approval expired. The file was left unchanged.'};}
       if(grant){
         const current=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full},'verify-root:'+event.toolCallId);
         if(current.root?.id!==grant.id||!currentRootGrant(grant))return {block:true,reason:'The folder grant changed during review.'};
       }
       if(before!==stamp(writeRoot,full))return {block:true,reason:'The file changed during review. Request approval again.'};
       expected.set(event.toolCallId,effect);
-    }finally{
-      renameSync(pending,join(approvals,id+'.closed.json'));
     }
     } catch (error) {
       return {block:true,reason:'Edit review could not verify this operation: '+error.message};

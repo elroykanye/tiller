@@ -325,7 +325,7 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     assert!(handle(app, pid, call("peer")).await.unwrap_err().contains("human turn"));
     let git_effect = |entry: &str, tool: &str| Call {v:1,session:manager.id.clone(),epoch:"fixture".into(),
         entry:entry.into(),operation:"check_effect".into(),request:format!("{tool}-{entry}"),
-        args:json!({"tool":tool})};
+        args:json!({"tool":tool,"command":"true"})};
     for tool in ["git_stage","git_commit"] {
         assert!(handle(app,pid,git_effect("peer",tool)).await.is_err());
         assert_eq!(handle(app,pid,git_effect("human",tool)).await.unwrap()["allowed"],true);
@@ -369,7 +369,7 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
         lane_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
     let effect = |entry: &str, tool: &str| Call {v:1,session:lane.id.clone(),epoch:"lane-epoch".into(),
         entry:entry.into(),operation:"check_effect".into(),request:format!("{entry}-{tool}"),
-        args:json!({"tool":tool})};
+        args:json!({"tool":tool,"command":"true"})};
     assert_eq!(handle(app,pid,effect("assigned","bash")).await.unwrap()["allowed"],true);
     assert_eq!(handle(app,pid,effect("assigned","write")).await.unwrap()["review_required"],true);
     assert!(handle(app,pid,effect("assigned","background_start")).await.is_err());
@@ -427,7 +427,7 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     assert!(handle(app,pid,receive("human","background:note")).await.unwrap()["in_turn"].is_null());
     let bash = |entry: &str| Call {
         v:1,session:manager.id.clone(),epoch:"fixture".into(),entry:entry.into(),
-        operation:"check_effect".into(),request:format!("bash-{entry}"),args:json!({"tool":"bash"}),
+        operation:"check_effect".into(),request:format!("bash-{entry}"),args:json!({"tool":"bash","command":"true"}),
     };
     assert_eq!(handle(app,pid,bash("result-in-turn")).await.unwrap()["allowed"],true);
     assert_eq!(handle(app,pid,bash("late-in-turn")).await.unwrap()["allowed"],true);
@@ -672,6 +672,18 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"|"team_stream"){return Err("This writer has read-only access".into());}
         return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
     }
+    let session_mode = app.data.lock().await.chats.iter().find(|chat| &chat.id == source)
+        .map(|chat| chat.mode).unwrap_or_default();
+    if op == "check_effect" && session_mode == tiller_core::ChatMode::Plan
+        && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies"))
+    {
+        return Err("Plan mode does not allow edits or command execution. Change this chat's mode to work on the project.".into());
+    }
+    if op == "check_effect" && args["tool"] == "bash"
+        && args["command"].as_str().is_none_or(|command| command.trim().is_empty() || command.len() > 8000 || tiller_channel::private(command))
+    {
+        return Err("Enter a command without protected content.".into());
+    }
     if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {
         if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
         return Ok(result);
@@ -821,7 +833,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let data = app.data.lock().await;
             let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
             let roots = project_roots::current(app,selected).filter(|grant|grant.command).collect::<Vec<_>>();
-            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots}));
+            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots,"chat_mode":session_mode}));
         }
         if matches!(requested_effect,"write"|"edit") && let Some(path) = args["path"].as_str()
             && !FsPath::new(path).starts_with(&session.cwd)
@@ -831,16 +843,18 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let grant = project_roots::find(app,selected,FsPath::new(path),true).filter(|grant| human_turn
                 || assigned_roots.iter().any(|saved|saved.edit&&project_roots::same_grant(grant,saved)))
                 .ok_or("The additional folder has no edit grant for this path")?;
-            return Ok(json!({"allowed":true,"review_required":mediated_edit,"root":grant}));
+            return Ok(json!({"allowed":true,"review_required":true,"root":grant,"chat_mode":session_mode}));
         }
         if matches!(requested_effect,"bash"|"git_inspect") && (human_turn || assignment_checks) {
             let data = app.data.lock().await;
             let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
             let roots = project_roots::current(app,selected).filter(|grant|grant.command&&(human_turn
                 || assigned_roots.iter().any(|saved|saved.command&&project_roots::same_grant(grant,saved)))).collect::<Vec<_>>();
-            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots}));
+            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots,
+                "command_review_required":requested_effect=="bash" && session_mode==tiller_core::ChatMode::EditAuto,"chat_mode":session_mode}));
         }
-        return Ok(json!({"allowed":true,"review_required":mediated_edit}));
+        return Ok(json!({"allowed":true,"review_required":mediated_edit,"chat_mode":session_mode,
+            "command_review_required":requested_effect=="prepare_npm_dependencies"}));
     }
     if op == "delivery_gate" {
         if let Some(reason) = operations::held(app) {

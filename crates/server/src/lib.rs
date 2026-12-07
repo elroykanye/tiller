@@ -492,6 +492,7 @@ async fn create_chat(
 
 fn new_chat(id: String, project_id: Option<String>) -> Chat {
     Chat {
+        mode: Default::default(),
         agent_parent:None, agent_kind:None,
         role: Default::default(),
         created_at_ms: Some(evidence_now()),
@@ -516,6 +517,7 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
 struct ProjectRunInput {
     task: String,
     model: String,
+    permission: Option<tiller_core::ChatMode>,
     mode: Option<String>,
     review_model: Option<String>,
     base_revision: Option<String>,
@@ -530,6 +532,20 @@ struct StartTaskInput {
     task: String,
     model: String,
     project: Option<String>,
+    permission: Option<tiller_core::ChatMode>,
+}
+
+fn normalize_run_permission(app: &App, input: &mut ProjectRunInput) -> Result<(), (StatusCode, Json<Value>)> {
+    if input.permission.is_some() {
+        if !app.engine.has_native_runtime() {
+            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is required to enforce chat permissions."));
+        }
+        if input.delivery.is_some_and(|mode| mode != DeliveryMode::Direct) {
+            return Err(error(StatusCode::BAD_REQUEST, "Chat permissions require direct project delivery."));
+        }
+        input.delivery = Some(DeliveryMode::Direct);
+    }
+    Ok(())
 }
 
 // A task without a folder is a normal Pi chat, not a fabricated fixture run.
@@ -541,7 +557,7 @@ async fn start_task(
     origin(&app, &headers)?;
     if let Some(project) = input.project {
         return create_project_run(State(app), Path(project), headers, Json(ProjectRunInput {
-            task: input.task, model: input.model, mode: None, review_model: None,
+            task: input.task, model: input.model, permission: input.permission, mode: None, review_model: None,
             base_revision: None, delivery: None, preview_version: None, integration_records: vec![],
         })).await;
     }
@@ -555,12 +571,15 @@ async fn start_task(
         native_session: None, model: Some(input.model.clone()), project_id: None,
     }))).await?;
     let id = created["id"].as_str().ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not create the Pi chat."))?.to_owned();
+    if let Some(mode) = input.permission {
+        let _ = chat_action(State(Arc::clone(&app)), Path(id.clone()), headers, Json(ChatAction::Mode { mode })).await?;
+    }
     let _ = deliver_message(Arc::clone(&app), id.clone(), Input {
         text: input.task, chat_model: input.model.clone(), run_model: input.model,
         auto: false, manual: false, mode: None, review_model: None, references: vec![],
         request_id: None, resume_live_input: false, delivery: None, context_version: None,
     }, false).await?;
-    Ok(Json(json!({"chatId":id,"runId":null})))
+    Ok(Json(json!({"chatId":id,"runId":null,"permission":input.permission.unwrap_or_default()})))
 }
 
 async fn resolve_project_run(
@@ -699,13 +718,15 @@ async fn prepared_project_prompt(
             .find(|project| project.id == project_id),
     );
     let context = records + &board;
-    let prompt = if direct {
+    let prompt = if input.permission == Some(tiller_core::ChatMode::Plan) {
+        format!("Plan this task without changing files or running commands:\n\n{}\n\n{}", input.task.trim(), context)
+    } else if direct {
         run_inputs::direct_build_prompt(input.task.trim(), &paths, &context)
     } else {
         run_inputs::workspace_prompt(mode, input.task.trim(), &paths, &context)
     };
     let binding = json!({"project_id":project_id,"folder":root.to_string_lossy(),"base_revision":revision,
-        "model":input.model,"mode":mode,"review_model":input.review_model,"delivery":input.delivery,"verification":verification,"prompt":prompt});
+        "model":input.model,"mode":mode,"permission":input.permission,"review_model":input.review_model,"delivery":input.delivery,"verification":verification,"prompt":prompt});
     let version = run_inputs::digest(&binding.to_string());
     Ok((prompt, version))
 }
@@ -714,9 +735,10 @@ async fn preview_project_run(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(input): Json<ProjectRunInput>,
+    Json(mut input): Json<ProjectRunInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    normalize_run_permission(&app, &mut input)?;
     let (root, revision) = resolve_project_run(&app, &id, &input).await?;
     let verification = {
         let data = app.data.lock().await;
@@ -785,6 +807,7 @@ async fn project_run_conversation(
     let (model_id, context_percent) = run_model_context(&run.context_usage);
     let mut response = json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
+        "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
     });
@@ -813,9 +836,10 @@ async fn create_project_run(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(input): Json<ProjectRunInput>,
+    Json(mut input): Json<ProjectRunInput>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    normalize_run_permission(&app, &mut input)?;
     let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
     let base_branch = project::starting_branch(&root, base_revision.as_deref()).await;
     let task = input.task.trim();
@@ -868,9 +892,15 @@ async fn create_project_run(
         ));
     }
     let order = queue_order(&data, Some(&id))?;
-    let chat_id = Uuid::new_v4().to_string();
+    let chat_id = if input.permission.is_some() {
+        let registry = app.engine.native_registry();
+        let session = registry.create(&root).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        registry.bind_project(&session.id, &id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        session.id
+    } else { Uuid::new_v4().to_string() };
     let run_id = Uuid::new_v4().to_string();
     let mut chat = new_chat(chat_id.clone(), Some(id.clone()));
+    if let Some(permission) = input.permission { chat.mode = permission; }
     chat.title = task
         .lines()
         .next()
@@ -897,6 +927,7 @@ async fn create_project_run(
     );
     data.chats.push(chat);
     data.runs.push(Run {
+        permission: input.permission,
         id: run_id.clone(),
         chat_id: chat_id.clone(),
         project_id: Some(id),
@@ -926,7 +957,7 @@ async fn create_project_run(
     }
     drop(data);
     schedule(app).await;
-    Ok(Json(json!({"runId":run_id,"chatId":chat_id})))
+    Ok(Json(json!({"runId":run_id,"chatId":chat_id,"permission":input.permission})))
 }
 
 #[derive(Deserialize)]
@@ -1017,6 +1048,7 @@ async fn message_action(
                 }
             }
             let branch = Chat {
+                mode: source.mode,
                 agent_parent:None, agent_kind:None,
                 role: Default::default(),
                 created_at_ms: Some(evidence_now()),
@@ -1096,6 +1128,7 @@ fn transcript_context(messages: &[Message], introduction: &str) -> String {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum ChatAction {
+    Mode { mode: tiller_core::ChatMode },
     Role { role: tiller_core::SessionRole },
     Provider { provider: String },
     Rename { title: String },
@@ -1110,6 +1143,12 @@ async fn chat_action(
     Json(action): Json<ChatAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let requested_mode = match &action { ChatAction::Mode { mode } => Some(*mode), _ => None };
+    if requested_mode.is_some() && app.engine.native_registry().directory(&id).ok()
+        .is_some_and(|directory| directory.join("team-binding.json").exists())
+    {
+        return Err(error(StatusCode::CONFLICT, "Change a team lane's permission through its lane settings."));
+    }
     let mut data = app.data.lock().await;
     let index = data
         .chats
@@ -1124,6 +1163,7 @@ async fn chat_action(
         chat.role,
         chat.pinned,
         chat.archived,
+        chat.mode,
     );
     match action {
         ChatAction::Rename { title } => {
@@ -1151,9 +1191,19 @@ async fn chat_action(
             chat.model = provider;
         }
         ChatAction::Role { role } => chat.role = role,
+        ChatAction::Mode { mode } => chat.mode = mode,
         ChatAction::Pin { pinned } => chat.pinned = pinned,
         ChatAction::Archive { archived } => chat.archived = archived,
     }
+    let previous_run_permissions: Vec<_> = if let Some(mode) = requested_mode {
+        data.runs.iter_mut().enumerate().filter_map(|(index, run)| {
+            if run.chat_id == id && run.permission.is_some() && (run.status == "Queued" || run_queue::working(&run.status)) {
+                let previous = run.permission;
+                run.permission = Some(mode);
+                Some((index, previous))
+            } else { None }
+        }).collect()
+    } else { vec![] };
     if let Err(error) = save(&app, &mut data) {
         let chat = &mut data.chats[index];
         (
@@ -1163,12 +1213,14 @@ async fn chat_action(
             chat.role,
             chat.pinned,
             chat.archived,
+            chat.mode,
         ) = previous;
+        for (index, permission) in previous_run_permissions { data.runs[index].permission = permission; }
         return Err(error);
     }
     let chat = &data.chats[index];
     Ok(Json(
-        json!({"chat":{"title":chat.title,"pinned":chat.pinned,"archived":chat.archived}}),
+        json!({"chat":{"title":chat.title,"pinned":chat.pinned,"archived":chat.archived,"mode":chat.mode}}),
     ))
 }
 
@@ -1543,12 +1595,12 @@ fn launch_chat(
             && project.is_some()
             && validate_open_project(&app, &folder).is_ok()
             && operations::held(&app).is_none()
-            && workflow_options.as_ref().is_some_and(|options| {
+            && if native { true } else { workflow_options.as_ref().is_some_and(|options| {
                 options.mode == "Build"
                     && (native
                         || (options.delivery == Some(DeliveryMode::Direct)
                             && options.reviewer.is_none()))
-            });
+            }) };
         let access = if direct {
             if !native {
                 prompt.push_str("\nWork directly in this project with Pi's tools. Verify changed files here before reporting success.");
@@ -1652,11 +1704,7 @@ fn launch_chat(
                             .map(|operation| tiller_providers::ChatTools {
                                 socket: &operation.path,
                                 run_consultation: false,
-                                review_edits: native
-                                    && direct
-                                    && workflow_options.as_ref().is_some_and(|o| {
-                                        o.delivery.unwrap_or_default() == DeliveryMode::Review
-                                    }),
+                                review_edits: false,
                                 can_start: workflow_options.is_some(),
                                 can_assign: role == tiller_core::SessionRole::Manager
                                     && harness.cross_chat
@@ -2970,7 +3018,9 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         context.push_str("\n\nThis wraps a revision of the earlier proposal below. Return the complete replacement patch; the previous patch has not been applied.\n");
         context.push_str(&run.patch);
     }
-    let prompt = if native_workspace_edit {
+    let prompt = if run.permission == Some(tiller_core::ChatMode::Plan) {
+        format!("Plan this task without changing files or running commands:\n\n{}\n\n{}", run.goal, context)
+    } else if native_workspace_edit {
         run_inputs::direct_build_prompt(&run.goal, &project::files(&dir).await?, &context)
     } else if run.workspace_root.is_some() {
         let paths = if run.mode == "Build" {
@@ -2993,6 +3043,15 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     .await?;
     let (answer, answering_model) = turn_with_instructions(app, id, &dir, &prompt, access).await?;
     let summary: String = answer.text.chars().take(4000).collect();
+    let is_plan = if run.permission.is_some() {
+        let data = app.data.lock().await;
+        data.chats.iter().find(|chat| chat.id == run.chat_id)
+            .is_some_and(|chat| chat.mode == tiller_core::ChatMode::Plan)
+    } else { false };
+    if is_plan {
+        update_run(app, id, |run| run.plan = answer.text.chars().take(7_000).collect()).await?;
+        return Ok(format!("Plan finished with {answering_model}. {summary}"));
+    }
     if run.mode != "Build" {
         if run.mode == "Plan" {
             let proposal: String = answer.text.chars().take(7_000).collect();
@@ -3256,7 +3315,8 @@ async fn routed_turn(
     access: ToolAccess,
     images: &[ImageAttachment],
 ) -> Result<tiller_providers::Response, String> {
-    let outcome = observed_turn(app, id, id, &run.model, dir, prompt, access, images).await;
+    let transcript = if run.permission.is_some() { run.chat_id.as_str() } else { id };
+    let outcome = observed_turn(app, id, transcript, &run.model, dir, prompt, access, images).await;
     let Err(TurnError::Limit {
         connector_started, ..
     }) = outcome
@@ -3290,7 +3350,7 @@ async fn routed_turn(
     let continuation = format!("{prompt}
 
 Tiller switched providers after a usage limit. Continue from the existing Pi history in the same {location}. Inspect the work already done before proposing or making changes.");
-    match observed_turn(app, id, id, alternate, dir, &continuation, access, images).await {
+    match observed_turn(app, id, transcript, alternate, dir, &continuation, access, images).await {
         Err(TurnError::Limit { .. }) => Err(format!(
             "{alternate} also reported a usage limit. Both providers were tried for this turn."
         )),
@@ -3338,7 +3398,8 @@ async fn observed_turn(
     let operation = connectors::operation(app, project.as_deref(), id, "run")?;
     let harness = app.engine.harness_settings();
     let workflow =
-        if transcript == id && harness.cross_chat && !matches!(access, ToolAccess::Fixture) {
+        if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
+            && harness.cross_chat && !matches!(access, ToolAccess::Fixture) {
             Some(
                 chat_workflow::Operation::open()
                     .map_err(|_| "Could not open session messaging for the run.")?,
@@ -6908,6 +6969,70 @@ impl Runner {
 }
 
 #[cfg(test)]
+mod chat_mode_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn chat_mode_is_saved_and_survives_restart() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(created) = create_chat(State(runner.app.clone()), headers.clone(), None).await.unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        assert_eq!(json!(runner.app.data.lock().await.chats[0])["mode"], "allow_all");
+        let action: ChatAction = serde_json::from_value(json!({"action":"mode","mode":"plan"})).unwrap();
+        let _ = chat_action(State(runner.app.clone()), Path(id.clone()), headers, Json(action)).await.unwrap();
+        drop(runner);
+        let restored = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        assert_eq!(json!(restored.app.data.lock().await.chats[0])["mode"], "plan_first");
+    }
+
+    #[tokio::test]
+    async fn project_run_permission_is_bound_to_the_managed_pi_chat() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        store(&runtime.path().join("state.json"), &Workbench {
+            projects: vec![Project { id:"p".into(), name:"Project".into(), root:project.path().to_string_lossy().into(),
+                extra_roots:vec![], version_reservations:vec![], check:String::new(), backup_folder:None,
+                verification_setup:String::new(), verification_runtimes:Default::default(), routing:Default::default(), archived:false, run_limit:1 }],
+            ..Workbench::default()
+        }).unwrap();
+        let sdk = runtime.path().join("sdk.js");
+        fs::write(&sdk, "").unwrap();
+        fs::write(runtime.path().join("cli.js"), "").unwrap();
+        let pi = PiRuntime { node:"/bin/true".into(), cli:"/missing/pi".into(), sdk, claude_bridge:"/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let preview_input: ProjectRunInput = serde_json::from_value(json!({"task":"Plan the work", "model":"GPT", "permission":"plan_first"})).unwrap();
+        let Json(preview) = preview_project_run(State(runner.app.clone()), Path("p".into()), headers.clone(), Json(preview_input)).await.unwrap();
+        assert!(preview["text"].as_str().unwrap().contains("without changing files"));
+        let input: ProjectRunInput = serde_json::from_value(json!({"task":"Plan the work", "model":"GPT", "permission":"plan_first", "preview_version":preview["version"]})).unwrap();
+        let Json(started) = create_project_run(State(runner.app.clone()), Path("p".into()), headers.clone(), Json(input)).await.unwrap();
+        let run = started["runId"].as_str().unwrap();
+        let chat = started["chatId"].as_str().unwrap();
+        assert_eq!(started["permission"], "plan_first");
+        assert_eq!(runner.app.engine.native_registry().get(chat).unwrap().cwd, project.path());
+        let data = runner.app.data.lock().await;
+        assert_eq!(json!(data.runs.iter().find(|r| r.id == run).unwrap())["permission"], "plan_first");
+        assert_eq!(json!(data.chats.iter().find(|c| c.id == chat).unwrap())["mode"], "plan_first");
+        drop(data);
+        let Json(conversation) = project_run_conversation(State(runner.app.clone()), Path(("p".into(),run.into())), headers).await.unwrap();
+        assert_eq!(conversation["permission"], "plan_first");
+        for job in runner.app.jobs.lock().await.values() { job.abort.abort(); }
+        runner.app.data.lock().await.runs.iter_mut().find(|r|r.id==run).unwrap().status = "Running".into();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let _ = chat_action(State(runner.app.clone()), Path(chat.into()), headers.clone(),
+            Json(ChatAction::Mode { mode:tiller_core::ChatMode::FullAuto })).await.unwrap();
+        let Json(conversation) = project_run_conversation(State(runner.app.clone()), Path(("p".into(),run.into())), headers).await.unwrap();
+        assert_eq!(conversation["permission"], "allow_all");
+        assert_eq!(json!(runner.app.data.lock().await.runs.iter().find(|r|r.id==run).unwrap())["permission"], "allow_all");
+    }
+}
+
+#[cfg(test)]
 mod run_model_context_tests {
     use super::*;
 
@@ -7393,7 +7518,7 @@ mod run_base_branch_tests {
         let occupied = tokio::spawn(std::future::pending::<()>());
         runner.app.jobs.lock().await.insert("fixture-occupied".into(), RunJob { abort: occupied.abort_handle(), project: Some("p".into()) });
         let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
-        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
+        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), permission: None, mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
         let Json(first) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
         let id = first["runId"].as_str().unwrap().to_owned();
         let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers.clone()).await.unwrap();
