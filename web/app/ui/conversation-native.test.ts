@@ -73,6 +73,19 @@ describe('conversationFromNative', () => {
       ['say', 'Task assigned: Write the demo CHANGELOG entry']]);
   });
 
+  it("puts what Pi's result measured on the tool row: lines read, verified lines changed, an error's first line", () => {
+    const c = conversationFromNative({ ...native, entries: [
+      e({ entry: 'a1', role: 'assistant', calls: [{ call: 'k1', name: 'read', path: 'README.md' }, { call: 'k2', name: 'write', path: 'NOTES.md' }, { call: 'k3', name: 'bash', path: null }, { call: 'k4', name: 'read', path: 'big.rs' }] }),
+      e({ entry: 'r1', role: 'toolResult', toolCallId: 'k1', tool: 'read', error: false, text: '# Demo\n\nOne line.\n' }),
+      e({ entry: 'r2', role: 'toolResult', toolCallId: 'k2', tool: 'write', error: false, text: 'ok', verified: { cwd: '/p', path: 'NOTES.md', sha256: 'x', changes: { added: 3, removed: 0 } } }),
+      e({ entry: 'r3', role: 'toolResult', toolCallId: 'k3', tool: 'bash', error: true, text: '\nerror: cargo not found\nmore' }),
+      e({ entry: 'r4', role: 'toolResult', toolCallId: 'k4', tool: 'read', error: false, text: 'a\nb\n\n[Showing lines 1-2 of 812. Use offset=3 to continue.]' }),
+    ] }, []);
+    const tools = c.entries.filter((x) => x.kind === 'tool');
+    expect(tools.map((t) => t.kind === 'tool' && [t.tool, t.meta ?? null, t.note ?? null])).toEqual([
+      ['Read', '3 lines', null], ['Write', '+3 −0', null], ['Run', null, 'error: cargo not found'], ['Read', '812 lines', null]]);
+  });
+
   it('leaves running and context unmeasured, since the native session reports neither', () => {
     expect(conversationFromNative(native, [])).toMatchObject({ running: false, contextPercent: null });
   });

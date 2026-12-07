@@ -374,6 +374,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // The prototype's draft count needs review comments, which do not exist yet, so it is omitted rather than shown as 0.
   const changesRead = !!current && !!changes[current.id];
   const changed = taskChanges.files.length;
+  // Proposed edits: the files the conversation asks you to apply (pending edit cards), apart from the verified count, so the
+  // tab and the card agree without counting an unapplied edit as a change (Manager on c1fe362).
+  const proposed = current ? new Set((chats[current.id]?.entries ?? []).filter((e) => e.kind === 'ask-edit' && !e.answer).map((e) => e.kind === 'ask-edit' ? e.file.path : '')).size : 0;
   const chatNow = current ? chats[current.id] : undefined;
   const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
   const laneModel = current ? [current.lane, chatNow?.model].filter(Boolean).join(' · ') : '';
@@ -491,7 +494,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   onMessage={(id) => { setLaneId(null); setMessageRequest((r) => ({ laneId: id, nonce: (r?.nonce ?? 0) + 1 })); }} models={team.models} />
               ) : (
               <div className={classes.panel}>
-                <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title></div>
+                <div className={classes.panelHead}><Title order={2} className={classes.panelTitle}>{panelLabel}</Title>
+                  {panel === 'changes' && current && changesRead && changed > 0 && <span className={classes.panelMeta}>{counted(changed, 'file')}</span>}</div>
                 <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
               {panel === 'changes' && current && taskChanges.files.length > 0 ? (
                 <>
@@ -503,6 +507,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     ))}
                   </ul>
                   {applied && <p className="c-meta">{applied}</p>}
+                  <div className="c-crow c-panel-acts">
+                    <button type="button" className="c-btn" onClick={() => { setView('changes'); setMainMode('task'); leaveDrawer(); }}>Open review</button>
+                  </div>
                 </>
               ) : panel === 'changes' && current && applied
                 ? <p className="c-meta">{applied}</p>
@@ -701,7 +708,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     <Tabs.List aria-label="Task views">
                       <Tabs.Tab value="chat" leftSection={<MessageSquare size={14} aria-hidden="true" />}>Conversation</Tabs.Tab>
                       <Tabs.Tab value="changes" leftSection={<FileStack size={14} aria-hidden="true" />}
-                        rightSection={changesRead || currentComments.some((comment) => !comment.sent) ? <span className={classes.counts} data-counts="true">{changesRead && <span className={classes.n}>{changed}</span>}{currentComments.some((comment) => !comment.sent) && <span className={classes.n} data-tone="warn">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</span> : undefined}>Changes</Tabs.Tab>
+                        rightSection={changesRead || proposed > 0 || currentComments.some((comment) => !comment.sent) ? <span className={classes.counts} data-counts="true">{changesRead && <span className={classes.n}>{changed}</span>}{proposed > 0 && <span className={classes.n} data-tone="warn" data-tip={`${counted(proposed, 'edit')} waiting for you in the conversation`}>{proposed} proposed</span>}{currentComments.some((comment) => !comment.sent) && <span className={classes.n} data-tone="warn">{currentComments.filter((comment) => !comment.sent).length} draft</span>}</span> : undefined}>Changes</Tabs.Tab>
                       {projectId && <Tabs.Tab value="code" leftSection={<Code2 size={14} aria-hidden="true" />} rightSection={<Kbd>Ctrl \</Kbd>}>Code</Tabs.Tab>}
                     </Tabs.List>
                   </Tabs>

@@ -82,10 +82,13 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
     case 'tool': {
       const Icon = TOOL_ICON[e.tool] ?? FileText;
       return (
-        <div className="c-tool" data-running={e.running ? 'true' : 'false'}>
-          <span className="c-tool-ic">{e.running ? <span className="c-spin" aria-label="running" /> : <Icon size={13} aria-hidden="true" />}</span>
-          <span><b>{e.tool}</b> {e.target && <code>{e.target}</code>}</span>
-          {e.failed && <span className="c-tool-rt c-failed">failed</span>}
+        <div className="c-tool-wrap">
+          <div className="c-tool" data-running={e.running ? 'true' : 'false'}>
+            <span className="c-tool-ic">{e.running ? <span className="c-spin" aria-label="running" /> : <Icon size={12} aria-hidden="true" />}</span>
+            <span className="c-tool-what"><b>{e.tool}</b> {e.target && <code>{e.target}</code>}</span>
+            {e.failed ? <span className="c-tool-rt c-failed">failed</span> : e.meta && <span className="c-tool-rt">{e.meta}</span>}
+          </div>
+          {e.note && <p className="c-tool-note">{e.note}</p>}
         </div>
       );
     }

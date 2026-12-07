@@ -61,6 +61,14 @@ describe('the Changes tab count and the side panel reason', () => {
     for (const c of counts!.children) expect(c.textContent?.trim()).not.toBe('');
   });
 
+  it('counts a pending edit as proposed beside the verified count, so the tab and the edit card agree', () => {
+    const asking: Conversation = { ...bare, entries: [{ kind: 'ask-edit', id: 'e1', answer: null,
+      file: { path: 'CHANGELOG.md', status: 'added', added: 3, removed: 0, lines: [] } }] };
+    render(<CalmFrame workspace={ws} conversations={{ a: asking }} changes={{ a: { files: [] } }} />);
+    const counts = tab(/Changes/).querySelector('[data-counts="true"]')!;
+    expect([...counts.children].map((c) => c.textContent)).toEqual(['0', '1 proposed']);
+  });
+
   it('shows no count before the session has been read', () => {
     render(<CalmFrame workspace={ws} />);
     expect(tab(/Changes/)).toHaveTextContent(/Changes$/);

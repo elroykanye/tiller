@@ -185,7 +185,7 @@ describe('the diff card scrolls only sideways, with a scrollbar you can see (Man
 
 describe('Changes at a narrow window (run 4 frame 135-900: diff ~100px showing "ex", Return wrapped to 4 lines, empty tab badge)', () => {
   it('keeps the diff column at least 360px wide, and stacks the files above it when the task pane is narrower', () => {
-    expect(ruleFor(css('look.css'), '.c-review')).toMatch(/grid-template-columns:\s*minmax\(0,\s*180px\)\s+minmax\(360px,\s*1fr\)/);
+    expect(ruleFor(css('look.css'), '.c-review')).toMatch(/grid-template-columns:\s*minmax\(0,\s*230px\)\s+minmax\(360px,\s*1fr\)/);
     expect(ruleFor(css('frame.module.css'), '.body')).toMatch(/container-type:\s*inline-size/);
     expect(css('look.css')).toMatch(/@container \(max-width: 620px\)\s*\{\s*\.c-review\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });

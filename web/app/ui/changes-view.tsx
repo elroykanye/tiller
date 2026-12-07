@@ -77,15 +77,36 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
   const lines = file ? file.edits.flatMap((d) => d.lines) : [];
   const stray = file ? comments.filter((c) => c.path === file.path && !lines.some((l) => onLine(c, l))) : [];
 
+  // The review bar (prototype .rbar): pinned under the diff column.
+  // Drafts ready to send replace Accept as the primary action, as in the prototype.
+  const reviewBar = (reviewing || drafts.length > 0) && (
+        <div className="c-card-foot c-rbar" role="group" aria-label="Review">
+          <span className="c-meta">{drafts.length > 0
+            ? <><b className="c-lc-count">{drafts.length} comment{drafts.length === 1 ? '' : 's'}</b> ready to send</>
+            : 'Ready for review. Return sends it back for another pass.'}</span>
+          <span className="c-crow-fill" />
+          {(reviewing ? (drafts.length > 0 ? ['Return for another pass'] as const : ['Return for another pass', 'Accept'] as const) : []).map((label) => (
+            <button key={label} type="button" className={`c-btn${label === 'Accept' ? ' c-btn-primary' : ' c-btn-ghost'}`} disabled={!onReview}
+              aria-describedby={onReview ? undefined : why} data-tip={onReview ? undefined : NOT_CONNECTED}
+              onClick={() => onReview?.(label === 'Accept')}>{label}</button>
+          ))}
+          {drafts.length > 0 && <button className="c-btn c-btn-primary" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to the agent</button>}
+          {!onReview && <span id={why} className="c-sr">{NOT_CONNECTED}</span>}
+        </div>
+      );
+
   return (
-    <div>
+    <div className="c-review-wrap">
       {files.length === 0 ? (
-        // The engine's totals can arrive before the session is read; then say so rather than contradict them.
-        <p className="c-empty">{applied ? `${applied}. Their diffs have not been read yet.` : 'No verified edits in this task yet.'}</p>
+        <>
+          {/* The engine's totals can arrive before the session is read; then say so rather than contradict them. */}
+          <p className="c-empty c-review-empty">{applied ? `${applied}. Their diffs have not been read yet.` : 'No verified edits in this task yet.'}</p>
+          {reviewBar}
+        </>
       ) : (
-        <div className="c-settings c-review">
-          <div>
-            <h2 className="c-group-label">Files</h2>
+        <div className="c-review">
+          <div className="c-rfiles">
+            <h2 className="c-rfiles-sub">Files</h2>
             <ul className="c-palette-list" role="listbox" aria-label="Changed files" tabIndex={0} aria-activedescendant={`${why}-f${at}`}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
@@ -98,39 +119,29 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               ))}
             </ul>
             {applied && <p className="c-meta">{applied}</p>}
+            {onAddComment && <p className="c-rfiles-note">Click any line to comment. Your comments go to the agent when you send them.</p>}
           </div>
-          <div className="c-card">
-            <div className="c-card-head">
-              <code>{file.path}</code>
-              {branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{branch}</span>}
-              {file.edits.length > 1 && <span className="c-meta">{file.edits.length} edits</span>}
+          <div className="c-rcol">
+            <div className="c-rmain">
+              <div className="c-rhead">
+                <h3><bdi>{file.path}</bdi></h3>
+                {branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{branch}</span>}
+                {file.edits.length > 1 && <span className="c-meta">{file.edits.length} edits</span>}
+              </div>
+              <div className="c-rdiff">
+                {file.edits.map((d, i) => <ReviewDiff key={i} file={d} below={below}
+                  onSelect={onAddComment ? (line) => { setAnchor({ path: file.path, oldLine: line.old, newLine: line.new, lineText: line.text }); setCommentText(''); } : undefined} />)}
+              </div>
+              {stray.length > 0 && <div className="c-lc-stray" aria-label="Comments on lines no longer in this diff">{stray.map((c) => <CommentBox key={c.id} comment={c} onDelete={onDeleteComment} busy={sendingComments} where />)}</div>}
+              {file.uncaptured > 0 && (
+                <p className="c-meta">
+                  {file.uncaptured === 1 ? 'This edit was verified, but its patch was not captured' : `${file.uncaptured} edits were verified, but their patch was not captured`}
+                  {' '}(the session carries patches up to 64 KiB).
+                </p>
+              )}
             </div>
-            {file.edits.map((d, i) => <ReviewDiff key={i} file={d} below={below}
-              onSelect={onAddComment ? (line) => { setAnchor({ path: file.path, oldLine: line.old, newLine: line.new, lineText: line.text }); setCommentText(''); } : undefined} />)}
-            {stray.length > 0 && <div className="c-lc-stray" aria-label="Comments on lines no longer in this diff">{stray.map((c) => <CommentBox key={c.id} comment={c} onDelete={onDeleteComment} busy={sendingComments} where />)}</div>}
-            {file.uncaptured > 0 && (
-              <p className="c-card-head c-meta">
-                {file.uncaptured === 1 ? 'This edit was verified, but its patch was not captured' : `${file.uncaptured} edits were verified, but their patch was not captured`}
-                {' '}(the session carries patches up to 64 KiB).
-              </p>
-            )}
+            {reviewBar}
           </div>
-        </div>
-      )}
-      {(reviewing || drafts.length > 0) && (
-        // The review bar (prototype .rbar): drafts ready to send replace Accept as the primary action, as in the prototype.
-        <div className="c-card-foot" role="group" aria-label="Review">
-          <span className="c-meta">{drafts.length > 0
-            ? <><b className="c-lc-count">{drafts.length} comment{drafts.length === 1 ? '' : 's'}</b> ready to send</>
-            : 'Ready for review. Return sends it back for another pass.'}</span>
-          <span className="c-crow-fill" />
-          {(reviewing ? (drafts.length > 0 ? ['Return for another pass'] as const : ['Return for another pass', 'Accept'] as const) : []).map((label) => (
-            <button key={label} type="button" className={`c-btn${label === 'Accept' ? ' c-btn-primary' : ' c-btn-ghost'}`} disabled={!onReview}
-              aria-describedby={onReview ? undefined : why} data-tip={onReview ? undefined : NOT_CONNECTED}
-              onClick={() => onReview?.(label === 'Accept')}>{label}</button>
-          ))}
-          {drafts.length > 0 && <button className="c-btn c-btn-primary" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to the agent</button>}
-          {!onReview && <span id={why} className="c-sr">{NOT_CONNECTED}</span>}
         </div>
       )}
     </div>

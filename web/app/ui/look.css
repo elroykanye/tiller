@@ -121,10 +121,13 @@ body { margin: 0; }
 .c-you { align-self: flex-end; max-width: 80%; background: var(--land); color: var(--ink); border-radius: 12px; padding: 9px 13px; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; display: flex; gap: 8px; align-items: baseline; }
 .c-say { color: var(--ink); font-size: 13.5px; line-height: 1.6; }
 .c-say p { margin: 0; }
-.c-tool { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12.5px; }
-.c-tool b { font-weight: 500; color: var(--ink-2); }
-.c-tool code, .c-cmd { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
-.c-tool-ic { display: inline-flex; width: 16px; justify-content: center; }
+.c-tool { /* prototype .tool: 13px ink-2, a 20px icon tile, the figure on the right. */ display: flex; align-items: center; gap: 9px; min-height: 24px; color: var(--ink-2); font-size: 13px; }
+.c-tool b { font-weight: 600; color: var(--ink); }
+.c-tool code, .c-cmd { font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+.c-tool-ic { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 6px; background: var(--surface); color: var(--ink-3); }
+.c-tool-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-tool-rt { margin-left: auto; flex: none; font-size: 11.5px; color: var(--ink-3); }
+.c-tool-note { /* the first line of an error under its tool row (prototype .think placement) */ margin: 2px 0 0 29px; font-size: 12.5px; color: var(--ink-3); }
 .c-spin { width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid var(--line-strong); border-top-color: var(--teal); animation: c-spin 0.9s linear infinite; }
 @keyframes c-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .c-spin { animation: none; } }
@@ -203,12 +206,13 @@ body { margin: 0; }
 .c-palette-label small { font-size: 11.5px; }
 .c-palette-foot { display: flex; align-items: center; gap: 14px; margin-top: 8px; padding: 8px 2px 0; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11.5px; }
 .c-palette-count { margin-left: auto; }
-.c-review { /* Changes (prototype .review, .rdiff, .lc): the diff card is as tall as its lines, never stretched to the grid.
-     A line's comment button sits in the gutter and shows on hover or focus, so it never covers the code; comments and the
-     comment form sit under their line, indented past the line numbers. */ min-height: 0; align-items: start; grid-template-columns: minmax(0, 180px) minmax(360px, 1fr); }
+.c-review { /* Changes (prototype .review, .rfiles, .rmain, .rbar): a 230px files column on the surface beside the diff column,
+     which scrolls under its pinned review bar. A line's comment button sits in the gutter and shows on hover or focus, so
+     it never covers the code; comments and the comment form sit under their line, indented past the line numbers. */
+  display: grid; height: 100%; min-height: 0; grid-template-columns: minmax(0, 230px) minmax(360px, 1fr); }
 /* A task pane too narrow for the files beside a 360px diff puts the files above it. */
 @container (max-width: 620px) {
-  .c-review { grid-template-columns: minmax(0, 1fr); }
+  .c-review { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 }
 .c-diff-line { position: relative; }
 .c-diff-text > .c-btn { position: absolute; left: 4px; top: 2px; width: 16px; height: 18px; padding: 0; border: 0; border-radius: 4px;
@@ -245,3 +249,16 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-toast-body p { margin: 1px 0 8px; color: var(--ink-2); font-size: 12.5px; }
 .c-toast-acts { display: flex; gap: 6px; }
 .c-toast-x { align-self: flex-start; margin-left: auto; color: var(--ink-3); }
+.c-review-wrap { /* the Changes tab fills the task pane; its parts carry their own padding */ height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.c-review-empty { padding: 22px 28px; }
+.c-rfiles { /* prototype .rfiles: 10px 8px on the surface */ min-height: 0; overflow-y: auto; padding: 10px 8px; background: var(--surface); }
+.c-rfiles-sub { margin: 4px 8px 6px; font: 400 11px/1.55 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.c-rfiles .c-rf[aria-selected='true'] { background: var(--sunk); }
+.c-rfiles-note { margin: 14px 8px 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-3); }
+.c-rcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.c-rmain { /* prototype .rmain: 16px 22px */ flex: 1; min-height: 0; overflow-y: auto; padding: 16px 22px 24px; }
+.c-rhead { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.c-rhead h3 { margin: 0; font: 600 13px/1.55 var(--mono); }
+.c-rdiff { /* prototype .rdiff: one bordered, rounded block on the surface */ border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.c-rbar { /* prototype .rbar: pinned, 10px 22px, on the surface under a hairline */ flex: none; margin: 0; padding: 10px 22px; border-top: 1px solid var(--line); background: var(--surface); }
+.c-panel-acts { margin-top: 12px; }
