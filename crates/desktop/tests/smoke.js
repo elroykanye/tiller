@@ -419,9 +419,20 @@ async function panes() {
     const r = divider.getBoundingClientRect();
     const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
     const before = nav.getBoundingClientRect().width;
+    // The harness moves in ten steps and releases last; a width near the target can still be mid-drag with the button
+    // held (native a42eec7: the next real click landed on the divider at 276px). So the step waits for the drag's own
+    // trusted release, then for the width to hold still for half a second, before anything else is clicked.
+    let released = false;
+    const up = e => { if (e.isTrusted) released = true; };
+    window.addEventListener('pointerup', up, true);
     window.ipc.postMessage(`DRAG ${x} ${y} ${x + dx} ${y}`);
-    const after = await waitFor(() => { const w = nav.getBoundingClientRect().width; return Math.abs(w - before - dx) <= 12 && w; },
-      `${why}: dragging the task list divider by ${dx}px moved it from ${before} to ${nav.getBoundingClientRect().width}`, 60);
+    try {
+      await waitFor(() => released, `${why}: the real drag of the task list divider was never released`, 60);
+    } finally { window.removeEventListener('pointerup', up, true); }
+    let after = nav.getBoundingClientRect().width, still = 0;
+    for (let i = 0; i < 40 && still < 5; i++) { await pause(100); const w = nav.getBoundingClientRect().width; still = w === after ? still + 1 : 0; after = w; }
+    if (still < 5) throw Error(`${why}: the task list width never settled after the drag (last ${after}px)`);
+    if (Math.abs(after - before - dx) > 12) throw Error(`${why}: dragging the task list divider by ${dx}px moved it from ${before} to ${after}`);
     return [before, after];
   };
   const [w0, w1] = await drag(80, 'Widen');
