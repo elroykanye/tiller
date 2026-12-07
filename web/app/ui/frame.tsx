@@ -457,7 +457,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   };
   const panelLabel = PANELS.find((p) => p.key === panel)?.label ?? '';
   // Open a panel in the side, also on the board (a status-bar item or the command menu).
-  const showPanel = (key: PanelKey) => { setPanel(key); setBoardPanel(true); setTaskPanel(true); setLaneId(null); };
+  // Opens the panel where you are: on a task its pick does not carry onto the board, which starts without a side panel.
+  const showPanel = (key: PanelKey) => { setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
   // Names beside the rail icons, remembered across restarts.
   const [railNames, setRailNames] = useLocalStorage<boolean>({ key: 'tiller.railNames', defaultValue: false, getInitialValueInEffect: false });
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);

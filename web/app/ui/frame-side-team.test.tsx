@@ -70,3 +70,17 @@ describe('the team block in the sidebar', () => {
     expect(within(nav()).queryByRole('region', { name: /^Team/ })).not.toBeInTheDocument();
   });
 });
+
+// Run 4 item 5 (frame 102): a panel picked from the status bar on a task (Today → Usage) was still open when the board
+// opened. A status-bar or command-menu pick opens the side panel where you are; the board starts without it.
+describe('the board and the side panel', () => {
+  it('opens the board without a panel picked on a task', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={{ ...sampleWorkspace, spendToday: '$1.20' }} team={teams} />);
+    await user.click(screen.getByRole('button', { name: 'Spend today $1.20' }));
+    const side = () => screen.getByRole('complementary', { name: 'Side panel' });
+    expect(side().querySelector('h2')).toHaveTextContent('Usage');
+    await user.click(within(block()).getByRole('button', { name: /Open board/ }));
+    expect(side().querySelector('h2')).toBeNull();
+  });
+});
