@@ -7,6 +7,9 @@ use tiller_desktop::{ORIGIN, install_pi, webview};
 use tiller_server::Runner;
 use tokio::runtime::Runtime;
 use wry::{WebContext, WebViewBuilderExtUnix};
+#[path = "common/xinput.rs"]
+mod xinput;
+use xinput::{real_click, real_drag, real_move, real_type};
 
 fn main() {
     if std::env::var_os("TILLER_NATIVE_SMOKE").is_none() {
@@ -212,88 +215,6 @@ fn smoke(folder: &std::path::Path) {
         assert!(roots.iter().any(|r| std::path::Path::new(r) == root), "{} was not registered: {roots:?}", root.display());
     }
     println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Integrations, Settings with the bundled Pi, project switch and dark theme passed.");
-}
-
-/// Moves the pointer to a root-window point through XTest and leaves it there.
-fn real_move(x: i32, y: i32) {
-    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
-    let xlib = Xlib::open().expect("libX11 for real pointer input");
-    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
-    unsafe {
-        let display = (xlib.XOpenDisplay)(std::ptr::null());
-        assert!(!display.is_null(), "real pointer input needs an X11 display");
-        (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
-        (xlib.XFlush)(display);
-        (xlib.XCloseDisplay)(display);
-    }
-}
-
-/// Type simple ASCII and Enter through XTest on the private test display.
-fn real_type(text: &str) {
-    use std::ffi::CString;
-    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
-    let xlib = Xlib::open().expect("libX11 for real keyboard input");
-    let xtst = Xf86vmode::open().expect("libXtst for real keyboard input");
-    unsafe {
-        let display = (xlib.XOpenDisplay)(std::ptr::null());
-        assert!(!display.is_null(), "real keyboard input needs an X11 display");
-        for ch in text.chars().chain(std::iter::once('\n')) {
-            let name = match ch { '\n' => "Return".to_owned(), ' ' => "space".to_owned(), c if c.is_ascii_lowercase() => c.to_string(), _ => panic!("unsupported test key") };
-            let keysym = (xlib.XStringToKeysym)(CString::new(name).unwrap().as_ptr());
-            let keycode = (xlib.XKeysymToKeycode)(display, keysym);
-            assert_ne!(keycode, 0, "test key is unavailable");
-            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 1, 0);
-            (xtst.XTestFakeKeyEvent)(display, keycode as u32, 0, 0);
-            (xlib.XFlush)(display);
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        (xlib.XCloseDisplay)(display);
-    }
-}
-
-/// One left click at a root-window point through XTest, the way the X server injects a real mouse: move, press, release.
-fn real_click(x: i32, y: i32) {
-    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
-    let xlib = Xlib::open().expect("libX11 for real pointer input");
-    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
-    unsafe {
-        let display = (xlib.XOpenDisplay)(std::ptr::null());
-        assert!(!display.is_null(), "real pointer input needs an X11 display");
-        (xtst.XTestFakeMotionEvent)(display, -1, x, y, 0);
-        (xlib.XFlush)(display);
-        std::thread::sleep(Duration::from_millis(150));
-        (xtst.XTestFakeButtonEvent)(display, 1, 1, 0);
-        (xlib.XFlush)(display);
-        std::thread::sleep(Duration::from_millis(60));
-        (xtst.XTestFakeButtonEvent)(display, 1, 0, 0);
-        (xlib.XFlush)(display);
-        (xlib.XCloseDisplay)(display);
-    }
-}
-
-/// One left-button drag between two root-window points through XTest: move, press, move in steps, release.
-fn real_drag(x1: i32, y1: i32, x2: i32, y2: i32) {
-    use x11_dl::{xlib::Xlib, xtest::Xf86vmode};
-    let xlib = Xlib::open().expect("libX11 for real pointer input");
-    let xtst = Xf86vmode::open().expect("libXtst for real pointer input");
-    unsafe {
-        let display = (xlib.XOpenDisplay)(std::ptr::null());
-        assert!(!display.is_null(), "real pointer input needs an X11 display");
-        (xtst.XTestFakeMotionEvent)(display, -1, x1, y1, 0);
-        (xlib.XFlush)(display);
-        std::thread::sleep(Duration::from_millis(150));
-        (xtst.XTestFakeButtonEvent)(display, 1, 1, 0);
-        (xlib.XFlush)(display);
-        for step in 1..=10 {
-            std::thread::sleep(Duration::from_millis(30));
-            (xtst.XTestFakeMotionEvent)(display, -1, x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10, 0);
-            (xlib.XFlush)(display);
-        }
-        std::thread::sleep(Duration::from_millis(60));
-        (xtst.XTestFakeButtonEvent)(display, 1, 0, 0);
-        (xlib.XFlush)(display);
-        (xlib.XCloseDisplay)(display);
-    }
 }
 
 /// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".
