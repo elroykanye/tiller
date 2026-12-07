@@ -336,6 +336,17 @@ mod channel_reply_tests {
     use super::*;
 
     #[test]
+    fn team_git_writes_follow_the_live_mode_and_command_rule() {
+        assert!(!team_git_review("allow_all","manager").unwrap());
+        assert!(team_git_review("allow_all","ask").unwrap());
+        assert!(team_git_review("allow_edits","manager").unwrap());
+        assert!(team_git_review("ask_edits","manager").unwrap());
+        assert!(team_git_review("plan_first","manager").is_err());
+        assert!(team_git_review("allow_all","never").is_err());
+        assert!(team_git_review("unexpected","manager").is_err());
+    }
+
+    #[test]
     fn pi_errors_are_visible_and_sensitive_text_is_not_copied() {
         let (body, failed) = channel_reply(&json!({"stopReason":"error","errorMessage":"Model unavailable","content":[]})).unwrap();
         assert!(failed);
@@ -754,7 +765,7 @@ async fn bind(
         // enforces the lane's current permission before every operation.
         tools.extend(["edit", "write"]);
         if environment != "docker" {
-            tools.push("git_inspect");
+            tools.extend(["git_inspect", "git_stage", "git_commit"]);
         }
     }
     for (name, contents) in [
@@ -1481,6 +1492,17 @@ pub(super) fn outbound_origin(
     }))
 }
 
+fn team_git_review(mode: &str, command_rule: &str) -> Result<bool, String> {
+    if command_rule == "never" { return Err("This team prohibits Git writes.".into()); }
+    if !matches!(command_rule, "manager" | "ask") { return Err("Unknown team command rule.".into()); }
+    match mode {
+        "allow_all" => Ok(command_rule == "ask"),
+        "allow_edits" | "ask_edits" => Ok(true),
+        "plan_first" => Err("Plan mode does not allow Git writes.".into()),
+        _ => Err("Unknown lane permission.".into()),
+    }
+}
+
 pub(super) fn effect(
     app: &App,
     session: &str,
@@ -1546,6 +1568,10 @@ pub(super) fn effect(
         }
         if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
             return Ok(Some(json!({"allowed":true,"command_roots":[]})));
+        }
+        if matches!(tool,"git_stage"|"git_commit") && binding.environment.as_deref() != Some("docker") {
+            let review=team_git_review(lane["mode"].as_str().unwrap_or(""),team["rules"]["cmd"].as_str().unwrap_or(""))?;
+            return Ok(Some(json!({"allowed":true,"command_review_required":review,"command_roots":[]})));
         }
         if tool == "bash" {
             if lane["mode"] == "plan_first" {
