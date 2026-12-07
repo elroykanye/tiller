@@ -17,6 +17,16 @@ test('a text match inside a button resolves to the button', () => {
   assert.equal(find(items, { text: /^New task/ }, 'app'), items[1]);
 });
 
+test('a row scrolled under the footer is not taken for the footer text’s control', () => {
+  const items = [
+    { tag: 'nav', box: box(0, 42, 268, 792) },
+    { tag: 'button', box: box(8, 790, 252, 55) },
+    { tag: 'div', box: box(0, 795, 268, 40) },
+    { tag: 'span', text: '2 running · 8 tasks', box: box(12, 805, 120, 18.6) },
+  ];
+  assert.equal(find(items, { text: /running · \d+ tasks/ }, 'app'), items[3]);
+});
+
 test('an element that is itself the control stays as it is', () => {
   const items = [{ tag: 'nav', box: box(0, 0, 200, 200) }, { tag: 'button', text: 'New task', box: box(10, 10, 100, 28) }];
   assert.equal(find(items, { text: 'New task' }, 'proto'), items[1]);

@@ -61,7 +61,15 @@ const contains = (o, b) => o.x <= b.x + 0.5 && o.y <= b.y + 0.5 && o.x + o.w >= 
 const controlOf = (items, i) => {
   const el = items[i];
   if (isControl(el)) return el;
-  for (let j = i - 1; j >= 0; j--) if (isControl(items[j]) && contains(items[j].box, el.box)) return items[j];
+  // A real ancestor contains every box found between it and the element. A row scrolled under the sidebar footer
+  // contains the footer text's box on screen but not the footer's own wider box, so it is not taken for its control
+  // (frames 009 to 042: the footer was measured as a task row).
+  const between = [];
+  for (let j = i - 1; j >= 0; j--) {
+    if (!contains(items[j].box, el.box)) continue;
+    if (isControl(items[j]) && between.every((b) => contains(items[j].box, b.box))) return items[j];
+    if (!isControl(items[j])) between.push(items[j]);
+  }
   return el;
 };
 export const family = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim();
