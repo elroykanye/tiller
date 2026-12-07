@@ -18,7 +18,7 @@ afterEach(() => { vi.clearAllMocks(); fixtures.output.length = 0; });
 describe('interactive terminal', () => {
   it('opens a project shell and sends input through the same PTY', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-    const frame = { id: 'shell-1', cwd: '/project', next: 2, bytes: 'b2s=', active: true, more: false };
+    const frame = { id: 'shell-1', cwd: '/project', current_cwd: '/project/nested', next: 2, bytes: 'b2s=', active: true, more: false };
     vi.mocked(request).mockImplementation(async (_path, data) => {
       const action = (data as { action: string }).action;
       if (action === 'list') return { tabs: [{ id: 'shell-1', cwd: '/project', number: 1, run_id: null, active: true }] } as never;
@@ -27,6 +27,7 @@ describe('interactive terminal', () => {
     render(<InteractiveTerminal project="project-1" />);
     await screen.findByRole('tab', { name: 'Terminal 1' });
     await waitFor(() => expect(fixtures.input).not.toBeNull());
+    expect(await screen.findByText('Working folder: /project/nested')).toBeInTheDocument();
     fixtures.input?.('pwd\n');
     await waitFor(() => expect(request).toHaveBeenCalledWith('desktop/shell', expect.objectContaining({ action: 'exchange', id: 'shell-1', input: 'pwd\n' }), { 'x-tiller-desktop': 'shell' }));
     expect(fixtures.output.some((bytes) => new TextDecoder().decode(bytes) === 'ok')).toBe(true);

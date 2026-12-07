@@ -59,7 +59,7 @@ pub(super) enum Request {
 }
 
 fn frame(value: Frame) -> serde_json::Value {
-    json!({"id": value.id, "cwd": value.cwd, "from": value.from, "next": value.next,
+    json!({"id": value.id, "cwd": value.cwd, "current_cwd": value.current_cwd, "from": value.from, "next": value.next,
         "bytes": STANDARD.encode(value.bytes), "active": value.active, "stopping": value.stopping, "more": value.more})
 }
 
@@ -110,7 +110,7 @@ pub(super) async fn handle(
             let mut collect = |target: String, run: Option<&str>| {
                 for tab in app.shells.tabs(&target) {
                     tabs.push(
-                        json!({"id":tab.id,"cwd":tab.cwd,"number":tab.number,"run_id":run,
+                        json!({"id":tab.id,"cwd":tab.cwd,"current_cwd":tab.current_cwd,"number":tab.number,"run_id":run,
                         "active":tab.active,"stopping":tab.stopping}),
                     );
                 }

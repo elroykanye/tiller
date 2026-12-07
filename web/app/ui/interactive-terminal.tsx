@@ -6,8 +6,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { request } from '../../lib/runner';
 
-type Frame = { id: string; cwd: string; next: number; bytes: string; active: boolean; more: boolean };
-type Tab = { id: string; cwd: string; number: number; run_id: string | null; active: boolean };
+type Frame = { id: string; cwd: string; current_cwd?: string | null; next: number; bytes: string; active: boolean; more: boolean };
+type Tab = { id: string; cwd: string; current_cwd?: string | null; number: number; run_id: string | null; active: boolean };
 const headers = { 'x-tiller-desktop': 'shell' };
 const call = <T,>(body: object) => request<T>('desktop/shell', body, headers);
 
@@ -60,6 +60,8 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
     fit.fit();
     const receive = (frame: Frame) => {
       cursor = frame.next;
+      setTabs((current) => current.some((tab) => tab.id === frame.id && tab.current_cwd !== frame.current_cwd)
+        ? current.map((tab) => tab.id === frame.id ? { ...tab, current_cwd: frame.current_cwd } : tab) : current);
       if (frame.bytes) terminal.write(Uint8Array.from(atob(frame.bytes), (value) => value.charCodeAt(0)));
       if (!frame.active) terminal.write('\r\n[Shell exited]\r\n');
     };
@@ -125,6 +127,7 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
       <button type="button" className="c-btn" onClick={() => void close(closing.id)}>Close terminal</button>
     </div>}
     {error && <p className="c-meta" role="alert">{error}</p>}
+    {selected && <p className="c-meta">{tabs.find((tab) => tab.id === selected)?.current_cwd ? `Working folder: ${tabs.find((tab) => tab.id === selected)?.current_cwd}` : 'Current working folder is unavailable.'}</p>}
     {!selected && <p className="c-meta">Open a terminal in the project folder.</p>}
     <div ref={host} aria-label="Terminal" style={{ height: 300 }} />
   </section>;
