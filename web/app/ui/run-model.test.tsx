@@ -22,8 +22,8 @@ describe('the model comes from Pi', () => {
     const pick = screen.getByRole('combobox', { name: 'Model' });
     const groups = [...pick.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
     expect(groups).toEqual([
-      ['openai-codex', ['Pi default', 'gpt-5-codex', 'gpt-5.1']],
-      ['claude-code-cli', ['Pi default', 'sonnet']],
+      ['openai-codex', ['Pi default (openai-codex)', 'gpt-5-codex', 'gpt-5.1']],
+      ['claude-code-cli', ['Pi default (claude-code-cli)', 'sonnet']],
     ]);
   });
 

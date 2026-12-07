@@ -350,3 +350,10 @@ describe('the desks (frames 132 and 135)', () => {
     expect(ruleFor(css('look.css'), '.c-desk .c-desk-row > span')).toMatch(/white-space:\s*nowrap/);
   });
 });
+
+// Native 8344cf4 frame 090: the model picker stretched across the composer row; it sits inline like the prototype's chip.
+describe('the model picker (e523861)', () => {
+  it('is as wide as its choice, not the whole row', () => {
+    expect(ruleFor(css('look.css'), '.c-model-pick')).toMatch(/width:\s*auto/);
+  });
+});

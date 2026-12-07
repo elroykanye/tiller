@@ -336,6 +336,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home .c-cbox > .c-crow { /* At 900 the folder, subscription and mode choices wrap; Start chat stays inside the pane. */ flex-wrap: wrap; row-gap: 6px; }
 .c-home-box textarea:disabled { cursor: not-allowed; }
 .c-home-note { margin: 8px 2px 0; }
+.c-model-pick { /* inline like the prototype's model chip, never the whole composer row (native 8344cf4 frame 090) */ width: auto; max-width: 280px; }
 .c-home-run { /* Run options (plan 3.10, solo part): one collapsed line under the composer */ margin: 8px 2px 0; }
 .c-home-run > summary { cursor: pointer; width: max-content; }
 .c-home-run-body { /* prototype .nt-r: the .fld groups */ display: flex; flex-direction: column; gap: 12px; padding: 10px 0 2px; }

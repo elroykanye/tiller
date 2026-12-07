@@ -1,6 +1,7 @@
 'use client';
 // The model a chat or task starts on, from Pi's get_available_models (the engine's /api/settings/pi/models), never from a
-// fixed list. The choice is grouped by Pi's provider names, each with "Pi default" first (no model id: the engine uses
+// fixed list. The choice is grouped by Pi's provider names, each with "Pi default (<provider>)" first (the closed
+// select shows only the option, so it names the provider) (no model id: the engine uses
 // the model Pi is set to for that provider, so Enter keeps your defaults). The engine's start routes take the family and
 // Pi's model id; the family is the engine's wire value for the two providers it can start (crates/server/src/lib.rs:224,
 // teams.rs:573-574), not a label shown to anyone.
@@ -45,7 +46,7 @@ export function ModelPicker({ models, problem, pick, onPick, disabled }: {
       onChange={(e) => { const [provider, ...id] = e.target.value.split('/'); onPick({ provider, id: id.join('/') || null }); }}>
       {providers.map((p) => (
         <optgroup key={p} label={p}>
-          <option value={`${p}/`}>Pi default</option>
+          <option value={`${p}/`}>Pi default ({p})</option>
           {models.filter((m) => m.provider === p).map((m) => <option key={m.id} value={`${p}/${m.id}`}>{m.id}</option>)}
         </optgroup>
       ))}
