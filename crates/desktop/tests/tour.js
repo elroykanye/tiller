@@ -315,6 +315,14 @@
       return changed;
     },
     async waitFor(read, attempts = 60) { for (let i = 0; i < attempts; i++) { let v = null; try { v = read(); } catch { v = null; } if (v) return v; await sleep(100); } return null; },
+    // A real pointer move onto an element (no press), the way a person points at a line before its hover controls show.
+    async hover(el) {
+      if (!el) throw Error('nothing to point at');
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      ipc(`HOVER ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)}`);
+      await sleep(200); await settle();
+    },
     // A real click: ring, then an XTest press at the element's centre. Returns whether anything changed.
     async click(el) {
       if (!el) throw Error('nothing to click');
@@ -461,13 +469,28 @@ async function tourWalk() {
   if (multi) {
     await T.step('open the multi-file task', () => T.click(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(multi)}"]`)), () => q('main'), { mayNotChange: true });
     await T.step('its Changes', () => T.click(tab('Changes')), () => q('[role="tabpanel"][aria-label="Changes"]'), { mayNotChange: true, prototype: 'task-changes' });
+    // A real save (Manager, run 4 item 1): the form closes, the comment sits in the diff under the line it was opened on,
+    // and the review bar counts one more draft.
+    const drafts = () => { const m = /(\d+) comments? ready to send/.exec(q('main [role="group"][aria-label="Review"]')?.textContent || ''); return m ? +m[1] : 0; };
+    let picked = null, before = 0;
     await T.step('comment on a line', async () => {
-      const line = await T.waitFor(() => T.startsWith('Comment on ', q('main')));
-      if (!line) throw Error('the diff offers no way to comment on a line');
+      // Point at the first diff line that can take a comment; its button shows on hover, as in the prototype.
+      picked = await T.waitFor(() => q('main [role="table"] [role="row"]:has(button[aria-label^="Comment on "])'));
+      if (!picked) throw Error('the diff offers no way to comment on a line');
+      before = drafts();
+      await T.hover(picked);
+      const line = await T.waitFor(() => T.startsWith('Comment on ', picked), 20);
+      if (!line) throw Error('pointing at the line did not show its comment button');
       return T.click(line);
-    }, () => q('main textarea'));
-    await T.step('type the comment', async () => { const box = q('main textarea'); if (!box) throw Error('no comment box'); await T.click(box); return T.type('Demo comment: keep this name'); }, () => q('main textarea'));
-    await T.step('save the comment', () => T.click(T.byLabel('Save', q('main')) || T.byLabel('Comment', q('main')) || T.byLabel('Add comment', q('main'))), () => q('main'));
+    }, () => q('main [role="group"][aria-label="New line comment"] textarea'));
+    await T.step('type the comment', async () => { const box = q('main [role="group"][aria-label="New line comment"] textarea'); if (!box) throw Error('no comment box'); await T.click(box); return T.type('Demo comment: keep this name'); },
+      () => q('main [role="group"][aria-label="New line comment"] textarea'));
+    await T.step('save the comment', () => T.click([...(q('main [role="group"][aria-label="New line comment"]')?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === 'Add comment') || null), () => {
+      if (q('main [role="group"][aria-label="New line comment"]')) return null;
+      const saved = picked?.nextElementSibling;
+      if (!saved || !/^You\s*Demo comment: keep this name/.test(saved.textContent.trim())) return null;
+      return drafts() === before + 1 ? saved : null;
+    });
   }
   // Stop the task that asked to be stopped, from its own screen.
   const stopRow = rows.find(id => /stop me/i.test(document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(id)}"]`)?.textContent || ''));
