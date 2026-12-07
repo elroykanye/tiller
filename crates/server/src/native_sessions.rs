@@ -84,8 +84,8 @@ pub(super) async fn history(
 
 #[derive(Deserialize)]
 pub(super) struct Cursor {
-    revision: Option<String>,
-    entry: Option<String>,
+    pub(super) revision: Option<String>,
+    pub(super) entry: Option<String>,
 }
 
 pub(super) fn live_input_receipts(

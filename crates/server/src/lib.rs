@@ -737,11 +737,30 @@ async fn project_run_conversation(
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
     let (model_id, context_percent) = run_model_context(&run.context_usage);
-    Ok(Json(json!({
+    let mut response = json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
-        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
-        "modelId": model_id, "contextPercent": context_percent,
-    })))
+        "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
+        "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
+    });
+    let verified_session = response["nativeSession"]["sessionId"].as_str().map(str::to_owned);
+    drop(data);
+    if let Some(session) = verified_session {
+        if app.private_connector_host {
+            let cursor = native_sessions::Cursor { revision: None, entry: None };
+            match native_sessions::inspect(State(Arc::clone(&app)), Path((project, session)), Query(cursor)).await {
+                Ok(Json(snapshot)) => {
+                    response["nativeEvents"] = snapshot["entries"].clone();
+                    response["nativeUnresolved"] = snapshot["unresolved"].clone();
+                }
+                Err((_, Json(problem))) => response["nativeEventsError"] = problem["error"].clone(),
+            }
+        } else {
+            response["nativeEventsError"] = json!("Pi event details are available in the desktop session.");
+        }
+    } else {
+        response["nativeEventsError"] = json!("No verified Pi session was reported for this run.");
+    }
+    Ok(Json(response))
 }
 
 async fn create_project_run(
@@ -7188,7 +7207,54 @@ mod solo_native_mapping_tests {
         let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
         let Json(found) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r1".into())), headers.clone()).await.unwrap();
         assert_eq!(found["nativeSession"], json!({"projectId":"p","sessionId":native.id}));
+        assert!(found["nativeEvents"].is_null());
+        assert_eq!(found["nativeEventsError"], "Pi event details are available in the desktop session.");
         let Json(unrelated) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r2".into())), headers).await.unwrap();
         assert!(unrelated["nativeSession"].is_null());
+        assert!(unrelated["nativeEvents"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod solo_native_event_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn solo_conversation_reports_verified_native_tool_events_and_mode() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let records = [
+            json!({"type":"session","id":session.id,"cwd":session.cwd}),
+            json!({"type":"message","id":"call-entry","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"src/main.rs"}}]}}),
+            json!({"type":"message","id":"result-entry","parentId":"call-entry","message":{"role":"toolResult","toolCallId":"call-1","toolName":"read","content":[{"type":"text","text":"source content"}]}}),
+        ];
+        let transcript = records.iter().map(|row| format!("{row}\n")).collect::<String>();
+        let transcript_path = registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl", session.id));
+        fs::write(&transcript_path, transcript).unwrap();
+        let mut chat = new_chat("chat".into(), Some("p".into()));
+        chat.reply_session = Some(session.id.clone());
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
+        store(&runtime.path().join("state.json"), &Workbench {
+            projects: vec![project_record], chats: vec![chat],
+            runs: vec![Run { id: "r".into(), project_id: Some("p".into()), chat_id: "chat".into(), mode: "Build".into(), ..Run::default() }],
+        }).unwrap();
+        let pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r".into())), headers).await.unwrap();
+        assert_eq!(value["runMode"], "Build");
+        let events = value["nativeEvents"].as_array().expect("native events");
+        assert_eq!(events[0]["calls"][0]["name"], "read");
+        assert_eq!(events[0]["calls"][0]["path"], "src/main.rs");
+        assert_eq!(events[1]["role"], "toolResult");
+        assert_eq!(events[1]["text"], "source content");
+        fs::write(&transcript_path, b"not valid JSON\n").unwrap();
+        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(broken) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r".into())), headers).await.unwrap();
+        assert!(broken["nativeEvents"].is_null());
+        assert!(broken["nativeEventsError"].is_string());
+        assert!(broken["messages"].is_array());
     }
 }
