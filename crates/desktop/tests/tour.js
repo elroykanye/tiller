@@ -257,6 +257,9 @@
       const room = el.offsetHeight - el.clientHeight - parseFloat(st.borderTopWidth) - parseFloat(st.borderBottomWidth);
       if (room < 2) overlaid.push(where(el));
     }
+    // A diff is as tall as its lines: no inner vertical scroll and nothing clipped at its foot (Manager, run 5 frame 045).
+    const tallDiffs = [...scope.querySelectorAll('[role="table"][aria-label^="Diff of "]')].filter(visible)
+      .filter(d => d.scrollHeight > d.clientHeight + 1).map(d => `${d.getAttribute('aria-label')} (${d.scrollHeight - d.clientHeight}px)`);
     // Selects at the 28px control height (prototype select: padding 5px 8px; run 4 frame 084: ~40px native boxes).
     const tall = [...scope.querySelectorAll('select')].filter(visible).map(el => [el, Math.round(el.getBoundingClientRect().height)]).filter(([, h]) => h > 30);
     // Below 1000px an open side panel is a drawer over the task pane: main still reaches the rail (Manager decision, run 5).
@@ -270,6 +273,7 @@
     }
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
+    if (tallDiffs.length) out.push(`[geometry] a diff scrolls or clips vertically inside its card: ${tallDiffs.slice(0, 3).join(' | ')}`);
     // The task view tabs keep one height, and a Changes count is on the tab's line with its number showing (Manager, run 5 frame 181).
     const viewTabs = [...document.querySelectorAll('[role="tablist"][aria-label="Task views"] [role="tab"]')].filter(visible);
     if (viewTabs.length > 1) {
