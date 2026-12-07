@@ -10,6 +10,7 @@ pub mod public_page;
 pub use jira::Transition as JiraTransition;
 pub use outbound::{FileRequest, JiraCreate, Outbound, OutboundFile};
 mod keyring;
+pub mod named_keys;
 mod oauth;
 
 use futures_util::future::try_join_all;
