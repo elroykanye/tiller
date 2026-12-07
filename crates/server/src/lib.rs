@@ -683,6 +683,20 @@ async fn preview_project_run(
     ))
 }
 
+/// The exact model and the context share Pi reported on a run's newest context sample, when it reported them; a sample
+/// without a model or a window leaves that value out, never guessed from the subscription.
+fn run_model_context(samples: &[Value]) -> (Option<String>, Option<f64>) {
+    let Some(sample) = samples.last() else {
+        return (None, None);
+    };
+    let model = sample["model"].as_str().filter(|m| !m.is_empty()).map(str::to_owned);
+    let percent = match (sample["context_tokens"].as_f64(), sample["context_window"].as_f64()) {
+        (Some(tokens), Some(window)) if window > 0.0 => Some((tokens / window * 100.0).round()),
+        _ => None,
+    };
+    (model, percent)
+}
+
 /// One solo run's own conversation and patch (audit 4a4824d #6): the messages of the chat the run was started in, and
 /// the run's patch. An unknown run, or one from another project, is a 404, never an empty conversation.
 async fn project_run_conversation(
@@ -722,9 +736,11 @@ async fn project_run_conversation(
         .review_receipt
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
+    let (model_id, context_percent) = run_model_context(&run.context_usage);
     Ok(Json(json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
+        "modelId": model_id, "contextPercent": context_percent,
     })))
 }
 
@@ -6777,6 +6793,26 @@ impl Runner {
 
     pub fn router(&self) -> Router {
         self.routes.clone()
+    }
+}
+
+#[cfg(test)]
+mod run_model_context_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_exact_model_and_context_share_from_the_newest_sample() {
+        let samples = vec![
+            json!({"model":"old","context_tokens":10,"context_window":100}),
+            json!({"model":"gpt-5.5","provider":"openai-codex","context_tokens":48000,"context_window":200000}),
+        ];
+        assert_eq!(run_model_context(&samples), (Some("gpt-5.5".into()), Some(24.0)));
+    }
+
+    #[test]
+    fn leaves_out_what_the_sample_did_not_report() {
+        assert_eq!(run_model_context(&[]), (None, None));
+        assert_eq!(run_model_context(&[json!({"model":"","context_tokens":5})]), (None, None));
     }
 }
 

@@ -284,6 +284,15 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(conv.b.model).toBe('Claude, handed over from GPT');
   });
 
+  it('names the exact model Pi reported and its context share, over the subscription (Manager on 7f5bbd1)', () => {
+    const conv = soloConversations(snapshot(solo('a'), solo('b')), {
+      a: { ...read('a', 'did a', 'a.txt'), runModel: 'GPT', modelId: 'gpt-5.5', contextPercent: 24 },
+      b: { ...read('b', 'did b', 'b.txt'), runModel: 'GPT' },
+    });
+    expect([conv.a.model, conv.a.contextPercent]).toEqual(['gpt-5.5', 24]);
+    expect([conv.b.model, conv.b.contextPercent]).toEqual(['GPT', null]);
+  });
+
   it('shows each solo run only the files in its own patch', () => {
     const changes = soloChanges(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(changes.a.files.map((f) => [f.path, f.added, f.removed])).toEqual([['a.txt', 1, 1]]);
