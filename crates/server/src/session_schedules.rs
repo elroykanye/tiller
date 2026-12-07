@@ -188,9 +188,13 @@ async fn tick(app: &Arc<App>, now: i64) {
             delivery: Some(DeliveryMode::Review),
             context_version: None,
         };
-        match deliver_message(app.clone(), id, input, true).await {
+        match deliver_message(app.clone(), id.clone(), input, true).await {
             Ok(_) => {
                 let _ = store.ack(&delivery, now);
+                if app.engine.native_registry().get(&id).is_ok() {
+                    // An unattended scheduled session still needs a writer to consume its mail.
+                    super::native_sessions::wake_addressed(app, &id).await;
+                }
             }
             Err(_) => {
                 let _ = store.retry(&delivery);
@@ -315,5 +319,40 @@ async fn wake_managers(app: &Arc<App>) {
             true,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use tiller_providers::PiRuntime;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn due_schedule_wakes_its_unattended_native_session() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let chat = new_chat(session.id.clone(), Some("p".into()));
+        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
+        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        // This stand-in records the local process launch and does not call a model provider.
+        let fake_pi = runtime.path().join("record-pi.sh");
+        fs::write(&fake_pi, "printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/schedule-started\"\n").unwrap();
+        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        let scheduler = Scheduler::open(folder(app, &session.id)).unwrap();
+        let start = evidence_now() as i64;
+        scheduler.create(NewSchedule { cron: "@every 30s".into(), prompt: "Check the work".into(), timezone: Some("UTC".into()), recurring: true, expires_after_days: Some(1) }, start).unwrap();
+        tick(app, start + 31_000).await;
+        let mailbox = registry.directory(&session.id).unwrap().join("mail");
+        assert!(mailbox.is_dir(), "the due schedule must be delivered to the session mailbox");
+        let started = project.path().join("schedule-started");
+        timeout(Duration::from_secs(3), async {
+            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.expect("the due schedule should wake the session without a visible tab");
+        assert_eq!(fs::read_to_string(started).unwrap(), "headless");
     }
 }
