@@ -126,8 +126,14 @@ fn multiple_team_lanes_run_concurrently_on_real_pi() {
     run_managed_chat_fixture("multiple_team_lanes_run_concurrently_on_real_pi", ManagedFixture::TeamConcurrent);
 }
 
+#[test]
+fn solo_chat_uses_the_exact_selected_pi_model() {
+    run_managed_chat_fixture("solo_chat_uses_the_exact_selected_pi_model", ManagedFixture::ModelChoice);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    ModelChoice,
     TeamConcurrent,
     TeamModes,
     RunPermissions,
@@ -202,8 +208,8 @@ import {{existsSync,writeFileSync}} from 'node:fs';
 export default pi => {{
   for (const id of ['openai-codex','claude-code-cli']) pi.registerProvider(id,{{
     baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'fixture-local',api:'openai-completions',
-    models:[{{id:'fixture-chat',name:'Local fixture',reasoning:false,input:['text'],
-      cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}]
+    models:['fixture-chat','fixture-alt'].map(id=>({{id,name:id,reasoning:false,input:['text'],
+      cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}))
   }});
 {fixture_gate}
 }};
@@ -320,6 +326,11 @@ export default pi => {{
                 let steering = users.iter().any(|text| text.contains("Start the live input fixture"));
                 let turn = messages.iter().filter(|message| message["role"] == "tool").count();
                 let latest = users.last().map(String::as_str).unwrap_or_default();
+                if latest.contains("MODEL_SWITCH_BARRIER") {
+                    fs::write(dossier.join("model-switch-wait"),"ready").unwrap();
+                    while !dossier.join("model-switch-release").exists() {tokio::time::sleep(Duration::from_millis(20)).await;}
+                    return fixture_completion(turn,None,"Barrier turn finished.").into_response();
+                }
                 if latest.contains("PERMISSION_FIXTURE") {
                     let tool = match turn {
                         0 => Some(("write", json!({"path":"permission-fixture.txt","content":"written by Pi\n"}))),
@@ -397,6 +408,78 @@ export default pi => {{
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::ModelChoice {
+        let folder=root.join("model-choice-project");
+        fs::create_dir(&folder).unwrap();
+        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
+        let project=project["id"].as_str().unwrap();
+        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+        let chat=chat["id"].as_str().unwrap();
+        let (status,_) = call(&router,&format!("/api/chats/{chat}"),Some(json!({
+            "action":"model","provider":"GPT","model_id":"not-in-pi"
+        }))).await;
+        assert_eq!(status,StatusCode::BAD_REQUEST);
+        let selected=request(&router,&format!("/api/chats/{chat}"),Some(json!({
+            "action":"model","provider":"GPT","model_id":"fixture-alt"
+        }))).await;
+        assert_eq!(selected["chat"]["model_id"],"fixture-alt");
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
+            "text":"Complete the independent session fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
+        }))).await;
+        let route=format!("/api/v1/projects/{project}/sessions/{chat}");
+        tokio::time::timeout(Duration::from_secs(45),async {
+            loop {
+                let history=request(&router,&route,None).await;
+                if history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["model"]=="fixture-alt" && entry["text"]=="Independent session finished.") {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("Pi did not use the selected model");
+        tokio::time::timeout(Duration::from_secs(15),async {
+            loop {
+                let state=request(&router,"/api/state",None).await;
+                if state["chats"].as_array().unwrap().iter().any(|item|item["id"]==chat && item["busy"]==false) {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        request(&router,&format!("/api/chats/{chat}"),Some(json!({"action":"provider","provider":"Claude"}))).await;
+        assert!(!state.join("native-v1").join(chat).join("agent-model.json").exists());
+        request(&router,&format!("/api/chats/{chat}"),Some(json!({"action":"provider","provider":"GPT"}))).await;
+        let snapshot=request(&router,"/api/state",None).await;
+        let chat_state=snapshot["chats"].as_array().unwrap().iter().find(|item|item["id"]==chat).unwrap();
+        assert!(chat_state["model_id"].is_null());
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
+            "text":"MODEL_SWITCH_BARRIER", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
+        }))).await;
+        tokio::time::timeout(Duration::from_secs(30),async {
+            while !root.join("model-switch-wait").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}
+        }).await.unwrap();
+        let selected=request(&router,&format!("/api/chats/{chat}"),Some(json!({
+            "action":"model","provider":"GPT","model_id":"fixture-alt"
+        }))).await;
+        assert_eq!(selected["pending"],true);
+        fs::write(root.join("model-switch-release"),"go").unwrap();
+        tokio::time::timeout(Duration::from_secs(30),async {
+            loop {
+                let state=request(&router,"/api/state",None).await;
+                if state["chats"].as_array().unwrap().iter().any(|item|item["id"]==chat && item["busy"]==false) {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
+            "text":"Complete the independent session fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
+        }))).await;
+        tokio::time::timeout(Duration::from_secs(30),async {
+            loop {
+                let history=request(&router,&route,None).await;
+                let replies=history["entries"].as_array().unwrap().iter().filter(|entry|
+                    entry["role"]=="assistant" && entry["model"]=="fixture-alt" && entry["text"]=="Independent session finished.").count();
+                if replies>=2 {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("Pi did not use the pending model on the next turn");
+        server.abort();
+        return;
+    }
     if scenario == ManagedFixture::TeamConcurrent {
         concurrent_team_fixture(&router, root).await;
         server.abort();

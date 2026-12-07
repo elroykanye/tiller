@@ -1001,7 +1001,7 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
 }
 
 // Desktop and headless writers observe this epoch-specific request at idle.
-fn request_model_reload(
+pub(super) fn request_model_reload(
     registry: &tiller_native_sessions::Registry,
     session: &str,
     owner: &Value,

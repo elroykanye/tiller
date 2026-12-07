@@ -499,6 +499,7 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
         id,
         title: "New chat".into(),
         model: "Claude".into(),
+        model_id: None,
         busy: false,
         messages: vec![],
         project_id,
@@ -1022,6 +1023,8 @@ async fn message_action(
                 child.title = format!("Branch · {}", source.title);
                 child.custom_title = true;
                 child.model = source.model.clone();
+                child.model_id = source.model_id.clone();
+                child.mode = source.mode;
                 child.branch = Some(ChatBranch {
                     chat_id: id,
                     message_count: message_index + 1,
@@ -1049,6 +1052,7 @@ async fn message_action(
             }
             let branch = Chat {
                 mode: source.mode,
+                model_id: None,
                 agent_parent:None, agent_kind:None,
                 role: Default::default(),
                 created_at_ms: Some(evidence_now()),
@@ -1129,11 +1133,68 @@ fn transcript_context(messages: &[Message], introduction: &str) -> String {
 #[serde(tag = "action", rename_all = "lowercase")]
 enum ChatAction {
     Mode { mode: tiller_core::ChatMode },
+    Model { provider: String, model_id: String },
     Role { role: tiller_core::SessionRole },
     Provider { provider: String },
     Rename { title: String },
     Pin { pinned: bool },
     Archive { archived: bool },
+}
+
+async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) -> ResultJson {
+    if !model(provider) || model_id.is_empty() || model_id.len() > 160
+        || !model_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "Choose a valid Pi model."));
+    }
+    let catalog = app.engine.subscription_models().await
+        .map_err(|reason| error(StatusCode::SERVICE_UNAVAILABLE, reason))?;
+    let choices = if provider == "GPT" { &catalog.gpt } else { &catalog.claude };
+    if !choices.iter().any(|choice| choice == model_id) {
+        return Err(error(StatusCode::BAD_REQUEST, "Pi does not list this model for the selected provider."));
+    }
+    let registry = app.engine.native_registry();
+    let directory = registry.directory(id).map_err(|_| error(StatusCode::CONFLICT, "Choose a managed Pi chat."))?;
+    if directory.join("team-binding.json").exists() {
+        return Err(error(StatusCode::CONFLICT, "Choose team models through team or lane settings."));
+    }
+    let owner = registry.owner(id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    if owner.as_ref().is_some_and(|owner| owner["surface"] == "terminal") {
+        return Err(error(StatusCode::CONFLICT, "This Pi session is open in the terminal. Take over before changing its model."));
+    }
+    let path = directory.join("agent-model.json");
+    let previous_file = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(problem) => return Err(error(StatusCode::CONFLICT, problem.to_string())),
+    };
+    let mut data = app.data.lock().await;
+    let index = data.chats.iter().position(|chat| chat.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    let previous = data.chats[index].clone();
+    if previous.archived { return Err(error(StatusCode::CONFLICT, "Restore this chat before changing its model.")); }
+    if previous.model != provider || previous.model_id.as_deref() != Some(model_id) {
+        continuity::snapshot(app, &previous, "Model handoff")
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    }
+    let bytes = serde_json::to_vec(&(provider, model_id))
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    continuity::atomic(&path, &bytes).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    data.chats[index].model = provider.into();
+    data.chats[index].model_id = Some(model_id.into());
+    if let Err(problem) = save(app, &mut data) {
+        data.chats[index] = previous;
+        let restored = match previous_file { Some(bytes) => continuity::atomic(&path, &bytes), None => fs::remove_file(&path) };
+        if restored.is_err() { return Err(error(StatusCode::INTERNAL_SERVER_ERROR, "The model change could not be saved or rolled back. Reopen this session before sending.")); }
+        return Err(problem);
+    }
+    let busy = data.chats[index].busy;
+    drop(data);
+    if let Some(owner) = owner.as_ref() {
+        teams::request_model_reload(&registry, id, owner)
+            .map_err(|reason| error(StatusCode::CONFLICT, format!("Model saved, but Pi could not be restarted: {reason}")))?;
+    }
+    Ok(Json(json!({"chat":{"model":provider,"model_id":model_id},"applies":"next_turn","pending":busy})))
 }
 
 async fn chat_action(
@@ -1143,6 +1204,9 @@ async fn chat_action(
     Json(action): Json<ChatAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    if let ChatAction::Model { provider, model_id } = &action {
+        return select_chat_model(&app, &id, provider, model_id).await;
+    }
     let requested_mode = match &action { ChatAction::Mode { mode } => Some(*mode), _ => None };
     if requested_mode.is_some() && app.engine.native_registry().directory(&id).ok()
         .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
@@ -1162,11 +1226,13 @@ async fn chat_action(
         chat.title.clone(),
         chat.custom_title,
         chat.model.clone(),
+        chat.model_id.clone(),
         chat.role,
         chat.pinned,
         chat.archived,
         chat.mode,
     );
+    let mut removed_model_binding: Option<(PathBuf, Vec<u8>)> = None;
     match action {
         ChatAction::Rename { title } => {
             let title = title.trim();
@@ -1189,11 +1255,32 @@ async fn chat_action(
             if chat.model != provider {
                 continuity::snapshot(&app, chat, "Model handoff")
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                if chat.model_id.is_some() {
+                    let registry = app.engine.native_registry();
+                    if registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                        .as_ref().is_some_and(|owner| owner["surface"] == "terminal")
+                    {
+                        return Err(error(StatusCode::CONFLICT, "This Pi session is open in the terminal. Take over before changing its model."));
+                    }
+                    if let Ok(directory) = registry.directory(&id) {
+                        let path = directory.join("agent-model.json");
+                        match fs::read(&path) {
+                            Ok(bytes) => {
+                                fs::remove_file(&path).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                                removed_model_binding = Some((path, bytes));
+                            }
+                            Err(problem) if problem.kind() == io::ErrorKind::NotFound => {},
+                            Err(problem) => return Err(error(StatusCode::CONFLICT, problem.to_string())),
+                        }
+                    }
+                    chat.model_id = None;
+                }
             }
             chat.model = provider;
         }
         ChatAction::Role { role } => chat.role = role,
         ChatAction::Mode { mode } => chat.mode = mode,
+        ChatAction::Model { .. } => unreachable!("model selection handled before locking"),
         ChatAction::Pin { pinned } => chat.pinned = pinned,
         ChatAction::Archive { archived } => chat.archived = archived,
     }
@@ -1206,24 +1293,35 @@ async fn chat_action(
             } else { None }
         }).collect()
     } else { vec![] };
-    if let Err(error) = save(&app, &mut data) {
+    if let Err(problem) = save(&app, &mut data) {
         let chat = &mut data.chats[index];
         (
             chat.title,
             chat.custom_title,
             chat.model,
+            chat.model_id,
             chat.role,
             chat.pinned,
             chat.archived,
             chat.mode,
         ) = previous;
         for (index, permission) in previous_run_permissions { data.runs[index].permission = permission; }
-        return Err(error);
+        if let Some((path, bytes)) = removed_model_binding {
+            continuity::atomic(&path, &bytes).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The provider change could not be saved or rolled back."))?;
+        }
+        return Err(problem);
     }
     let chat = &data.chats[index];
-    Ok(Json(
-        json!({"chat":{"title":chat.title,"pinned":chat.pinned,"archived":chat.archived,"mode":chat.mode}}),
-    ))
+    let response = json!({"chat":{"title":chat.title,"pinned":chat.pinned,"archived":chat.archived,"mode":chat.mode}});
+    drop(data);
+    if removed_model_binding.is_some() {
+        let registry = app.engine.native_registry();
+        if let Some(owner) = registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))? {
+            teams::request_model_reload(&registry, &id, &owner)
+                .map_err(|reason| error(StatusCode::CONFLICT, format!("Provider saved, but Pi could not be restarted: {reason}")))?;
+        }
+    }
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -1251,6 +1349,15 @@ async fn send(
     Json(input): Json<Input>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let change_provider = {
+        let data = app.data.lock().await;
+        data.chats.iter().find(|chat| chat.id == id)
+            .is_some_and(|chat| !chat.busy && chat.model_id.is_some() && chat.model != input.chat_model)
+    };
+    if change_provider {
+        let _ = chat_action(State(Arc::clone(&app)), Path(id.clone()), headers,
+            Json(ChatAction::Provider { provider: input.chat_model.clone() })).await?;
+    }
     background::listen(&app);
     deliver_message(app, id, input, false).await
 }

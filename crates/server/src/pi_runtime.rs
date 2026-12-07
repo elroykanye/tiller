@@ -467,6 +467,7 @@ pub(super) async fn history(
         .unwrap_or(source.messages.len());
     let branch = tiller_core::Chat {
         mode: source.mode,
+        model_id: source.model_id.clone(),
         agent_parent:None, agent_kind:None,
         role: Default::default(),
         created_at_ms: Some(super::evidence_now()),

@@ -266,6 +266,8 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     pub busy: bool,
     pub messages: Vec<Message>,
     #[serde(default)]
