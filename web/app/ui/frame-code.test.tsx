@@ -64,6 +64,21 @@ describe('the Code tab (audit #11)', () => {
     expect(await within(panel).findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
   });
 
+  it('keeps the selected file when returning from conversation', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
+    const views = screen.getByRole('tablist', { name: 'Task views' });
+    await user.click(within(views).getByRole('tab', { name: /Code/ }));
+    await screen.findByRole('textbox', { name: 'Editing src/app.ts' });
+    await user.click(screen.getByText('Browse folders'));
+    await user.click(await screen.findByRole('button', { name: 'README.md' }));
+    expect(await screen.findByRole('heading', { name: 'Readme' })).toBeInTheDocument();
+    await user.click(within(views).getByRole('tab', { name: /Conversation/ }));
+    await user.click(within(views).getByRole('tab', { name: /Code/ }));
+    expect(screen.getByRole('tab', { name: 'README.md' })).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('opens a sidebar file and a content search result in the editor at its line', async () => {
     serve();
     const user = userEvent.setup();

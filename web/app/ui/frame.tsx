@@ -418,7 +418,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           </>)}
           {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={view !== 'code' || !projectId || (mainMode === 'board' && !!team)}>
             {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
-            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={view === 'code' && !(mainMode === 'board' && team) ? editorRequest?.path ?? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
+            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
           </div>}
         </main>
 
