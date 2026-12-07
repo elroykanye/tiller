@@ -18,7 +18,7 @@ export function useWorkspacePreference(): [WorkspaceKind, (value: WorkspaceKind)
 }
 
 export function WorkspaceSwitcher({ value, onChange }: { value: WorkspaceKind; onChange: (value: WorkspaceKind) => void }) {
-  return <label>Workspace <select className="c-field" aria-label="Workspace" value={value} onChange={(event) => onChange(event.target.value as WorkspaceKind)}>
+  return <label><span className="c-sr">Workspace</span><select className="c-field" aria-label="Workspace" value={value} onChange={(event) => onChange(event.target.value as WorkspaceKind)}>
     <option value="developer">Developer</option><option value="student">Student</option><option value="researcher">Researcher</option>
   </select></label>;
 }
