@@ -18,9 +18,9 @@ it('keeps review comments with the task and marks them sent only after acceptanc
   await user.click(screen.getByRole('button', { name: 'Add comment' }));
   await user.click(tab(/Conversation/)); await user.click(tab(/Changes/));
   expect(screen.getByText('Please check this')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Send 1 to agent' }));
+  await user.click(screen.getByRole('button', { name: 'Send 1 to the agent' }));
   expect(send).toHaveBeenCalledWith(task.id, expect.stringContaining('Please check this'));
-  expect(await screen.findByText(/new line 1 · Sent/)).toBeInTheDocument();
+  expect(await screen.findByText('· Sent')).toBeInTheDocument();
 });
 it('keeps unsent review comments after a send failure and does not put them on another task', async () => {
   const send = vi.fn().mockRejectedValue(new Error('Offline')); const user = userEvent.setup();
@@ -28,9 +28,9 @@ it('keeps unsent review comments after a send failure and does not put them on a
   const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
   await user.click(tab(/Changes/)); await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
   await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Keep me'); await user.click(screen.getByRole('button', { name: 'Add comment' }));
-  await user.click(screen.getByRole('button', { name: 'Send 1 to agent' }));
+  await user.click(screen.getByRole('button', { name: 'Send 1 to the agent' }));
   expect(await screen.findByText(/Review comments were not sent: Offline/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Send 1 to agent' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Send 1 to the agent' })).toBeEnabled();
   const tasks = within(screen.getByRole('navigation', { name: 'Tasks' }));
   await user.click(tasks.getByRole('button', { name: /Bundle PNG icon/ })); await user.click(tab(/Changes/));
   expect(screen.queryByText('Keep me')).not.toBeInTheDocument();
@@ -49,4 +49,22 @@ it('restores unsent review comments after the workspace is reopened', async () =
   render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={routes} />);
   await user.click(tab());
   expect(await screen.findByText('Survive restart')).toBeInTheDocument();
+});
+
+// The Comments side panel (prototype panel 'comments'): the task's review comments with where each one is, or a note
+// saying how to add one; never a "coming" placeholder (Manager run 4 item 1).
+it('lists the task review comments in the Comments side panel', async () => {
+  const user = userEvent.setup();
+  render(<CalmFrame workspace={sampleWorkspace} changes={changes} routes={{ onSend: vi.fn() }} />);
+  const rail = within(screen.getByRole('toolbar', { name: 'Panels' }));
+  await user.click(rail.getByRole('button', { name: 'Comments' }));
+  const side = () => screen.getByRole('complementary', { name: 'Side panel' });
+  expect(side()).toHaveTextContent('No review comments yet. Click a line in Changes to add one.');
+  expect(side()).not.toHaveTextContent('Coming in this build');
+  await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Changes/ }));
+  await user.click(screen.getByRole('button', { name: 'Comment on new line 1' }));
+  await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Rename it');
+  await user.click(screen.getByRole('button', { name: 'Add comment' }));
+  expect(side()).toHaveTextContent('a.ts · new line 1');
+  expect(side()).toHaveTextContent('YouRename it · Draft');
 });

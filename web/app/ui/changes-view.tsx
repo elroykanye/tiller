@@ -2,7 +2,7 @@
 // The Changes tab (prototype review.png): the files the task edited, verified by Pi, beside the selected file's diff.
 // A task ready for review gets Accept and Return, sent as review_task. Neither merges a branch, so nothing here says
 // merge; without a review route both stay disabled and say why.
-import { useId, useState } from 'react';
+import { Fragment, useId, useState, type ReactNode } from 'react';
 import { GitBranch } from 'lucide-react';
 import type { TaskChanges } from './changes';
 import { NOT_CONNECTED } from './chat';
@@ -10,6 +10,20 @@ import type { DiffFile, DiffLine } from './conversation';
 
 export type ReviewComment = { id: string; path: string; oldLine: number | null; newLine: number | null; lineText: string; text: string; sent: boolean };
 export type CommentAnchor = Omit<ReviewComment, 'id' | 'sent' | 'text'>;
+
+const onLine = (c: { oldLine: number | null; newLine: number | null }, line: DiffLine) => c.oldLine === line.old && c.newLine === line.new;
+const lineName = (c: { oldLine: number | null; newLine: number | null }) => (c.newLine != null ? `new line ${c.newLine}` : `old line ${c.oldLine}`);
+
+/** One saved review comment (prototype commentBox): who wrote it, the text, and whether it went to the agent. */
+export function CommentBox({ comment, onDelete, busy = false, where = false }: { comment: ReviewComment; onDelete?: (id: string) => void; busy?: boolean; where?: boolean }) {
+  return (
+    <div className="c-lc">
+      {where && <p className="c-meta">{comment.path} · {lineName(comment)}</p>}
+      <span className="c-lc-who">You</span>{comment.text} <span className="c-meta">· {comment.sent ? 'Sent' : 'Draft'}</span>
+      {!comment.sent && onDelete && <button className="c-btn c-btn-ghost c-lc-del" type="button" disabled={busy} aria-label="Delete comment" onClick={() => onDelete(comment.id)}>Delete</button>}
+    </div>
+  );
+}
 
 export const FILE_LETTER = { modified: 'M', added: 'A', deleted: 'D' } as const;
 
@@ -35,6 +49,27 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
   const at = Math.min(picked, Math.max(files.length - 1, 0));
   const file = files[at];
   const move = (d: number) => setPicked(Math.max(0, Math.min(files.length - 1, at + d)));
+  const closeForm = () => { setAnchor(null); setCommentText(''); };
+  // Saved comments and the open form sit inside the diff, right under their line (prototype renderReview).
+  const below = (line: DiffLine): ReactNode => <>
+    {comments.filter((c) => c.path === file?.path && onLine(c, line)).map((c) => (
+      <div key={c.id} role="row" className="c-diff-cmt"><div role="cell"><CommentBox comment={c} onDelete={onDeleteComment} busy={sendingComments} /></div></div>
+    ))}
+    {anchor && anchor.path === file?.path && onLine(anchor, line) && (
+      <div role="row" className="c-diff-cmt"><div role="cell">
+        <div className="c-lc" role="group" aria-label="New line comment">
+          <textarea className="c-field" aria-label="Comment" autoFocus placeholder={`Comment on line ${anchor.newLine ?? anchor.oldLine}…`} value={commentText}
+            onChange={(event) => setCommentText(event.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeForm(); } }} />
+          <div className="c-lc-acts">
+            <button className="c-btn c-btn-ghost" type="button" onClick={closeForm}>Cancel</button>
+            <button className="c-btn c-btn-primary" type="button" disabled={!commentText.trim()} onClick={() => { if (onAddComment && commentText.trim()) onAddComment({ ...anchor, text: commentText.trim() }); closeForm(); }}>Add comment</button>
+          </div>
+        </div>
+      </div></div>
+    )}
+  </>;
+  const lines = file ? file.edits.flatMap((d) => d.lines) : [];
+  const stray = file ? comments.filter((c) => c.path === file.path && !lines.some((l) => onLine(c, l))) : [];
 
   return (
     <div>
@@ -42,7 +77,7 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
         // The engine's totals can arrive before the session is read; then say so rather than contradict them.
         <p className="c-empty">{applied ? `${applied}. Their diffs have not been read yet.` : 'No verified edits in this task yet.'}</p>
       ) : (
-        <div className="c-settings">
+        <div className="c-settings c-review">
           <div>
             <h2 className="c-group-label">Files</h2>
             <ul className="c-palette-list" role="listbox" aria-label="Changed files" tabIndex={0} aria-activedescendant={`${why}-f${at}`}
@@ -66,7 +101,9 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               {branch && <span className="c-chip"><GitBranch size={13} aria-hidden="true" />{branch}</span>}
               {file.edits.length > 1 && <span className="c-meta">{file.edits.length} edits</span>}
             </div>
-            {file.edits.map((d, i) => <ReviewDiff key={i} file={d} onSelect={onAddComment ? (line) => { setAnchor({ path: file.path, oldLine: line.old, newLine: line.new, lineText: line.text }); setCommentText(''); } : undefined} />)}
+            {file.edits.map((d, i) => <ReviewDiff key={i} file={d} below={below}
+              onSelect={onAddComment ? (line) => { setAnchor({ path: file.path, oldLine: line.old, newLine: line.new, lineText: line.text }); setCommentText(''); } : undefined} />)}
+            {stray.length > 0 && <div className="c-lc-stray" aria-label="Comments on lines no longer in this diff">{stray.map((c) => <CommentBox key={c.id} comment={c} onDelete={onDeleteComment} busy={sendingComments} where />)}</div>}
             {file.uncaptured > 0 && (
               <p className="c-card-head c-meta">
                 {file.uncaptured === 1 ? 'This edit was verified, but its patch was not captured' : `${file.uncaptured} edits were verified, but their patch was not captured`}
@@ -76,25 +113,19 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
           </div>
         </div>
       )}
-      {anchor && <div className="c-card" role="group" aria-label="New line comment">
-        <p className="c-meta">{anchor.path} · {anchor.newLine != null ? `new line ${anchor.newLine}` : `old line ${anchor.oldLine}`}</p>
-        <label>Comment <textarea className="c-field" value={commentText} onChange={(event) => setCommentText(event.target.value)} /></label>
-        <button className="c-btn" type="button" disabled={!commentText.trim()} onClick={() => { if (onAddComment && commentText.trim()) onAddComment({ ...anchor, text: commentText.trim() }); setAnchor(null); setCommentText(''); }}>Add comment</button>
-        <button className="c-btn" type="button" onClick={() => { setAnchor(null); setCommentText(''); }}>Cancel</button>
-      </div>}
-      {comments.length > 0 && <section aria-label="Review comments"><h2>Review comments</h2>{comments.map((comment) => <article key={comment.id} className="c-card">
-        <p className="c-meta">{comment.path} · {comment.newLine != null ? `new line ${comment.newLine}` : `old line ${comment.oldLine}`} · {comment.sent ? 'Sent' : 'Draft'}</p>
-        <p>{comment.text}</p>{!comment.sent && onDeleteComment && <button className="c-btn" type="button" disabled={sendingComments} onClick={() => onDeleteComment(comment.id)}>Delete comment</button>}
-      </article>)}{drafts.length > 0 && <button className="c-btn" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to agent</button>}</section>}
-      {reviewing && (
+      {(reviewing || drafts.length > 0) && (
+        // The review bar (prototype .rbar): drafts ready to send replace Accept as the primary action, as in the prototype.
         <div className="c-card-foot" role="group" aria-label="Review">
-          <span className="c-meta">Ready for review. Return sends it back for another pass.</span>
+          <span className="c-meta">{drafts.length > 0
+            ? <><b className="c-lc-count">{drafts.length} comment{drafts.length === 1 ? '' : 's'}</b> ready to send</>
+            : 'Ready for review. Return sends it back for another pass.'}</span>
           <span className="c-crow-fill" />
-          {(['Return for another pass', 'Accept'] as const).map((label) => (
+          {(reviewing ? (drafts.length > 0 ? ['Return for another pass'] as const : ['Return for another pass', 'Accept'] as const) : []).map((label) => (
             <button key={label} type="button" className={`c-btn${label === 'Accept' ? ' c-btn-primary' : ' c-btn-ghost'}`} disabled={!onReview}
               aria-describedby={onReview ? undefined : why} data-tip={onReview ? undefined : NOT_CONNECTED}
               onClick={() => onReview?.(label === 'Accept')}>{label}</button>
           ))}
+          {drafts.length > 0 && <button className="c-btn c-btn-primary" type="button" disabled={!onSendComments || sendingComments} onClick={onSendComments}>Send {drafts.length} to the agent</button>}
           {!onReview && <span id={why} className="c-sr">{NOT_CONNECTED}</span>}
         </div>
       )}
@@ -102,12 +133,12 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
   );
 }
 
-function ReviewDiff({ file, onSelect }: { file: DiffFile; onSelect?: (line: DiffLine) => void }) {
+function ReviewDiff({ file, onSelect, below }: { file: DiffFile; onSelect?: (line: DiffLine) => void; below?: (line: DiffLine) => ReactNode }) {
   return <div className="c-diff" role="table" aria-label={`Diff of ${file.path}`}>
-    {file.lines.map((line, index) => <div key={index} role="row" className={`c-diff-line c-diff-${line.kind}`} data-kind={line.kind}>
+    {file.lines.map((line, index) => <Fragment key={index}><div role="row" className={`c-diff-line c-diff-${line.kind}`} data-kind={line.kind}>
       <span role="cell" className="c-diff-n">{line.old ?? ''}</span><span role="cell" className="c-diff-n">{line.new ?? ''}</span>
       <span role="cell" className="c-diff-sign">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ''}</span>
       <span role="cell" className="c-diff-text">{line.text || ' '}{onSelect && <button type="button" className="c-btn" aria-label={`Comment on ${line.new != null ? `new line ${line.new}` : `old line ${line.old}`}`} onClick={() => onSelect(line)}>+</button>}</span>
-    </div>)}
+    </div>{below?.(line)}</Fragment>)}
   </div>;
 }

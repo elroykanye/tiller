@@ -30,7 +30,8 @@ describe('the rail', () => {
     expect(within(rail()).queryByRole('button', { name: 'Integrations' })).toBeNull();
   });
 
-  it.each(['Comments', 'Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
+  // Comments is a real panel now (frame-review-comments.test.tsx); Preview is the one slot left.
+  it.each(['Preview'])('opens %s as a slot that says it is coming in this build', async (name) => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={ws} />);
     await user.click(within(rail()).getByRole('button', { name }));

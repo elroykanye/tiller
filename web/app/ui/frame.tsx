@@ -27,7 +27,7 @@ import dynamic from 'next/dynamic';
 import { ProjectFileTree } from './file-tree';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
-import { ChangesView, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
+import { ChangesView, CommentBox, FILE_LETTER, FileCounts, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { request } from '../../lib/runner';
 import { UsagePanel } from './usage-panel';
@@ -61,7 +61,7 @@ export const PANELS = [
   { key: 'preview', label: 'Preview', icon: Globe },
 ] as const;
 /** Panels whose content is still being built (by the in-task stream): the slot says so rather than showing a mock. */
-const COMING: ReadonlySet<string> = new Set(['comments', 'preview']);
+const COMING: ReadonlySet<string> = new Set(['preview']);
 type PanelKey = (typeof PANELS)[number]['key'];
 
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
@@ -685,6 +685,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               ) : panel === 'changes' && current && applied
                 ? <p className="c-meta">{applied}</p>
                 : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
+                : panel === 'comments' ? (currentComments.length
+                  ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
+                  : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
                 : COMING.has(panel) ? <p className="c-meta">Coming in this build.</p>
                 : panel === 'usage' ? <UsagePanel />
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
