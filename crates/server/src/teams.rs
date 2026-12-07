@@ -1605,7 +1605,7 @@ fn team_git_review(mode: &str, command_rule: &str) -> Result<bool, String> {
     }
 }
 
-pub(super) fn effect(
+pub(super) async fn effect(
     app: &App,
     session: &str,
     tool: &str,
@@ -1725,11 +1725,19 @@ pub(super) fn effect(
             return Ok(Some(json!({"allowed":true})));
         }
         if matches!(tool, "edit" | "write") {
-            if !path.is_some_and(|p| FsPath::new(p).starts_with(cwd))
-                || lane["mode"] == "plan_first"
-                || team["rules"]["routine"] == "never"
+            if lane["mode"] == "plan_first" || team["rules"]["routine"] == "never"
             {
                 return Err("This team assignment cannot edit that path".into());
+            }
+            let path=path.ok_or("This team assignment requires an edit path")?;
+            if !FsPath::new(path).starts_with(cwd) {
+                let project=fs::read_to_string(dir.join("project-id")).map_err(|_|"The lane has no project binding")?;
+                let data=app.data.lock().await;
+                let selected=data.projects.iter().find(|p|p.id==project && !p.archived && p.backup_folder.is_none() && FsPath::new(&p.root)==cwd)
+                    .ok_or("The lane project is no longer open")?;
+                let grant=project_roots::find(app,selected,FsPath::new(path),true)
+                    .ok_or("The additional folder has no edit grant for this path")?;
+                return Ok(Some(json!({"allowed":true,"review_required":true,"root":grant})));
             }
             return Ok(Some(
                 json!({"allowed":true,"review_required":lane["mode"]=="ask_edits" || team["rules"]["routine"]=="ask",

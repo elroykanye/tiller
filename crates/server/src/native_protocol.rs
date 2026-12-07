@@ -715,7 +715,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     let team_lane = registry.directory(source).ok().and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|binding| binding["lane"].is_string());
     let team_npm_hash=if op=="prepare_npm_dependencies" && team_lane {
-        let policy=super::teams::effect(app,source,"prepare_npm_dependencies",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd)?
+        let policy=super::teams::effect(app,source,"prepare_npm_dependencies",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd).await?
             .ok_or("The team dependency policy is unavailable")?;
         let context=&policy["approval_context"];
         let hash=context["sha256"].as_str().ok_or("The lockfile fingerprint is unavailable")?;
@@ -734,7 +734,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     {
         return Err("Enter a command without protected content.".into());
     }
-    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd)? {
+    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd).await? {
         if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
         return Ok(result);
     }
