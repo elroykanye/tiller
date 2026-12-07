@@ -19,6 +19,8 @@ export interface TeamsClient {
   sendChat?(chatId: string, message: ChatMessage): Promise<unknown>;
   /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
   cancelRun?(runId: string): Promise<unknown>;
+  /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
+  piVersion?(): Promise<string | null>;
 }
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
@@ -51,5 +53,6 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
+    piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
   };
 }

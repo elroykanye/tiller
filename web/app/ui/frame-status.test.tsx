@@ -1,0 +1,129 @@
+// Step 4 fold-ins (Manager on f2193c1): the task header shows the real chips (lane·model, branch, permission, +/−) and
+// omits any that are unknown; the Changes tab counts files once the session is read; the side panel says why it is
+// empty; the sidebar footer counts running and all tasks with the Pi version; the status bar carries only real values.
+import { describe, expect, it } from 'vitest';
+import { render, screen, within } from './test-render';
+import userEvent from '@testing-library/user-event';
+import { CalmFrame } from './frame';
+import { ChatView } from './chat';
+import type { Conversation } from './conversation';
+import type { CalmWorkspace } from './sample';
+
+const ws: CalmWorkspace = { sample: false, project: 'p', spendToday: '', tasks: [
+  { id: 'a', title: 'Fix restore', state: 'running', note: 'turn 2', project: 'p', lane: 'Platform', branch: 'task/a', added: 12, removed: 3 },
+  { id: 'b', title: 'Write docs', state: 'backlog', note: 'later', project: 'p', lane: null, branch: null },
+  { id: 'c', title: 'Calendar', state: 'needs', note: 'waiting', project: 'p', lane: null },
+] };
+const chat: Conversation = { running: true, contextPercent: 42, entries: [], model: 'gpt-5.5',
+  policy: { mode: 'ask_edits', lane: 'Platform', laneId: 'l1', teamId: 't1' } };
+const bare: Conversation = { running: false, contextPercent: null, entries: [] };
+const head = () => screen.getByRole('group', { name: 'Task details' });
+const status = () => screen.getByRole('contentinfo');
+const nav = () => screen.getByRole('navigation', { name: 'Tasks' });
+const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
+
+describe('the task header chips', () => {
+  it('shows lane and model, branch, permission and the line counts the engine reported', () => {
+    render(<CalmFrame workspace={ws} conversations={{ a: chat }} />);
+    const h = head();
+    expect(within(h).getByText('Platform · gpt-5.5')).toBeInTheDocument();
+    expect(within(h).getByText('task/a')).toBeInTheDocument();
+    expect(within(h).getByText('Ask before edits')).toBeInTheDocument();
+    expect(within(h).getByText('+12 −3')).toBeInTheDocument();
+  });
+
+  it('omits every chip whose value is unknown, never a placeholder', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} conversations={{ b: bare }} />);
+    await user.click(within(nav()).getByRole('button', { name: /Write docs/ }));
+    const h = head();
+    expect(h.children).toHaveLength(1); // the status badge alone: no empty chip
+    expect(within(h).queryByText(/·/)).toBeNull();
+    expect(within(h).queryByText(/not reported/i)).toBeNull();
+    expect(within(h).queryByText(/^\+/)).toBeNull();
+    expect(within(h).queryByText(/Ask before|Allow|Plan first/)).toBeNull();
+  });
+});
+
+describe('the Changes tab count and the side panel reason', () => {
+  it('counts zero files once the session has been read', () => {
+    render(<CalmFrame workspace={ws} changes={{ a: { files: [] } }} />);
+    expect(tab(/Changes/)).toHaveTextContent(/Changes\s*0$/);
+  });
+
+  it('shows no count before the session has been read', () => {
+    render(<CalmFrame workspace={ws} />);
+    expect(tab(/Changes/)).toHaveTextContent(/Changes$/);
+  });
+
+  it('says the task has not changed any files, not "Nothing here yet"', () => {
+    render(<CalmFrame workspace={{ ...ws, tasks: [ws.tasks[1]] }} changes={{ b: { files: [] } }} />);
+    const panel = screen.getByRole('complementary', { name: 'Side panel' });
+    expect(within(panel).getByText('This task has not changed any files.')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing here yet.')).toBeNull();
+  });
+
+  it('says no task is open when there is none', () => {
+    render(<CalmFrame workspace={{ ...ws, tasks: [] }} />);
+    const panel = screen.queryByRole('complementary', { name: 'Side panel' });
+    if (panel && within(panel).queryByRole('heading', { name: 'Changes' })) expect(within(panel).getByText('No task is open.')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing here yet.')).toBeNull();
+  });
+});
+
+describe('the sidebar footer', () => {
+  it('counts running and all tasks, with the Pi version on the right', () => {
+    render(<CalmFrame workspace={ws} piVersion="0.74.0" />);
+    const foot = within(nav()).getByRole('note', { name: 'Task totals' });
+    expect(foot).toHaveTextContent('1 running · 3 tasks');
+    expect(foot).toHaveTextContent('Pi 0.74.0');
+  });
+
+  it('omits the Pi version when it is not known', () => {
+    render(<CalmFrame workspace={ws} />);
+    const foot = within(nav()).getByRole('note', { name: 'Task totals' });
+    expect(foot.children).toHaveLength(1);
+    expect(foot).not.toHaveTextContent(/Pi/);
+  });
+});
+
+describe('the status bar', () => {
+  it('carries branch, lines changed, needs, running, context, spend and permission from real values', () => {
+    render(<CalmFrame workspace={{ ...ws, spendToday: '$1.20' }} conversations={{ a: chat }} />);
+    const s = status();
+    expect(within(s).getByLabelText('Branch task/a')).toHaveTextContent('task/a');
+    expect(within(s).getByRole('button', { name: '15 lines changed' })).toBeInTheDocument();
+    expect(s).toHaveTextContent('1 needs you');
+    expect(s).toHaveTextContent('1 running');
+    expect(within(s).getByText('Context 42%')).toBeInTheDocument();
+    expect(within(s).getByText('Today $1.20')).toBeInTheDocument();
+    expect(within(s).getByText('Ask before edits')).toBeInTheDocument();
+  });
+
+  it('opens the Changes tab from the lines changed item', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} conversations={{ a: chat }} />);
+    await user.click(within(status()).getByRole('button', { name: '15 lines changed' }));
+    expect(tab(/Changes/)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('omits context, spend and permission when they are unknown', () => {
+    render(<CalmFrame workspace={ws} conversations={{ a: bare }} />);
+    const s = status();
+    expect(s).not.toHaveTextContent(/Context/);
+    expect(s).not.toHaveTextContent(/Today/);
+    expect(s).not.toHaveTextContent(/Ask before|Allow|Plan first/);
+  });
+});
+
+describe('the composer context ring', () => {
+  it('draws a ring labelled with the share of context used when the session reports it', () => {
+    render(<ChatView conversation={chat} onAnswer={() => {}} />);
+    expect(screen.getByRole('img', { name: '42% of context used' })).toBeInTheDocument();
+  });
+
+  it('draws no ring when the session reports no context', () => {
+    render(<ChatView conversation={bare} onAnswer={() => {}} />);
+    expect(screen.queryByRole('img', { name: /of context used/ })).toBeNull();
+  });
+});

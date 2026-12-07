@@ -61,3 +61,15 @@ describe('solo run routes (audit #6)', () => {
     expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ action: 'cancel' });
   });
 });
+
+describe('the Pi version (sidebar footer)', () => {
+  it('reads the bundled Pi version from the Pi settings route, null when the engine names none', async () => {
+    const urls: string[] = [];
+    let body = '{"version":"0.74.0","settings":{}}';
+    const client = createTeamsClient(async (url) => { urls.push(String(url)); return new Response(body, { status: 200 }); });
+    expect(await client.piVersion!()).toBe('0.74.0');
+    expect(urls[0]).toBe('/api/settings/pi');
+    body = '{"version":null}';
+    expect(await client.piVersion!()).toBeNull();
+  });
+});
