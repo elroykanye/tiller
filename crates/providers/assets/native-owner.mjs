@@ -167,16 +167,17 @@ export default function nativeOwner(pi) {
   pi.on('session_before_fork',()=>({cancel:true}));
   pi.on('tool_call',async(event,ctx)=>{
     try {
-    let reviewRequired=false, commandReview=false, autoEdits=false;
+    let reviewRequired=false, commandReview=false, autoEdits=false, approvalContext;
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
     if (!['read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
-        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined},'gate:'+event.toolCallId);
+        const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined,tool_input:event.toolName==='prepare_npm_dependencies'?event.input:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
         commandReview=authorization.command_review_required===true;
         autoEdits=authorization.auto_edits===true;
+        approvalContext=authorization.approval_context;
         grant=authorization.root;
         if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
           commandRoots.set(event.toolCallId,authorization.command_roots);
@@ -190,8 +191,9 @@ export default function nativeOwner(pi) {
       if(!entry)return {block:true,reason:'A native history entry is required for approval.'};
       const id=randomUUID();
       const detail=event.toolName==='bash' ? event.input.command : JSON.stringify(event.input);
+      const contextDetail=approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
-        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,patch:'Approve '+event.toolName+':\n'+detail,requested_ms:Date.now()};
+        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
       if(!await askApproval(payload,ctx)){
         pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});
         return {block:true,reason:'Command denied or approval expired.'};

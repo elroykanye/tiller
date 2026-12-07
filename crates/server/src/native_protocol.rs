@@ -19,6 +19,42 @@ struct Call {
     args: Value,
 }
 
+fn approved_team_npm(directory:&FsPath,call:&Call,context:&Value)->Result<(),String> {
+    let folder=directory.join("approvals");
+    let files=fs::read_dir(&folder).map_err(|_|"Dependency approval is unavailable")?;
+    for file in files.flatten() {
+        let name=file.file_name().to_string_lossy().into_owned();
+        let Some(id)=name.strip_suffix(".closed.json").filter(|id|Uuid::parse_str(id).is_ok()) else {continue};
+        if !file.file_type().is_ok_and(|kind|kind.is_file()) {continue;}
+        let Ok(request)=fs::read(file.path()).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
+        if request["id"]!=id || request["session"]!=call.session || request["epoch"]!=call.epoch
+            || request["entry"]!=call.entry || request["tool"]!="prepare_npm_dependencies"
+            || request["call"]!=call.request || request["input"]!=call.args || request["approval_context"]!=*context {continue;}
+        let Ok(answer)=fs::read(folder.join(format!("{id}.answer.json"))).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
+        if answer["approved"]==true && answer["session"]==call.session && answer["entry"]==call.entry
+            && answer["epoch"]==call.epoch && (answer["id"].is_null() || answer["id"]==id) {return Ok(());}
+    }
+    Err("Approve this exact dependency request and lockfile before downloading packages.".into())
+}
+
+#[test]
+fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
+    let dir=tempfile::tempdir().unwrap();
+    let approvals=dir.path().join("approvals"); fs::create_dir(&approvals).unwrap();
+    let id=Uuid::new_v4().to_string();
+    let call=Call{v:1,session:"session".into(),epoch:"epoch".into(),entry:"entry".into(),operation:"prepare_npm_dependencies".into(),request:"tool-call".into(),args:json!({})};
+    let context=json!({"sha256":"hash","archives":0,"packages":[],"morePackages":false});
+    fs::write(approvals.join(format!("{id}.closed.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","tool":"prepare_npm_dependencies","call":"tool-call","input":{},"approval_context":context}).to_string()).unwrap();
+    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
+    assert!(approved_team_npm(dir.path(),&call,&context).is_ok());
+    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":false}).to_string()).unwrap();
+    assert!(approved_team_npm(dir.path(),&call,&context).is_err());
+    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
+    assert!(approved_team_npm(dir.path(),&call,&json!({"sha256":"changed"})).is_err());
+    let wrong=Call{request:"other-call".into(),..call};
+    assert!(approved_team_npm(dir.path(),&wrong,&context).is_err());
+}
+
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     let dir = app.runtime.join("native-v1");
     fs::DirBuilder::new()
@@ -678,6 +714,15 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     // metadata can lag a concurrent lane-mode edit, so it must not override it.
     let team_lane = registry.directory(source).ok().and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|binding| binding["lane"].is_string());
+    let team_npm_hash=if op=="prepare_npm_dependencies" && team_lane {
+        let policy=super::teams::effect(app,source,"prepare_npm_dependencies",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd)?
+            .ok_or("The team dependency policy is unavailable")?;
+        let context=&policy["approval_context"];
+        let hash=context["sha256"].as_str().ok_or("The lockfile fingerprint is unavailable")?;
+        let directory=registry.directory(source).map_err(|e|e.to_string())?;
+        approved_team_npm(&directory,&call,context)?;
+        Some(hash.to_owned())
+    }else{None};
     if op == "check_effect" && session_mode == tiller_core::ChatMode::Plan
         && !team_lane
         && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies"))
@@ -821,7 +866,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         }
         Some(assignment)
     } else { None };
-    if !read_only && (owner["permission"] != "project" || (!human_turn && !mediated_edit && !delegated_check && continuation.is_none())) {
+    if !read_only && (owner["permission"] != "project" || (!human_turn && !mediated_edit && !delegated_check && team_npm_hash.is_none() && continuation.is_none())) {
         return Err("This action requires a human turn with project permissions".into());
     }
     if !read_only && let Some(reason) = operations::held(app) {
@@ -937,7 +982,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     if op == "prepare_npm_dependencies" {
         let directory = registry.directory(source).map_err(|e| e.to_string())?;
-        if !human_turn || !session_profile_allows_bash(&directory)
+        if (!human_turn && team_npm_hash.is_none()) || !session_profile_allows_bash(&directory)
             || !session_profile_allows(&directory, op)
         {
             return Err("Preparing npm dependencies requires a human task with Bash access.".into());
@@ -958,7 +1003,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         } else {
             project::open_project_root(&session.cwd).map_err(|_|"The project folder could not be opened.")?
         };
-        return npm_dependencies::prepare(root,&directory,folder).await;
+        return npm_dependencies::prepare(root,&directory,folder,team_npm_hash.as_deref()).await;
     }
     let mut headers = HeaderMap::new();
     headers.insert(

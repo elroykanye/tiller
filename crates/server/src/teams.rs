@@ -807,7 +807,7 @@ async fn bind(
         // enforces the lane's current permission before every operation.
         tools.extend(["edit", "write"]);
         if environment != "docker" {
-            tools.extend(["git_inspect", "git_stage", "git_commit"]);
+            tools.extend(["git_inspect", "git_stage", "git_commit", "prepare_npm_dependencies"]);
         }
     }
     for (name, contents) in [
@@ -1669,6 +1669,14 @@ pub(super) fn effect(
         }
         if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
             return Ok(Some(json!({"allowed":true,"command_roots":[]})));
+        }
+        if tool=="prepare_npm_dependencies" && binding.environment.as_deref()!=Some("docker") {
+            if !matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits"|"ask_edits"))
+                || !matches!(team["rules"]["cmd"].as_str(),Some("manager"|"ask")) {return Err("This lane cannot prepare dependencies in its current mode or policy.".into());}
+            if !input["tool_input"]["root_id"].is_null() {return Err("Team dependency approval applies only to the lane's project folder.".into());}
+            let root=project::open_project_root(cwd).map_err(|_|"The lane project could not be opened")?;
+            let context=npm_dependencies::describe(&root)?;
+            return Ok(Some(json!({"allowed":true,"command_review_required":true,"approval_context":context})));
         }
         if matches!(tool,"git_stage"|"git_commit") && binding.environment.as_deref() != Some("docker") {
             let review=team_git_review(lane["mode"].as_str().unwrap_or(""),team["rules"]["cmd"].as_str().unwrap_or(""))?;
