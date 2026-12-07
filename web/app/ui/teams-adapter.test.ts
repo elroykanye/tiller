@@ -52,6 +52,14 @@ describe('workspaceFromSnapshot', () => {
     expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('~439k / 2M tokens');
   });
 
+  it('carries the measured budget numbers for the title-bar meter, and none without a team', () => {
+    const t = team();
+    t.budget = { day: '2026-12-06', used: 439_000, limit: 2_000_000, estimated: false };
+    expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).budget).toEqual({ used: 439_000, limit: 2_000_000, estimated: false });
+    const none = team(); none.budget = { day: '2026-12-06', used: 0, limit: 0, estimated: false };
+    expect(workspaceFromSnapshot({ ...snap(none), teams: [] }, { project: 'p', sample: true }).budget).toBeNull();
+  });
+
   it('formats token counts compactly', () => {
     expect(formatTokens(950)).toBe('950');
     expect(formatTokens(41_000)).toBe('41k');
@@ -287,5 +295,12 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(tasks(solo('a', { status: 'Checking', reviewPending: true }))).toMatchObject({ state: 'running', note: 'Solo · Checking · independent review running' });
     expect(tasks(solo('a', { status: 'Completed', review: 'Passed' }))).toMatchObject({ state: 'done', note: 'Solo · Completed · independent review passed' });
     expect(tasks(solo('a', { status: 'Blocked', review: 'Failed' }))).toMatchObject({ state: 'blocked', note: 'Solo · Blocked · independent review failed' });
+  });
+
+  // Manager on tour run 2 frame 005: a patch waiting for a person to apply it is "Ready to review" (the prototype's group),
+  // never filed under Blocked.
+  it('files a run that is ready to apply under Ready to review, with the engine word as its note', () => {
+    const tasks = (s: SoloTask) => workspaceFromSnapshot(snapshot(s), { project: 'p', sample: false }).tasks[0];
+    expect(tasks(solo('a', { status: 'Ready to apply' }))).toMatchObject({ state: 'review', note: 'Solo · Ready to apply' });
   });
 });

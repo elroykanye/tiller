@@ -34,10 +34,11 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
 // A solo task is a project run outside any team; its engine status word decides the state and is shown as its note.
 const SOLO: Record<string, TaskState> = {
   Queued: 'queued', Running: 'running', Checking: 'running', Delivering: 'running', Paused: 'paused', Blocked: 'blocked',
-  Completed: 'done', Imported: 'done', Cancelled: 'stopped',
+  'Ready to apply': 'review', Completed: 'done', Imported: 'done', Cancelled: 'stopped',
 };
 // A solo run's review is the engine's own independent review, not one a person answers: the note says whether it is
-// running or how it ended, and the task is never put in Ready to review (audit 4a4824d #6).
+// running or how it ended (audit 4a4824d #6). A patch waiting for a person to apply it is Ready to review (the
+// prototype's group; Manager on tour run 2), whatever the automatic review said.
 function soloView(solo: SoloTask, project: string): CalmTask {
   const state = SOLO[solo.status] ?? 'blocked';
   const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
@@ -77,7 +78,8 @@ export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: strin
   const limit = snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
   const estimated = snapshot.teams.some((t) => t.budget.estimated);
   const spendToday = snapshot.teams.length ? `${estimated ? '~' : ''}${formatTokens(used)} / ${formatTokens(limit)} tokens` : '';
-  return { sample: opts.sample, project: opts.project, tasks, spendToday };
+  const budget = snapshot.teams.length ? { used, limit, estimated } : null;
+  return { sample: opts.sample, project: opts.project, tasks, spendToday, budget };
 }
 
 export type SessionRef = { projectId: string; sessionId: string };
