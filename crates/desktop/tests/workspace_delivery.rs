@@ -107,6 +107,11 @@ fn conversational_team_chats_then_builds_without_a_plan_gate() {
 }
 
 #[test]
+fn failed_lane_pi_turn_is_visible_in_team_channel() {
+    run_managed_chat_fixture("failed_lane_pi_turn_is_visible_in_team_channel", ManagedFixture::TeamFailure);
+}
+
+#[test]
 fn projectless_task_runs_in_real_pi_without_fixture_files() {
     run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
 }
@@ -143,6 +148,7 @@ fn manager_plan_mode_requires_approval_before_dispatch() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TeamFailure,
     ManagerPlan,
     TeamAdopt,
     ModelChoice,
@@ -241,12 +247,15 @@ export default pi => {{
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
+                if matches!(scenario, ManagedFixture::Team | ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamModes | ManagedFixture::TeamConcurrent | ManagedFixture::TeamAdopt | ManagedFixture::ManagerPlan) {
                     let invoked = |name: &str| messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
                         .any(|c|c["function"]["name"]==name);
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if scenario == ManagedFixture::TeamFailure && assignment {
+                        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"Fixture provider rejected lane request","type":"invalid_request_error"}}))).into_response();
+                    }
                     if scenario == ManagedFixture::ManagerPlan && !assignment && latest.contains("Build a hello world") {
                         if !invoked("team_action") {
                             return fixture_completion(messages.len(),Some(("team_action",json!({"operation":"assign","laneId":"unused","taskId":"unused"}))),"").into_response();
@@ -295,7 +304,7 @@ export default pi => {{
                             return fixture_completion(messages.len(),Some(("write",json!({"path":"hello-world.html","content":PAGE}))),"").into_response();
                         }
                     }
-                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
+                    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamAdopt) && !assignment && latest.contains("Hello manager") {
                         return fixture_completion(messages.len(),None,"Hello from manager.").into_response();
                     }
                     if scenario == ManagedFixture::TeamAdopt && !assignment && latest.contains("Hello lane") {
@@ -655,8 +664,8 @@ export default pi => {{
         server.abort();
         return;
     }
-    if scenario == ManagedFixture::TeamChat {
-        conversational_team_fixture(&router,root).await;
+    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure) {
+        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure).await;
         server.abort();
         return;
     }
@@ -1675,7 +1684,7 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     }).await.expect("Pi did not record both denied and allowed writes");
 }
 
-async fn conversational_team_fixture(router: &Router, root: &std::path::Path) {
+async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool) {
     let folder = root.join("conversation-project");
     fs::create_dir(&folder).unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
@@ -1724,6 +1733,12 @@ async fn conversational_team_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(planned["state"],"active");
     assert_eq!(planned["plan"]["approval"],"automatic");
     fs::write(root.join("approved-task"), planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
+    if failure {
+        let failed = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|item|
+            item["from"]==team["lanes"][0]["session"]["id"] && item["kind"]=="error" && item["text"].as_str().is_some_and(|text|text.contains("Fixture provider rejected lane request")))).await;
+        assert!(failed["channel"].as_array().unwrap().iter().any(|item|item["kind"]=="error" && item["entryId"].is_string()));
+        return;
+    }
     let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
     assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(), PAGE);
     assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
