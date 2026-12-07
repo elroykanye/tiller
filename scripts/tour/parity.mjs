@@ -23,14 +23,18 @@ export const PARITY = [
   // The New team wizard opens from the board, so Tiller draws the board behind it where the prototype draws a task
   // (Manager, 7 Dec: accepted by design). The task-view rows and the side panel are not compared on the wizard screens.
   ['main', 'main pane', { root: true }, { root: true }, { except: /^wizard-/ }],
-  ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }],
-  ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }, { except: /^wizard-/ }],
+  // A frame tagged no-task is the chats home with no task open (TILLER-SPEC-0.1.0 row 1), compared with the prototype's
+  // task view for its sidebar only (tour step "group by Status", frame 008 viewed 7 Dec): the task-view rows are skipped.
+  ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }, { unless: ['no-task'] }],
+  ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }, { except: /^wizard-/, unless: ['no-task'] }],
   // Changes tab x (native 8894d55, frame 009): the Conversation tab before it has equal padding (12/12), icon (16) and
   // gap (7) on both sides; its text draws 87.98 natively against 86.36 in the prototype (Range rect), +1.62 from the layout
   // engine. The other 1px of the 2.6 was ours (pane dividers outside the panes) and is fixed. tol x 2 so a new 1px
   // regression on top of the engine's 1.62 still flags (Manager 7 Dec).
-  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }, { except: /^wizard-/, tol: { x: 2 } }],
-  ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }, { except: /^wizard-/ }],
+  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }, { except: /^wizard-/, tol: { x: 2 }, unless: ['no-task'] }],
+  // A backlog task has not started, so it shows "Not started yet" and no composer: accepted by design (Manager, 7 Dec;
+  // frames 029 and 033 viewed). The tour tags a backlog task's frame with the backlog check.
+  ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }, { except: /^wizard-/, unless: ['no-task', 'backlog'] }],
   ['rail', 'side panel', { root: true }, { root: true }, { except: /^wizard-/ }],
   ['rail', 'rail strip', { path: '.strip' }, { cls: 'strip' }],
   ['rail', 'panel heading', { path: '.panel-h > span' }, { tag: /^h[1-6]$/ }, { except: /^wizard-/ }],
@@ -73,8 +77,9 @@ export const PIXEL_RULES = [
 export const pixelRule = (prototype, region) => PIXEL_RULES.find((r) => r.region === region && r.screens.test(prototype ?? '')) ?? null;
 
 /** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
- *  prototype screens it matches. */
-export const applies = (opts, frame) => (!opts?.only || (frame.checks ?? []).includes(opts.only)) && !(opts?.except && opts.except.test(frame.prototype ?? ''));
+ *  prototype screens it matches, and `unless` skips frames tagged with any of its checks. */
+export const applies = (opts, frame) => (!opts?.only || (frame.checks ?? []).includes(opts.only)) && !(opts?.except && opts.except.test(frame.prototype ?? ''))
+  && !(opts?.unless ?? []).some((check) => (frame.checks ?? []).includes(check));
 /** A row's compare options on one prototype screen: its own, with that screen's byScreen entry over them. */
 export const optsFor = (opts, screen) => ({ ...(opts ?? {}), ...(opts?.byScreen?.[screen ?? ''] ?? {}) });
 export const matches = (v, m) => (m instanceof RegExp ? m.test(v ?? '') : v === m);

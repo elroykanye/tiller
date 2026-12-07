@@ -365,3 +365,11 @@ describe('a connector or key row (row 6)', () => {
     expect(ruleFor(css('look.css'), '.c-conn-item-text')).toMatch(/gap:/);
   });
 });
+
+describe('the New chat button', () => {
+  it('writes New chat on the teal fill in the theme’s on-teal ink, dark in dark mode as the prototype does (tour 42ba813: white vs rgb(20, 21, 20))', () => {
+    const rule = ruleFor(css('frame.module.css'), '.newTask');
+    expect(rule).toMatch(/color:\s*var\(--on-teal\)/);
+    expect(rule).not.toMatch(/color:\s*#/);
+  });
+});

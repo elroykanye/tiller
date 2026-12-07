@@ -163,3 +163,19 @@ test('a row can accept one measure on named screens only (byScreen), and keeps i
   assert.deepEqual(compare(p, a, (el) => el.style, optsFor(row[4], 'settings-look')), ['h 519 vs 531.5']);
   assert.deepEqual(compare(p, { ...a, box: { ...a.box, x: 260 } }, (el) => el.style, optsFor(row[4], 'settings-models')), ['x 260 vs 250']);
 });
+
+test('a frame with no task open (the chats home, tagged no-task) skips the task-view rows and keeps the sidebar ones', () => {
+  const row = (name) => PARITY.find(([, n]) => n === name)[4];
+  for (const name of ['task title', 'Conversation tab', 'Changes tab', 'composer']) {
+    assert.equal(applies(row(name), { prototype: 'task-chat', checks: ['no-task'] }), false, name);
+    assert.equal(applies(row(name), { prototype: 'task-chat', checks: [] }), true, name);
+  }
+  assert.equal(applies(row('grouping'), { prototype: 'task-chat', checks: ['no-task'] }), true);
+});
+
+test('a backlog task has no composer by design (Manager, 7 Dec), so only the composer row is skipped on it', () => {
+  const row = (name) => PARITY.find(([, n]) => n === name)[4];
+  assert.equal(applies(row('composer'), { prototype: 'task-chat', checks: ['backlog'] }), false);
+  assert.equal(applies(row('task title'), { prototype: 'task-chat', checks: ['backlog'] }), true);
+  assert.equal(applies(row('Conversation tab'), { prototype: 'task-chat', checks: ['backlog'] }), true);
+});

@@ -640,7 +640,8 @@ async function tourWalk() {
 
   // The sidebar groupings.
   for (const g of ['Project', 'Lane', 'Status']) {
-    await T.step(`group by ${g}`, () => T.click(radioLabel(nav(), g)), () => nav(), { prototype: g === 'Status' ? 'task-chat' : null });
+    // No task is open here (the chats home), so only the sidebar is compared with the prototype's task view (no-task).
+    await T.step(`group by ${g}`, () => T.click(radioLabel(nav(), g)), () => nav(), g === 'Status' ? { prototype: 'task-chat', checks: ['no-task'] } : { prototype: null });
   }
 
   // Every task and each of its views.
@@ -650,7 +651,10 @@ async function tourWalk() {
     const row = () => document.querySelector(`nav[aria-label="Tasks"] [data-task="${CSS.escape(id)}"]`);
     const title = (row()?.textContent || id).trim().replace(/\s+/g, ' ').slice(0, 40);
     const needs = /need|waiting/i.test(row()?.textContent || '');
-    await T.step(`task ${title}`, () => T.click(row()), () => q('main h1, main h2'), { mayNotChange: true, prototype: needs ? 'task-needs' : 'task-chat' });
+    // A backlog task has not started and shows no composer by design; its frame carries the backlog check (parity.mjs).
+    const backlog = row()?.querySelector('[data-state-word]')?.textContent.trim() === 'backlog';
+    await T.step(`task ${title}`, () => T.click(row()), () => q('main h1, main h2'),
+      { mayNotChange: true, prototype: needs ? 'task-needs' : 'task-chat', ...(backlog ? { checks: ['backlog'] } : {}) });
     for (const view of ['Changes', 'Code', 'Conversation']) {
       await T.step(`task ${title} ${view}`, () => T.click(tab(view)), () => q(`[role="tabpanel"][aria-label="${view}"]`) || q('[role="tabpanel"]'),
         { prototype: view === 'Changes' ? 'task-changes' : view === 'Code' ? 'task-code' : null });
