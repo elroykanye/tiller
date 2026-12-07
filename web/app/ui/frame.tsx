@@ -15,11 +15,16 @@ import { LanePanel } from './lane-panel';
 import { TeamWizard } from './wizard';
 import { TeamMenu } from './team-overlays';
 import { AddProjectForm } from './add-project';
-import { FilesPanel, IntegrationsPanel, SearchPanel, TerminalPanel } from './panels';
+import { IntegrationsPanel, SearchPanel } from './panels';
+import dynamic from 'next/dynamic';
+import { ProjectFileTree } from './file-tree';
 import { CalmSettings, type SettingsSection } from './settings';
 import type { TaskChanges } from './changes';
 import { ChangesView, FILE_LETTER, FileCounts } from './changes-view';
+import { CodeWorkspace } from './code-workspace';
 import type { Conversation, PermissionMode } from './conversation';
+const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
+
 export { Kbd, StateSymbol, TillerMark };
 
 export type Theme = 'light' | 'dark';
@@ -137,10 +142,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [grouping, setGrouping] = useState<Grouping>('status');
   const [currentId, setCurrentId] = useState(workspace.tasks[0]?.id ?? '');
   const [view, setView] = useState<View>('chat');
+  const [codeVisited, setCodeVisited] = useState(false);
+  const [lastCodeProject, setLastCodeProject] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelKey>('changes');
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
-  const [openPath, setOpenPath] = useState<string | null>(null);
+  const [editorRequest, setEditorRequest] = useState<{ path: string; line: number | null; nonce: number } | null>(null);
+  const [openEditorFiles, setOpenEditorFiles] = useState<Record<string, string[]>>({});
   const [messageRequest, setMessageRequest] = useState<{ laneId: string; nonce: number } | null>(null);
   const projectId = projects?.current ?? null;
   const hasProject = workspace.project !== '';
@@ -214,6 +222,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // The tab counts the files the body lists, from the same read; blank until the session is read.
   const changed = taskChanges.files.length;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
+  const openEditor = (path: string, line: number | null = null) => { setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
+  useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
   const chatRoutes = current ? {
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
@@ -232,6 +242,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
   // If the project closes while Code is showing, go back to the conversation rather than show a tab that is gone.
   useEffect(() => { if (!projectId) setView((v) => (v === 'code' ? 'chat' : v)); }, [projectId]);
+  useEffect(() => { if (view === 'code' && projectId) { setCodeVisited(true); setLastCodeProject(projectId); } }, [view, projectId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -335,16 +346,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               pendingEdits={team.pendingEdits ?? []} messageRequest={messageRequest}
               onAnswerEdit={(id, answer) => { if (routes.onAnswerEdit) { setLocalNotice(null); quiet(routes.onAnswerEdit(id, answer)); } else setLocalNotice('Sample data: nothing was sent.'); }} />
           ) : (<>
-          {!current && !empty && hasProject && (
+          {!current && !empty && hasProject && view !== 'code' && (
             <div className="c-main-body">
               <div className="c-empty">
                 <h1 className="c-headline">No tasks yet</h1>
                 <p>Start a task for this project, or open the Board to set up a team.</p>
                 <button type="button" className="c-btn c-btn-primary" onClick={() => openNewTask()}>New task</button>
+                {projectId && <button type="button" className="c-btn" onClick={() => setView('code')}>Open project files</button>}
               </div>
             </div>
           )}
-          {!current && empty && (
+          {!current && empty && view !== 'code' && (
             <div className="c-main-body">
               <div className="c-empty">
                 <h1 className="c-headline">{empty.title}</h1>
@@ -371,7 +383,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   {projectId && <button type="button" role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}><Code2 size={14} aria-hidden="true" />Code <Kbd>Ctrl \</Kbd></button>}
                 </div>
               </div>
-              <div className="c-main-body" role="tabpanel" aria-label={view === 'chat' ? 'Conversation' : view === 'changes' ? 'Changes' : 'Code'}>
+              <div className="c-main-body" role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                 {view === 'chat' && chats[current.id] ? (
                   <ChatView conversation={chats[current.id]} model={model}
                     modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
@@ -397,17 +409,17 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}
                     initialPath={pickedPath} />
-                ) : view === 'code' && projectId ? (
-                  // The first file the task changed (and that still exists), read from the project; Back to files is the chooser.
-                  <FilesPanel key={`${projectId}:${current.id}`} project={projectId}
-                    open={taskChanges.files.find((f) => f.status !== 'deleted')?.path ?? null} />
-                ) : (
+                ) : view === 'code' ? null : (
                   <p className="c-empty">{current.note}</p>
                 )}
               </div>
             </>
           )}
           </>)}
+          {codeVisited && (projectId || lastCodeProject) && <div className="c-main-body" role="tabpanel" aria-label="Code" hidden={view !== 'code' || !projectId || (mainMode === 'board' && !!team)}>
+            {!current && <button type="button" className="c-btn" onClick={() => setView('chat')}>Back</button>}
+            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={view === 'code' && !(mainMode === 'board' && team) ? editorRequest?.path ?? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} />
+          </div>}
         </main>
 
         <aside className="c-right" aria-label="Side panel">
@@ -435,9 +447,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 : panel === 'changes' ? <p className="c-meta">Nothing here yet.</p>
                 : panel === 'integrations' ? <IntegrationsPanel />
                 : !projectId ? <p className="c-meta">Add a project first.</p>
-                : panel === 'files' ? <FilesPanel key={projectId} project={projectId} open={openPath} />
-                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path) => { setOpenPath(path); setPanel('files'); }} />
-                : <TerminalPanel key={projectId} project={projectId} />}
+                : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => openEditor(path)} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
+                : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => openEditor(path, line)} />
+                : <InteractiveTerminal key={projectId} project={projectId} />}
             </div>
           </div>
           )}

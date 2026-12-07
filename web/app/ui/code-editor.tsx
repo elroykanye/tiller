@@ -12,7 +12,7 @@ import { MessageMarkdown } from './message-markdown';
 type EditorFile = { text: string; version: string; line_ending: string };
 
 /** Edits a project file using the server's optimistic-concurrency version. */
-export function CodeEditor({ project, path, onDirtyChange, onSelection, initialLine }: { project: string; path: string; onDirtyChange?: (dirty: boolean) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void; initialLine?: number | null }) {
+export function CodeEditor({ project, path, onDirtyChange, onSelection, initialLine, navigationKey }: { project: string; path: string; onDirtyChange?: (dirty: boolean) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void; initialLine?: number | null; navigationKey?: number }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const version = useRef('');
@@ -102,7 +102,7 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
     setPreview(false);
     view.current.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) });
     view.current.focus();
-  }, [initialLine, loaded]);
+  }, [initialLine, navigationKey, loaded]);
 
   useEffect(() => { if (!preview) view.current?.requestMeasure(); }, [preview]);
 

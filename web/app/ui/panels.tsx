@@ -63,11 +63,11 @@ export function FilesPanel({ project, open = null }: { project: string; open?: s
 type Hit = { path: string; line: number; excerpt: string };
 
 /** Search in file contents, with an optional path filter (for example ext:ts); a hit opens the file. */
-export function SearchPanel({ project, onOpen }: { project: string; onOpen: (path: string) => void }) {
+export function SearchPanel({ project, onOpen }: { project: string; onOpen: (path: string, line: number) => void }) {
   const [query, setQuery] = useState('');
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ hits: Hit[]; limited: boolean } | null>(null);
+  const [result, setResult] = useState<{ hits: Hit[]; limited: boolean; incomplete?: boolean } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const search = async (e: FormEvent) => {
     e.preventDefault();
@@ -87,12 +87,12 @@ export function SearchPanel({ project, onOpen }: { project: string; onOpen: (pat
         </div>
       </form>
       {problem && <Problem text={problem} />}
-      {result && result.hits.length === 0 && <p className="c-meta">No matches.</p>}
+      {result && result.hits.length === 0 && <p className="c-meta">{result.incomplete ? 'No matches in the files searched.' : 'No matches.'}</p>}
       {result && result.hits.length > 0 && (
         <ul className="c-palette-list" aria-label="Matches">
           {result.hits.map((h) => (
             <li key={`${h.path}:${h.line}`}>
-              <button type="button" className="c-task" onClick={() => onOpen(h.path)}>
+              <button type="button" className="c-task" onClick={() => onOpen(h.path, h.line)}>
                 <span className="c-task-title"><code>{h.path}:{h.line}</code></span>
                 <span className="c-meta">{h.excerpt}</span>
               </button>
@@ -101,6 +101,7 @@ export function SearchPanel({ project, onOpen }: { project: string; onOpen: (pat
         </ul>
       )}
       {result?.limited && <p className="c-meta">Showing the first 200 matches. Narrow the search to see the rest.</p>}
+      {result?.incomplete && <p className="c-meta">Some files or folders were not searched. Results may be incomplete.</p>}
     </>
   );
 }

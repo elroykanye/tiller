@@ -87,7 +87,7 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
 }
 
 /** Git indicators describe the whole working tree, not a task's authorship. */
-export function ProjectFileTree({ project, onOpen, beforeRename }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null }) {
+export function ProjectFileTree({ project, onOpen, beforeRename, readOnly = false }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; readOnly?: boolean }) {
   const [statuses, setStatuses] = useState<Statuses>({});
   const [unavailable, setUnavailable] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -100,6 +100,6 @@ export function ProjectFileTree({ project, onOpen, beforeRename }: { project: st
     return () => { active = false; };
   }, [project, revision]);
   return <><p className="c-meta">Git indicators show working-tree changes.{unavailable && ' Git status is unavailable for this project.'}</p>
-    <FileTree project={project} onOpen={onOpen} beforeRename={beforeRename} statuses={statuses} onChanged={() => setRevision((value) => value + 1)} />
+    <FileTree project={project} onOpen={onOpen} beforeRename={beforeRename} readOnly={readOnly} statuses={statuses} onChanged={() => setRevision((value) => value + 1)} />
   </>;
 }

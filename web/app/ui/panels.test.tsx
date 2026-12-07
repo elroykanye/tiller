@@ -59,7 +59,7 @@ describe('Search', () => {
     expect(hit).toHaveTextContent('const needle = 1');
     expect(calls[0].url).toBe('/api/projects/p1/search?query=needle&path=ext%3Ats');
     await user.click(hit);
-    expect(onOpen).toHaveBeenCalledWith('src/app.ts');
+    expect(onOpen).toHaveBeenCalledWith('src/app.ts', 3);
   });
 
   it('says when nothing matched, and when the list was cut at 200', async () => {
@@ -130,4 +130,14 @@ describe('Integrations', () => {
     render(<IntegrationsPanel />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Keyring locked');
   });
+});
+
+it('explains an incomplete content scan without claiming no matches overall', async () => {
+  serve(() => ({ hits: [], limited: false, incomplete: true }));
+  const user = userEvent.setup();
+  render(<SearchPanel project="p1" onOpen={() => {}} />);
+  await user.type(screen.getByRole('searchbox', { name: 'Search file contents' }), 'needle');
+  await user.click(screen.getByRole('button', { name: 'Search' }));
+  expect(await screen.findByText('No matches in the files searched.')).toBeInTheDocument();
+  expect(screen.getByText('Some files or folders were not searched. Results may be incomplete.')).toBeInTheDocument();
 });

@@ -8,16 +8,16 @@ import { ProjectFileTree } from './file-tree';
 type Tab = { path: string; dirty: boolean };
 
 /** Holds open editors in the DOM so switching files preserves unsaved text. */
-type Props = { project: string; initialPath?: string | null; initialLine?: number | null; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void };
+type Props = { project: string; initialPath?: string | null; initialLine?: number | null; navigationKey?: number; onOpenFilesChange?: (project: string, paths: string[]) => void; onSelection?: (action: string, path: string, text: string, fromLine: number, toLine: number) => void };
 export function CodeWorkspace(props: Props) {
   const [projects, setProjects] = useState([props.project]);
   useEffect(() => setProjects((current) => current.includes(props.project) ? current : [...current, props.project]), [props.project]);
   return <>{projects.map((project) => <div key={project} hidden={project !== props.project}>
-    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} initialLine={project === props.project ? props.initialLine : null} onSelection={props.onSelection} activeProject={project === props.project} />
+    <CodeProjectWorkspace project={project} initialPath={project === props.project ? props.initialPath : null} initialLine={project === props.project ? props.initialLine : null} navigationKey={props.navigationKey} onOpenFilesChange={props.onOpenFilesChange} onSelection={props.onSelection} activeProject={project === props.project} />
   </div>)}</>;
 }
 
-function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, activeProject }: Props & { activeProject: boolean }) {
+function CodeProjectWorkspace({ project, initialPath, initialLine, navigationKey, onOpenFilesChange, onSelection, activeProject }: Props & { activeProject: boolean }) {
   const quickOpen = useRef<HTMLInputElement>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
@@ -25,6 +25,9 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
   const [incomplete, setIncomplete] = useState(false);
   const [searching, setSearching] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const openFilesChange = useRef(onOpenFilesChange);
+  openFilesChange.current = onOpenFilesChange;
+  useEffect(() => { if (activeProject) openFilesChange.current?.(project, tabs.map((tab) => tab.path)); }, [project, tabs, activeProject]);
   const [active, setActive] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +63,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
     if (!initialPath) return;
     setTabs((current) => current.some((tab) => tab.path === initialPath) ? current : [...current, { path: initialPath, dirty: false }]);
     setActive(initialPath);
-  }, [project, initialPath]);
+  }, [project, initialPath, navigationKey]);
 
   const open = (path: string) => {
     setTabs((current) => current.some((tab) => tab.path === path) ? current : [...current, { path, dirty: false }]);
@@ -95,7 +98,7 @@ function CodeProjectWorkspace({ project, initialPath, initialLine, onSelection, 
     </div>
     {tabs.length === 0 && <p className="c-empty">Find a file to open in the editor.</p>}
     {tabs.map((tab) => <div key={tab.path} hidden={active !== tab.path}>
-      <CodeEditor project={project} path={tab.path} initialLine={initialPath === tab.path ? initialLine : null} onSelection={onSelection} onDirtyChange={(dirty) => setTabs((current) => current.map((item) => item.path === tab.path ? { ...item, dirty } : item))} />
+      <CodeEditor project={project} path={tab.path} initialLine={initialPath === tab.path ? initialLine : null} navigationKey={initialPath === tab.path ? navigationKey : undefined} onSelection={onSelection} onDirtyChange={(dirty) => setTabs((current) => current.map((item) => item.path === tab.path ? { ...item, dirty } : item))} />
     </div>)}
     {closing && <div role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
       <p>Discard unsaved changes to {closing}?</p>
