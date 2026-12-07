@@ -302,8 +302,14 @@ impl Engine {
             directory,
             generation,
             inventories: self.pi_inventories.clone(),
+            updates: self.pi_cache_updates.clone(),
             worker_ended: true,
         }
+    }
+
+    /// Changes each time a Pi cache event or inventory is recorded, so a waiter wakes on the event instead of polling.
+    pub fn pi_cache_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.pi_cache_updates.subscribe()
     }
 
     pub fn has_native_runtime(&self) -> bool {
@@ -368,6 +374,8 @@ impl Engine {
             snapshots.remove(&oldest);
         }
         snapshots.insert(directory, inventory);
+        drop(snapshots);
+        self.pi_cache_updates.send_modify(|count| *count = count.wrapping_add(1));
     }
 
     pub(super) fn persist_pi_inventories(&self) -> io::Result<()> {
@@ -717,6 +725,7 @@ pub(super) struct PiInventoryLease {
     directory: PathBuf,
     generation: u64,
     inventories: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PiInventory>>>,
+    updates: Arc<tokio::sync::watch::Sender<u64>>,
     worker_ended: bool,
 }
 
@@ -735,6 +744,8 @@ impl PiInventoryLease {
             .filter(|snapshot| snapshot.cache_owner == Some(self.generation))
         {
             snapshot.note_cache_event(event);
+            drop(inventories);
+            self.updates.send_modify(|count| *count = count.wrapping_add(1));
         }
     }
 }
@@ -766,6 +777,8 @@ impl Drop for PiInventoryLease {
                 snapshot
                     .note_cache_event(r#"{"state":"inactive","reason":"The Pi worker ended."}"#);
             }
+            drop(inventories);
+            self.updates.send_modify(|count| *count = count.wrapping_add(1));
         }
     }
 }
@@ -1354,6 +1367,7 @@ mod tests {
             directory: directory.clone(),
             generation,
             inventories: inventories.clone(),
+            updates: Arc::new(tokio::sync::watch::channel(0).0),
             worker_ended: true,
         };
         drop(owner(3));
@@ -1379,5 +1393,37 @@ mod tests {
                 .unconfirmed,
             2
         );
+    }
+
+    // native_worker_reuses_session waited on a fixed 9 s poll for a cache refresh (failed once under load). Every
+    // cache event the live owner records is announced, so a waiter wakes on the event; a stale owner's is not.
+    #[test]
+    fn recorded_cache_events_are_announced_to_waiters() {
+        let directory = PathBuf::from("/example-project");
+        let inventories = Arc::new(std::sync::Mutex::new(std::collections::HashMap::from([(
+            directory.clone(),
+            PiInventory { cache_owner: Some(4), ..PiInventory::default() },
+        )])));
+        let updates = Arc::new(tokio::sync::watch::channel(0).0);
+        let mut seen = updates.subscribe();
+        let lease = |generation| PiInventoryLease {
+            directory: directory.clone(),
+            generation,
+            inventories: inventories.clone(),
+            updates: updates.clone(),
+            worker_ended: false,
+        };
+        let completed = r#"{"refresh":"completed","usage":{"input":1,"output":1,"cacheRead":5,"cacheWrite":0}}"#;
+        lease(3).record(completed);
+        assert!(!seen.has_changed().unwrap(), "a stale owner's event changed nothing and must wake nobody");
+        let live = lease(4);
+        live.record(completed);
+        assert!(seen.has_changed().unwrap(), "the live owner's refresh must wake a waiter");
+        seen.mark_unchanged();
+        let mut ended = live;
+        ended.worker_ended = true;
+        drop(ended);
+        assert!(seen.has_changed().unwrap(), "the worker ending must wake a waiter");
+        assert_eq!(inventories.lock().unwrap()[&directory].cache_activity.as_ref().unwrap().completed, 1);
     }
 }

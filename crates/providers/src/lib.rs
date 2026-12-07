@@ -36,6 +36,7 @@ pub struct Engine {
     capture_assembly: bool,
     runtime_options: std::sync::Mutex<RuntimeOptions>,
     pi_inventories: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PiInventory>>>,
+    pi_cache_updates: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pi_workers: std::sync::Mutex<pi_worker::WorkerPool>,
     pi_project_trust: std::sync::Mutex<HashMap<PathBuf, ProjectTrust>>,
     live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
@@ -578,6 +579,7 @@ impl Engine {
             pi_inventories: std::sync::Arc::new(std::sync::Mutex::new(
                 pi_runtime_controls::restore_inventories(&assets),
             )),
+            pi_cache_updates: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             pi_workers: std::sync::Mutex::default(),
             live_pi: std::sync::Mutex::default(),
             pi_package_jobs: tokio::sync::Mutex::default(),

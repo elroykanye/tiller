@@ -782,13 +782,15 @@ export default pi => {
             .unwrap(),
         )
         .unwrap();
+    // Subscribed before the turn, so the refresh's own event wakes the wait; the limit only stops a hang.
+    let mut cache_updates = engine.pi_cache_updates();
     let warmed = turn(
         "Cache fixture initial request",
         root.path().join("cache.sock"),
     )
     .await;
     assert!(!warmed.context.unwrap().worker_reused);
-    let report = tokio::time::timeout(Duration::from_secs(9), async {
+    let report = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             if let Some(report) = engine.pi_cache_report(&project)
                 && report["activity"]["completed"]
@@ -797,7 +799,10 @@ export default pi => {
             {
                 break report;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            cache_updates
+                .changed()
+                .await
+                .expect("the engine keeps its cache update channel");
         }
     })
     .await
@@ -832,13 +837,17 @@ export default pi => {
         engine.pi_cache_report(&project).unwrap()["activity"]["completed"],
         1
     );
+    cache_updates.mark_unchanged();
     engine
         .save_runtime_options(serde_json::from_value(json!({"cacheWarming":"off"})).unwrap())
         .unwrap();
     assert_eq!(engine.parked_pi_workers(), 0);
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while engine.pi_cache_report(&project).unwrap()["status"]["state"] != "inactive" {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            cache_updates
+                .changed()
+                .await
+                .expect("the engine keeps its cache update channel");
         }
     })
     .await
