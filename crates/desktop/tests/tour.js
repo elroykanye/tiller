@@ -752,6 +752,9 @@ async function tourWalk() {
   // Run options (plan 3.10, solo part): the prototype New task sheet's run choices live on the chats home, collapsed.
   const runOptions = q('main .c-home details.c-home-run');
   if (runOptions) {
+    // The options above end on No folder; the two-model description names Pi's providers only with the folder chosen.
+    const inFolder = q('main .c-home [role="radiogroup"][aria-label="Folder"] [role="radio"]');
+    if (inFolder && inFolder.getAttribute('aria-checked') !== 'true') await T.click(inFolder);
     await T.step('Run options on the chats home', () => T.click(runOptions.querySelector('summary')), () => q('main .c-home details.c-home-run[open]'));
     await T.click(runOptions.querySelector('summary'));
   }
