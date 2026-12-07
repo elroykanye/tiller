@@ -277,6 +277,19 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   });
 });
 
+describe('the Settings sheet (prototype .settings)', () => {
+  it('keeps the prototype 460px body', () => {
+    expect(ruleFor(css('look.css'), '.c-settings-sheet')).toMatch(/height:\s*min\(460px/);
+  });
+});
+
+describe('Preview in the narrow panel (frame 071)', () => {
+  it('wraps a long button label instead of clipping it', () => {
+    expect(ruleFor(css('look.css'), '.c-preview > .mantine-Button-root .mantine-Button-label')).toMatch(/white-space:\s*normal/);
+    expect(ruleFor(css('look.css'), '.c-preview > .mantine-Button-root')).toMatch(/height:\s*auto/);
+  });
+});
+
 describe('panel headings (lane panel frames 120 to 124)', () => {
   it('keep the prototype 1.55 line height', () => {
     expect(ruleFor(css('look.css'), '.c-panel-title')).toMatch(/font:\s*600 13px\/1\.55/);

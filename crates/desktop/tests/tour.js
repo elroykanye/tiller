@@ -405,6 +405,7 @@
         const style = {}; for (const p of PROPS) style[p] = cs.getPropertyValue(p);
         const own = [...el.childNodes].filter(c => c.nodeType === 3).map(c => c.textContent).join('').replace(/\s+/g, ' ').trim();
         items.push({ tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || undefined, label: el.getAttribute('aria-label') || undefined,
+          pressed: el.getAttribute('aria-pressed') || undefined, selected: el.getAttribute('aria-selected') || undefined,
           text: own.slice(0, 80) || undefined, cls: el.className && typeof el.className === 'string' ? el.className.slice(0, 120) : undefined,
           box: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }, style });
       }
@@ -764,6 +765,18 @@ async function tourWalk() {
     await T.step(`Settings ${s}`, () => T.click([...dialog('Settings').querySelectorAll('[role="tab"]')].find(t => t.textContent.trim() === s)),
       () => q('[role="dialog"][aria-label="Settings"] [role="tabpanel"]'), { mayNotChange: s === sections[0], prototype: SETTINGS_PROTOTYPE[s] || null });
   }
+  await closeDialogs();
+  // The same two sheets over the chats home as well, so each is proved over the empty state and not only over a task
+  // (Manager, 7 Dec).
+  await T.step('chats home again', () => T.click(T.startsWith('New chat', nav())), () => q('main .c-home'));
+  await T.step('Settings over the chats home', () => T.key('ctrl+comma'), () => dialog('Settings'));
+  await closeDialogs();
+  await T.step('New task sheet over the chats home', async () => {
+    await T.key('ctrl+k');
+    const item = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Add a task to a team'));
+    if (item) return T.click(item);
+    await T.key('Escape');
+  }, () => dialog('New task') || q('main .c-home'), { mayNotChange: true });
   await closeDialogs();
 
   // The board: plan approval, lanes, lane panel, stop menu, inbox and the new-team wizard.
