@@ -537,7 +537,9 @@
       T.flagsTotal += flags.length;
       const theme = document.documentElement.getAttribute('data-mantine-color-scheme');
       ipc('STEP ' + JSON.stringify({ id, name, pass: T.pass, at: started, changed, width: innerWidth, height: innerHeight, theme, prototype: opts.prototype || null, flags }));
-      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, checks: opts.checks || [], regions: dump() }));
+      if (opts.prototype && innerWidth >= 1300) ipc('GEOM ' + JSON.stringify({ id, prototype: opts.prototype, theme, checks: opts.checks || [], regions: dump(),
+        // The font faces the frame actually loaded, so a width difference can be traced to the face that drew it.
+        fonts: [...document.fonts].map(f => `${f.family} ${f.weight} ${f.style} ${f.status}`) }));
       // TOUR_UNTIL=<n> ends the walk after step n, for region frames beside the prototype without a full tour (Elroy, 7 Dec:
       // the full tour runs once at the end).
       if (window.tourUntil && stepNo >= window.tourUntil) throw Object.assign(Error(`stopped after step ${stepNo} (TOUR_UNTIL)`), { tourUntil: true });

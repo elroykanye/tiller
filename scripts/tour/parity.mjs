@@ -18,14 +18,16 @@ export const PARITY = [
   ['sidebar', 'grouping', { text: 'Status' }, { text: 'Status' }],
   // Text against text: the app side used to match the whole footer box (label Task totals) against the prototype's span.
   ['sidebar', 'footer', { text: /running · \d+ tasks/ }, { text: /running · \d+ tasks/ }],
-  ['main', 'main pane', { root: true }, { root: true }],
+  // The New team wizard opens from the board, so Tiller draws the board behind it where the prototype draws a task
+  // (Manager, 7 Dec: accepted by design). The task-view rows and the side panel are not compared on the wizard screens.
+  ['main', 'main pane', { root: true }, { root: true }, { except: /^wizard-/ }],
   ['main', 'task title', { tag: /^h[12]$/ }, { tag: /^h[12]$/ }],
-  ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }],
-  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }],
-  ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }],
-  ['rail', 'side panel', { root: true }, { root: true }],
+  ['main', 'Conversation tab', { text: 'Conversation' }, { text: 'Conversation' }, { except: /^wizard-/ }],
+  ['main', 'Changes tab', { text: 'Changes' }, { text: /^Changes/ }, { except: /^wizard-/ }],
+  ['main', 'composer', { tag: 'textarea' }, { tag: 'textarea' }, { except: /^wizard-/ }],
+  ['rail', 'side panel', { root: true }, { root: true }, { except: /^wizard-/ }],
   ['rail', 'rail strip', { path: '.strip' }, { cls: 'strip' }],
-  ['rail', 'panel heading', { path: '.panel-h > span' }, { tag: /^h[1-6]$/ }],
+  ['rail', 'panel heading', { path: '.panel-h > span' }, { tag: /^h[1-6]$/ }, { except: /^wizard-/ }],
   ['rail', 'Files button', { label: 'Files' }, { label: 'Files' }],
   ['rail', 'Context button', { label: 'Context' }, { label: 'Context' }],
   ['status', 'status bar', { root: true }, { root: true }],
@@ -39,6 +41,9 @@ export const PARITY = [
   ['overlay', 'sheet', { path: '.sheet', tag: 'div' }, { role: 'dialog' }],
   ['overlay', 'sheet title', { tag: /^h[1-3]$/ }, { tag: /^h[1-3]$/ }],
 ];
+/** Whether a PARITY entry is compared on a tour frame: `only` needs the frame tagged with that check, `except` skips the
+ *  prototype screens it matches. */
+export const applies = (opts, frame) => (!opts?.only || (frame.checks ?? []).includes(opts.only)) && !(opts?.except && opts.except.test(frame.prototype ?? ''));
 export const matches = (v, m) => (m instanceof RegExp ? m.test(v ?? '') : v === m);
 export const find = (items, m, side) => {
   if (!items || !items.length) return null;

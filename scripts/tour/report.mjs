@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, resolve, dirname, basename } from 'node:path';
 import { launch } from './cdp.mjs';
-import { PARITY, find, compare } from './parity.mjs';
+import { PARITY, applies, find, compare } from './parity.mjs';
 
 const [specPath, protoFrames, ...runs] = process.argv.slice(2);
 if (!specPath || !protoFrames || !runs.length) { console.error('usage: report.mjs <spec.json> <prototype-frames-dir> <tour-run-dir> [<tour-run-dir> ...]'); process.exit(2); }
@@ -96,7 +96,7 @@ for (const run of runs) {
       const flags = [];
       if (!aItems) flags.push(`[parity] ${region}: missing in the app`);
       else if (!pItems) flags.push(`[parity] ${region}: the app shows a region the prototype screen does not`);
-      else for (const [r, name, pm, am, opts] of PARITY.filter(([r, , , , o]) => r === region && (!o?.only || (g.checks ?? []).includes(o.only)))) {
+      else for (const [r, name, pm, am, opts] of PARITY.filter(([r, , , , o]) => r === region && applies(o, g))) {
         const p = find(pItems, pm, 'proto'), a = find(aItems, am, 'app');
         if (!p) continue;
         if (!a) { flags.push(`[parity] ${name}: missing in the app`); continue; }

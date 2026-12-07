@@ -3,7 +3,7 @@
 // button's text in an inner span) compares the control, the same element the prototype's own text sits in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, find } from './parity.mjs';
+import { PARITY, applies, compare, find } from './parity.mjs';
 
 const box = (x, y, w, h) => ({ x, y, w, h });
 
@@ -68,3 +68,19 @@ test('an entry can leave out a measure that follows from content by design, and 
   assert.deepEqual(compare(p, a, (el) => el.style, { ignore: ['x'] }), ['font-size 14px vs 13px']);
   assert.ok(compare(p, a, (el) => el.style).some((d) => d.startsWith('x ')));
 });
+
+test('the wizard screens skip the task-view rows, with the board behind them by design, and every other screen keeps them', () => {
+  const row = (name) => PARITY.find(([, n]) => n === name)[4];
+  for (const name of ['main pane', 'Conversation tab', 'Changes tab', 'composer', 'side panel', 'panel heading']) {
+    assert.equal(applies(row(name), { prototype: 'wizard-0' }), false, name);
+    assert.equal(applies(row(name), { prototype: 'task-chat' }), true, name);
+  }
+  assert.equal(applies(row('task title'), { prototype: 'wizard-0' }), true);
+});
+
+test('a row kept to one check is compared only on frames tagged with it', () => {
+  const branch = PARITY.find(([, n]) => n === 'branch')[4];
+  assert.equal(applies(branch, { prototype: 'task-chat', checks: [] }), false);
+  assert.equal(applies(branch, { prototype: 'task-chat', checks: ['branch'] }), true);
+});
+
