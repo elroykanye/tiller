@@ -217,7 +217,26 @@
       const distinct = edges.filter((x, i) => i === 0 || x - edges[i - 1] > 1);
       if (distinct.length > 1) columns.push(`${where(form)}: controls start at ${distinct.length} edges (${distinct.join(', ')})`);
     }
+    // A control's label on more than one line (run 4 frame 135-900: "Return for another pass" on four lines).
+    const wrapped = [];
+    // Action controls only (buttons, tabs, segments); a list row such as a task in the sidebar may wrap its title.
+    for (const b of scope.querySelectorAll('.c-btn, .mantine-Button-root, [role="tab"], .mantine-SegmentedControl-label')) {
+      if (!visible(b) || tourOwned(b) || !b.textContent.trim()) continue;
+      const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+        if (!t.textContent.trim()) continue;
+        const range = document.createRange(); range.selectNodeContents(t);
+        const tops = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0).map(r => r.top).sort((x, y) => x - y);
+        const lineCount = tops.filter((v, i) => i === 0 || v - tops[i - 1] > 3).length;
+        if (lineCount > 1) { wrapped.push(`"${label(b)}" on ${lineCount} lines`); break; }
+      }
+    }
+    // A diff narrower than a readable line (run 4 frame 135-900: the diff was ~100px and showed "ex").
+    const narrowDiffs = [...scope.querySelectorAll('[role="table"][aria-label^="Diff of "]')].filter(visible)
+      .map(d => [d, Math.round(d.getBoundingClientRect().width)]).filter(([, w]) => w < 360);
     const out = [];
+    if (wrapped.length) out.push(`[geometry] ${wrapped.length} control label(s) wrap past one line: ${wrapped.slice(0, 4).join(' | ')}`);
+    if (narrowDiffs.length) out.push(`[geometry] ${narrowDiffs.length} diff(s) narrower than 360px: ${narrowDiffs.map(([d, w]) => `${d.getAttribute('aria-label')} ${w}px`).join(' | ')}`);
     if (rows.length) out.push(`[geometry] ${rows.length} row(s) of controls differ in height or centre: ${rows.slice(0, 4).join(' | ')}`);
     if (overlaps.length) out.push(`[geometry] ${overlaps.length} overlapping sibling pair(s): ${overlaps.slice(0, 4).join(' | ')}`);
     if (columns.length) out.push(`[geometry] form columns do not line up: ${columns.slice(0, 4).join(' | ')}`);
