@@ -1944,6 +1944,9 @@ pub(super) async fn native(
                 .unwrap_or(evidence_now() as i64);
             let crossed = team["state"] == "active" && team["budget"]["used"].as_u64().zip(team["budget"]["limit"].as_u64())
                 .is_some_and(|(used,limit)|used < limit && used.saturating_add(tokens) >= limit);
+            let lane_crossed=binding.lane.as_deref().and_then(|id|team["lanes"].as_array().into_iter().flatten().find(|lane|lane["id"]==id))
+                .and_then(|lane|lane["budget"]["used"].as_u64().zip(lane["budget"]["limit"].as_u64()))
+                .is_some_and(|(used,limit)|used < limit && used.saturating_add(tokens) >= limit);
             let result = store
                 .record(
                     &binding.project,
@@ -1958,7 +1961,7 @@ pub(super) async fn native(
                     ms,
                 )
                 .map_err(|e| format!("{e:?}"))?;
-            if crossed { operations::alert(app, "A team reached its token budget and needs your decision."); }
+            if crossed || lane_crossed { operations::alert(app, "A team or lane reached its token budget and needs your decision."); }
             Ok(result)
         }
         "team_message" | "team_decide" | "team_finish" => {

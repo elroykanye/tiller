@@ -700,12 +700,21 @@ pub(crate) fn apply(
                     let new_limit = item["choices"].as_array().into_iter().flatten()
                         .find(|row|row["id"]==choice).and_then(|row|row["limit"].as_u64())
                         .ok_or_else(|| conflict("Choose a proposed budget"))?;
-                    if team["state"] != "paused" || team["budget"]["day"] != item["budgetDay"]
-                        || team["budget"]["limit"] != item["previousLimit"]
-                        || team["budget"]["used"].as_u64().is_none_or(|used| used >= new_limit)
-                        || team["budget"]["limit"].as_u64().is_none_or(|limit| limit >= new_limit)
+                    let lane_id=item["laneId"].as_str().map(str::to_owned);
+                    let budget=if let Some(lane_id)=lane_id.as_deref() {
+                        let lane=team["lanes"].as_array().into_iter().flatten().find(|lane|lane["id"]==lane_id)
+                            .filter(|lane|matches!(lane["state"].as_str(),Some("paused"|"pausing")))
+                            .ok_or_else(|| conflict("The lane is no longer paused"))?;
+                        &lane["budget"]
+                    } else {
+                        if team["state"] != "paused" {return Err(conflict("The team is no longer paused"));}
+                        &team["budget"]
+                    };
+                    if budget["day"] != item["budgetDay"] || budget["limit"] != item["previousLimit"]
+                        || budget["used"].as_u64().is_none_or(|used| used >= new_limit)
+                        || budget["limit"].as_u64().is_none_or(|limit| limit >= new_limit)
                     { return Err(conflict("The budget changed; review the current limit before continuing")); }
-                    Some(new_limit)
+                    Some((lane_id,new_limit))
                 } else { None }
             };
             let item = find(team, "inbox", key)?;
@@ -725,10 +734,18 @@ pub(crate) fn apply(
             }
             item["answerNote"] = c["note"].clone();
             let is_budget = item["kind"] == "budget";
-            if let Some(limit) = budget_change {
-                team["budget"]["limit"] = json!(limit);
-                team["limits"]["dailyTokens"] = json!(limit);
-                apply(team, &json!({"kind":"resume_team"}), ms, at)?;
+            if let Some((lane_id,limit)) = budget_change {
+                if let Some(lane_id)=lane_id {
+                    let active=team["state"] == "active";
+                    let lane=find(team,"lanes",&lane_id)?;
+                    lane["budget"]["limit"] = json!(limit);
+                    lane["dailyTokens"] = json!(limit);
+                    if active { resume(lane)?; }
+                } else {
+                    team["budget"]["limit"] = json!(limit);
+                    team["limits"]["dailyTokens"] = json!(limit);
+                    apply(team, &json!({"kind":"resume_team"}), ms, at)?;
+                }
                 return Ok(("inbox", key.into()));
             }
             if is_budget { return Ok(("inbox", key.into())); }

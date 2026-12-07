@@ -255,13 +255,31 @@ pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
 fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
 }
+fn budget_decision(budget: &Value, lane: Option<&str>, at: &str) -> Value {
+    let used=budget["used"].as_u64().unwrap_or(0);
+    let limit=budget["limit"].as_u64().unwrap_or(0);
+    let raise_25=limit.saturating_add(limit.saturating_add(3)/4).max(used.saturating_add(1));
+    let raise_50=limit.saturating_add(limit.saturating_add(1)/2).max(used.saturating_add(1));
+    json!({"id":id(),"kind":"budget","status":"pending","at":at,"sessionId":null,"entryId":null,"taskId":null,"laneId":lane,
+        "title":if lane.is_some(){"Lane token budget reached"}else{"Team token budget reached"},
+        "proposed":format!("Used {used} of {limit} tokens. Choose a new limit or keep work paused."),
+        "tried":"Work paused at the configured limit.","recommendation":"Keep work paused unless more is authorized.",
+        "budgetDay":budget["day"],"previousLimit":limit,
+        "choices":[{"id":"raise_25","label":format!("Raise limit to {raise_25} and resume"),"limit":raise_25},
+            {"id":"raise_50","label":format!("Raise limit to {raise_50} and resume"),"limit":raise_50},
+            {"id":"keep_paused","label":"Keep paused","recommended":true}]})
+}
 pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
     let pause_team = team["state"] == "active" && consumed(&team["budget"]);
+    let mut lane_decisions=Vec::new();
     for lane in team["lanes"].as_array_mut().unwrap() {
         if !matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
             continue;
         }
         if pause_team || consumed(&lane["budget"]) {
+            if consumed(&lane["budget"]) && let Some(id)=lane["id"].as_str() {
+                lane_decisions.push(budget_decision(&lane["budget"],Some(id),at));
+            }
             if pause_team {
                 lane["teamPause"] = json!(true);
             }
@@ -269,22 +287,13 @@ pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
             lane["state"] = json!(if busy { "pausing" } else { "paused" });
         }
     }
+    if let Some(inbox)=team["inbox"].as_array_mut() { inbox.extend(lane_decisions); }
     if pause_team {
         team["beforePause"] = json!("active");
         team["state"] = json!("paused");
-        let used = team["budget"]["used"].as_u64().unwrap_or(0);
-        let limit = team["budget"]["limit"].as_u64().unwrap_or(0);
-        let day = team["budget"]["day"].clone();
-        let raise_25 = limit.saturating_add(limit.saturating_add(3) / 4).max(used.saturating_add(1));
-        let raise_50 = limit.saturating_add(limit.saturating_add(1) / 2).max(used.saturating_add(1));
+        let decision=budget_decision(&team["budget"],None,at);
         if let Some(inbox) = team["inbox"].as_array_mut() {
-            inbox.push(json!({"id":id(),"kind":"budget","status":"pending","at":at,"sessionId":null,"entryId":null,"taskId":null,"laneId":null,"title":"Team token budget reached",
-                "proposed":format!("Used {used} of {limit} tokens. Choose a new limit or keep the team paused."),
-                "tried":"The team paused at the configured limit.","recommendation":"Keep the team paused unless more work is authorized.",
-                "budgetDay":day,"previousLimit":limit,
-                "choices":[{"id":"raise_25","label":format!("Raise limit to {raise_25} and resume"),"limit":raise_25},
-                    {"id":"raise_50","label":format!("Raise limit to {raise_50} and resume"),"limit":raise_50},
-                    {"id":"keep_paused","label":"Keep paused","recommended":true}]}));
+            inbox.push(decision);
         }
         note(
             team,
@@ -1162,6 +1171,24 @@ mod fallback_tests {
         assert_eq!(team["limits"]["dailyTokens"],125);
         assert_eq!(team["state"],"active");
         assert!(crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").is_err());
+    }
+
+    #[test]
+    fn lane_budget_decision_raises_only_the_lane_limit() {
+        let mut team=json!({"id":"team","state":"active","limits":{"dailyTokens":1000},"budget":{"day":"1970-01-01","used":100,"limit":1000},
+            "channel":[],"inbox":[],"lanes":[{"id":"lane","name":"Research","state":"idle","taskId":null,"mailSlot":null,"dailyTokens":100,"budget":{"day":"1970-01-01","used":100,"limit":100}}]});
+        enforce_limits(&mut team,"now");
+        assert_eq!(team["state"],"active");
+        assert_eq!(team["lanes"][0]["state"],"paused");
+        let item=&team["inbox"][0];
+        assert_eq!(item["kind"],"budget");
+        assert_eq!(item["laneId"],"lane");
+        let decision=item["id"].clone();
+        crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").unwrap();
+        assert_eq!(team["lanes"][0]["budget"]["limit"],125);
+        assert_eq!(team["lanes"][0]["dailyTokens"],125);
+        assert_eq!(team["budget"]["limit"],1000);
+        assert_eq!(team["lanes"][0]["state"],"idle");
     }
 
     #[test]
