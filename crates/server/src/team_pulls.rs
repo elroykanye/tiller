@@ -67,13 +67,24 @@ fn checkpoint<'a>(
     Ok(task)
 }
 
-fn reviewer_signoff(receipts: &[Value], author: &str) -> Option<Value> {
+fn opposite_vendor(author: &str, reviewer: &str) -> bool {
+    let vendor = |provider: &str| match provider {
+        "openai-codex" | "GPT" => Some("openai"),
+        "claude-code-cli" | "Claude" => Some("anthropic"),
+        _ => None,
+    };
+    vendor(author).zip(vendor(reviewer)).is_some_and(|(a,b)|a!=b)
+}
+
+fn reviewer_signoff(receipts: &[Value], author: &str, author_provider: &str, provider_for: impl Fn(&str, &str) -> Option<String>) -> Option<Value> {
     let latest = receipts.iter().filter_map(|r| r["at"].as_u64()).max()?;
     let mut signoff = None;
     for row in receipts.iter().filter(|r| r["at"] == latest) {
         if row["stage"] != "result"
             || row["verdict"] != "PASS"
             || row["session"].as_str()? == author
+            || !provider_for(row["session"].as_str()?,row["entry"].as_str()?)
+                .is_some_and(|provider|opposite_vendor(author_provider,&provider))
         {
             return None;
         }
@@ -205,9 +216,13 @@ async fn execute(
         ));
     }
     let passed = passing_verdict(&app, &project_id, &input.ticket, &head, &root).await?;
+    let author_provider=point["model"]["provider"].as_str().unwrap_or("");
     let signoff = || {
         reviewer_receipts::list(&app, &project_id, &input.ticket, &head)
-            .map(|rows| reviewer_signoff(&rows, session))
+            .map(|rows| reviewer_signoff(&rows, session, author_provider, |reviewer,entry| {
+                registry.entries(reviewer).ok()?.into_iter().find(|row|row["id"]==entry && row["type"]=="message" && row["message"]["role"]=="assistant")?
+                    ["message"]["provider"].as_str().map(str::to_owned)
+            }))
             .map_err(conflict)
     };
     match input.action {
@@ -237,6 +252,9 @@ async fn execute(
                 return Err(conflict(
                     "Run the ticket verdict for this checkout and commit before publishing.",
                 ));
+            }
+            if matches!(act, Action::Open { .. } | Action::Merge { .. }) && signoff()?.is_none() {
+                return Err(conflict("Opening or merging a pull request requires an independent reviewer PASS from the other vendor for this commit."));
             }
             let (payload, title_body, merge) = match act {
                 Action::Merge { branch, number } => (branch, None, Some(number)),
@@ -275,7 +293,7 @@ async fn execute(
                 let repo = project::github_origin(&root).await.map_err(conflict)?;
                 if repo.slug() != payload.repository || signoff()?.is_none() {
                     return Err(conflict(
-                        "Merging requires the checkpoint repository and an independent reviewer PASS for this commit.",
+                        "Merging requires the checkpoint repository and a PASS from an independent reviewer on the other vendor for this commit.",
                     ));
                 }
                 let checks = app
@@ -479,15 +497,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn independent_review_must_be_on_a_known_other_vendor() {
+        assert!(!opposite_vendor("openai-codex", "GPT"));
+        assert!(!opposite_vendor("claude-code-cli", "Claude"));
+        assert!(!opposite_vendor("openai-codex", "unknown"));
+        assert!(opposite_vendor("openai-codex", "claude-code-cli"));
+        assert!(opposite_vendor("claude-code-cli", "openai-codex"));
+    }
+
+    #[test]
     fn a_new_review_or_failure_invalidates_an_old_pass_and_authors_cannot_sign_off() {
         let pass = json!({"at":1,"stage":"result","verdict":"PASS","session":"reviewer","entry":"leaf","head":"h"});
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker").is_some());
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "reviewer").is_none());
+        let claude = |_:&str,_:&str| Some("claude-code-cli".to_owned());
+        let gpt = |_:&str,_:&str| Some("openai-codex".to_owned());
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", claude).is_some());
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "reviewer", "openai-codex", claude).is_none());
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", gpt).is_none());
+        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", |_,_|None).is_none());
         for later in [
             json!({"at":2,"stage":"inventory"}),
             json!({"at":2,"stage":"result","verdict":"FAIL"}),
         ] {
-            assert!(reviewer_signoff(&[pass.clone(), later], "worker").is_none());
+            assert!(reviewer_signoff(&[pass.clone(), later], "worker", "openai-codex", claude).is_none());
         }
     }
 
