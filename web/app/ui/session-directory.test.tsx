@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { SessionDirectory } from './session-directory';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
@@ -24,4 +24,18 @@ it('sends a question between two sessions in the same project', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Send to session' }));
   expect(await screen.findByText('No messages in this project.')).toBeInTheDocument();
   expect(request).toHaveBeenCalledWith('chats/a/ask', { chat_id: 'b', question: 'What do you think?', notify_when_idle: true });
+});
+
+it('clears a temporary live update error when polling recovers', async () => {
+  vi.useFakeTimers();
+  try {
+    const snapshot = { sessions: [], hold: null };
+    vi.mocked(request).mockReset().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(snapshot);
+    render(<SessionDirectory onOpen={() => {}} />);
+    await act(async () => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Live updates paused: Offline');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
 });

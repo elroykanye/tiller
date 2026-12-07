@@ -18,6 +18,7 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void
   const [filter, setFilter] = useState('');
   const [round, setRound] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     setError(null);
@@ -36,14 +37,15 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void
   useEffect(() => {
     let active = true;
     let polling = false;
+    setPollError(null);
     const timer = setInterval(() => {
       if (polling) return;
       polling = true;
       void Promise.all([
         request<Snapshot>('v1/command-center'),
         project ? request<{ messages: Mail[] }>(`v1/projects/${encodeURIComponent(project)}/mail`) : Promise.resolve(null),
-      ]).then(([value, messages]) => { if (active) { setSnapshot(value); if (messages) setMail(messages.messages); } })
-        .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); })
+      ]).then(([value, messages]) => { if (active) { setSnapshot(value); if (messages) setMail(messages.messages); setPollError(null); } })
+        .catch((problem: unknown) => { if (active) setPollError(problem instanceof Error ? problem.message : String(problem)); })
         .finally(() => { polling = false; });
     }, 5000);
     return () => { active = false; clearInterval(timer); };
@@ -62,10 +64,10 @@ export function SessionDirectory({ onOpen }: { onOpen: (session: string) => void
     <h1>Sessions</h1>
     <label>Find session <input className="c-field" type="search" value={filter} onChange={(event) => setFilter(event.target.value)} /></label>
     <button className="c-btn" type="button" onClick={() => setRound((value) => value + 1)}>Refresh</button>
-    {error && <p role="alert" className="c-meta">{error}</p>}{!snapshot && !error && <p className="c-meta">Reading sessions…</p>}
+    {error && <p role="alert" className="c-meta">{error}</p>}{pollError && <p role="alert" className="c-meta">Live updates paused: {pollError}</p>}{!snapshot && !error && <p className="c-meta">Reading sessions…</p>}
     {snapshot?.hold && <p className="c-meta">{snapshot.hold}</p>}
     {snapshot && sessions.length === 0 && <p className="c-meta">No matching Pi sessions.</p>}
-    <ul>{sessions.map((item) => <li key={item.id}><button className="c-btn" type="button" onClick={() => onOpen(item.id)}>{item.title}</button> · {item.role} · {item.model} · {item.activity?.state ?? (item.busy ? 'busy' : 'idle')}{typeof item.activity?.task === 'string' ? ` · ${item.activity.task}` : ''}{item.cwd && <div className="c-meta">{item.cwd}</div>}</li>)}</ul>
+    <ul>{sessions.map((item) => <li key={item.id}><button className="c-btn" type="button" onClick={() => onOpen(item.id)}>{item.title}</button> · {item.role} · {item.model} · {item.archived ? 'Archived · ' : ''}{item.activity?.state ?? (item.busy ? 'busy' : 'idle')}{typeof item.activity?.task === 'string' ? ` · ${item.activity.task}` : ''}{item.cwd && <div className="c-meta">{item.cwd}</div>}</li>)}</ul>
     <h2>Ask another session</h2>
     <label>From <select className="c-field" value={sender} disabled={sending} onChange={(event) => { setSender(event.target.value); setRecipient(''); }}><option value="">Choose session</option>{snapshot?.sessions.filter((item) => !item.archived && item.project_id).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
     <label>To <select className="c-field" value={recipient} disabled={sending || !sender} onChange={(event) => setRecipient(event.target.value)}><option value="">Choose session</option>{snapshot?.sessions.filter((item) => !item.archived && item.id !== sender && item.project_id && item.project_id === snapshot.sessions.find((source) => source.id === sender)?.project_id).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
