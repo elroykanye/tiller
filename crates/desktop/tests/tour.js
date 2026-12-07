@@ -283,6 +283,13 @@
     const out = [];
     if (squeezed.length) out.push(`[geometry] narrow window: ${squeezed.join('; ')}`);
     if (tallDiffs.length) out.push(`[geometry] a diff scrolls or clips vertically inside its card: ${tallDiffs.slice(0, 3).join(' | ')}`);
+    // Changed file rows (prototype .rf): the status letter sits on the name's line, and every name has one weight (Manager, run 5 frame 045).
+    const fileRows = [...document.querySelectorAll('.c-rf')].filter(visible);
+    const offLine = fileRows.filter(r => { const b = r.querySelector('.c-rf-b'), n = r.querySelector('.c-rf-name'); if (!b || !n) return true;
+      const bc = b.getBoundingClientRect(), nc = n.getBoundingClientRect(); return Math.abs((bc.top + bc.bottom) / 2 - (nc.top + nc.bottom) / 2) > 1.5; });
+    if (offLine.length) out.push(`[geometry] ${offLine.length} file row(s) with the status letter off the name's line`);
+    const weights = new Set(fileRows.map(r => r.querySelector('.c-rf-name')).filter(Boolean).map(n => getComputedStyle(n).fontWeight));
+    if (weights.size > 1) out.push(`[geometry] file names in more than one weight: ${[...weights].join('/')}`);
     // The task view tabs keep one height, and a Changes count is on the tab's line with its number showing (Manager, run 5 frame 181).
     const viewTabs = [...document.querySelectorAll('[role="tablist"][aria-label="Task views"] [role="tab"]')].filter(visible);
     if (viewTabs.length > 1) {
