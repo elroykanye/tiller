@@ -249,6 +249,8 @@ pub enum ChatMode {
     EditAuto,
     #[serde(rename = "plan_first", alias = "plan")]
     Plan,
+    #[serde(rename = "ask_edits")]
+    AskEdits,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

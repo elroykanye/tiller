@@ -674,7 +674,12 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     let session_mode = app.data.lock().await.chats.iter().find(|chat| &chat.id == source)
         .map(|chat| chat.mode).unwrap_or_default();
+    // A team lane's live policy is read by teams::effect below. Its saved chat
+    // metadata can lag a concurrent lane-mode edit, so it must not override it.
+    let team_lane = registry.directory(source).ok().and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|binding| binding["lane"].is_string());
     if op == "check_effect" && session_mode == tiller_core::ChatMode::Plan
+        && !team_lane
         && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies"))
     {
         return Err("Plan mode does not allow edits or command execution. Change this chat's mode to work on the project.".into());
@@ -851,9 +856,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let roots = project_roots::current(app,selected).filter(|grant|grant.command&&(human_turn
                 || assigned_roots.iter().any(|saved|saved.command&&project_roots::same_grant(grant,saved)))).collect::<Vec<_>>();
             return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots,
-                "command_review_required":requested_effect=="bash" && session_mode==tiller_core::ChatMode::EditAuto,"chat_mode":session_mode}));
+                "command_review_required":requested_effect=="bash" && matches!(session_mode,tiller_core::ChatMode::EditAuto|tiller_core::ChatMode::AskEdits),"chat_mode":session_mode}));
         }
-        return Ok(json!({"allowed":true,"review_required":mediated_edit,"chat_mode":session_mode,
+        return Ok(json!({"allowed":true,"review_required":mediated_edit || (session_mode==tiller_core::ChatMode::AskEdits && matches!(requested_effect,"write"|"edit")),"chat_mode":session_mode,
             "command_review_required":requested_effect=="prepare_npm_dependencies"}));
     }
     if op == "delivery_gate" {

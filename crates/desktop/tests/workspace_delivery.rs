@@ -1548,6 +1548,10 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
         let lane=current["lanes"][0]["id"].as_str().unwrap();
         request(router,&commands,Some(json!({"requestId":format!("mode-{step}"),"teamId":team_id,"revision":current["revision"],
             "command":{"kind":"edit_lane","laneId":lane,"changes":{"mode":mode}}}))).await;
+        let session=current["lanes"][0]["session"]["id"].as_str().unwrap();
+        let state=request(router,"/api/state",None).await;
+        let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==session).unwrap();
+        assert_eq!(chat["mode"],mode,"lane chat reported a different permission");
         if step==1 {assert!(!folder.join("hello-world.html").exists(), "plan mode allowed a write");}
         fs::write(root.join(format!("lane-mode-release-{step}")),"go").unwrap();
     }

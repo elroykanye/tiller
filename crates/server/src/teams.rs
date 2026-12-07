@@ -474,9 +474,11 @@ pub(super) async fn command(
     if let Some((team, lane)) = target {
         let pid = project.clone();
         let Json(snapshot) = read(&app, &project, move |store| store.team(&pid, &team)).await?;
-        if let Some(session) = snapshot["lanes"].as_array().into_iter().flatten()
-            .find(|entry| entry["id"] == lane).and_then(|entry| entry["session"]["id"].as_str())
+        if let Some(entry) = snapshot["lanes"].as_array().into_iter().flatten().find(|entry| entry["id"] == lane)
+            && let Some(session) = entry["session"]["id"].as_str()
         {
+            let mode: tiller_core::ChatMode = serde_json::from_value(entry["mode"].clone())
+                .map_err(|_| error(StatusCode::CONFLICT, "The lane's saved permission is invalid."))?;
             let path = app.engine.native_registry().directory(session)
                 .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.join("allowed-tools.json");
             let mut tools: Vec<String> = serde_json::from_slice(&fs::read(&path)
@@ -487,6 +489,15 @@ pub(super) async fn command(
             }
             continuity::atomic(&path, &serde_json::to_vec(&tools).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
                 .map_err(|_| error(StatusCode::CONFLICT, "Permission changed, but Pi's tool profile could not be updated. Restart the lane."))?;
+            let mut data = app.data.lock().await;
+            let index = data.chats.iter().position(|chat| chat.id == session)
+                .ok_or_else(|| error(StatusCode::CONFLICT, "Permission changed, but its lane chat is unavailable."))?;
+            let previous = data.chats[index].mode;
+            data.chats[index].mode = mode;
+            if let Err(problem) = persist(&app, &mut data) {
+                data.chats[index].mode = previous;
+                return Err(error(StatusCode::CONFLICT, format!("Permission changed, but the chat display could not be saved: {problem}")));
+            }
         }
     }
     Ok(response)
@@ -781,6 +792,9 @@ async fn bind(
             let mut chat = new_chat(id.into(), Some(pid.into()));
             chat.model = provider.into();
             chat.model_id = Some(model.id.clone());
+            if let Some(lane) = lane {
+                chat.mode = serde_json::from_value(lane["mode"].clone()).map_err(|_| "Invalid lane permission")?;
+            }
             chat.title = lane
                 .and_then(|v| v["name"].as_str())
                 .unwrap_or_else(|| team["name"].as_str().unwrap_or("Manager"))
@@ -795,6 +809,9 @@ async fn bind(
         } else if let Some(chat) = next.chats.iter_mut().find(|c| c.id == id) {
             chat.model = provider.into();
             chat.model_id = Some(model.id.clone());
+            if let Some(lane) = lane {
+                chat.mode = serde_json::from_value(lane["mode"].clone()).map_err(|_| "Invalid lane permission")?;
+            }
             chat.role = if lane.is_some() { tiller_core::SessionRole::Lane } else { tiller_core::SessionRole::Manager };
             chat.agent_parent = lane.map(|_| team_id.into());
         }
