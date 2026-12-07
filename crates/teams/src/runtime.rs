@@ -777,7 +777,7 @@ pub(crate) fn apply(
                 }
                 return Ok(("task", task_id));
             }
-            let decision = if authority == "ask" {
+            let decision = if authority == "ask" || rule == "merge" {
                 let decision = id();
                 team["inbox"].as_array_mut().unwrap().push(json!({"id":decision,"kind":rule,"sessionId":session_id,
                     "entryId":entry_id,"taskId":task_id,"laneId":null,"pullActionId":key,"pullInput":input,"at":at,"status":"pending",
@@ -804,6 +804,11 @@ pub(crate) fn apply(
                 return Err(conflict(
                     "This pull action cannot be sent under the current policy",
                 ));
+            }
+            if action["rule"] == "merge" && !team["inbox"].as_array().into_iter().flatten().any(|item|
+                item["id"] == action["decisionId"] && item["pullActionId"] == id
+                    && item["pullInput"] == action["input"] && item["status"] == "answered" && item["answer"] == "allow") {
+                return Err(conflict("Merging requires an explicit human approval for this exact operation"));
             }
             let task = find(team, "tasks", action["taskId"].as_str().unwrap())?;
             if task["checkpoint"]["entryId"] != action["input"]["entryId"]
@@ -1130,6 +1135,30 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn manager_controlled_merge_still_requires_an_explicit_human_decision() {
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"lanes":[],
+            "manager":{"id":"mgr"},"rules":{"merge":"manager"},"inbox":[],"tasks":[{"id":"t","state":"complete","checkpoint":{"entryId":"leaf","commit":"a"}}]});
+        let input = json!({"action":"merge","branch":{"head":"a","target":"dev"},"entryId":"leaf","number":42});
+        apply(&mut team, RuntimeEvent::PullProposal {id:"merge-key".into(),session_id:"mgr".into(),entry_id:"manager-leaf".into(),task_id:"t".into(),input:input.clone(),tried:"Checked the branch.".into(),recommendation:"Merge the pull request.".into()}, 0, "now").unwrap();
+        assert_eq!(team["pullActions"][0]["status"], "awaiting_approval");
+        assert_eq!(team["inbox"][0]["pullInput"], input);
+        let claim = || RuntimeEvent::PullClaim{id:"merge-key".into(),session_id:"mgr".into()};
+        assert!(apply(&mut team,claim(),0,"now").is_err());
+        let decision=team["inbox"][0]["id"].clone();
+        crate::commands::apply(&mut team,&json!({"kind":"answer","choiceId":"deny","itemId":decision}),0,"now").unwrap();
+        crate::commands::apply(&mut team,&json!({"kind":"reopen_pull","actionId":"merge-key"}),0,"now").unwrap();
+        assert_eq!(team["pullActions"][0]["status"], "awaiting_approval");
+        let fresh=team["inbox"][1]["id"].clone();
+        assert_ne!(decision,fresh);
+        crate::commands::apply(&mut team,&json!({"kind":"answer","choiceId":"allow","itemId":fresh}),0,"now").unwrap();
+        apply(&mut team,claim(),0,"now").unwrap();
+        assert!(apply(&mut team,claim(),0,"now").is_err());
+        team["pullActions"][0]["status"] = json!("ready");
+        team["pullActions"][0]["decisionId"] = Value::Null;
+        assert!(apply(&mut team,claim(),0,"now").is_err(), "legacy ready actions must not bypass approval");
+    }
 
     #[test]
     fn a_manager_pull_requires_the_exact_inbox_decision_and_one_dispatch() {

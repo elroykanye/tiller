@@ -650,7 +650,7 @@ pub(crate) fn apply(
                     "The task changed. Request a proposal for the new checkpoint.",
                 ));
             }
-            let decision = if authority == "ask" {
+            let decision = if authority == "ask" || action["rule"] == "merge" {
                 let prior = team["inbox"]
                     .as_array()
                     .unwrap()
