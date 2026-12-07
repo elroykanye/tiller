@@ -42,6 +42,19 @@ describe('the agent row while a reply is awaited', () => {
     expect(working()).toBeNull();
   });
 
+  it('gives way to the engine’s error on the next read when it could not run the turn, not after the 2-minute stall', async () => {
+    // Native smoke, 7 Dec: a follow-up to a blocked Claude chat; the engine added "Tiller could not start Claude Code"
+    // 1535 ms after Send and reported nothing running.
+    const view = await sendFirst();
+    expect(working()).not.toBeNull();
+    const error: ChatEntry = { kind: 'say', id: 'm1', by: 'Tiller', text: 'Tiller could not start Claude Code. Check the Claude Code installation.' };
+    view.rerender(<ChatView conversation={conv([you, error], false)} onSend={vi.fn()} onAnswer={() => {}} />);
+    expect(working()).toBeNull();
+    expect(screen.queryByText('Thinking')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/could not start Claude Code/)).toBeInTheDocument();
+  });
+
   it('shows no row when nothing was sent and the agent is idle', () => {
     render(<ChatView conversation={conv([you, { kind: 'say', id: 'm1', by: 'GPT', text: 'Done.' }], false)} onAnswer={() => {}} />);
     expect(working()).toBeNull();

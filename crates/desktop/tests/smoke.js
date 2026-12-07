@@ -525,6 +525,15 @@ async function soloTask() {
   if (!working.querySelector('.c-typing')) throw Error('The agent row has no working dots');
   const outcome = await waitFor(() => (box.value === '' ? 'accepted by the engine' : main.querySelector('.c-composer [role="alert"]')?.textContent), 'The follow-up got no answer from the engine', 150);
   trace(`Solo task "${title}" started from New task, opened its own conversation (${row.getAttribute('data-task')}); the follow-up was ${outcome}`);
+  // Manager, 7 Dec: on a chat the engine cannot run (this one is blocked: no Claude Code here), the agent row must give
+  // way to what the engine reports, not spin to the 2-minute stall. Measured: how long the row stays and what follows it.
+  const feedBefore = main.querySelectorAll('[role="log"][aria-label="Conversation"] > *').length;
+  const rowGone = await waitFor(() => !main.querySelector('[role="status"][aria-label="Agent working"]') && Math.round(performance.now() - sentAt), 'The agent row was still up 15 s after a follow-up to a blocked chat', 150).catch(e => { trace(e.message); return null; });
+  const blockedFeed = main.querySelector('[role="log"][aria-label="Conversation"]');
+  const feedTail = [...blockedFeed.children].slice(Math.max(0, feedBefore - 2)).map(c => c.textContent.trim().slice(0, 90)).join(' | ');
+  window.ipc.postMessage('FRAME working-row-gone');
+  trace(`Blocked chat: the agent row ${rowGone == null ? 'stayed past 15 s' : 'went ' + rowGone + ' ms after Send'}; the feed ends: ${feedTail}`);
+  if (rowGone == null) throw Error('The agent row stayed over a chat the engine could not run');
   // Audit #11: Code opens a file the task changed or, with none, the project's file chooser; a pick opens that file.
   const tabs = main.querySelector('[role="tablist"][aria-label="Task views"]');
   await realClick([...tabs.querySelectorAll('[role="tab"]')].find(t => t.textContent.startsWith('Code')), 'the Code tab');
