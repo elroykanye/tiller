@@ -7,11 +7,15 @@ import type { Command, Model, NativeConversation, Snapshot, SoloConversation, So
 import type { TaskChanges } from './changes';
 import type { Conversation } from './conversation';
 import type { ChatRoutes, TeamData } from './frame';
-import type { CalmWorkspace } from './sample';
+import type { CalmTask, CalmWorkspace } from './sample';
+import { conversationFromRun } from './conversation';
+import type { Chat, Run } from '../../lib/runner';
 import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, soloChanges, soloConversations, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
 import { newRequestId, type TeamsClient } from './teams-client';
 
 const ALLOW_ALL = 'Allowed, and this lane edits without asking';
+/** Task ids of chats with no folder: the engine's chat id behind this prefix, so they never collide with a run id. */
+export const LOOSE = 'chat:';
 /** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
 const RESENT_ON_MOVE = new Set<Command['kind']>(['stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
@@ -32,11 +36,13 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
   const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
   const [solos, setSolos] = useState<Record<string, SoloConversation>>({});
+  // Chats with no folder (managed Pi chats): not in any project's snapshot, read from the engine state.
+  const [loose, setLoose] = useState<{ chats: Chat[]; runs: Run[] }>({ chats: [], runs: [] });
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
-  const state = useRef({ snapshot, natives, solos });
-  state.current = { snapshot, natives, solos };
+  const state = useRef({ snapshot, natives, solos, loose });
+  state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
   useEffect(() => {
     let live = true;
@@ -102,6 +108,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         (native) => setNatives((all) => ({ ...all, [ref.sessionId]: native })))),
       ...(client.soloConversation ? (snap.soloTasks ?? []).map((solo) => readOne(`solo:${solo.id}`, () => client.soloConversation!(project, solo.id),
         (read) => setSolos((all) => ({ ...all, [solo.id]: read })))) : []),
+      ...(client.chats ? [readOne('loose-chats', () => client.chats!(), (read) => setLoose({
+        chats: read.chats.filter((c) => !c.project_id && !c.archived), runs: read.runs.filter((r) => !r.project_id) }))] : []),
     ]);
   }, [client, project]);
 
@@ -183,8 +191,22 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id }));
   };
 
+  const looseOf = (taskId: string): Chat | undefined =>
+    taskId.startsWith(LOOSE) ? state.current.loose.chats.find((c) => c.id === taskId.slice(LOOSE.length)) : undefined;
+  const sendLoose = async (chat: Chat, text: string) => {
+    if (!client.sendChat) throw new Error('This engine cannot send to a chat.');
+    await intent(`chat|${chat.id}|${text}`, (request_id) => client.sendChat!(chat.id,
+      { text, chat_model: chat.model, run_model: chat.model, auto: false, manual: false, request_id }));
+  };
+
   const routes: Required<ChatRoutes> = {
+    onStartChat: (title, model) => post(async () => {
+      if (!client.startChat) throw new Error('This engine cannot start a chat without a folder.');
+      return LOOSE + (await client.startChat(title, model)).chatId;
+    }),
     onSend: (taskId, text) => post(async () => {
+      const chat = looseOf(taskId);
+      if (chat) return sendLoose(chat, text);
       const solo = soloOf(taskId);
       if (solo) return sendSolo(solo, text);
       const r = session(taskId);
@@ -192,6 +214,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       await intent(`send|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: working ? 'steer' : 'send', request_id, text }));
     }),
     onQueue: (taskId, text) => post(async () => {
+      const chat = looseOf(taskId);
+      if (chat) return sendLoose(chat, text);
       const solo = soloOf(taskId);
       if (solo) return sendSolo(solo, text);
       const r = session(taskId);
@@ -229,12 +253,19 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onAnswerEdit: (editId, answer) => post(() => answerEdit(editId, answer)),
   };
 
-  const views = useMemo(() => snapshot ? {
-    workspace: workspaceFromSnapshot(snapshot, { project, sample: false }),
-    conversations: { ...withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
-      ...withSoloReadErrors(snapshot, soloConversations(snapshot, solos), sessionErrors) },
-    changes: { ...changesFromSnapshot(snapshot, natives), ...soloChanges(snapshot, solos) },
-  } : { workspace: { sample: false, project, tasks: [], spendToday: '' }, conversations: {}, changes: {} }, [snapshot, natives, solos, sessionErrors, project]);
+  const views = useMemo(() => {
+    const looseTasks: CalmTask[] = loose.chats.map((c) => ({ id: LOOSE + c.id, title: c.title, state: c.busy ? 'running' : 'done',
+      note: c.busy ? 'Chat · no folder · working' : 'Chat · no folder', project: '', lane: null, branch: null }));
+    const looseChats = Object.fromEntries(loose.chats.map((c) => [LOOSE + c.id, conversationFromRun(c, loose.runs)]));
+    if (!snapshot) return { workspace: { sample: false, project, tasks: looseTasks, spendToday: '' }, conversations: looseChats, changes: {} };
+    const workspace = workspaceFromSnapshot(snapshot, { project, sample: false });
+    return {
+      workspace: { ...workspace, tasks: [...workspace.tasks, ...looseTasks] },
+      conversations: { ...withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),
+        ...withSoloReadErrors(snapshot, soloConversations(snapshot, solos), sessionErrors), ...looseChats },
+      changes: { ...changesFromSnapshot(snapshot, natives), ...soloChanges(snapshot, solos) },
+    };
+  }, [snapshot, natives, solos, sessionErrors, project, loose]);
 
   return { status: error && !snapshot ? 'error' : snapshot ? 'live' : 'loading', error, ...views, routes, retry: () => void refresh(), models,
     team: snapshot ? { teams: snapshot.teams, templates: snapshot.templates, models, pendingEdits: snapshot.pendingEdits ?? [] } : null };

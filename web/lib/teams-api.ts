@@ -109,7 +109,7 @@ export interface AppliedEditCounts { added: number; removed: number; files: numb
 /** review is the automatic review's verdict when one finished (e.g. "Passed"), else null. */
 export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean; review?: string | null }
 /** A message to a chat (POST /api/chats/{id}/messages), as the engine's Input takes it. */
-export interface ChatMessage { text: string; chat_model: string; run_model: string; mode: string; auto: boolean; manual: boolean; request_id: string }
+export interface ChatMessage { text: string; chat_model: string; run_model: string; /** Left out for a chat with no folder, as the engine's own start route (POST /api/runs) sends it. */ mode?: string; auto: boolean; manual: boolean; request_id: string }
 /** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
 export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;

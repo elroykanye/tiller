@@ -149,6 +149,8 @@ export type ChatRoutes = {
   /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
    * when the engine names one, so the home can open the chat once it is listed. */
   onStartTask?: (title: string, model: 'GPT' | 'Claude') => void | Promise<unknown>;
+  /** Starts a chat with no folder (a managed Pi chat). Resolves to its task id so the home can open it once listed. */
+  onStartChat?: (title: string, model: 'GPT' | 'Claude') => void | Promise<unknown>;
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
@@ -228,6 +230,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [homeFocus, setHomeFocus] = useState(0);
   useEffect(() => { if (homeFocus && mainMode === 'home') homeComposer.current?.focus(); }, [homeFocus, mainMode]);
   const [chatMode, setChatMode] = useState<ChatMode>('allow_all');
+  const [chatWhere, setChatWhere] = useState<'folder' | 'none'>('folder');
   // A chat started from the home opens as soon as the engine lists it.
   const [openWhenListed, setOpenWhenListed] = useState<string | null>(null);
   const sideViewport = useRef<HTMLDivElement>(null);
@@ -330,10 +333,11 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const startChat = async () => {
     const title = taskText.trim();
     if (!title) return;
-    if (!routes.onStartTask) { setLocalNotice('Sample data: nothing was sent.'); return; }
+    const start = chatWhere === 'none' ? routes.onStartChat : routes.onStartTask;
+    if (!start) { setLocalNotice('Sample data: nothing was sent.'); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
-      const id = await routes.onStartTask(title, taskModel);
+      const id = await start(title, taskModel);
       setTaskText('');
       if (typeof id === 'string') setOpenWhenListed(id);
     } catch (err) {
@@ -709,7 +713,8 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
             ) : (<>
             {!current && !empty && view !== 'code' && (
               <div className={classes.body}>
-                <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''} text={taskText} onText={setTaskText}
+                <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
+                  where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
                   model={taskModel} onModel={setTaskModel} mode={chatMode} onMode={setChatMode} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />

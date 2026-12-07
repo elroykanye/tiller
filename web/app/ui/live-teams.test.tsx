@@ -23,6 +23,13 @@ const fake = (snap: Snapshot = mockSnapshot) => {
     stop: vi.fn(async (_p: string, _s: string, _e: string) => ({})),
     answerEdit: vi.fn(async (_p: string, _s: string, _id: string, _a: EditAnswer) => ({})),
     startRun: vi.fn(async (_p: string, _t: string, _m: 'GPT' | 'Claude') => ({ runId: 'r9', chatId: 'c9' })),
+    startChat: vi.fn(async (_t: string, _m: 'GPT' | 'Claude') => ({ chatId: 'c7', runId: null })),
+    sendChat: vi.fn(async (_c: string, _m: ChatMessage) => ({})),
+    chats: vi.fn(async () => ({ runs: [], chats: [
+      { id: 'c7', project_id: null, title: 'Explain photosynthesis', model: 'GPT' as const, busy: true, messages: [{ speaker: 'You', text: 'Explain photosynthesis' }] },
+      { id: 'c8', project_id: 'pi-workbench', title: 'A project chat', model: 'GPT' as const, busy: false, messages: [] },
+      { id: 'c9x', project_id: null, title: 'Archived', model: 'GPT' as const, busy: false, messages: [], archived: true },
+    ] as never })),
   };
   return c as typeof c & TeamsClient;
 };
@@ -31,6 +38,31 @@ const live = async (c = fake()) => {
   await waitFor(() => expect(h.result.current.status).toBe('live'));
   return h;
 };
+
+describe('chats with no folder (managed Pi chats, edb3415)', () => {
+  it('lists each folderless, unarchived chat as a teamless chat with its own conversation', async () => {
+    const { result } = await live();
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    const t = result.current.workspace.tasks.find((x) => x.id === 'chat:c7')!;
+    expect(t).toMatchObject({ title: 'Explain photosynthesis', lane: null, state: 'running', note: 'Chat · no folder · working' });
+    expect(result.current.workspace.tasks.some((x) => x.id === 'chat:c8' || x.id === 'chat:c9x')).toBe(false);
+    expect(result.current.conversations['chat:c7'].entries[0]).toMatchObject({ kind: 'you', text: 'Explain photosynthesis' });
+  });
+
+  it('starts one through the folderless route and names it by its task id, and a follow-up goes to its chat', async () => {
+    const c = fake();
+    const { result } = await live(c);
+    let id: unknown;
+    await act(async () => { id = await result.current.routes.onStartChat('Explain photosynthesis', 'GPT'); });
+    expect(c.startChat).toHaveBeenCalledWith('Explain photosynthesis', 'GPT');
+    expect(id).toBe('chat:c7');
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    await act(() => result.current.routes.onSend!('chat:c7', 'and in C4 plants?'));
+    expect(c.sendChat).toHaveBeenCalledWith('c7', expect.objectContaining({ text: 'and in C4 plants?', chat_model: 'GPT', run_model: 'GPT', auto: false, manual: false }));
+    expect(c.sendChat.mock.calls[0][1]).not.toHaveProperty('mode');
+    expect(c.input).not.toHaveBeenCalled();
+  });
+});
 
 describe('useLiveTeams', () => {
   it('reads the snapshot and each task session, into the frame view models', async () => {

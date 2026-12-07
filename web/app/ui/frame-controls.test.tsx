@@ -117,6 +117,20 @@ describe('the chats home (spec row 1)', () => {
     expect(onStartTask).toHaveBeenCalledWith('Tidy\nthe README', 'GPT');
   });
 
+  it('offers No folder only when the engine can start a folderless chat, and starts it there', async () => {
+    const user = userEvent.setup();
+    const onStartTask = vi.fn(); const onStartChat = vi.fn();
+    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask }} />);
+    expect(screen.queryByRole('radiogroup', { name: 'Folder' })).toBeNull();
+    rerender(<CalmFrame workspace={sampleWorkspace} routes={{ onStartTask, onStartChat }} />);
+    const where = screen.getByRole('radiogroup', { name: 'Folder' });
+    expect(within(where).getByRole('radio', { name: sampleWorkspace.project })).toBeChecked();
+    await user.click(within(where).getByRole('radio', { name: 'No folder' }));
+    await user.type(box(), 'Explain photosynthesis{Enter}');
+    expect(onStartChat).toHaveBeenCalledWith('Explain photosynthesis', 'GPT');
+    expect(onStartTask).not.toHaveBeenCalled();
+  });
+
   it('with sample data says nothing was sent, instead of a button that does nothing', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} />);

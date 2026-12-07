@@ -1,5 +1,6 @@
 // The engine routes the Calm UI calls (docs/TEAMS-API.md at 22eac8a). One injectable fetch, so tests never reach a
 // live server. Paths are relative: the dev server rewrites /api to the local runner, the desktop build serves it.
+import type { Chat, Run } from '../../lib/runner';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot, SoloConversation } from '../../lib/teams-api';
 
 export interface TeamsClient {
@@ -21,6 +22,10 @@ export interface TeamsClient {
   cancelRun?(runId: string): Promise<unknown>;
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
+  /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
+  startChat?(task: string, model: 'GPT' | 'Claude'): Promise<{ chatId: string; runId: string | null }>;
+  /** The engine's chats and runs (GET /api/state), for the chats that belong to no folder. */
+  chats?(): Promise<{ chats: Chat[]; runs: Run[] }>;
 }
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 
@@ -54,5 +59,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
+    startChat: (task, model) => call('/api/runs', { task, model }),
+    chats: async () => { const s = await call<{ chats?: Chat[]; runs?: Run[] }>('/api/state'); return { chats: s.chats ?? [], runs: s.runs ?? [] }; },
   };
 }

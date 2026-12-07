@@ -33,6 +33,18 @@ describe('the teams client', () => {
     expect(sent(f, 0)).toEqual({ url: '/api/projects/p%201/runs', method: 'POST', body: { task: 'Write the notes', model: 'Claude' } });
   });
 
+  it('starts a chat with no folder through the engine start route, with no project (edb3415)', async () => {
+    const { f, c } = setup({ chatId: 'c7', runId: null });
+    expect(await c.startChat!('Explain photosynthesis', 'GPT')).toEqual({ chatId: 'c7', runId: null });
+    expect(sent(f, 0)).toEqual({ url: '/api/runs', method: 'POST', body: { task: 'Explain photosynthesis', model: 'GPT' } });
+  });
+
+  it('reads the engine chats and runs from its state', async () => {
+    const { f, c } = setup({ chats: [{ id: 'c7' }], runs: [], projects: [] });
+    expect(await c.chats!()).toEqual({ chats: [{ id: 'c7' }], runs: [] });
+    expect(sent(f, 0)).toEqual({ url: '/api/state', method: 'GET', body: undefined });
+  });
+
   it('fails with the server error string, or the status when there is none', async () => {
     const bad = (status: number, body: unknown) => createTeamsClient((() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch);
     await expect(bad(409, { error: 'stale revision' }).snapshot('p')).rejects.toThrow('stale revision');

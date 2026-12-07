@@ -17,6 +17,9 @@ export const CHAT_MODES: { value: ChatMode; label: string }[] = [
 export type ChatsHomeProps = {
   /** The open folder's name, or '' when there is none. */
   folder: string;
+  /** Where the chat works: in the open folder, or in no folder. Offered only when the engine can start a folderless chat. */
+  where?: 'folder' | 'none';
+  onWhere?: (where: 'folder' | 'none') => void;
   text: string;
   onText: (text: string) => void;
   model: 'GPT' | 'Claude';
@@ -37,7 +40,7 @@ export type ChatsHomeProps = {
 };
 
 export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
-  { folder, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles }, composer,
+  { folder, where = 'folder', onWhere, text, onText, model, onModel, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles }, composer,
 ) {
   const canStart = folder !== '' && text.trim() !== '' && !busy;
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -50,7 +53,9 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
         <textarea id="c-home-text" ref={composer} aria-label="Start a chat" value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
           disabled={!folder || busy} aria-describedby={folder ? undefined : 'c-home-folder-why'} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
         <div className="c-crow">
-          <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>
+          {onWhere && folder
+            ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
+            : <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>}
           <Segmented label="Subscription" value={model} onChange={onModel} options={[{ value: 'GPT', label: 'GPT' }, { value: 'Claude', label: 'Claude' }]} />
           <Segmented label="Mode" value={mode} onChange={onMode} options={CHAT_MODES} disabled={!modeAvailable}
             describedBy={modeAvailable ? undefined : 'c-home-mode-why'} />
