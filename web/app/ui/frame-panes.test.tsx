@@ -57,3 +57,12 @@ describe('rail hints (no native tooltips)', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Files');
   });
 });
+
+describe('the task list scrollbar (frame review of run 3: a thick grey bar)', () => {
+  it('is a thin vertical scrollbar, as in the prototype', () => {
+    const { container } = render(<CalmFrame workspace={sampleWorkspace} />);
+    const root = container.querySelector('nav[aria-label="Tasks"] .mantine-ScrollArea-root') as HTMLElement;
+    expect(root.getAttribute('style')).toMatch(/--scrollarea-scrollbar-size:\s*(6px|calc\(0\.375rem)/);
+    expect(root.querySelector('.mantine-ScrollArea-viewport')).toHaveAttribute('data-scrollbars', 'y');
+  });
+});

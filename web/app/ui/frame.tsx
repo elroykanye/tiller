@@ -496,7 +496,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
           {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
-          <ScrollArea className={classes.sideList} type="auto">
+          <ScrollArea className={classes.sideList} type="hover" scrollbars="y" scrollbarSize={6}>
             {groups.map((g) => (
               <section key={g.label} className={classes.group}>
                 <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
