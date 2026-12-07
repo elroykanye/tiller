@@ -124,6 +124,11 @@ describe('PA and approval routes', () => {
     expect(await g.c.paGrants!()).toEqual([{ projectId: 'p1', teamId: 't1', canMessage: true }]);
     expect(sent(g.f)).toMatchObject({ url: '/api/v1/personal-assistant', method: 'GET' });
     expect(await setup({ configuration: null }).c.paGrants!()).toEqual([]);
+    // PA's chat id from the saved configuration, read only: GET /api/pa would create PA.
+    const h = setup({ configuration: { sessionId: 'c1', teams: [] } });
+    expect(await h.c.paChatId!()).toBe('c1');
+    expect(sent(h.f)).toMatchObject({ url: '/api/v1/personal-assistant', method: 'GET' });
+    expect(await setup({ configuration: null }).c.paChatId!()).toBeNull();
   });
 
   it('moves a chat to a model through the chat route (lib.rs:1379-1449)', async () => {

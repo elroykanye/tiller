@@ -50,6 +50,24 @@ describe('chats with no folder (managed Pi chats, edb3415)', () => {
     expect(result.current.conversations['chat:c7'].entries[0]).toMatchObject({ kind: 'you', text: 'Explain photosynthesis' });
   });
 
+  // Manager, 7 Dec: PA has one way in, its side panel. The engine names PA's chat in its saved PA configuration
+  // (personal_assistant.rs Config.session_id = the chat id); the list hides that chat whatever its title, and reading it
+  // never creates PA (GET /api/pa would).
+  it('leaves out the chat the engine keeps as PA’s, by its id and not its title', async () => {
+    const c = { ...fake(), paChatId: vi.fn(async () => 'c7'), pa: vi.fn() };
+    const { result } = await live(c as never);
+    await waitFor(() => expect(c.paChatId).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(false));
+    expect(c.pa).not.toHaveBeenCalled();
+  });
+
+  it('keeps a chat that is only titled PA', async () => {
+    const c = { ...fake(), paChatId: vi.fn(async () => null) };
+    c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c5', project_id: null, title: 'PA', model: 'GPT' as const, busy: false, messages: [] }] as never }));
+    const { result } = await live(c as never);
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c5')).toBe(true));
+  });
+
   it('starts one through the folderless route and names it by its task id, and a follow-up goes to its chat', async () => {
     const c = fake();
     const { result } = await live(c);

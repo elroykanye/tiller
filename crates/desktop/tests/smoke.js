@@ -198,6 +198,10 @@ async function paSmoke() {
   await shot('pa-side-recommendation');
   await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar, to close it');
   await waitFor(() => !document.querySelector('textarea[aria-label="Message PA"]'), 'The PA button did not close PA');
+  // PA has one way in, its panel (Manager, 7 Dec): its chat, which now has messages, is not a row in the task list.
+  await pause(2500);
+  if (document.querySelector(`nav[aria-label="Tasks"] [data-task="chat:${CSS.escape(pa.chatId)}"]`)) throw Error('PA\'s chat is listed as a task');
+  trace(`PA's chat ${pa.chatId} is not listed among the tasks`);
 }
 
 const menuItem = (menu, start) => [...menu.querySelectorAll('[role="menuitem"]')].find(i => i.textContent.startsWith(start));

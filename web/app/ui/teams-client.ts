@@ -36,6 +36,9 @@ export interface TeamsClient {
   replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: 'GPT' | 'Claude' }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
+  /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per
+   *  personal_assistant.rs get_or_create); null before PA was first opened. Read only: it never creates PA. */
+  paChatId?(): Promise<string | null>;
   /** Which teams PA may message (GET /api/v1/personal-assistant `configuration.teams`, personal_assistant.rs:4-17); none when unset. */
   paGrants?(): Promise<PaGrant[]>;
   /** PA's pending team recommendations, each with its choices (GET /api/pa/inbox, pa_recommendations.rs inbox). */
@@ -96,6 +99,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),
+    paChatId: async () => (await call<{ configuration: { sessionId?: string } | null }>('personal-assistant')).configuration?.sessionId ?? null,
     paGrants: async () => (await call<{ configuration: { teams?: PaGrant[] } | null }>('personal-assistant')).configuration?.teams ?? [],
     paInbox: async () => (await call<{ items?: PaInboxItem[] }>('/api/pa/inbox')).items ?? [],
     paChoose: (id, choiceId) => call(`/api/pa/inbox/${e(id)}`, { choiceId }),

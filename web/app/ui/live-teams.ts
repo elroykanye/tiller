@@ -125,8 +125,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         (native) => setNatives((all) => ({ ...all, [ref.sessionId]: native })))),
       ...(client.soloConversation ? (snap.soloTasks ?? []).map((solo) => readOne(`solo:${solo.id}`, () => client.soloConversation!(project, solo.id),
         (read) => setSolos((all) => ({ ...all, [solo.id]: read })))) : []),
-      ...(client.chats ? [readOne('loose-chats', () => client.chats!(), (read) => setLoose({
-        chats: read.chats.filter((c) => !c.project_id && !c.archived), runs: read.runs.filter((r) => !r.project_id),
+      // PA's own chat is left out: PA has one way in, its side panel (Manager, 7 Dec). The engine names it by id in the saved
+      // PA configuration; a chat merely titled "PA" stays.
+      ...(client.chats ? [readOne('loose-chats', async () => ({ ...(await client.chats!()), pa: client.paChatId ? await client.paChatId().catch(() => null) : null }), (read) => setLoose({
+        chats: read.chats.filter((c) => !c.project_id && !c.archived && c.id !== read.pa), runs: read.runs.filter((r) => !r.project_id),
         modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])) }))] : []),
     ]);
   }, [client, project]);
