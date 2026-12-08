@@ -171,6 +171,7 @@ pub(super) async fn snapshot(
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
     let wakes = app.native_wakes.lock().await.clone();
+    let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
         if team["planningStopped"] != true && let Some(channel) = team["channel"].as_array_mut() {
             channel.retain(|row| !(row["from"]=="service" && row["text"].as_str().is_some_and(|text|text.starts_with("Manager received team-plan") && text.contains("and exited without proposing a plan"))));
@@ -225,7 +226,7 @@ pub(super) async fn snapshot(
         if let Some(id) = team["manager"]["id"].as_str().map(str::to_owned) {
             let owner=registry.owner(&id).map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not inspect the manager writer"))?;
             let waking=wakes.contains(&id);
-            team["manager"]["status"] = json!(manager_status(owner.as_ref(),waking,team["planningStopped"]==true));
+            team["manager"]["status"] = json!(manager_team_status(team,owner.as_ref(),waking,wake_processes.contains(&id)));
             team["manager"]["wakePending"] = json!(waking);
             team["manager"]["projectId"] = json!(project);
             sessions.push((id, project.clone(), None));
@@ -1183,6 +1184,14 @@ pub(super) fn planning_gate(app: &App, session: &str, key: &str) -> Result<Value
     let (binding,team)=member(app,session)?;
     let allowed=binding.lane.is_none() && current_manager_plan(&team,key);
     Ok(json!({"allowed":allowed,"waiting_for_slot":!allowed}))
+}
+fn manager_team_status(team: &Value, owner: Option<&Value>, waking: bool, process_running: bool) -> &'static str {
+    if process_running { return "working"; }
+    if team["state"] == "planning" && team["planningStopped"] != true {
+        let status=manager_status(owner,waking,false);
+        return if status=="working" { "working" } else { "starting" };
+    }
+    manager_status(owner,waking,team["planningStopped"]==true)
 }
 fn manager_status(owner: Option<&Value>, waking: bool, parked: bool) -> &'static str {
     if owner.is_some_and(|o|o["busy"]==true || o["task"].as_str().is_some_and(|task|!task.trim().is_empty())) { "working" }
@@ -3261,6 +3270,12 @@ mod manager_defect_tests {
     #[test]
     fn manager_status_reports_real_owner_and_wake() {
         assert_eq!(manager_status(Some(&json!({"busy":true})),false,false),"working");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":false}),None,false,false),"starting");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":false}),None,true,false),"starting");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":false}),None,true,true),"working");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":false}),Some(&json!({"busy":false})),true,true),"working");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":false}),Some(&json!({"busy":false})),false,false),"starting");
+        assert_eq!(manager_team_status(&json!({"state":"planning","planningStopped":true}),None,false,false),"stopped");
         assert_eq!(manager_status(Some(&json!({"busy":false,"task":"Planning the project"})),false,true),"working");
         assert_eq!(manager_status(None,true,false),"starting");
         assert_eq!(manager_status(None,false,true),"stopped");

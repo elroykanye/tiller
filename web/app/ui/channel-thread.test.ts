@@ -34,8 +34,25 @@ describe('the channel as a chat', () => {
   });
 
   it('does not repeat an answer the agent already posted to the channel with its team tool', () => {
-    const t = threadsFor([letter('a', 'hi')], session([mail('1', 'hi'), entry('2', 'assistant', 'Posted already')]), new Set(['Posted already']));
+    const t = threadsFor([letter('a', 'hi')], session([mail('1', 'hi'), entry('2', 'assistant', 'Posted already')]), new Set(['2']));
     expect(t.get('a')!.replies).toEqual([]);
+  });
+
+  it('renders a reply exactly once in either arrival order using the Pi entry ID', () => {
+    const conversation = session([mail('1', 'hi'), entry('answer', 'assistant', 'Ready')]);
+    const count = (channelEntryIds: Set<string>, sessionReady: boolean) => {
+      const replies = sessionReady ? threadsFor([letter('a', 'hi')], conversation, channelEntryIds).get('a')!.replies.length : 0;
+      return channelEntryIds.size + replies;
+    };
+    expect(count(new Set(['answer']), false)).toBe(1);
+    expect(count(new Set(['answer']), true)).toBe(1);
+    expect(count(new Set(), true)).toBe(1);
+    expect(count(new Set(['answer']), true)).toBe(1);
+  });
+
+  it('does not hide an unrelated reply just because older text matches', () => {
+    const conversation = session([mail('1', 'hi'), entry('answer', 'assistant', 'Ready')]);
+    expect(threadsFor([letter('a', 'hi')], conversation, new Set(['older-entry'])).get('a')!.replies.map(r => r.text)).toEqual(['Ready']);
   });
 
   it('says nothing about a message the session has not received', () => {

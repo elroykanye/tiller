@@ -29,9 +29,9 @@ const firstLine = (text: string) => text.trim().split('\n')[0].slice(0, 200);
 
 /**
  * For each message you sent to this session, the answers Pi recorded after its delivery and before the next delivery.
- * `sentTexts` are already in the channel from the agent's own team tool, so they are not shown twice.
+ * `postedEntries` identifies Pi entries already represented by a channel letter.
  */
-export function threadsFor(letters: Letter[], session: NativeSessionInspection, sentTexts: Set<string>): Map<string, Thread> {
+export function threadsFor(letters: Letter[], session: NativeSessionInspection, postedEntries: Set<string>): Map<string, Thread> {
   const out = new Map<string, Thread>();
   const entries = session.entries ?? [];
   const running = session.state === 'working' || session.state === 'starting';
@@ -46,8 +46,9 @@ export function threadsFor(letters: Letter[], session: NativeSessionInspection, 
       continue;
     }
     if (!current) continue;
+    if (entry.role === 'assistant' && postedEntries.has(entry.entry)) continue;
     if (entry.error && entry.text.trim()) { current.replies.push({ entry: entry.entry, text: firstLine(entry.text), failed: true, at: entry.at ?? null }); continue; }
-    if (entry.role === 'assistant' && entry.text.trim() && !sentTexts.has(entry.text.trim())) current.replies.push({ entry: entry.entry, text: entry.text.trim(), at: entry.at ?? null });
+    if (entry.role === 'assistant' && entry.text.trim()) current.replies.push({ entry: entry.entry, text: entry.text.trim(), at: entry.at ?? null });
   }
   // The newest delivered message is the one the session is working on.
   if (running && current) current.working = true;

@@ -803,7 +803,15 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(rel
   }}
   if(!existsSync(release))throw Error('planning and chat mail were not both queued');
 }}
-"#,json!(state.join("native-v1")),json!(root.join("planning-chat-release"))) } else { String::new() };
+"#,json!(state.join("native-v1")),json!(root.join("planning-chat-release"))) } else if root.join("manager-retry-case").exists() { format!(r#"
+import {{existsSync,writeFileSync}} from 'node:fs';
+if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) && !existsSync({})) {{
+    writeFileSync({},'started');
+    const until=Date.now()+30000;
+    while(!existsSync({}) && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,25));
+    if(!existsSync({})) throw Error('retry startup barrier timed out');
+}}
+"#,json!(root.join("manager-retry-requested")),json!(root.join("manager-retry-cli-release")),json!(root.join("manager-retry-cli-started")),json!(root.join("manager-retry-cli-release")),json!(root.join("manager-retry-cli-release"))) } else { String::new() };
     fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
     fixture_pi::write_launch(&state, scenario==ManagedFixture::SkillToggle);
@@ -2985,6 +2993,10 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         if root.join("manager-retry-case").exists() {fs::write(root.join("manager-retry-requested"),"1").unwrap();}
         send_current(router,&url,&commands,again,json!({"kind":"retry_plan"}),"retry-plan",|t|t["planningStopped"]==true).await;
         if root.join("manager-retry-case").exists() {
+            tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-retry-cli-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("retry Pi did not start");
+            let starting=request(router,&url,None).await["teams"][0].clone();
+            assert_eq!(starting["manager"]["status"],"working","manager status while the retried Pi process is running: {starting}");
+            fs::write(root.join("manager-retry-cli-release"),"1").unwrap();
             tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-retry-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("retry plan did not start");
             let active=request(router,&url,None).await["teams"][0].clone();
             assert_eq!(active["manager"]["status"],"working","manager status during a retried plan: {active}");

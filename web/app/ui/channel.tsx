@@ -72,7 +72,7 @@ function useThreads(team: Team): Map<string, Thread & { target: Target }> {
     const inspected = read[session];
     if (!inspected) continue;
     const mine = team.channel.filter((l) => l.from === 'human' && targetOf(team, l.to)?.session === session);
-    const posted = new Set(team.channel.filter((l) => l.from !== 'human').map((l) => l.text.trim()));
+    const posted = new Set(team.channel.filter((l) => l.from === session && l.entryId).map((l) => l.entryId!));
     for (const [id, thread] of threadsFor(mine, inspected, posted)) out.set(id, { ...thread, target });
   }
   return out;

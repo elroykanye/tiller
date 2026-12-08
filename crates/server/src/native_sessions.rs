@@ -484,11 +484,13 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     tokio::spawn(async move {
         let mut next = Some(prepared);
         while let Some((mut command, addressed, mail)) = next {
+            app.native_wake_processes.lock().await.insert(id.clone());
             let clean_exit = if let Ok(mut child) = command.spawn() {
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
                 let status=child.wait().await;
+                app.native_wake_processes.lock().await.remove(&id);
                 if status.as_ref().is_ok_and(|s|!s.success()) && let Some(code)=status.as_ref().ok().and_then(|s|s.code()) {
                     let _=super::teams::launch_failed(&app,&id,&format!("Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."));
                 }
@@ -506,6 +508,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                             })
                     })
             } else {
+                app.native_wake_processes.lock().await.remove(&id);
                 let _=super::teams::launch_failed(&app,&id,"Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.");
                 false
             };
