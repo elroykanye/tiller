@@ -79,17 +79,23 @@ describe('your message to an agent that is not running', () => {
     t.channel.push({ id: 'mine', from: 'human', to: 'team', at: '2026-12-07T10:13:00+01:00', text: 'E', taskId: null, entryId: null });
     return t;
   };
-  it('says the Manager is stopped instead of waiting for it, from the engine’s own session status', () => {
-    render(<TeamChannel team={withMine('stopped')} dispatch={vi.fn()} />);
-    expect(screen.getByText(/Manager is stopped/)).toBeInTheDocument();
-    expect(screen.queryByText(/waiting for Manager to pick it up/)).toBeNull();
+  // Elroy, 8 Dec: "what does it mean by 'manager stopped'???". A message wakes a Manager that is not running, parked plan
+  // included, so a normal send never says nothing will pick it up.
+  it('says it waits for the Manager when the Manager is not running, since the message wakes it', () => {
+    const t = withMine('stopped'); t.state = 'planning'; t.planningStopped = true; t.plan = null;
+    render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    expect(screen.getByText('Sent · waiting for Manager to pick it up')).toBeInTheDocument();
+    expect(screen.queryByText(/nothing will pick this up/)).toBeNull();
+    expect(screen.queryByText(/Manager is stopped/)).toBeNull();
   });
-  it('offers a new plan while the team plans', async () => {
+  it('names the model and the reason when the Manager really could not start, with Retry', async () => {
     const t = withMine('interrupted'); t.state = 'planning'; t.plan = null;
+    t.manager = { ...t.manager!, model: { provider: 'openai-codex', id: 'gpt-6.1-sol' }, lastError: 'Pi exited with status 1.' };
     const dispatch = vi.fn();
     render(<TeamChannel team={t} dispatch={dispatch} />);
-    const line = screen.getByText(/Manager is stopped/).closest('li')!;
-    await userEvent.click(within(line).getByRole('button', { name: 'Request a new plan' }));
+    const line = screen.getByText('The Manager (gpt-6.1-sol) could not start: Pi exited with status 1.').closest('li')!;
+    expect(line).not.toHaveTextContent(/nothing will pick this up/);
+    await userEvent.click(within(line).getByRole('button', { name: 'Retry' }));
     expect(dispatch).toHaveBeenCalledWith({ kind: 'retry_plan' });
   });
   it('says the team is stopped when the engine stopped the team and has no Manager session (native walk, 7 Dec)', () => {

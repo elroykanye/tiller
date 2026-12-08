@@ -39,13 +39,14 @@ export interface TeamChannelProps {
   onOpenManager?: () => void;
 }
 
-type Target = { key: string; laneId: string | null; name: string; session: string; projectId: string; /** The engine's session status. */ status: Team['lanes'][number]['state'] | string };
+type Target = { key: string; laneId: string | null; name: string; session: string; projectId: string; /** The engine's session status. */ status: Team['lanes'][number]['state'] | string;
+  /** The model id and the engine's start failure, if the session really failed to start. */ model?: string; lastError?: string | null };
 /** Who a message you sent went to: the manager for the team, or the @-named lane; null once that agent has no session. */
 function targetOf(team: Team, to: string): Target | null {
   // A session lives in its own project (a lane's worktree project), not always the team's: read it there (tour frame 116).
-  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id, projectId: team.manager.projectId ?? team.projectId, status: team.manager.status } : null;
+  if (to === 'team' || to === team.manager?.id) return team.manager ? { key: 'manager', laneId: null, name: 'Manager', session: team.manager.id, projectId: team.manager.projectId ?? team.projectId, status: team.manager.status, model: team.manager.model?.id, lastError: team.manager.lastError } : null;
   const lane = team.lanes.find((l) => l.id === to);
-  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id, projectId: lane.session.projectId ?? team.projectId, status: lane.session.status } : null;
+  return lane?.session ? { key: lane.id, laneId: lane.id, name: lane.name, session: lane.session.id, projectId: lane.session.projectId ?? team.projectId, status: lane.session.status, model: lane.session.model?.id, lastError: lane.session.lastError } : null;
 }
 
 /** Reads, from Pi, the sessions your messages went to, so each answer shows under the message it answers. While one
@@ -203,10 +204,12 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                       team stopped, manager null). There is no engine command to restart it, so the line is text only. */}
                   {fresh && m.from === 'human' && team.state === 'stopped' && !thread?.working && !thread?.replies.length && (
                     <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>The team is stopped, so nothing will pick this up.</span></li>)}
-                  {fresh && target && team.state !== 'stopped' && !thread?.working && !thread?.replies.length && (STOPPED.has(target.status) ? (
-                    // Not running and not woken by a message: say so, never "waiting" (Elroy, 7 Dec: "0 running" beside it).
-                    <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{target.name} is stopped, so nothing will pick this up.
-                      {target.key === 'manager' && team.state === 'planning' && <> <button type="button" className="c-ghl" onClick={() => void Promise.resolve(dispatch({ kind: 'retry_plan' })).catch(() => {})}>Request a new plan</button></>}</span></li>
+                  {fresh && target && team.state !== 'stopped' && !thread?.working && !thread?.replies.length && (STOPPED.has(target.status) && target.lastError ? (
+                    // Only a real start failure gets a line, with the model, the engine's reason and one fix (MGR, 8 Dec). A session
+                    // that is merely not running is woken by the message itself, so it reads as waiting below.
+                    <li className="c-msg c-msg-state" role="alert"><time /><span /><span>The {target.name} ({target.model ?? 'its model'}) could not start: {target.lastError}
+                      {target.key === 'manager' && team.state === 'planning' && <> <button type="button" className="c-ghl" onClick={() => void Promise.resolve(dispatch({ kind: 'retry_plan' })).catch(() => {})}>Retry</button></>}
+                      {target.laneId && onChangeModel && <> <button type="button" className="c-ghl" onClick={() => onChangeModel(target.laneId)}>Change model</button></>}</span></li>
                   ) : (
                     <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span>{thread?.delivered ? `Delivered to ${target.name} · waiting for a reply` : `Sent · waiting for ${target.name} to pick it up`}</span></li>
                   ))}
