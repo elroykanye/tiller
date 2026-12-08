@@ -21,6 +21,11 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-08T09:
 afterEach(() => { vi.useRealTimers(); });
 
 describe('the steps of a running turn', () => {
+  it('shows a stream limit problem even while other steps are visible', () => {
+    render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: STEPS_RUNNING, streamProblem: 'Live work exceeded the buffer limit.' }} onAnswer={() => {}} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Live work exceeded the buffer limit.');
+  });
+
   it('shows thinking as muted text and each tool with its name, summary, state and seconds, in order', () => {
     render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: STEPS_RUNNING }} onAnswer={() => {}} />);
     const list = steps()!;

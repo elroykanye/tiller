@@ -132,6 +132,8 @@ export interface SoloConversation {
   /** The exact model and context share Pi reported on the run's newest context sample; absent when it reported none. */
   modelId?: string | null; contextPercent?: number | null;
   nativeSession?: { projectId: string; sessionId: string } | null;
+  /** Whether the chat's current Pi writer is active, independent of the old run's status. */
+  chatBusy?: boolean;
   /** steps: the turn's steps on the reply that ended it, when the engine sends them (app/ui/steps.tsx readSteps). */
   messages: { speaker: string; text: string; runId: Id | null; steps?: unknown }[];
 }

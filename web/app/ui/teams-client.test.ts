@@ -150,6 +150,11 @@ describe('PA and approval routes', () => {
     expect(await setup({ text: 'Hi', activity: null }).c.liveReply!('c7')).toEqual({ text: 'Hi', activity: null });
   });
 
+  it('passes a live-stream problem through to the chat', async () => {
+    const report = await setup({ text: '', activity: null, steps: [], streamProblem: 'The stream is incomplete.' }).c.liveReply!('c7');
+    expect(report).toEqual({ text: null, activity: null, steps: [], streamProblem: 'The stream is incomplete.' });
+  });
+
   it('stops or retries a chat’s reply (POST /api/chats/{id}/reply, lib.rs:2207-2250)', async () => {
     const { f, c } = setup({});
     await c.replyAction!('c7', { action: 'retry', model: 'GPT' });

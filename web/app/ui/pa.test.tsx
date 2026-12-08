@@ -93,6 +93,14 @@ describe('the PA screen', () => {
     await waitFor(() => expect(box).toHaveValue(''));
   });
 
+  it('shows saved terminal work in the PA conversation', async () => {
+    const steps = [{id:'c',kind:'tool',tool:'bash',summary:'pwd',status:'ok',output:'terminal output'}];
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ messages: [{ speaker: 'GPT', text: 'Done', steps }] as PaChat['messages'] })} />);
+    const log = screen.getByRole('log', { name: 'PA conversation' });
+    await userEvent.click(within(log).getByRole('button', { name: '1 tool' }));
+    expect(within(log).getByText('pwd')).toBeInTheDocument();
+  });
+
   it('keeps the draft and shows the engine’s reason when a message is refused', async () => {
     const user = userEvent.setup();
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ send: async () => { throw new Error('The PA is busy.'); } })} />);
@@ -134,7 +142,7 @@ describe('the PA screen', () => {
 });
 
 describe('the PA chat', () => {
-  const chats = (messages: { speaker: string; text: string }[]) => ({ chats: [{ id: 'pa-1', title: 'PA', model: 'GPT', busy: false, messages }], runs: [] });
+  const chats = (messages: { speaker: string; text: string; steps?: unknown }[]) => ({ chats: [{ id: 'pa-1', title: 'PA', model: 'GPT', busy: false, messages }], runs: [] });
   it('opens PA through the engine, reads its chat and grants, and sends on the chat’s own model', async () => {
     const client = {
       pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
@@ -148,6 +156,17 @@ describe('the PA chat', () => {
     expect(result.current?.grants).toEqual([{ projectId: 'p1', teamId: 't1', canMessage: true }]);
     await result.current!.send('Status?');
     expect(client.sendChat).toHaveBeenCalledWith('pa-1', expect.objectContaining({ text: 'Status?', chat_model: 'GPT', run_model: 'GPT', auto: false, manual: false }));
+  });
+
+  it('keeps saved native steps when reading PA from the engine', async () => {
+    const steps = [{ id: 'c', kind: 'tool', tool: 'bash', status: 'ok', output: 'saved output' }];
+    const client = {
+      pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
+      chats: vi.fn(async () => chats([{ speaker: 'GPT', text: 'Done', steps }])),
+      sendChat: vi.fn(async () => ({})),
+    } as unknown as TeamsClient;
+    const { result } = renderHook(() => usePaChat(client, true));
+    await waitFor(() => expect(result.current?.messages[0]).toMatchObject({ text: 'Done', steps }));
   });
 
   it('reports the engine’s reason when PA cannot be opened, and is absent without a PA route', async () => {

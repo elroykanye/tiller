@@ -270,6 +270,11 @@ fn team_gate_failure_blocks_real_pi_work() { run_managed_chat_fixture("team_gate
 fn team_gate_timeout_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_timeout_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
 
 #[test]
+fn terminal_owned_pi_streams_live_work_into_tiller() {
+    run_managed_chat_fixture("terminal_owned_pi_streams_live_work_into_tiller", ManagedFixture::TerminalLive);
+}
+
+#[test]
 fn manager_retry_plan_is_working_while_pi_answers() { run_managed_chat_fixture("manager_retry_plan_is_working_while_pi_answers", ManagedFixture::Team); }
 
 #[test]
@@ -280,6 +285,7 @@ fn pa_uses_available_pi_default_when_only_gpt_is_connected() { run_managed_chat_
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
+    TerminalLive,
     PaDefault,
     SkillToggle,
     CustomProvider,
@@ -448,6 +454,24 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                     if latest.contains("skill-before") || latest.contains("skill-restored") {assert!(system.contains("fixture-skill"),"Skill missing from Pi system prompt: {system}");}
                     if latest.contains("skill-after") {assert!(!system.contains("fixture-skill"),"Disabled skill remained in Pi prompt: {system}");}
                     return fixture_completion(messages.len(),None,if latest.contains("skill-before") {"First skill turn done."} else if latest.contains("skill-restored") {"Restored skill turn done."} else {"Second skill turn done."}).into_response();
+                }
+                if scenario==ManagedFixture::TerminalLive {
+                    let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if latest.contains("Seed the terminal fixture") {
+                        return fixture_completion(messages.len(),None,"Seed completed.").into_response();
+                    }
+                    let has_result=messages.iter().any(|m| m["role"]=="tool");
+                    if !has_result {
+                        return fixture_completion(messages.len(),Some(("bash",json!({"command":"printf TERMINAL_STARTED; i=0; while [ $i -lt 50 ]; do printf 'line%02d\\n' $i; i=$((i+1)); done; head -c 9000 /dev/zero | tr '\\0' x; printf '\\n'; sleep 5; printf TERMINAL_FINISHED"}))),"").into_response();
+                    }
+                    let continuation=messages.iter().rev().find(|message|message["role"]=="user").is_some_and(|message|message["content"].to_string().contains("Continue from Tiller"));
+                    if continuation {
+                        assert!(messages.iter().any(|message|message["role"]=="assistant" && message["content"].to_string().contains("Terminal work complete.")),"Tiller did not resume the terminal history");
+                        return fixture_completion(messages.len(),None,"Continued in Tiller.").into_response();
+                    }
+                    fs::write(dossier.join("terminal-tool-finished"),"1").unwrap();
+                    while !dossier.join("terminal-answer-release").exists() {tokio::time::sleep(Duration::from_millis(25)).await;}
+                    return fixture_completion(messages.len(),None,"Terminal work complete.").into_response();
                 }
                 if scenario==ManagedFixture::PaDefault { return fixture_completion(messages.len(),None,"PA default answered.").into_response(); }
                 if scenario==ManagedFixture::CustomProviderFolderless {
@@ -821,6 +845,11 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
     let router = runner.router();
+    if scenario == ManagedFixture::TerminalLive {
+        terminal_live_fixture(root, &router, &restart_pi).await;
+        server.abort();
+        return;
+    }
     if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
         let folder=root.join("script-project"); fs::create_dir(&folder).unwrap();
         let script=root.join("fixture-script");
@@ -5863,6 +5892,154 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(&after_takeover[..before_takeover.len()],before_takeover.as_slice());
     assert_eq!(after_takeover.iter().filter(|entry|entry["message"]["role"]=="user"
         && entry["message"]["content"].to_string().contains("Continue after taking ownership")).count(),1);
+}
+
+async fn terminal_live_fixture(root: &std::path::Path, router: &Router, pi: &PiRuntime) {
+    for (model, interactive) in [("GPT", false), ("Claude", false), ("GPT", true)] {
+        let _ = fs::remove_file(root.join("terminal-answer-release"));
+        terminal_live_case(root, router, pi, model, interactive).await;
+    }
+}
+
+async fn terminal_live_case(root: &std::path::Path, router: &Router, pi: &PiRuntime, model: &str, interactive: bool) {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let folder=root.join(format!("terminal-live-project-{model}-{interactive}"));
+    fs::create_dir(&folder).unwrap();
+    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project=project["id"].as_str().unwrap();
+    let (chat_id,run_id)=if model=="GPT" && !interactive {
+        let started=request(router,&format!("/api/projects/{project}/runs"),Some(json!({"task":"Seed the terminal fixture","model":model,"permission":"allow_all"}))).await;
+        let run=started["runId"].as_str().unwrap().to_owned();
+        let chat=started["chatId"].as_str().unwrap().to_owned();
+        tokio::time::timeout(Duration::from_secs(60),async {loop {
+            let workbench=request(router,"/api/state",None).await;
+            let row=workbench["runs"].as_array().unwrap().iter().find(|row|row["id"]==run).unwrap();
+            if !matches!(row["status"].as_str(),Some("Queued"|"Running"|"Checking")) {break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }}).await.expect("the initial project run did not settle");
+        (chat,Some(run))
+    } else {
+        let chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":model}))).await;
+        (chat["id"].as_str().unwrap().to_owned(),None)
+    };
+    let id=chat_id.as_str();
+    let engine=tiller_providers::Engine::new(root.join("tiller-state"),tiller_server::claude_executable(),pi.claude_bridge.clone()).unwrap()
+        .with_pi(PiRuntime{node:pi.node.clone(),cli:pi.cli.clone(),sdk:pi.sdk.clone(),claude_bridge:pi.claude_bridge.clone()});
+    fs::write(root.join("tiller-state/provider-assets/connect.mjs"),"if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
+    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    if let Some(owner)=registry.owner(id).unwrap() {
+        if let Some(epoch)=owner["epoch"].as_str() {registry.request_release(id,epoch,"terminal").unwrap();}
+        tokio::time::timeout(Duration::from_secs(20),async {while registry.owner(id).unwrap().is_some(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("desktop Pi did not release the session");
+    }
+    let mut cmd=engine.terminal_session_resolved(&folder,id,model,true,None).await.unwrap();
+    let mut child=if interactive {
+        // A private PTY exercises Pi's actual interactive mode without touching the user's mouse or display.
+        fn shell_quote(value: &std::ffi::OsStr) -> String {
+            format!("'{}'",value.to_string_lossy().replace('\'',"'\\''"))
+        }
+        let spec=cmd.as_std();
+        let mut words=std::iter::once(spec.get_program()).chain(spec.get_args()).map(shell_quote).collect::<Vec<_>>();
+        words.push(shell_quote(std::ffi::OsStr::new("Run the terminal live fixture")));
+        let line=format!("stty rows 30 cols 100; exec {}",words.join(" "));
+        let mut terminal=tokio::process::Command::new("/usr/bin/script");
+        terminal.args(["-q","-e","-c",&line,"/dev/null"]).current_dir(&folder).env("TERM","xterm-256color");
+        for (key,value) in spec.get_envs() {if let Some(value)=value {terminal.env(key,value);} else {terminal.env_remove(key);}}
+        terminal.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
+    } else {
+        cmd.args(["--mode","rpc"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
+    };
+    if !interactive {child.stdin.as_mut().unwrap().write_all(b"{\"type\":\"prompt\",\"message\":\"Run the terminal live fixture\"}\n").await.unwrap();}
+    let live=format!("/api/chats/{id}/live");
+    let running=tokio::time::timeout(Duration::from_secs(30),async {loop {
+        let view=request(router,&live,None).await;
+        if view["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["tool"]=="bash" && s["status"]=="running" && s["summary"].as_str().is_some_and(|x|x.contains("TERMINAL_STARTED")))) {break view;}
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }}).await.expect("terminal-owned Pi did not stream its running tool to Tiller");
+    assert!(running["steps"].is_array());
+    let owner = request(router,&format!("/api/v1/projects/{project}/sessions/{id}"),None).await["owner"].clone();
+    let mut forged = tokio::net::UnixStream::connect(root.join("tiller-state/native-v1/live.sock")).await.unwrap();
+    forged.write_all(format!("{}\n{}\n",json!({"v":1,"session":id,"epoch":owner["epoch"]}),json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"FORGED_EVENT"}})).as_bytes()).await.unwrap();
+    let mut byte = [0u8;1];
+    use tokio::io::AsyncReadExt;
+    let denied = tokio::time::timeout(Duration::from_secs(5),forged.read(&mut byte)).await.expect("forged connection was not rejected");
+    assert!(matches!(denied,Ok(0)|Err(_)), "a different process must not write another Pi session's stream");
+    let after_forgery=request(router,&live,None).await;
+    assert!(!after_forgery.to_string().contains("FORGED_EVENT"));
+    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    let entries=registry.entries(id).unwrap();
+    let marker=entries.iter().find(|entry|entry["type"]=="custom" && entry["customType"]=="tiller.terminal-turn").expect("Pi did not mark the terminal-owned turn");
+    assert_eq!(marker["data"],json!({"version":1}));
+    let workspace=request(router,"/api/state",None).await;
+    let active_chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
+    assert_eq!(active_chat["busy"],true);
+    assert!(active_chat["messages"].as_array().unwrap().iter().any(|m|m["speaker"]=="You" && m["text"]=="Run the terminal live fixture"),"{active_chat}");
+    if let Some(run)=&run_id {
+        let solo=request(router,&format!("/api/projects/{project}/runs/{run}/conversation"),None).await;
+        assert_eq!(solo["chatBusy"],true,"{solo}");
+        assert!(solo["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Run the terminal live fixture"),"{solo}");
+    }
+    let (status, refusal)=call(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Do not start a second writer","chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
+    assert_eq!(status,StatusCode::CONFLICT);
+    assert!(refusal["error"].as_str().is_some_and(|message|message.contains("terminal")),"{refusal}");
+    let completed=tokio::time::timeout(Duration::from_secs(30),async {loop {
+        let view=request(router,&live,None).await;
+        if let Some(step)=view["steps"].as_array().and_then(|steps|steps.iter().find(|s|s["tool"]=="bash" && s["status"]=="ok" && s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED")))) {
+            assert_eq!(step["truncated"],true,"{step}");
+            assert!(step["output"].as_str().unwrap().len() <= 8192);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }}).await;
+    if completed.is_err() {
+        let view=request(router,&live,None).await;
+        let summary=view["steps"].as_array().into_iter().flatten().map(|step|json!({"tool":step["tool"],"status":step["status"],"outputBytes":step["output"].as_str().map(str::len),"truncated":step["truncated"]})).collect::<Vec<_>>();
+        panic!("{model}: terminal tool output did not reach Tiller; steps={summary:?}; problem={}; provider_waiting={}",view["streamProblem"],root.join("terminal-tool-finished").exists());
+    }
+    let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
+    assert!(!ledger.contains("TERMINAL_FINISHED"));
+    fs::write(root.join("terminal-answer-release"),"go").unwrap();
+    let history=format!("/api/v1/projects/{project}/sessions/{id}");
+    tokio::time::timeout(Duration::from_secs(30),async {loop {
+        let state=request(router,&history,None).await;
+        if state["entries"].as_array().is_some_and(|items|items.iter().any(|e|e["text"]=="Terminal work complete." && e["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED")))))) {break;}
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }}).await.expect("terminal history did not retain its completed work");
+    if interactive {child.stdin.as_mut().unwrap().write_all(b"/quit\r").await.unwrap();}
+    drop(child.stdin.take());
+    assert!(tokio::time::timeout(Duration::from_secs(10),child.wait()).await.unwrap().unwrap().success());
+    let ended=request(router,&live,None).await;
+    assert!(ended["steps"].as_array().is_some_and(Vec::is_empty),"the ended terminal writer must not leave a live stream: {ended}");
+    let workspace=request(router,"/api/state",None).await;
+    let chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
+    assert_eq!(chat["busy"],false);
+    assert!(chat["messages"].as_array().unwrap().iter().any(|m|m["speaker"]=="You" && m["text"]=="Run the terminal live fixture"));
+    assert!(chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Terminal work complete." && m["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED"))))),"{chat}");
+    if let Some(run)=&run_id {
+        let solo=request(router,&format!("/api/projects/{project}/runs/{run}/conversation"),None).await;
+        assert_eq!(solo["chatBusy"],false,"{solo}");
+        assert!(solo["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Terminal work complete." && m["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED"))))),"{solo}");
+    }
+    let stored=fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
+    assert!(!stored.contains("TERMINAL_FINISHED"));
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Continue from Tiller","chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
+    tokio::time::timeout(Duration::from_secs(30),async {loop {
+        let workspace=request(router,"/api/state",None).await;
+        let chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
+        if chat["busy"]==false && chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Continued in Tiller.") {
+            let messages=chat["messages"].as_array().unwrap();
+            assert_eq!(messages.iter().filter(|m|m["text"]=="Run the terminal live fixture").count(),1,"{chat}");
+            let terminal_prompt=messages.iter().position(|m|m["text"]=="Run the terminal live fixture").unwrap();
+            let terminal_reply=messages.iter().position(|m|m["text"]=="Terminal work complete." && m["steps"].is_array()).unwrap();
+            let desktop_prompt=messages.iter().position(|m|m["text"]=="Continue from Tiller").unwrap();
+            assert!(terminal_prompt < terminal_reply && terminal_reply < desktop_prompt,"Pi's terminal history must precede the Tiller continuation: {chat}");
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }}).await.expect("Tiller did not continue the terminal's Pi conversation");
+    let stored=fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
+    assert!(!stored.contains("Run the terminal live fixture"),"terminal prompts must remain in Pi history, not Tiller state");
+    assert!(!stored.contains("TERMINAL_FINISHED"),"terminal tool output must not be copied to Tiller state");
 }
 
 async fn assert_terminal_takeover(

@@ -17,6 +17,7 @@ mod integration_reference;
 mod ledger;
 mod project_gate;
 mod native_protocol;
+mod native_live;
 mod npm_dependencies;
 mod native_sessions;
 mod notebook;
@@ -108,6 +109,7 @@ struct App {
     connectors: tiller_connectors::Store,
     private_connector_host: bool,
     native_views: SyncMutex<HashMap<String, u64>>,
+    native_live: native_live::NativeLive,
     native_wakes: Mutex<HashSet<String>>,
     native_wake_processes: Mutex<HashSet<String>>,
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
@@ -506,19 +508,54 @@ async fn set_harness_settings(
     Ok(Json(json!({"settings":settings})))
 }
 
+/// Build a read-only view of a chat from Pi's current branch without copying its content into Tiller state.
+fn project_chat(chat: &Chat, registry: &tiller_native_sessions::Registry, desktop_jobs: &HashSet<String>) -> Value {
+    let mut rendered = serde_json::to_value(chat).unwrap_or_else(|_| json!({}));
+    let session = chat.reply_session.as_deref().unwrap_or(&chat.id);
+    let owner = registry.owner(session).ok().flatten();
+    let external = matches!(native_sessions::last_writer_surface(registry, session).as_deref(), Some("terminal" | "headless"));
+    if external && owner.as_ref().is_some_and(|o| o["busy"] == true) { rendered["busy"] = json!(true); }
+    if !external && !chat.messages.iter().any(|message| message.native_entry.is_some()) { return rendered; }
+    let Ok(entries) = registry.entries(session) else { return rendered; };
+    let mut ancestors = HashSet::new();
+    let mut leaf = entries.iter().rev().find_map(|e| e["id"].as_str().filter(|_| e["type"] != "session"));
+    for entry in entries.iter().rev() {
+        if leaf.is_some() && entry["id"].as_str() == leaf {
+            ancestors.insert(leaf.unwrap().to_owned());
+            leaf = entry["parentId"].as_str();
+        }
+    }
+    let branch = entries.into_iter().filter(|e| e["id"].as_str().is_some_and(|id| ancestors.contains(id))).collect::<Vec<_>>();
+    let steps = tiller_providers::live_steps::saved_turn_steps(&branch);
+    let known: HashSet<&str> = chat.messages.iter().filter_map(|message| message.native_entry.as_deref()).collect();
+    let Some(messages) = rendered["messages"].as_array_mut() else { return rendered; };
+    for (message, rendered) in chat.messages.iter().zip(messages.iter_mut()) {
+        if let Some(work) = message.native_entry.as_deref().and_then(|id| steps.get(id)) { rendered["steps"] = json!(work); }
+    }
+    if external && !desktop_jobs.contains(&chat.id)
+        && let Some(start) = native_sessions::external_history_start(chat, &branch) {
+        for entry in branch.iter().skip(start) {
+            let Some(id) = entry["id"].as_str().filter(|id| !known.contains(*id)) else { continue; };
+            if entry["type"] != "message" { continue; }
+            let Some(speaker) = native_sessions::entry_speaker(chat, entry) else { continue; };
+            let text = native_sessions::entry_text(entry);
+            if text.is_empty() { continue; }
+            let mut row = json!({"native_entry":id,"speaker":speaker,"text":text});
+            if let Some(work) = steps.get(id) { row["steps"] = json!(work); }
+            messages.push(row);
+        }
+    }
+    rendered
+}
+
 async fn state(State(app): State<Arc<App>>) -> Json<Value> {
     let data = app.data.lock().await.clone();
+    let desktop_jobs: HashSet<String> = app.chat_jobs.lock().await.keys().cloned().collect();
     let mut view = serde_json::to_value(&data).unwrap_or_else(|_| json!({}));
     let registry = app.engine.native_registry();
-    for (chat, rendered) in data.chats.iter().zip(view["chats"].as_array_mut().into_iter().flatten()) {
-        if !chat.messages.iter().any(|message| message.native_entry.is_some()) { continue; }
-        let session = chat.reply_session.as_deref().unwrap_or(&chat.id);
-        let Ok(entries) = registry.entries(session) else { continue; };
-        let steps = tiller_providers::live_steps::saved_turn_steps(&entries);
-        for (message, rendered) in chat.messages.iter().zip(rendered["messages"].as_array_mut().into_iter().flatten()) {
-            if let Some(work) = message.native_entry.as_deref().and_then(|id| steps.get(id)) {
-                rendered["steps"] = json!(work);
-            }
+    if let Some(chats) = view["chats"].as_array_mut() {
+        for (chat, rendered) in data.chats.iter().zip(chats.iter_mut()) {
+            *rendered = project_chat(chat, &registry, &desktop_jobs);
         }
     }
     Json(view)
@@ -529,24 +566,26 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
     // its live steps are read through the newest run started in this chat (Elroy, 8 Dec: real-time work in tasks).
     let run_session = app.data.lock().await.runs.iter().rev().find(|run| run.chat_id == id).map(|run| run.id.clone());
     let jobs = app.chat_jobs.lock().await;
-    let text = jobs.get(&id).map(|job| {
-        job.preview
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    });
-    let session = jobs.get(&id).and_then(|job| job.live_session.as_deref());
-    let steering = session.is_some_and(|session| app.engine.pi_accepts_live_input(session));
-    let retry = session.and_then(|session| app.engine.pi_retry_status(session));
-    let pending = session.and_then(|session| app.engine.pi_pending_input(session));
-    let activity = jobs.get(&id).and_then(|job| {
-        job.tool_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    });
-    let steps = session.or(run_session.as_deref()).map(|session| app.engine.pi_live_steps(session)).unwrap_or_default();
-    Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}))
+    let text = jobs.get(&id).map(|job| job.preview.lock().unwrap_or_else(|error| error.into_inner()).clone());
+    let session = jobs.get(&id).and_then(|job| job.live_session.clone());
+    let activity = jobs.get(&id).and_then(|job| job.tool_activity.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    drop(jobs);
+    // No chat job: a project task's turn that is live now (its run id is its Pi session), then a terminal-owned Pi.
+    let session = session.or_else(|| run_session.filter(|run| !app.engine.pi_live_steps(run).is_empty() || app.engine.pi_accepts_live_input(run)));
+    if let Some(session) = session {
+        let steering = app.engine.pi_accepts_live_input(&session);
+        let retry = app.engine.pi_retry_status(&session);
+        let pending = app.engine.pi_pending_input(&session);
+        let steps = app.engine.pi_live_steps(&session);
+        return Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}));
+    }
+    let session = app.data.lock().await.chats.iter().find(|chat| chat.id == id)
+        .map(|chat| chat.reply_session.clone().unwrap_or_else(|| chat.id.clone()));
+    let work = session.as_ref().and_then(|session| app.engine.native_registry().owner(session).ok().flatten()
+        .and_then(|owner| app.native_live.snapshot(session, &owner)));
+    Json(json!({"text":work.as_ref().and_then(|w| w["text"].as_str()),"retry":null,"steering":false,
+        "activity":null,"pending":null,"streamProblem":work.as_ref().and_then(|w| w["streamProblem"].as_str()),
+        "steps":work.as_ref().and_then(|w| w["steps"].as_array()).cloned().unwrap_or_default()}))
 }
 
 #[derive(Default, Deserialize)]
@@ -1076,7 +1115,19 @@ async fn project_run_conversation(
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
     });
     let verified_session = response["nativeSession"]["sessionId"].as_str().map(str::to_owned);
+    let chat_snapshot = chat.clone();
     drop(data);
+    response["chatBusy"] = json!(chat_snapshot.busy);
+    if verified_session.is_some() && app.private_connector_host {
+        let desktop_jobs: HashSet<String> = app.chat_jobs.lock().await.keys().cloned().collect();
+        let rendered = project_chat(&chat_snapshot, &app.engine.native_registry(), &desktop_jobs);
+        response["chatBusy"] = rendered["busy"].clone();
+        response["messages"] = json!(rendered["messages"].as_array().into_iter().flatten().map(|message| {
+            let mut row = json!({"speaker":message["speaker"],"text":message["text"],"runId":message["run_id"]});
+            if let Some(steps) = message.get("steps") { row["steps"] = steps.clone(); }
+            row
+        }).collect::<Vec<_>>());
+    }
     if let Some(session) = verified_session {
         if app.private_connector_host {
             let cursor = native_sessions::Cursor { revision: None, entry: None };
@@ -1862,6 +1913,11 @@ async fn deliver_message(
         .image_references
         .attachments(&references)
         .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))?;
+    if !internal_event && existing_request.is_none() && native.get(&id).is_ok()
+        && matches!(native_sessions::last_writer_surface(&native, &id).as_deref(), Some("terminal" | "headless")) {
+        let entries = native.entries(&id).map_err(|_| error(StatusCode::CONFLICT, "Could not read this Pi session's history."))?;
+        native_sessions::bind_external_history(&mut data.chats[chat], &entries);
+    }
     data.chats[chat].model = input.chat_model.clone();
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
         data.chats[chat].title = text.trim_start_matches("/task ").chars().take(46).collect();
@@ -7077,6 +7133,7 @@ impl Runner {
             connectors,
             private_connector_host,
             native_views: Default::default(),
+            native_live: Default::default(),
             native_wakes: Default::default(),
             native_wake_processes: Default::default(),
             model_catalog: Default::default(),
@@ -7929,6 +7986,41 @@ mod solo_native_event_tests {
             let content=fs::read_to_string(records.path().join("tiller-exports").join(file)).unwrap();
             for secret in ["private-thought-fixture","private-command-fixture","private-output-fixture"] { assert!(!content.contains(secret),"sync {file} leaked {secret}"); }
         }
+    }
+
+    #[tokio::test]
+    async fn project_run_reports_terminal_history_and_current_writer_state() {
+        let runtime=tempfile::tempdir().unwrap();
+        let project=tempfile::tempdir().unwrap();
+        let registry=tiller_native_sessions::Registry::at(runtime.path());
+        let session=registry.create(project.path()).unwrap();
+        let directory=registry.directory(&session.id).unwrap();
+        let entries=[
+            json!({"type":"session","id":session.id,"cwd":session.cwd}),
+            json!({"type":"custom","id":"mark","parentId":null,"customType":"tiller.terminal-turn","data":{"version":1}}),
+            json!({"type":"message","id":"u","parentId":"mark","message":{"role":"user","content":"Terminal question"}}),
+            json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"thinking","thinking":"thinking fixture"},{"type":"toolCall","id":"c","name":"bash","arguments":{"command":"pwd"}}]}}),
+            json!({"type":"message","id":"r","parentId":"a","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"terminal output"}]}}),
+            json!({"type":"message","id":"final","parentId":"r","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"text","text":"Terminal answer"}]}}),
+            json!({"type":"message","id":"u2","parentId":"final","message":{"role":"user","content":"Another question"}}),
+        ];
+        fs::write(directory.join(format!("fixture_{}.jsonl",session.id)),entries.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+        let lock=fs::File::create(directory.join("writer.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(directory.join("owner.json"),json!({"surface":"terminal","epoch":"epoch","pid":std::process::id(),"busy":true}).to_string()).unwrap();
+        let chat=new_chat(session.id.clone(),Some("p".into()));
+        let project_record:Project=serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
+        store(&runtime.path().join("state.json"),&Workbench{projects:vec![project_record],chats:vec![chat],runs:vec![Run{id:"run".into(),project_id:Some("p".into()),chat_id:session.id.clone(),status:"Completed".into(),..Run::default()}]}).unwrap();
+        let pi=PiRuntime{node:"/missing/node".into(),cli:"/missing/pi".into(),sdk:"/missing/sdk".into(),claude_bridge:"/missing/bridge".into()};
+        let runner=Runner::open_with_pi(runtime.path(),"tiller://app".into(),Some(pi)).unwrap();
+        let mut headers=HeaderMap::new();headers.insert(header::ORIGIN,"tiller://app".parse().unwrap());
+        let Json(value)=project_run_conversation(State(Arc::clone(&runner.app)),Path(("p".into(),"run".into())),headers).await.unwrap();
+        assert_eq!(value["chatBusy"],true,"{value}");
+        let messages=value["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|m|m["text"]=="Another question"),"{value}");
+        let answer=messages.iter().find(|m|m["text"]=="Terminal answer").unwrap();
+        assert_eq!(answer["steps"][0]["text"],"thinking fixture");
+        assert_eq!(answer["steps"][1]["output"],"terminal output");
     }
 
     #[tokio::test]

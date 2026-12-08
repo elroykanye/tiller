@@ -96,9 +96,9 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     liveReply: async (chat) => {
-      const r = await call<{ text?: string | null; activity?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
+      const r = await call<{ text?: string | null; activity?: string | null; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
       const steps = readSteps(r.steps);
-      return { text: r.text || null, activity: r.activity || null, ...(steps ? { steps } : {}) };
+      return { text: r.text || null, activity: r.activity || null, ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),

@@ -6,6 +6,7 @@ import {assignmentHeader,installMail,notificationHeader,reviewHeader,service} fr
 import {clean} from './redact-text.mjs';
 import {authorizePath,currentRootGrant} from './guard.ts';
 import {registerProjectShell} from './native-shell.mjs';
+import {installNativeLive} from './native-live.mjs';
 const sdk=pathToFileURL(process.env.WORKBENCH_PI_SDK);
 const piSdk=await import(sdk);
 const npmRoot=fileURLToPath(new URL('../../../npm/',sdk));
@@ -68,6 +69,7 @@ export default function nativeOwner(pi) {
     }
   });
   installMail(pi,lease);
+  installNativeLive(pi,lease);
   const root=realpathSync(process.cwd());
   const bindingFile=join(lease.dir,'team-binding.json');
   const teamBinding=existsSync(bindingFile)?JSON.parse(readFileSync(bindingFile,'utf8')):undefined;

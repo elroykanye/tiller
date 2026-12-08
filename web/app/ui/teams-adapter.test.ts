@@ -275,6 +275,11 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(conv.a.nativeSession).toBeNull();
   });
 
+  it('shows a terminal-owned session as running even when its earlier project run is done', () => {
+    const item = { ...read('a', 'did a', 'a.txt'), status: 'Completed', chatBusy: true };
+    expect(soloConversations(snapshot(solo('a', { status: 'Completed' })), { a: item }).a.running).toBe(true);
+  });
+
   it('names the model the engine recorded on the run, and the model it was handed over from (audit #13)', () => {
     const conv = soloConversations(snapshot(solo('a'), solo('b')), {
       a: { ...read('a', 'did a', 'a.txt'), runModel: 'Claude', fallbackFrom: null },

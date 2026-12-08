@@ -16,6 +16,7 @@ import { budgetText, teamManagerState } from './team-model';
 import { ModelPicker, providerOfFamily, startArgs, type RunPick } from './run-model';
 import { Stalled, useWaiting, Working, type LiveReply } from './chat';
 import type { ChatEntry } from './conversation';
+import { FoldedSteps, readSteps } from './steps';
 import { newRequestId, type PaGrant, type PiModels, type TeamsClient } from './teams-client';
 
 export type PaRow = { projectId: string; projectName: string; team: Team };
@@ -36,7 +37,7 @@ export type PaChat = {
   status: 'loading' | 'live' | 'failed';
   /** The engine's reason when PA could not be opened. */
   error: string | null;
-  messages: { speaker: string; text: string }[];
+  messages: { speaker: string; text: string; steps?: unknown }[];
   /** PA is working on a reply (the chat's busy flag). */
   busy: boolean;
   /** The engine's grants, or null while unread. */
@@ -83,7 +84,7 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     model.current = chat.model;
     const provider = providerOfFamily(chat.model);
     setPick(provider ? { provider, id: chat.model_id ?? null } : null);
-    setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text })) }));
+    setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text, steps: m.steps })) }));
   }, [client, chatId]);
   const [live, setLive] = useState<LiveReply | null>(null);
   useEffect(() => {
@@ -279,7 +280,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
     {open && (
       <div className="c-pa-log" role="log" aria-label="PA conversation">
         {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
-          : chat.messages.map((m, i) => <article key={i} className="c-pa-msg"><b>{m.speaker}</b><p>{m.text}</p></article>)}
+          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{m.speaker}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<p>{m.text}</p></article>; })}
         {wait.stalled ? <Stalled model={chat.modelName} onStop={chat.stop && (() => void chat.stop!().catch((e: unknown) => setProblem(message(e))))}
             onRetry={chat.retry && (() => void chat.retry!().catch((e: unknown) => setProblem(message(e))))} />
           : wait.waiting && <Working model={chat.modelName} live={chat.live} seconds={wait.seconds} />}

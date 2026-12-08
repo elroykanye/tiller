@@ -2,7 +2,8 @@
 // the engine settles on for chat, only conversationFromRun changes.
 import { describe, expect, it } from 'vitest';
 import type { Chat, Run } from '../../lib/runner';
-import { conversationFromRun, parseUnifiedDiff } from './conversation';
+import { conversationFromNative, conversationFromRun, parseUnifiedDiff } from './conversation';
+import type { NativeConversation } from '../../lib/teams-api';
 
 const PATCH = `diff --git a/crates/desktop/src/session.rs b/crates/desktop/src/session.rs
 index 1111111..2222222 100644
@@ -101,8 +102,48 @@ describe('conversationFromRun', () => {
     expect(conversationFromRun(chat(), [run({ status: 'Done' })]).running).toBe(false);
   });
 
+  it('shows an externally owned active Pi chat as running without creating a run', () => {
+    expect(conversationFromRun(chat({ busy: true }), []).running).toBe(true);
+  });
+
   it('measures context from the latest usage record', () => {
     const usage = { model: 'gpt-5', provider: 'openai', context_window: 200_000, context_tokens: 48_000, resumed: false, compactions: 0 };
     expect(conversationFromRun(chat(), [run({ context_usage: [usage] })]).contextPercent).toBe(24);
   });
+});
+
+
+it('retains saved Pi work in a native conversation', () => {
+  const steps = [{ id: 'c', kind: 'tool', tool: 'bash', status: 'ok', output: 'terminal output' }];
+  const native = { version: 1, session: 's', revision: '1', entries: [
+    { entry: 'a', type: 'message', role: 'assistant', text: 'Done', model: 'GPT', tool: null, error: false, calls: [], steps },
+  ] } as unknown as NativeConversation;
+  expect(conversationFromNative(native, []).entries[0]).toMatchObject({ kind: 'say', text: 'Done', steps });
+});
+
+
+it('does not duplicate tool cards already folded into a saved native reply', () => {
+  const steps = [{ id: 'c', kind: 'tool', tool: 'bash', status: 'ok', output: 'terminal output' }];
+  const native = { version: 1, session: 's', revision: '1', entries: [
+    { entry: 'call', type: 'message', role: 'assistant', text: '', model: 'GPT', tool: null, error: false, calls: [{ call: 'c', name: 'bash', path: null }] },
+    { entry: 'result', type: 'message', role: 'toolResult', text: 'terminal output', model: null, tool: 'bash', toolCallId: 'c', error: false, calls: [] },
+    { entry: 'answer', type: 'message', role: 'assistant', text: 'Done', model: 'GPT', tool: null, error: false, calls: [], steps },
+  ] } as unknown as NativeConversation;
+  const entries = conversationFromNative(native, []).entries;
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ kind: 'say', text: 'Done', steps });
+});
+
+it('folds earlier tool rows when a terminal turn was steered before its reply', () => {
+  const steps = [{ id: 'c', kind: 'tool', tool: 'bash', status: 'ok', output: 'done' }];
+  const native = { version: 1, session: 's', revision: '1', entries: [
+    { entry:'u1', type:'message', role:'user', text:'Start', model:null, tool:null, error:false, calls:[] },
+    { entry:'call', type:'message', role:'assistant', text:'', model:'GPT', tool:null, error:false, calls:[{call:'c',name:'bash',path:null}] },
+    { entry:'result', type:'message', role:'toolResult', text:'done', model:null, tool:'bash', toolCallId:'c', error:false, calls:[] },
+    { entry:'u2', type:'message', role:'user', text:'Continue', model:null, tool:null, error:false, calls:[] },
+    { entry:'answer', type:'message', role:'assistant', text:'Finished', model:'GPT', tool:null, error:false, calls:[], steps },
+  ] } as unknown as NativeConversation;
+  const entries=conversationFromNative(native,[]).entries;
+  expect(entries.map((entry)=>entry.kind)).toEqual(['you','you','say']);
+  expect(entries[2]).toMatchObject({text:'Finished',steps});
 });

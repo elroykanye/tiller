@@ -149,7 +149,7 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   const usage = latest?.context_usage?.at(-1);
   const contextPercent = usage && usage.context_window && usage.context_tokens != null
     ? Math.round((usage.context_tokens / usage.context_window) * 100) : null;
-  return { running: !!latest && ACTIVE.includes(latest.status), contextPercent, entries, model: latest?.model ?? null };
+  return { running: chat.busy || (!!latest && ACTIVE.includes(latest.status)), contextPercent, entries, model: latest?.model ?? null };
 }
 
 // The figure on a tool row's right (prototype .tool .rt), only from what Pi's result reported: the lines a Read returned
@@ -193,6 +193,7 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
   const waiting = [...(native.unresolved ?? [])];
   const entries: ChatEntry[] = [];
   const open: { call: string | null; tool: Extract<ChatEntry, { kind: 'tool' }> }[] = [];
+  const toolCards = new Map<string, Extract<ChatEntry, { kind: 'tool' }>>();
   const asks = pendingEdits.filter((p) => p.sessionId === native.session);
   const placed = new Set<string>();
   const askFor = (p: EditPrompt) => {
@@ -212,6 +213,14 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
       if (steps?.length && n.text) {
         // The reply that ended a turn carries the turn's steps: they stand for its tool rows, folded above the reply.
         for (let i = entries.length - 1; i >= turnStart; i--) if (entries[i].kind === 'tool') entries.splice(i, 1);
+        // A steer can add another user entry before the reply; remove its earlier tool rows by Pi call ID too.
+        const calls = new Set(steps.filter((step) => step.kind === 'tool').map((step) => step.id));
+        for (const call of calls) {
+          const tool = toolCards.get(call);
+          const index = tool ? entries.indexOf(tool) : -1;
+          if (index >= 0) entries.splice(index, 1);
+          toolCards.delete(call);
+        }
         entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text, steps });
       } else if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
       n.calls.forEach((c, i) => {
@@ -220,6 +229,7 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
         const running = w >= 0 && waiting.splice(w, 1).length > 0;
         const tool: Extract<ChatEntry, { kind: 'tool' }> = { kind: 'tool', id: `${n.entry}:c${i}`, tool: toolName(c.name), target: c.path ?? '', running, failed: false };
         entries.push(tool);
+        if (c.call) toolCards.set(c.call, tool);
         open.push({ call: c.call ?? null, tool });
       });
     } else if (n.role === 'toolResult') {

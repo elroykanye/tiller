@@ -377,7 +377,7 @@ pub(super) async fn edit_answer(
     Ok(Json(json!({"recorded":true})))
 }
 
-fn entry_text(value: &Value) -> String {
+pub(super) fn entry_text(value: &Value) -> String {
     let content = &value["message"]["content"];
     content.as_str().map(str::to_owned).unwrap_or_else(|| {
         content
@@ -389,6 +389,67 @@ fn entry_text(value: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     })
+}
+
+/// The last writer surface is presentation metadata; it grants no tool access.
+pub(super) fn last_writer_surface(registry: &Registry, id: &str) -> Option<String> {
+    if let Ok(Some(owner)) = registry.owner(id) {
+        return owner["surface"].as_str().map(str::to_owned);
+    }
+    let directory = registry.directory(id).ok()?;
+    let owner: Value = serde_json::from_slice(&fs::read(directory.join("owner.json")).ok()?).ok()?;
+    owner["surface"].as_str().map(str::to_owned)
+}
+
+pub(super) fn entry_speaker(chat: &Chat, entry: &Value) -> Option<String> {
+    match entry["message"]["role"].as_str()? {
+        "user" => Some("You".into()),
+        "assistant" => Some(match entry["message"]["provider"].as_str() {
+            Some("openai-codex") => "GPT".into(),
+            Some("claude-code-cli" | "anthropic") => "Claude".into(),
+            Some(provider) if !provider.is_empty() => provider.into(),
+            _ => chat.model.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// Find the first terminal turn on the current Pi branch without guessing from legacy text.
+pub(super) fn external_history_start(chat: &Chat, branch: &[Value]) -> Option<usize> {
+    let marker = branch.iter().position(|entry| entry["type"] == "custom" && entry["customType"] == "tiller.terminal-turn");
+    if let Some(marker) = marker {
+        // Pi emits agent_start before appending the prompt. The marker therefore
+        // precedes the terminal's user entry, sometimes with a system entry between.
+        return branch.iter().enumerate().skip(marker + 1)
+            .take_while(|(_, entry)| entry["message"]["role"] != "assistant")
+            .find_map(|(index, entry)| (entry["message"]["role"] == "user").then_some(index));
+    }
+    (chat.messages.is_empty() || chat.messages.iter().any(|message| message.native_entry.is_some())).then_some(0)
+}
+
+/// Record references to completed Pi messages before the desktop continues an external session.
+/// The core store clears the message text for every native reference; Pi remains the only history.
+pub(super) fn bind_external_history(chat: &mut Chat, entries: &[Value]) {
+    let mut ancestors = std::collections::HashSet::new();
+    let mut leaf = entries.iter().rev().find_map(|entry|entry["id"].as_str().filter(|_|entry["type"]!="session"));
+    for entry in entries.iter().rev() {
+        if leaf.is_some() && entry["id"].as_str()==leaf {
+            ancestors.insert(leaf.unwrap().to_owned());
+            leaf=entry["parentId"].as_str();
+        }
+    }
+    let branch=entries.iter().filter(|entry|entry["id"].as_str().is_some_and(|id|ancestors.contains(id))).cloned().collect::<Vec<_>>();
+    let Some(start)=external_history_start(chat,&branch) else {return};
+    let known: std::collections::HashSet<String> = chat.messages.iter().filter_map(|message|message.native_entry.clone()).collect();
+    for entry in branch.iter().skip(start) {
+        let Some(id)=entry["id"].as_str().filter(|id|!known.contains(*id)) else {continue};
+        if entry["type"]!="message" {continue;}
+        let Some(speaker)=entry_speaker(chat,entry) else {continue};
+        let text=entry_text(entry);
+        if text.is_empty() {continue;}
+        add_message(chat,&speaker,text,None);
+        if let Some(message)=chat.messages.last_mut() {message.native_entry=Some(id.to_owned());}
+    }
 }
 
 /// Bind only entries from this particular invocation, with matching role and content.
@@ -1042,6 +1103,40 @@ mod mail_expiry_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[test]
+    fn external_history_is_bound_once_with_native_ids_and_correct_providers() {
+        let mut chat=super::super::new_chat("session".into(),None);
+        let entries=vec![
+            json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"hello"}}),
+            json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","provider":"claude-code-cli","content":[{"type":"text","text":"answer"}]}}),
+        ];
+        bind_external_history(&mut chat,&entries);
+        assert_eq!(chat.messages.len(),2);
+        assert_eq!(chat.messages[0].native_entry.as_deref(),Some("u"));
+        assert_eq!(chat.messages[1].native_entry.as_deref(),Some("a"));
+        assert_eq!(chat.messages[1].speaker,"Claude");
+        bind_external_history(&mut chat,&entries);
+        assert_eq!(chat.messages.len(),2);
+        let mut legacy=super::super::new_chat("legacy".into(),None);
+        add_message(&mut legacy,"You","Existing legacy content",None);
+        bind_external_history(&mut legacy,&entries);
+        assert_eq!(legacy.messages.len(),1);
+        assert_eq!(legacy.messages[0].text,"Existing legacy content");
+        let terminal=vec![
+            json!({"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"Existing legacy content"}}),
+            json!({"type":"custom","id":"terminal-marker","parentId":"old","customType":"tiller.terminal-turn","data":{"version":1}}),
+            json!({"type":"message","id":"terminal-user","parentId":"terminal-marker","message":{"role":"user","content":"Terminal question"}}),
+            json!({"type":"message","id":"terminal-answer","parentId":"terminal-user","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"text","text":"Terminal answer"}]}}),
+        ];
+        bind_external_history(&mut legacy,&terminal);
+        assert_eq!(legacy.messages.len(),3);
+        assert_eq!(legacy.messages[0].text,"Existing legacy content");
+        assert_eq!(legacy.messages[1].native_entry.as_deref(),Some("terminal-user"));
+        assert_eq!(legacy.messages[2].native_entry.as_deref(),Some("terminal-answer"));
+        bind_external_history(&mut legacy,&terminal);
+        assert_eq!(legacy.messages.len(),3);
+    }
     #[test]
     fn failed_assistant_reply_keeps_its_error_in_session_history() {
         let entry=json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});

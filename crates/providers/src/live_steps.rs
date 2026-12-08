@@ -71,7 +71,7 @@ impl TurnSteps {
                     let output = output_text(result);
                     let (tail, truncated) = output_tail(&output);
                     row["output"] = json!(tail);
-                    row["truncated"] = json!(truncated);
+                    row["truncated"] = json!(truncated || event["tillerTruncated"] == true);
                 }
                 if kind == "tool_execution_end" {
                     row["status"] = json!(if event["isError"] == true { "error" } else { "ok" });

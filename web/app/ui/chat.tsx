@@ -128,7 +128,7 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
 /** What the engine reports about a turn still running (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
-export type LiveReply = { text: string | null; activity: string | null;
+export type LiveReply = { text: string | null; activity: string | null; streamProblem?: string | null;
   /** The current turn's steps, in order, when the engine reports them; absent from an engine without them. */
   steps?: TurnStep[] };
 
@@ -166,6 +166,7 @@ export function Working({ model, live, seconds }: { model?: string | null; live?
   // With steps on screen they are the sign of life; the row then carries only the reply streaming in under them.
   return (<>
     {steps.length > 0 && <StepList steps={steps} />}
+    {live?.streamProblem && <p className="c-meta" role="alert">{live.streamProblem}</p>}
     {(steps.length === 0 || live?.text) && (
       <div className="c-working" role="status" aria-label="Agent working">
         {live?.text
@@ -206,6 +207,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const text = draft?.text ?? localText;
   const setText = draft?.setText ?? setLocalText;
   const [sending, setSending] = useState(false);
+  const [sendingTurn, setSendingTurn] = useState(false);
   const [notSent, setNotSent] = useState<string | null>(null);
   const wait = useWaiting(conversation, live);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -233,7 +235,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
     if (!value || !to || sending) return;
-    setSending(true); setNotSent(null);
+    setSending(true); setSendingTurn(to === onSend); setNotSent(null);
     try {
       await to(value);
       if (to === onSend) { wait.markSent(); pinned.current = true; }
@@ -242,7 +244,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       else setText('');
     } catch (err) {
       setNotSent(err instanceof Error ? err.message : String(err));
-    } finally { setSending(false); }
+    } finally { setSending(false); setSendingTurn(false); }
   };
   const canQueue = !!onQueue && conversation.running;
   // While the live steps are on screen they stand for the running turn's tool rows, so each call shows once.
@@ -255,7 +257,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation" onScroll={onFeedScroll}>
         <div className="c-col">
           {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
-          {wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
+          {sendingTurn ? <Working model={conversation.model} live={{ text: null, activity: 'Sending' }} seconds={null} />
+            : wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
             : (wait.waiting || liveSteps) && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
         </div>
       </div>

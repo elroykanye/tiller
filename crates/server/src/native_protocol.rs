@@ -3,7 +3,7 @@ use super::*;
 use std::os::unix::fs::DirBuilderExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -61,12 +61,12 @@ pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)?;
-    let socket = dir.join("service.sock");
-    if socket.try_exists()? {
-        fs::remove_file(&socket)?;
-    }
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    // Bind both private services without replacing a live listener or an unrelated file.
+    // If the second bind fails, dropping the first listener leaves only a stale socket,
+    // which the next attempt can safely recognize and remove.
+    let live = super::native_live::bind(app)?;
+    let listener = super::native_live::bind_socket(&dir.join("service.sock"))?;
+    super::native_live::listen(app, live);
     let app = Arc::downgrade(app);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {

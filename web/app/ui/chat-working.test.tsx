@@ -22,6 +22,19 @@ async function sendFirst(onSend = vi.fn(async () => {}), props: Partial<Paramete
 }
 
 describe('the agent row while a reply is awaited', () => {
+  it('shows sending immediately while the engine is still accepting the message', async () => {
+    let reject!: (error: Error) => void;
+    const onSend = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+    render(<ChatView conversation={conv([], false)} onSend={onSend} onAnswer={() => {}} />);
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(box, { target: { value: 'Check the readme links.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(working()).toHaveTextContent('Sending');
+    await act(async () => { reject(new Error('Session is busy')); });
+    expect(working()).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('Session is busy');
+    expect(box).toHaveValue('Check the readme links.');
+  });
   it('shows the dots, Thinking, the model and the seconds waited as soon as Send is accepted, before any event', async () => {
     await sendFirst();
     const row = working();

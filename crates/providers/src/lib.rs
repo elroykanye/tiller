@@ -565,6 +565,7 @@ impl Engine {
             ("context.ts", include_str!("../assets/context.ts")),
             ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
             ("live-input.mjs", include_str!("../assets/live-input.mjs")),
+            ("native-live.mjs", include_str!("../assets/native-live.mjs")),
             (
                 "pi-inventory.mjs",
                 include_str!("../assets/pi-inventory.mjs"),
