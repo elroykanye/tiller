@@ -1,3 +1,4 @@
+pub mod live_steps;
 mod harness_settings;
 pub use harness_settings::{HarnessSettings, RoutingMode};
 
@@ -1704,6 +1705,7 @@ impl Engine {
         let live_pending = live_registration
             .as_ref()
             .map(|registration| registration.pending.clone());
+        let live_steps = live_registration.as_ref().map(|registration| registration.steps.clone());
         let _live_registration = live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
@@ -1766,6 +1768,7 @@ impl Engine {
                     .map_err(|_| "Could not read Pi output.")?
                 {
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(steps) = &live_steps { steps.lock().unwrap_or_else(|error| error.into_inner()).record(&value); }
                         if let Some(text) = assistant_delta(&value) {
                             delta(Some(text));
                         } else if value["type"] == "agent_end" && value["willRetry"] == true {

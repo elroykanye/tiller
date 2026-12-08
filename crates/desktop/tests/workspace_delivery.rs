@@ -1508,6 +1508,15 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }).await.expect("Pi did not start the waiting Bash tool");
+        let live_work = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let live = request(&router,&format!("/api/chats/{id}/live"),None).await;
+                if live["steps"].as_array().is_some_and(|steps| steps.iter().any(|step|
+                    step["tool"]=="bash" && step["status"]=="running" && step["summary"].as_str().is_some_and(|summary|summary.contains("LIVE_BOUNDARY")))) { break live; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("Pi's active Bash arguments did not appear in the local live view");
+        assert!(live_work["steps"].is_array());
 
         let other = request(
             &router,
@@ -1603,6 +1612,10 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
             "{model}: {history}"
         );
         assert_eq!(history["live_inputs"], json!([]), "{history}");
+        assert!(entries.iter().any(|entry| entry["steps"].as_array().is_some_and(|steps| steps.iter().any(|step|
+            step["tool"]=="bash" && step["status"]=="ok" && step["output"].as_str().is_some_and(|output|output.contains("LIVE_BOUNDARY"))))), "saved Pi work is missing: {history}");
+        let ledger = fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
+        assert!(!ledger.contains("LIVE_BOUNDARY"), "tool arguments or output leaked into the ledger");
     }
     server.abort();
 }

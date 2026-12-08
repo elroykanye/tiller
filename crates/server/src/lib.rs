@@ -506,8 +506,22 @@ async fn set_harness_settings(
     Ok(Json(json!({"settings":settings})))
 }
 
-async fn state(State(app): State<Arc<App>>) -> Json<Workbench> {
-    Json(app.data.lock().await.clone())
+async fn state(State(app): State<Arc<App>>) -> Json<Value> {
+    let data = app.data.lock().await.clone();
+    let mut view = serde_json::to_value(&data).unwrap_or_else(|_| json!({}));
+    let registry = app.engine.native_registry();
+    for (chat, rendered) in data.chats.iter().zip(view["chats"].as_array_mut().into_iter().flatten()) {
+        if !chat.messages.iter().any(|message| message.native_entry.is_some()) { continue; }
+        let session = chat.reply_session.as_deref().unwrap_or(&chat.id);
+        let Ok(entries) = registry.entries(session) else { continue; };
+        let steps = tiller_providers::live_steps::saved_turn_steps(&entries);
+        for (message, rendered) in chat.messages.iter().zip(rendered["messages"].as_array_mut().into_iter().flatten()) {
+            if let Some(work) = message.native_entry.as_deref().and_then(|id| steps.get(id)) {
+                rendered["steps"] = json!(work);
+            }
+        }
+    }
+    Json(view)
 }
 
 async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
@@ -528,7 +542,8 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     });
-    Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending}))
+    let steps = session.map(|session| app.engine.pi_live_steps(session)).unwrap_or_default();
+    Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}))
 }
 
 #[derive(Default, Deserialize)]
@@ -7862,6 +7877,44 @@ mod solo_native_mapping_tests {
 #[cfg(test)]
 mod solo_native_event_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn saved_work_is_visible_in_local_state_without_entering_persisted_records() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let entries = [
+            json!({"type":"session","id":session.id,"cwd":session.cwd}),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":"2026-12-08T00:00:00Z","message":{"role":"user","content":"go"}}),
+            json!({"type":"message","id":"a","parentId":"u","timestamp":"2026-12-08T00:00:01Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private-thought-fixture"},{"type":"toolCall","id":"c","name":"bash","arguments":{"command":"private-command-fixture"}}]}}),
+            json!({"type":"message","id":"r","parentId":"a","timestamp":"2026-12-08T00:00:02Z","message":{"role":"toolResult","toolCallId":"c","toolName":"bash","content":[{"type":"text","text":"private-output-fixture"}]}}),
+            json!({"type":"message","id":"final","parentId":"r","timestamp":"2026-12-08T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}),
+        ];
+        let transcript = entries.iter().map(|row| format!("{row}\n")).collect::<String>();
+        fs::write(registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl",session.id)), transcript).unwrap();
+        let mut chat = new_chat(session.id.clone(), Some("project".into()));
+        add_message(&mut chat, "GPT", "Done", None);
+        chat.messages[0].native_entry = Some("final".into());
+        store(&runtime.path().join("state.json"), &Workbench { projects: vec![], chats: vec![chat], runs: vec![] }).unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let Json(local) = state(State(Arc::clone(&runner.app))).await;
+        let steps = &local["chats"][0]["messages"][0]["steps"];
+        assert_eq!(steps[0]["text"],"private-thought-fixture");
+        assert_eq!(steps[1]["summary"],"private-command-fixture");
+        assert_eq!(steps[1]["output"],"private-output-fixture");
+        ledger::append(runtime.path(), &[json!({"entity":"chat","action":"completed","chat":session.id,"project":"project"})]).unwrap();
+        for file in ["state.json", "activity.jsonl"] {
+            let content=fs::read_to_string(runtime.path().join(file)).unwrap();
+            for secret in ["private-thought-fixture","private-command-fixture","private-output-fixture"] { assert!(!content.contains(secret),"{file} leaked {secret}"); }
+        }
+        let records = tempfile::tempdir().unwrap();
+        records_sync::snapshot_records(&runner.app, "project", records.path()).await.unwrap();
+        for file in ["activity.jsonl", "decisions.json"] {
+            let content=fs::read_to_string(records.path().join("tiller-exports").join(file)).unwrap();
+            for secret in ["private-thought-fixture","private-command-fixture","private-output-fixture"] { assert!(!content.contains(secret),"sync {file} leaked {secret}"); }
+        }
+    }
 
     #[tokio::test]
     async fn solo_conversation_reports_verified_native_tool_events_and_mode() {

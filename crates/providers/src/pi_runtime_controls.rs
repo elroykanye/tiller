@@ -1192,6 +1192,7 @@ pub(super) struct LivePiSlot {
     pub ready: Arc<AtomicBool>,
     retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pending: Arc<std::sync::Mutex<PiPendingInput>>,
+    steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
 }
 
 pub(super) struct LivePiRegistration<'a> {
@@ -1201,6 +1202,7 @@ pub(super) struct LivePiRegistration<'a> {
     pub ready: Arc<AtomicBool>,
     pub retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pub pending: Arc<std::sync::Mutex<PiPendingInput>>,
+    pub steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
 }
 
 impl Drop for LivePiRegistration<'_> {
@@ -1228,6 +1230,7 @@ impl Engine {
         let ready = Arc::new(AtomicBool::new(false));
         let retry = Arc::new(std::sync::Mutex::new(None));
         let pending = Arc::new(std::sync::Mutex::new(PiPendingInput::default()));
+        let steps = Arc::new(std::sync::Mutex::new(crate::live_steps::TurnSteps::default()));
         self.live_pi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1238,6 +1241,7 @@ impl Engine {
                     ready: Arc::clone(&ready),
                     retry: Arc::clone(&retry),
                     pending: Arc::clone(&pending),
+                    steps: Arc::clone(&steps),
                 },
             );
         (
@@ -1248,9 +1252,16 @@ impl Engine {
                 ready,
                 retry,
                 pending,
+                steps,
             },
             receiver,
         )
+    }
+
+    pub fn pi_live_steps(&self, session: &str) -> Vec<serde_json::Value> {
+        let steps = self.live_pi.lock().unwrap_or_else(|error| error.into_inner())
+            .get(session).map(|slot| Arc::clone(&slot.steps));
+        steps.map(|steps| steps.lock().unwrap_or_else(|error| error.into_inner()).snapshot()).unwrap_or_default()
     }
 
     pub fn pi_accepts_live_input(&self, session: &str) -> bool {

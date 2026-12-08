@@ -261,8 +261,13 @@ pub(super) async fn inspect(
                 }
             }else if let Some(key)=m["toolCallId"].as_str(){tool_calls.remove(key);}
         }
-        let rows=entries.iter().filter(|e|e["id"].as_str().is_some_and(|id|ancestors.contains(id)))
-            .filter_map(|e|session_entry_row(e,&inherited)).collect::<Vec<_>>();
+        let branch=entries.iter().filter(|e|e["id"].as_str().is_some_and(|id|ancestors.contains(id))).cloned().collect::<Vec<_>>();
+        let saved_steps=tiller_providers::live_steps::saved_turn_steps(&branch);
+        let rows=branch.iter().filter_map(|e| {
+            let mut row=session_entry_row(e,&inherited)?;
+            if let Some(steps)=e["id"].as_str().and_then(|id|saved_steps.get(id)) { row["steps"]=json!(steps); }
+            Some(row)
+        }).collect::<Vec<_>>();
         Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
     Ok(Json(result))
