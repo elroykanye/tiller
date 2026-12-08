@@ -672,8 +672,11 @@ pub(crate) fn apply(
             // A parked plan is a state, not a start failure (TILLER-SPEC-0.1.0, 8 Dec): planningStopped records it, and the
             // Manager stays wakeable, so a message to it starts its Pi session and gets an answer.
             team["planningStopped"] = json!(true);
-            note(team,"service","team",&reason,at,None);
-            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            // A team parked before planningStopped existed already carries this line; posting it again at app start is noise.
+            if !team["channel"].as_array().is_some_and(|c| c.iter().any(|l| l["from"] == "service" && l["text"] == reason.as_str())) {
+                note(team,"service","team",&reason,at,None);
+                team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            }
             Ok(("team",session_id))
         }
         RuntimeEvent::Plan {
@@ -1564,5 +1567,17 @@ mod manager_defect_tests {
         crate::commands::apply(&mut team,&json!({"kind":"retry_plan"}),0,"later").unwrap();
         assert_ne!(team["planningStopped"],true);
         assert_eq!(team["planGeneration"],8);
+    }
+    // The preview, 8 Dec 09:54: a team parked under an older build (its line posted, planningStopped never set) got the
+    // same failure line again at app start. Parking records the state once, posts no repeat, and is not a start failure.
+    #[test]
+    fn parking_an_already_announced_plan_posts_no_second_line_and_no_start_failure() {
+        let reason="Manager received team-plan-7 and exited without proposing a plan. Open the manager conversation or request a fresh plan.";
+        let mut team=json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null},
+            "channel":[{"id":"old","from":"service","to":"team","at":"then","text":reason,"taskId":null,"entryId":null}]});
+        apply(&mut team,RuntimeEvent::PlanningFailed {generation:7,session_id:"team".into(),key:"team-plan-7".into()},0,"now").unwrap();
+        assert_eq!(team["planningStopped"],true);
+        assert_eq!(team["channel"].as_array().unwrap().len(),1);
+        assert!(team["manager"]["lastError"].is_null());
     }
 }
