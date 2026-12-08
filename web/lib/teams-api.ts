@@ -73,9 +73,13 @@ export interface Letter {
   text: string; taskId: Id | null; entryId: Id | null;
   /** A Pi reply still arriving (GET teams): replaced by the final entry when it settles. */
   streaming?: boolean; sessionId?: Id; sequence?: number;
-  /** 'error' marks a service letter the engine wrote for a problem (crates/teams/src/runtime.rs:1205-1212). */
-  kind?: 'error';
+  /** 'error' marks a service letter the engine wrote for a problem (crates/teams/src/runtime.rs:1205-1212); 'lane_proposal'
+   *  is the Manager's team_propose_lanes card (TILLER-SPEC amendment (b), 8 Dec), with the fields below. */
+  kind?: 'error' | 'lane_proposal';
+  lanes?: ProposedLane[]; unplaced?: UnplacedTicket[]; status?: 'pending' | 'created' | 'changed';
 }
+export interface ProposedLane { key: string; name: string; summary: string; repo: string; model: string; tickets: { key: string; title: string }[] }
+export interface UnplacedTicket { key: string; title: string; reason: string }
 export interface Team {
   id: Id; projectId: Id; revision: number; name: string;
   state: 'planning' | 'awaiting_approval' | 'active' | 'paused' | 'stopped';

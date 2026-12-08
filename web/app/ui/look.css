@@ -367,6 +367,17 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-plan p { margin: 0; white-space: pre-wrap; }
 .c-plan-tasks { margin: 0; padding-left: 18px; }
 .c-plan-acts { display: flex; gap: 6px; margin-top: 2px; }
+.c-lanes-row { /* One proposed lane (lane-proposal.tsx): its head line, then its tickets. */ display: grid; gap: 2px; padding: 6px 0; border-top: 1px solid var(--line); }
+.c-lanes-head { /* Name, what it covers, repo, model, then Edit and Remove on the right. */ display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.c-lanes-head code { /* The lane's repo. */ font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+.c-lanes-sum { /* What the lane covers. */ color: var(--ink-2); min-width: 0; }
+.c-lanes-acts { /* Edit and Remove. */ margin-left: auto; display: inline-flex; gap: 8px; }
+.c-lanes-tickets { /* The tickets mapped to the lane, or the ones not placed. */ margin: 0; padding-left: 14px; list-style: none; font-size: 12.5px; color: var(--ink-2); }
+.c-lanes-tickets code { /* A ticket key. */ font-family: var(--mono); font-size: 11.5px; margin-right: 6px; color: var(--ink-3); }
+.c-lanes-edit { /* A lane being edited: its four fields, then Done. */ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px; align-items: end; }
+.c-lanes-edit label { /* One field with its name above it. */ display: grid; gap: 2px; font-size: 11.5px; color: var(--ink-3); }
+.c-lanes-change { /* Change the plan: your words for the Manager, Send and Cancel. */ display: flex; gap: 6px; align-items: flex-end; }
+.c-lanes-change textarea { /* The words. */ flex: 1; resize: vertical; }
 .c-home .c-seg-opt { /* the home's choices read on one line each: Full auto, Edit auto */ flex: none; padding: 0 10px; white-space: nowrap; }
 .c-decision { /* A decision for you (spec section 4): who asks, what, and 2 to 4 choices with the recommended one marked. */ display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
 .c-decision p { margin: 0; }

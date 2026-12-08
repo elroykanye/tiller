@@ -9,6 +9,7 @@ import { channelRows } from './channel-fold';
 import { Icon } from './team-icons';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 import { Button } from '@mantine/core';
+import { LaneProposalCard } from './lane-proposal';
 
 const CHAN_KEY = 'tiller.channelHeight';
 const CHAN_MIN = 120;
@@ -145,6 +146,14 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   };
 
   const letterRow = (m: Letter, folded: boolean) => {
+              // The Manager's lane mapping card (team_propose_lanes) stands in place of a text row.
+              if (m.kind === 'lane_proposal') return (
+                <li key={m.id} className="c-msg c-msg-card">
+                  <time dateTime={m.at}>{teamClock(m.at, team.limits.timezone)}</time>
+                  <span className="c-msg-w">{letterAuthor(team, m.from)}</span>
+                  <LaneProposalCard teamId={team.id} letter={m} />
+                </li>
+              );
               const who = letterAuthor(team, m.from);
               const to = letterTarget(team, m.to);
               const thread = threads.get(m.id);
