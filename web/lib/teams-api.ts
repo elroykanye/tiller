@@ -128,7 +128,8 @@ export interface SoloConversation {
   /** The exact model and context share Pi reported on the run's newest context sample; absent when it reported none. */
   modelId?: string | null; contextPercent?: number | null;
   nativeSession?: { projectId: string; sessionId: string } | null;
-  messages: { speaker: string; text: string; runId: Id | null }[];
+  /** steps: the turn's steps on the reply that ended it, when the engine sends them (app/ui/steps.tsx readSteps). */
+  messages: { speaker: string; text: string; runId: Id | null; steps?: unknown }[];
 }
 export interface ArchivedTask { teamId: Id; teamName: string; task: Task }
 export interface EditPrompt {
@@ -144,6 +145,8 @@ export interface NativeEntry {
   /** When Pi wrote the entry; absent until the engine reports it (native_sessions.rs entry rows). */
   at?: string | null;
   verified?: { cwd: string; path: string; sha256: string; patch?: string; changes?: {added:number; removed:number} } | null;
+  /** The turn's steps on the reply that ended it (native_sessions.rs, baebe03); read by app/ui/steps.tsx readSteps. */
+  steps?: unknown;
 }
 export interface NativeContext {
   source: 'live' | 'last_settled'; tokens: number | null; window: number | null;

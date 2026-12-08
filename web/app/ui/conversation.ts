@@ -2,7 +2,7 @@
 // app/workspace.tsx) through conversationFromRun, so a later engine route for chat only needs a new adapter.
 import type { EditPrompt, InboxItem, LaneSpec, NativeConversation, NativeEntry } from '../../lib/teams-api';
 import type { Chat, Run } from '../../lib/runner';
-import { readSteps, type TurnStep } from './steps';
+import { readSteps, toolName, type TurnStep } from './steps';
 
 export type PermissionMode = LaneSpec['mode'];
 // The spec's names, the same as a chat's mode (TILLER-SPEC section 2; Manager, frame 112). ask_edits has no spec name: it
@@ -108,10 +108,6 @@ export function parseUnifiedDiff(patch: string): DiffFile[] {
   return files;
 }
 
-const TOOL_NAMES: Record<string, string> = {
-  read: 'Read', grep: 'Search', find: 'Search', glob: 'Search', ls: 'List', bash: 'Run', edit: 'Edit', write: 'Write',
-};
-const toolName = (tool: string) => TOOL_NAMES[tool.toLowerCase()] ?? tool.charAt(0).toUpperCase() + tool.slice(1);
 const ACTIVE = ['Queued', 'Running', 'Checking'];
 
 function planSteps(plan: string): string[] {
@@ -203,15 +199,21 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
     placed.add(p.id);
     parseUnifiedDiff(p.patch).forEach((file, i, all) => entries.push({ kind: 'ask-edit', id: all.length > 1 ? `${p.id}:${file.path}` : p.id, file, answer: null }));
   };
+  let turnStart = 0;
   for (const n of native.entries ?? []) {
     if (n.type === 'custom_message') {
       if (n.text) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: deliveredMail(n.text) ?? n.text });
     } else if (n.role === 'user') {
       const mail = n.text ? deliveredMail(n.text) : null;
       if (mail) entries.push({ kind: 'say', id: n.entry, by: 'Tiller', text: mail });
-      else if (n.text) entries.push({ kind: 'you', id: n.entry, text: n.text });
+      else if (n.text) { entries.push({ kind: 'you', id: n.entry, text: n.text }); turnStart = entries.length; }
     } else if (n.role === 'assistant') {
-      if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
+      const steps = readSteps(n.steps);
+      if (steps?.length && n.text) {
+        // The reply that ended a turn carries the turn's steps: they stand for its tool rows, folded above the reply.
+        for (let i = entries.length - 1; i >= turnStart; i--) if (entries[i].kind === 'tool') entries.splice(i, 1);
+        entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text, steps });
+      } else if (n.text) entries.push({ kind: 'say', id: n.entry, by: n.model ?? 'Agent', text: n.text });
       n.calls.forEach((c, i) => {
         // Matched by the call id when both sides carry one; older entries fall back to entry, tool and path.
         const w = waiting.findIndex((u) => u.entry === n.entry && (c.call ? u.call === c.call : u.tool === c.name && u.path === c.path));

@@ -2,6 +2,7 @@
 // mock, only the caller's data source changes.
 import type { EditPrompt, NativeConversation, Snapshot, SoloConversation, SoloTask, Task, Team } from '../../lib/teams-api';
 import { changesFromNative, type TaskChanges } from './changes';
+import { readSteps } from './steps';
 import { conversationFromNative, parseUnifiedDiff, type ChatEntry, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 
@@ -46,6 +47,9 @@ function soloView(solo: SoloTask, project: string): CalmTask {
 }
 
 /** Each solo task's conversation: the messages of its own run's chat, read by run id. */
+/** A saved reply's steps as a spread: present only when the engine sent some. */
+const stepsOf = (raw: unknown) => { const steps = readSteps(raw); return steps?.length ? { steps } : {}; };
+
 export function soloConversations(snapshot: Snapshot, reads: Record<string, SoloConversation>): Record<string, Conversation> {
   const out: Record<string, Conversation> = {};
   for (const solo of snapshot.soloTasks ?? []) {
@@ -53,7 +57,7 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
     if (!read || read.runId !== solo.id || read.chatId !== solo.chatId) continue;
     const entries: ChatEntry[] = read.messages.map((m, i) => m.speaker === 'You'
       ? { kind: 'you', id: `${solo.id}:${i}`, text: m.text }
-      : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text });
+      : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text, ...stepsOf(m.steps) });
     // The exact model Pi reported wins over the subscription the run was started on (Manager on 7f5bbd1: "GPT" alone).
     const shown = read.modelId || read.runModel;
     const model = shown ? (read.fallbackFrom ? `${shown}, handed over from ${read.fallbackFrom}` : shown) : null;

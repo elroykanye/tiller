@@ -6,8 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from './test-render';
 import { ChatView } from './chat';
-import { conversationFromRun, type ChatEntry, type Conversation } from './conversation';
-import { foldSummary } from './steps';
+import { conversationFromNative, conversationFromRun, type ChatEntry, type Conversation } from './conversation';
+import type { NativeConversation, Snapshot, SoloConversation } from '../../lib/teams-api';
+import { soloConversations } from './teams-adapter';
+import { foldSummary, readSteps } from './steps';
 import { STEPS_DONE, STEPS_RUNNING } from './steps-fixture';
 import type { Chat } from '../../lib/runner';
 
@@ -27,10 +29,11 @@ describe('the steps of a running turn', () => {
     expect(items).toHaveLength(3);
     expect(items[0].querySelector('.c-step-think')).toHaveTextContent('The readme has three links');
     expect(items[1]).toHaveTextContent('Read');
+    expect(items[1].querySelector('b')).toHaveTextContent(/^Read$/);
     expect(items[1]).toHaveTextContent('README.md');
     expect(within(items[1]).getByLabelText('done')).toBeInTheDocument();
     expect(items[1]).toHaveTextContent('1 s');
-    expect(items[2]).toHaveTextContent('Bash');
+    expect(items[2].querySelector('b')).toHaveTextContent(/^Run$/);
     expect(items[2]).toHaveTextContent('npm run check-links');
     expect(within(items[2]).getByLabelText('running')).toBeInTheDocument();
     expect(items[2]).toHaveTextContent('2 s');
@@ -44,7 +47,7 @@ describe('the steps of a running turn', () => {
 
   it('opens a tool row to its output in monospace, and marks output cut to its last lines', () => {
     render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: [STEPS_RUNNING[0], STEPS_RUNNING[1], STEPS_DONE[2]] }} onAnswer={() => {}} />);
-    const row = within(steps()!).getByRole('button', { name: /Bash/ });
+    const row = within(steps()!).getByRole('button', { name: /Run npm run check-links/ });
     expect(row).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText(/link 2 is broken/)).toBeNull();
     fireEvent.click(row);
@@ -126,3 +129,67 @@ describe('the feed while a turn streams', () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 });
+
+describe('a project task’s turn, read from Pi’s session', () => {
+  const entry = (e: Record<string, unknown>) => ({ type: 'message', model: null, tool: null, error: null, calls: [], text: '', role: null, ...e });
+  const session = (withSteps: boolean): NativeConversation => ({ version: 1, session: 's1', revision: 'r1', entries: [
+    entry({ entry: 'u', role: 'user', text: 'Check the readme links.' }),
+    entry({ entry: 'a', role: 'assistant', calls: [{ call: 'c', name: 'bash', path: null }] }),
+    entry({ entry: 'r', role: 'toolResult', toolCallId: 'c', tool: 'bash', text: 'all 3 links answer' }),
+    entry({ entry: 'f', role: 'assistant', model: 'GPT', text: 'Link 2 is broken.', ...(withSteps ? { steps: STEPS_DONE } : {}) }),
+  ] } as unknown as NativeConversation);
+
+  it('folds the turn’s tool rows into its steps when the saved reply carries them', () => {
+    const c = conversationFromNative(session(true), []);
+    expect(c.entries.map((e) => e.kind)).toEqual(['you', 'say']);
+    expect(c.entries[1]).toMatchObject({ text: 'Link 2 is broken.', steps: STEPS_DONE });
+  });
+
+  it('keeps the tool rows of a turn the engine saved no steps for', () => {
+    expect(conversationFromNative(session(false), []).entries.map((e) => e.kind)).toEqual(['you', 'tool', 'say']);
+  });
+
+  it('shows a running turn’s work once: the live steps stand for its tool rows', () => {
+    const tool: ChatEntry = { kind: 'tool', id: 'a:c0', tool: 'Run', target: '', running: true };
+    const earlier: ChatEntry = { kind: 'tool', id: 'old', tool: 'Read', target: 'old.md', running: false };
+    const entries: ChatEntry[] = [{ kind: 'you', id: 'u0', text: 'Before.' }, earlier, { kind: 'say', id: 's0', by: 'GPT', text: 'Done before.' }, you, tool];
+    render(<ChatView conversation={conv(entries, true)} live={{ text: null, activity: null, steps: STEPS_RUNNING }} onAnswer={() => {}} />);
+    const rows = [...document.querySelectorAll('.c-tool-wrap')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent('old.md');
+    expect(steps()).not.toBeNull();
+  });
+});
+
+describe('a project task’s turn, read from its run conversation', () => {
+  it('folds the steps a saved message carries above its reply', () => {
+    const snapshot = { soloTasks: [{ id: 'r1', chatId: 'c1' }] } as unknown as Snapshot;
+    const read = { runId: 'r1', chatId: 'c1', status: 'Done', messages: [
+      { speaker: 'You', text: 'Check the readme links.' }, { speaker: 'GPT', text: 'Link 2 is broken.', steps: STEPS_DONE }, { speaker: 'GPT', text: 'No steps here.' },
+    ] } as unknown as SoloConversation;
+    const c = soloConversations(snapshot, { r1: read }).r1;
+    expect(c.entries[1]).toMatchObject({ kind: 'say', text: 'Link 2 is broken.', steps: STEPS_DONE });
+    expect(c.entries[2]).not.toHaveProperty('steps');
+  });
+});
+
+describe('a chat without a folder, which has no tools', () => {
+  // Measured on the engine at baebe03 (steps-walk-try-20261208T070251Z): a call to a tool the chat never had is saved as
+  // an error step whose output is Pi's "Tool bash not found". It is not work the agent did, so it shows no row.
+  const missing = { id: 'c', kind: 'tool' as const, tool: 'bash', summary: 'ls', status: 'error' as const, output: 'Tool bash not found', truncated: false, startedAt: null, endedAt: null };
+
+  it('shows no row for a tool the chat never had, and no steps line when nothing else is left', () => {
+    expect(readSteps([missing])).toEqual([]);
+    expect(readSteps([STEPS_DONE[0], missing])).toEqual([STEPS_DONE[0]]);
+    const chat = { id: 'c1', title: 'Links', model: 'GPT', busy: false, messages: [
+      { speaker: 'You', text: 'List the files.' }, { speaker: 'GPT', text: 'I have no folder to look in.', steps: [missing] },
+    ] } as unknown as Chat;
+    render(<ChatView conversation={conversationFromRun(chat, [])} onAnswer={() => {}} />);
+    expect(document.querySelector('.c-steps-sum')).toBeNull();
+  });
+
+  it('keeps a real failure of a tool the chat has', () => {
+    expect(readSteps([STEPS_DONE[2]])).toEqual([STEPS_DONE[2]]);
+  });
+});
+

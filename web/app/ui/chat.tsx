@@ -245,14 +245,18 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     } finally { setSending(false); }
   };
   const canQueue = !!onQueue && conversation.running;
+  // While the live steps are on screen they stand for the running turn's tool rows, so each call shows once.
+  const liveSteps = conversation.running && !!live?.steps?.length;
+  const lastYou = conversation.entries.map((e) => e.kind).lastIndexOf('you');
+  const visibleEntries = liveSteps ? conversation.entries.filter((e, i) => !(e.kind === 'tool' && i > lastYou)) : conversation.entries;
 
   return (
     <div className="c-chat">
       <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation" onScroll={onFeedScroll}>
         <div className="c-col">
-          {conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
+          {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
           {wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
-            : (wait.waiting || (conversation.running && !!live?.steps?.length)) && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
+            : (wait.waiting || liveSteps) && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
         </div>
       </div>
       <div className="c-composer">

@@ -13,11 +13,22 @@ export type TurnStep = {
   startedAt?: string | number | null; endedAt?: string | number | null;
 };
 
+// Pi's tool names as the conversation names them (the same words on a lane's tool rows and on a turn's steps).
+const TOOL_NAMES: Record<string, string> = {
+  read: 'Read', grep: 'Search', find: 'Search', glob: 'Search', ls: 'List', bash: 'Run', edit: 'Edit', write: 'Write',
+};
+export const toolName = (tool: string) => TOOL_NAMES[tool.toLowerCase()] ?? tool.charAt(0).toUpperCase() + tool.slice(1);
+
+// Pi's answer to a call for a tool the session was never given (a chat without a folder has none, by design): not work
+// the agent did, so it shows no row (Manager, 8 Dec). A real failure of a tool the chat has keeps its row.
+const NEVER_HAD = /^Tool \S+ not found\s*$/;
+
 /** The steps the engine sent, in its order; anything not shaped as a step is left out rather than guessed at. */
 export function readSteps(raw: unknown): TurnStep[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   return raw.filter((s): s is TurnStep => !!s && typeof s === 'object' && typeof (s as TurnStep).id === 'string'
-    && ((s as TurnStep).kind === 'thinking' || (s as TurnStep).kind === 'tool'));
+    && ((s as TurnStep).kind === 'thinking' || (s as TurnStep).kind === 'tool'))
+    .filter((s) => !(s.kind === 'tool' && s.status === 'error' && NEVER_HAD.test(s.output ?? '')));
 }
 
 const at = (t: string | number | null | undefined): number | null => {
@@ -48,7 +59,7 @@ function ToolStep({ s, now }: { s: TurnStep; now: number }) {
     : s.status === 'error' ? <X size={12} aria-label="failed" className="c-failed" /> : <Check size={12} aria-label="done" />;
   const head = (<>
     <span className="c-tool-ic">{icon}</span>
-    <span className="c-tool-what"><b>{s.tool || 'Tool'}</b> {s.summary && <code>{s.summary}</code>}</span>
+    <span className="c-tool-what"><b>{s.tool ? toolName(s.tool) : 'Tool'}</b> {s.summary && <code>{s.summary}</code>}</span>
     {took != null && <span className="c-tool-rt">{took} s</span>}
   </>);
   if (!s.output) return <li className="c-step"><div className="c-tool" data-running={s.status === 'running' ? 'true' : 'false'}>{head}</div></li>;
