@@ -81,6 +81,18 @@ fn smoke(folder: &std::path::Path) {
     let steps = std::env::var_os("TILLER_VERIFY_TEAMS_STEPS").is_some();
     // TILLER_VERIFY_PA: PA's composer with Pi listing models (the fixture provider), measured in its panel (Elroy, 8 Dec).
     let pa = std::env::var_os("TILLER_VERIFY_PA").is_some();
+    // TILLER_PA_SERVICE: start the engine's queued services as the desktop does at launch (service.rs), so its private
+    // service socket (native-v1/service.sock) answers PA's own tools as on Elroy's runtime (Manager, 8 Dec). Off for the
+    // deterministic sweep, where the teams loop would race the walk.
+    let pa_service = pa && std::env::var_os("TILLER_PA_SERVICE").is_some();
+    if pa {
+        // PA on Claude, as Elroy's is: Claude Code reports a subscription sign-in (as tour.rs stubs it) and the turn runs
+        // through the fixture bridge to the fixture model, so no real Claude is called.
+        let claude = folder.join("fixture-claude-auth");
+        fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
+        fs::set_permissions(&claude, <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700)).unwrap();
+        unsafe { std::env::set_var("WORKBENCH_CLAUDE", &claude); }
+    }
     let release_plan = state_dir.join("parked-release-plan");
     if parked || steps || pa {
         let port = runtime.block_on(parked_model(release_plan.clone()));
@@ -125,7 +137,7 @@ fn smoke(folder: &std::path::Path) {
     }
     // The desktop starts queued work and the teams loop at launch (service.rs). Only the live walk starts them here: in the
     // deterministic walk a manager would try to run without a sign-in and race the walk's own commands.
-    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked || steps {
+    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked || steps || pa_service {
         runtime.block_on(runner.start_queued());
     }
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err(), "a second runner opened the same state");
@@ -148,7 +160,7 @@ fn smoke(folder: &std::path::Path) {
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps}; window.verifyPa = {pa}; window.paCopyProject = {};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps}; window.verifyPa = {pa}; window.paService = {pa_service}; window.paCopyProject = {};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
@@ -344,7 +356,32 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
                 if messages[turn..].iter().any(|m| m["role"] == "tool") {
                     return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY).into_response();
                 }
-                return steps_completion(messages.len()).into_response();
+                return steps_completion(messages.len(), STEPS_COMMAND).into_response();
+            }
+            // PA's states for the sweep at 254 px (Manager, 8 Dec): a tool step, a failed reply, a long reply, a code block.
+            if latest.contains(PA_TOOL_MARK) {
+                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+                if messages[turn..].iter().any(|m| m["role"] == "tool") {
+                    // PA's own status tool answers at once; the answer then takes 30 s, so the live step stays on screen
+                    // while the walk measures it.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY).into_response();
+                }
+                // PA has no Bash: it calls its own tool, pa_status (native-mail.mjs), as a real PA turn would.
+                return tool_completion(messages.len(), "pa_status", serde_json::json!({})).into_response();
+            }
+            if latest.contains(PA_ERROR_MARK) {
+                return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "fixture: the model failed").into_response();
+            }
+            if latest.contains(PA_LONG_MARK) {
+                return fixture_pi::fixture_completion(messages.len(), None, PA_LONG_REPLY).into_response();
+            }
+            if latest.contains(PA_CODE_MARK) {
+                return fixture_pi::fixture_completion(messages.len(), None, PA_CODE_REPLY).into_response();
+            }
+            if latest.contains(PA_THINK_MARK) {
+                // PA mid-reply for the measure (Manager, 8 Dec): the model takes 25 s, so "Thinking" stays on screen.
+                tokio::time::sleep(Duration::from_secs(25)).await;
             }
             fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
         }
@@ -355,19 +392,33 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
     port
 }
 const PARKED_REPLY: &str = "Manager fixture reply: noted.";
+/// A message carrying this is answered after 25 s (teams-walk.js teamsPa sends "yo" with it, as Elroy sent "yo").
+const PA_THINK_MARK: &str = "fixture: think for a while";
 /// The steps walk's message, its fixture thinking, its slow Bash call and its reply (teams-walk.js teamsSteps).
 const STEPS_PROMPT: &str = "Check the three readme links.";
 const STEPS_THINKING: &str = "Fixture thinking: the readme has three links, so I will check each one with a short script.";
 const STEPS_COMMAND: &str = "echo checking 3 links; sleep 8; echo all 3 links answer";
 const STEPS_REPLY: &str = "Fixture reply: all 3 links answer.";
+/// PA's state sweep (teams-walk.js teamsPa): each marker gets one kind of reply.
+const PA_TOOL_MARK: &str = "fixture: run a tool";
+const PA_ERROR_MARK: &str = "fixture: fail this reply";
+const PA_LONG_MARK: &str = "fixture: a long reply";
+const PA_LONG_REPLY: &str = "Here is where every team stands this afternoon.\n\nBuilder and reviewer: planning is stopped since this morning, because the Manager exited without proposing a plan. Build, Review and Lane 1 are idle and hold no task. Nothing is waiting on you there until you ask for a new plan.\n\nYour budget: 23k of the 500k team budget is used today, all of it by the Manager's planning attempts. No lane has spent anything since yesterday evening.\n\nWhat I would do next: open the board, read the Manager's last message, and either ask for a new plan with the same goal or change the Manager's model first, since the same model has now failed to plan twice.";
+const PA_CODE_MARK: &str = "fixture: a code block";
+const PA_CODE_REPLY: &str = "Run this in the project to see the lanes' branches:\n\n```bash\ngit for-each-ref --format='%(refname:short) %(committerdate:relative) %(subject)' refs/heads/tiller/lanes/ | sort -k2\n```\n\nEach line is one lane's branch, its last commit time and subject.";
 
 /// One streamed completion that thinks (reasoning_content, which Pi reads as a thinking block) and then calls Bash.
-fn steps_completion(turn: usize) -> ([(&'static str, &'static str); 1], String) {
+fn steps_completion(turn: usize, command: &str) -> ([(&'static str, &'static str); 1], String) {
+    tool_completion(turn, "bash", serde_json::json!({"command":command}))
+}
+
+/// A turn that thinks and then calls `tool` with `args`, as Pi's model would.
+fn tool_completion(turn: usize, tool: &str, args: serde_json::Value) -> ([(&'static str, &'static str); 1], String) {
     let chunk = |delta: serde_json::Value, reason: serde_json::Value| serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
         "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
     let thinking = chunk(serde_json::json!({"role":"assistant","reasoning_content":STEPS_THINKING}), serde_json::Value::Null);
     let call = chunk(serde_json::json!({"tool_calls":[{"index":0,"id":format!("fixture_steps_{turn}"),"type":"function",
-        "function":{"name":"bash","arguments":serde_json::json!({"command":STEPS_COMMAND}).to_string()}}]}), serde_json::Value::Null);
+        "function":{"name":tool,"arguments":args.to_string()}}]}), serde_json::Value::Null);
     let done = chunk(serde_json::json!({}), serde_json::json!("tool_calls"));
     ([("content-type","text/event-stream")], format!("data: {thinking}\n\ndata: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
 }

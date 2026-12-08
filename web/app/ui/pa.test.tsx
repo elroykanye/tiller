@@ -112,6 +112,15 @@ describe('the PA screen', () => {
     expect(log).not.toHaveTextContent('openai-codex');
   });
 
+  // PA answers in Markdown like every chat (8 Dec sweep: a fenced command showed its ``` marks in the panel).
+  it('shows a fenced command as a code block, without the fence marks', () => {
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ messages: [
+      { speaker: 'PA', text: 'Run this:\n\n```bash\ngit for-each-ref refs/heads/\n```\n\nOne line per lane.' }] })} />);
+    const log = screen.getByRole('log', { name: 'PA conversation' });
+    expect(log.querySelector('pre code')).toHaveTextContent('git for-each-ref refs/heads/');
+    expect(log).not.toHaveTextContent('```');
+  });
+
   it('keeps the draft and shows the engine’s reason when a message is refused', async () => {
     const user = userEvent.setup();
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ send: async () => { throw new Error('The PA is busy.'); } })} />);
@@ -257,7 +266,9 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
 });
 
 describe('PA while it replies (Elroy, 7 Dec: a sign of life instead of a wall)', () => {
-  it('shows the agent row from Send until PA’s first reply, with the engine’s activity and Pi’s model name', async () => {
+  // The model is named by the chip under the row, so the row carries only the activity and the wait and stays one line
+  // in the side panel (Elroy, 8 Dec: "Thinking · Pi default (claude-code-cli)" wrapped at 254 px).
+  it('shows the agent row from Send until PA’s first reply, with the engine’s activity, the model on the chip only', async () => {
     let sent = false; let replied = false;
     const client = {
       pa: vi.fn(async () => ({ chatId: 'pa-1', sessionId: 'pa-1', state: 'idle' })),
@@ -277,7 +288,8 @@ describe('PA while it replies (Elroy, 7 Dec: a sign of life instead of a wall)',
     await user.type(box, 'Status?{Enter}');
     const row = await screen.findByRole('status', { name: 'Agent working' });
     await waitFor(() => expect(row).toHaveTextContent('Reading team status'));
-    expect(row).toHaveTextContent('GPT-5.2');
+    expect(row).not.toHaveTextContent('GPT-5.2');
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveDisplayValue('GPT-5.2');
     expect(row.querySelector('.c-typing')).not.toBeNull();
     replied = true;
     await waitFor(() => expect(screen.queryByRole('status', { name: 'Agent working' })).toBeNull(), { timeout: 4000 });

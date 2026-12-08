@@ -231,7 +231,8 @@
             const dc = Math.max(...cs) - Math.min(...cs);
             // Centres always line up. Heights must match between a field and a button in one row (run 4: Filter, Add
             // project); buttons of different sizes are the prototype's own (run 6: a 30px Send beside 24px chips).
-            const FIELD = 'input, select, [role="combobox"]';
+            // A select drawn as a chip (PA's model chip, Elroy 8 Dec) is one of those chips, not a field.
+            const FIELD = 'input, select:not(.c-chip), [role="combobox"]:not(.c-chip)';
             const fh = g.filter(([c]) => c.matches(FIELD)).map(([, r]) => Math.round(r.height)), bh = g.filter(([c]) => !c.matches(FIELD)).map(([, r]) => Math.round(r.height));
             const dh = fh.length && bh.length ? Math.max(...fh, ...bh) - Math.min(...fh, ...bh) : 0;
             if (dh > 1 || dc > 1) rows.push(`${where(box)}: ${g.map(([c, r]) => `${label(c) || c.tagName.toLowerCase()} ${Math.round(r.height)}px@${Math.round(r.top + r.height / 2)}`).join(', ')}`);
@@ -624,6 +625,33 @@ async function tourSeed(project) {
 }
 
 // ---- The walk: every screen and state, with real clicks. Run once per width. ----
+// PA fits its panel (Elroy, 8 Dec: "its message box is bigger than sidebar"): every element PA draws, its box and its
+// content, ends inside the panel; the composer's model chip and round send share one row; a working row is one line.
+// Measured in every pass (1360, 900) and at 1920x1080; the PA walk (teams-walk.js) measures the narrowest column too.
+function paFits() {
+  const panel = [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]'));
+  if (!panel) return null;
+  const room = panel.querySelector('[data-drawer="true"]') ?? panel, area = room.getBoundingClientRect();
+  const rail = panel.querySelector('[role="toolbar"][aria-label="Panels"]')?.getBoundingClientRect();
+  const right = rail && rail.left > area.left + 100 ? Math.min(area.right, rail.left) : area.right;
+  const drawn = [...room.querySelectorAll('*')].filter(el => !el.closest('[role="toolbar"][aria-label="Panels"]') && !el.closest('.c-sr'));
+  const label = el => el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\s+/)[0] : '');
+  const found = [];
+  const past = drawn.filter(el => { const r = el.getBoundingClientRect(); return r.width > 1 && (r.right > right + 0.5 || r.left < area.left - 0.5); });
+  if (past.length) found.push(`${past.length} element(s) past the panel's right edge ${Math.round(right)}: ` + past.slice(0, 4).map(el => `${label(el)} to ${Math.round(el.getBoundingClientRect().right)}`).join(', '));
+  const spill = drawn.filter(el => el.tagName !== 'SELECT' && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'hidden');
+  if (spill.length) found.push(`${spill.length} element(s) hold content wider than themselves: ` + spill.slice(0, 4).map(el => `${label(el)} ${el.scrollWidth} in ${el.clientWidth}`).join(', '));
+  const pick = panel.querySelector('select[aria-label="Model"]'), send = panel.querySelector('form.c-pa-box button[type="submit"]');
+  if (pick && send) {
+    const a = pick.getBoundingClientRect(), b = send.getBoundingClientRect();
+    if (Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) > 6) found.push('the round send wraps below the model chip');
+  }
+  const line = panel.querySelector('[role="status"][aria-label="Agent working"] .c-working-line');
+  if (line && line.getBoundingClientRect().height > (parseFloat(getComputedStyle(line).lineHeight) || 20) * 1.5) found.push(`the working row wraps: "${line.textContent.trim()}"`);
+  if (found.length) throw Error(`PA at ${innerWidth}x${innerHeight}, panel ${Math.round(area.left)} to ${Math.round(right)}: ${found.join('; ')}`);
+  return panel;
+}
+
 async function tourWalk() {
   const T = window.tour;
   const q = s => T.find(s);
@@ -859,6 +887,7 @@ async function tourWalk() {
   const paButton = T.byLabel('PA: oversight of every team');
   if (paButton) {
     await T.step('PA oversight', () => T.click(paButton), () => q('aside[aria-label="Side panel"] .c-pa'), { geom: true });
+    await T.step('PA fits its panel', null, paFits, { mayNotChange: true });
     await T.click(T.byLabel('PA: oversight of every team'));
     if (!q('.c-lanes') && T.startsWith('Board')) await T.click(T.startsWith('Board'));
   }
@@ -969,6 +998,20 @@ async function nativeTour() {
   await tourWalk();
   // Back to the full width: every pane has to come back, with nothing left collapsed by the narrow pass.
   T.pass = 'restored';
+  // Elroy's screen is 1920x1080 with Tiller maximised: PA must fit its panel there too (the private Xvfb is 1920x1080).
+  await T.resize(1920, 1080);
+  // PA may already be open from the step before, and the title bar button toggles it. PA counts as open only when its
+  // message box is the element under its own centre: a collapsed side panel keeps PA mounted out of sight.
+  const paShown = () => [...document.querySelectorAll('aside[aria-label="Side panel"] textarea[aria-label="Message PA"]')].some(t => {
+    const r = t.getBoundingClientRect(); return r.width > 100 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === t; });
+  let paClicks = 0;
+  const openPa = async () => {
+    while (!paShown() && paClicks < 2) { paClicks++; await T.click(T.byLabel('PA: oversight of every team')); await new Promise(r => setTimeout(r, 400)); }
+    return paClicks > 0;
+  };
+  await T.step('PA at 1920x1080 fits its panel', openPa, () => paShown() && paFits(), { mayNotChange: true });
+  // Leave PA as the pass found it.
+  if (paClicks % 2 === 1) await T.click(T.byLabel('PA: oversight of every team'));
   await T.resize(1360, 860);
   await T.step('width restored', null, () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible));
   await T.step('open README.md after the resize', async () => {

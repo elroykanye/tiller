@@ -442,6 +442,13 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   /* Keeps PA's line breaks, and breaks a long unbroken path or link inside the panel instead of running past it. */
   margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.c-pa-msg pre {
+  /* A command PA gives wraps inside the panel like the session view's patch, so nothing scrolls sideways. */
+  margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--surface);
+  font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.c-pa-msg .c-markdown > * + * { /* A blank line between PA's paragraphs, as it wrote them. */ margin-top: 8px; }
+.c-pa-msg :not(pre) > code { /* An inline command or path in a sentence. */ font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; }
 .c-pa-side > *, .c-pa-side .c-pa-log > *, .c-pa-side .c-crow > * {
   /* Nothing in PA's panel is wider than the panel (Elroy, 8 Dec: "its message box is bigger than sidebar"). */
   min-width: 0; max-width: 100%;
@@ -502,7 +509,10 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-pa-teams[open] { max-height: 40%; overflow: auto; }
 .c-pa-side .c-pa-row { grid-template-columns: 1fr; padding: 8px 4px; }
 .c-pa-side .c-pa-row > .mantine-Button-root { grid-row: auto; grid-column: 1; justify-self: start; }
-.c-pa-side .c-pa-log { flex: 1; min-height: 0; overflow: auto; }
+.c-pa-side .c-pa-log { /* Fills the panel down to the composer: the 40vh cap is for PA's own page, not the side panel. */ flex: 1; min-height: 0; max-height: none; overflow: auto; margin: 0; }
+.c-pa-side .c-working-line { /* One line in the panel: what PA is doing and the wait, cut short with an ellipsis if it must be. */ min-width: 0; white-space: nowrap; overflow: hidden; }
+.c-pa-side .c-working-line > span:not(.c-typing) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-pa-side .c-working-line > .c-typing { flex: none; }
 .c-pa-side .c-pa-box { flex: none; margin-top: auto; }
 .c-pa-side .c-pa-box .c-crow { /* One row like every chat's composer: the model chip shrinks and cuts its name short, the send stays beside it. */ flex-wrap: nowrap; }
 .c-pa-side .c-pa-box .c-send { flex: none; }

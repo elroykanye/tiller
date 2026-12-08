@@ -159,7 +159,7 @@ async function realInput() {
 // Elroy, 8 Dec, on the preview (1360x860): "its message box is bigger than sidebar". The composer and every control in it
 // stay inside PA's panel: the 1360 column, that column dragged to its narrowest, and the drawer below 1000 px. Called with
 // PA open in the side panel; leaves it open at 1360. Shared by the smoke and the PA walk (TILLER_VERIFY_PA).
-async function paComposerFits() {
+async function paComposerFits(tag = 'composer', expect = null) {
   const paPanel = () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]'));
   const paFits = async (why, name) => {
     const panel = await waitFor(paPanel, `${why}: PA is not open in the side panel`, 100);
@@ -196,11 +196,28 @@ async function paComposerFits() {
       const a = pick.getBoundingClientRect(), b = send.getBoundingClientRect();
       if (Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) > 6) found.push(`the send wraps onto its own row below the model chip (chip ${Math.round(a.top)} to ${Math.round(a.bottom)}, send ${Math.round(b.top)} to ${Math.round(b.bottom)})`);
     }
+    // The working row while PA replies stays one line (Elroy, 8 Dec: "Thinking · Pi default (claude-code-cli)" wrapped).
+    const line = panel.querySelector('[role="status"][aria-label="Agent working"] .c-working-line');
+    if (line) {
+      const lh = parseFloat(getComputedStyle(line).lineHeight) || 20, h = line.getBoundingClientRect().height;
+      if (h > lh * 1.5) found.push(`the working row wraps onto ${Math.round(h / lh)} lines (${Math.round(h)} px): "${line.textContent.trim()}"`);
+    }
+    // The conversation fills the panel down to the composer and shows its newest row (the working row while PA replies),
+    // as every chat follows its newest row (Elroy, 7 Dec: "it doesnt scroll auto to the most recent").
+    const log = panel.querySelector('[role="log"][aria-label="PA conversation"]');
+    if (log) {
+      const lr = log.getBoundingClientRect();
+      if (box.top - lr.bottom > 40) found.push(`the conversation stops ${Math.round(box.top - lr.bottom)} px above the composer, leaving a blank gap`);
+      const newest = log.querySelector('[role="status"][aria-label="Agent working"]') ?? log.lastElementChild;
+      const nr = newest?.getBoundingClientRect();
+      if (nr && nr.height > 0 && (nr.top < lr.top - 1 || nr.bottom > lr.bottom + 1)) found.push(`the newest row ("${newest.textContent.trim().slice(0, 30)}") is scrolled out of view (${Math.round(nr.top)} to ${Math.round(nr.bottom)} in a log ${Math.round(lr.top)} to ${Math.round(lr.bottom)})`);
+    }
+    if (expect) found.push(...expect(panel));
     if (found.length) { problems.push(`${why} (${detail}): ${found.join('; ')}`); trace(`FAIL ${why} (${detail}): ${found.join('; ')}`); return; }
     trace(`${why}: ${detail}; every one of the ${drawn.length} elements in PA's panel and its content is inside it; send is the round arrow`);
   };
   const problems = [];
-  await paFits('PA at 1360, side panel column', 'pa-composer-1360');
+  await paFits(`PA (${tag}) at 1360, side panel column`, `pa-${tag}-1360`);
   const sideDivider = document.querySelector('[role="separator"][aria-label="Resize the side panel"]');
   const sideKey = 'react-resizable-panels:tiller.panes:side:main:right', keptLayout = localStorage.getItem(sideKey);
   if (sideDivider) {
@@ -209,7 +226,7 @@ async function paComposerFits() {
     window.addEventListener('pointerup', up, true);
     window.ipc.postMessage(`DRAG ${x} ${y} ${x + 600} ${y}`);
     try { await waitFor(() => released, 'The side panel divider drag was never released', 60); } finally { window.removeEventListener('pointerup', up, true); }
-    await paFits('PA at 1360, side panel dragged to its narrowest', 'pa-composer-1360-narrowest');
+    await paFits(`PA (${tag}) at 1360, side panel dragged to its narrowest`, `pa-${tag}-1360-narrowest`);
     window.ipc.postMessage(`DRAG ${x + 600} ${y} ${x} ${y}`);
     await pause(1200);
   }
@@ -219,14 +236,14 @@ async function paComposerFits() {
   // Below 1000 px a panel opened again is a drawer: open PA as a person would, from its button.
   if (!paPanel()?.querySelector('[data-drawer="true"] textarea[aria-label="Message PA"]'))
     await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar at 900 wide');
-  await paFits('PA at 900, the side panel drawer', 'pa-composer-900-drawer');
+  await paFits(`PA (${tag}) at 900, the side panel drawer`, `pa-${tag}-900-drawer`);
   // Elroy's screen is 1920x1080 and Tiller may be maximised there; the private Xvfb screen is 1920x1080 and has no
   // window manager, so the window sized to the whole screen is that maximised window.
   window.ipc.postMessage('RESIZE 1920 1080');
   await waitFor(() => Math.abs(innerWidth - 1920) < 4, 'The window did not resize to 1920 wide', 80);
   await pause(800);
   if (!paPanel()) await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar at 1920 wide');
-  await paFits('PA at 1920x1080 (maximised), side panel column', 'pa-composer-1920');
+  await paFits(`PA (${tag}) at 1920x1080 (maximised), side panel column`, `pa-${tag}-1920`);
   window.ipc.postMessage('RESIZE 1360 860');
   await waitFor(() => Math.abs(innerWidth - 1360) < 4, 'The window did not resize back to 1360 wide', 80);
   if (keptLayout !== null) localStorage.setItem(sideKey, keptLayout);

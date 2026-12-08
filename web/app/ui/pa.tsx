@@ -18,6 +18,7 @@ import { ModelPicker, providerOfFamily, startArgs, type RunPick } from './run-mo
 import { Stalled, useWaiting, Working, type LiveReply } from './chat';
 import type { ChatEntry } from './conversation';
 import { FoldedSteps, readSteps } from './steps';
+import { MessageMarkdown } from './message-markdown';
 import { newRequestId, type PaGrant, type PiModels, type TeamsClient } from './teams-client';
 
 export type PaRow = { projectId: string; projectName: string; team: Team };
@@ -278,14 +279,30 @@ function PaComposer({ chat }: { chat?: PaChat }) {
     try { await chat.send(text); wait.markSent(); setDraft(''); } catch (err) { setProblem(message(err)); } finally { setSending(false); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } };
+  // The conversation follows its newest row, the working row and its live steps included, as every chat does, unless you
+  // scrolled up to read; sending brings it back to the bottom (Elroy, 8 Dec: his "Thinking" row was out of view).
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const stick = useRef(true);
+  useEffect(() => {
+    const log = logRef.current;
+    if (!log) return;
+    const follow = () => { if (stick.current) log.scrollTop = log.scrollHeight; };
+    follow();
+    const watch = new MutationObserver(follow);
+    watch.observe(log, { childList: true, subtree: true, characterData: true });
+    return () => watch.disconnect();
+  }, [open]);
+  useEffect(() => { if (sending) stick.current = true; }, [sending]);
   return (<>
     {open && (
-      <div className="c-pa-log" role="log" aria-label="PA conversation">
+      <div ref={logRef} className="c-pa-log" role="log" aria-label="PA conversation"
+        onScroll={(e) => { const l = e.currentTarget; stick.current = l.scrollHeight - l.scrollTop - l.clientHeight < 24; }}>
         {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
-          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{paSpeaker(m.speaker)}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<p>{m.text}</p></article>; })}
+          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{paSpeaker(m.speaker)}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<MessageMarkdown text={m.text} /></article>; })}
         {wait.stalled ? <Stalled model={chat.modelName} onStop={chat.stop && (() => void chat.stop!().catch((e: unknown) => setProblem(message(e))))}
             onRetry={chat.retry && (() => void chat.retry!().catch((e: unknown) => setProblem(message(e))))} />
-          : wait.waiting && <Working model={chat.modelName} live={chat.live} seconds={wait.seconds} />}
+          // No model on the working row: the chip under it names the model, and the row stays one line in the panel.
+          : wait.waiting && <Working live={chat.live} seconds={wait.seconds} />}
       </div>
     )}
     {/* Greyed as a whole with the reason inside when PA cannot be messaged, so it never reads as a live chat whose Send is broken (frame 120). */}

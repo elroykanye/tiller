@@ -573,6 +573,73 @@ async function teamsPa() {
   const odd = speakers.filter(s => !['You', 'PA', 'Tiller'].includes(s));
   if (!speakers.includes('PA') || odd.length) throw Error(`PA's conversation names its speakers ${JSON.stringify(speakers)}; a reply must read "PA"`);
   trace(`PA conversation speakers: ${speakers.length} rows, ${[...new Set(speakers)].join(', ')}${window.paCopyProject ? ' (a copy of Elroy\'s runtime, his PA history)' : ''}`);
+  // PA mid-reply (Elroy, 8 Dec: he sent "yo" and the Thinking row wrapped): the fixture model holds a message with the
+  // marker for 25 s (native.rs PA_THINK_MARK), and every size is measured while PA's working row is on screen.
+  const pa = () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]'));
+  const yo = pa().querySelector('textarea[aria-label="Message PA"]');
+  await walkWait(() => !yo.disabled && yo, 'PA could not be messaged for the thinking check', 200);
+  inputValue(yo, 'yo (fixture: think for a while)');
+  await new Promise(r => setTimeout(r, 100));
+  await realClick(pa().querySelector('form.c-pa-box button[type="submit"]'), 'Send "yo" to PA');
+  await walkWait(() => pa()?.querySelector('[role="status"][aria-label="Agent working"]'), 'PA showed no working row after "yo"', 200);
+  trace(`PA working row: "${pa().querySelector('[role="status"][aria-label="Agent working"]').textContent.trim()}"`);
+  await paComposerFits('thinking', panel => panel.querySelector('[role="status"][aria-label="Agent working"]') ? [] : ['PA finished before this size was measured, so its working row was not on screen']);
+  // Every PA state, measured and framed at every size (Manager, 8 Dec: idle and thinking above; a tool step while its
+  // command runs, a failed reply, a long reply and a code block here). The fixture model answers each marker its way.
+  const idle = () => { const p = pa(); return p && !p.querySelector('[role="status"][aria-label="Agent working"], [role="log"] > ol.c-steps') && !p.querySelector('textarea[aria-label="Message PA"]').disabled && p; };
+  const ask = async (text, why) => {
+    await walkWait(idle, `PA did not settle before ${why}`, 600);
+    const box = pa().querySelector('textarea[aria-label="Message PA"]');
+    inputValue(box, text);
+    await new Promise(r => setTimeout(r, 100));
+    await realClick(pa().querySelector('form.c-pa-box button[type="submit"]'), `Send to PA: ${why}`);
+  };
+  const logText = () => pa()?.querySelector('[role="log"][aria-label="PA conversation"]')?.textContent ?? '';
+  await ask('Which lane is reading the status report? (fixture: run a tool)', 'tool step');
+  // PA's turn runs without a live Pi session today, so the engine reports no live steps for PA's chat (its /live is empty
+  // through the whole turn, 8 Dec): recorded as a gap, not measured, until the engine streams PA's steps.
+  const stepShown = await walkWait(() => [...(pa()?.querySelectorAll('[role="log"] > ol.c-steps > li') ?? [])].find(li => !li.querySelector('.c-step-think')), 'no live step', 60).catch(() => null);
+  const liveTool = stepShown ? stepShown.textContent.trim().replace(/\s+/g, ' ').slice(0, 80) : '';
+  if (stepShown) trace(`PA live tool step on screen during the turn: "${liveTool}" (${stepShown.querySelector('[aria-label]')?.getAttribute('aria-label') ?? stepShown.className})`);
+  if (stepShown) await paComposerFits('tool-step', panel => panel.querySelector('[role="log"] > ol.c-steps') ? [] : ['the tool step finished before this size was measured']);
+  else {
+    const id = (await (await fetch('/api/pa')).json()).chatId;
+    const live = await (await fetch(`/api/chats/${encodeURIComponent(id)}/live`)).json();
+    const kinds = (live.steps ?? []).map(st => `${st.kind}${st.tool ? ' ' + st.tool : ''}${st.status ? ' (' + st.status + ')' : ''}`).join(', ') || 'none';
+    trace(`GAP PA shows no live tool step: the engine's live report for PA's chat has steps [${kinds}], steering ${live.steering}, activity ${JSON.stringify(live.activity)}; on screen: ${[...(pa()?.querySelectorAll('[role="log"] > ol.c-steps > li') ?? [])].map(li => li.textContent.trim().slice(0, 60)).join(' | ') || 'no step rows'}`);
+    await paComposerFits('tool-step-no-live');
+  }
+  // The steps stay with the reply once the turn ends (Elroy, 8 Dec: live while working, kept after): read from the
+  // engine's saved chat, with each tool's status and the start of its output.
+  await walkWait(idle, 'PA did not settle after the tool turn', 600);
+  {
+    const id = (await (await fetch('/api/pa')).json()).chatId;
+    const chat = (await (await fetch('/api/state')).json()).chats.find(c => c.id === id);
+    const saved = [...(chat?.messages ?? [])].reverse().find(m => Array.isArray(m.steps) && m.steps.length)?.steps ?? [];
+    trace(`PA saved steps after the tool turn: ${saved.map(st => `${st.kind}${st.tool ? ' ' + st.tool : ''} (${st.status}${st.output ? ': ' + String(st.output).replace(/\s+/g, ' ').slice(0, 160) : ''})`).join('; ') || 'none'}`);
+    if (stepShown && !saved.some(st => st.kind === 'tool')) throw Error('PA showed its tool step live but did not keep it with the reply');
+    // With the engine's service socket up (TILLER_PA_SERVICE), PA's own tool must answer: ok live and ok once saved.
+    if (window.paService) {
+      const tool = saved.find(st => st.kind === 'tool' && st.tool === 'pa_status');
+      if (!stepShown || !tool || tool.status !== 'ok') throw Error(`PA's pa_status did not run cleanly with the service socket up: live ${stepShown ? 'shown' : 'not shown'}, saved ${tool ? tool.status + ' ' + String(tool.output ?? '').slice(0, 160) : 'missing'}`);
+      trace(`PA pa_status ran with the engine's service socket: live "${liveTool}", saved ok`);
+    }
+  }
+  const before = logText().length;
+  await ask('Summarise the teams (fixture: fail this reply)', 'failed reply');
+  await walkWait(() => idle() && logText().length > before + 10 && idle(), 'PA did not settle after the failed reply', 1200);
+  trace(`PA after the failed reply: "${logText().slice(-160)}"; alert: "${pa().parentElement?.querySelector('[role="alert"]')?.textContent ?? ''}"`);
+  await paComposerFits('error');
+  await ask('Where does every team stand? (fixture: a long reply)', 'long reply');
+  await walkWait(() => logText().includes('Here is where every team stands') && idle(), 'The long reply did not show, or PA did not settle after it', 600);
+  await paComposerFits('long-reply');
+  await ask('How do I see the lane branches? (fixture: a code block)', 'code block');
+  await walkWait(() => logText().includes('Each line is one lane') && idle(), 'The code block reply did not show, or PA did not settle after it', 600);
+  // The command shows as a code block, never with its ``` marks (8 Dec sweep).
+  const code = [...pa().querySelectorAll('[role="log"] article pre code')].find(c => c.textContent.includes('git for-each-ref'));
+  if (!code || logText().includes('```')) throw Error(`PA shows the command ${code ? 'as a code block but also the fence marks' : 'without a code block'}: "${logText().slice(-200)}"`);
+  trace(`PA code block: <pre><code> ${code.getBoundingClientRect().width.toFixed(0)} px wide, no fence marks`);
+  await paComposerFits('code-block');
   trace('PA walk passed');
   window.ipc.postMessage('PASS');
 }
