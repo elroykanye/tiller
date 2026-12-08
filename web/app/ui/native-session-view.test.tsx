@@ -29,7 +29,8 @@ it('shows the exact edit request and records an explicit decision', async () => 
   expect(await screen.findByText(/\+new/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Reject edit' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('v1/projects/p/sessions/s/edits/a', { epoch: 'epoch', approved: false }));
-  expect(await screen.findByRole('status')).toHaveTextContent('Rejection recorded. Waiting for Pi.');
+  // A working session also shows the "Pi working" status row, so the notice is found by its words and checked for its role.
+  expect(await screen.findByText('Rejection recorded. Waiting for Pi.')).toHaveAttribute('role', 'status');
 });
 
 it('asks before discarding an unsent message when leaving the session', async () => {

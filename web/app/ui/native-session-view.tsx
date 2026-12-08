@@ -28,6 +28,12 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const [draftError, setDraftError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
   const attempt = useRef<Attempt | null>(null);
+  // Your message, shown the moment you send it until the session's own entry carries it (Elroy, 8 Dec: "takes a few
+  // business days to reflect on the UI"); `seen` counts your rows with these words at send time, so a repeat waits.
+  const [pending, setPending] = useState<{ text: string; seen: number } | null>(null);
+  // The newest row stays in view unless you scrolled up; a sentinel at the end of the log says whether it is on screen.
+  const end = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
   const endpoint = `v1/projects/${encodeURIComponent(project)}/sessions/${encodeURIComponent(session)}`;
   const storageKey = `tiller.native-draft.v1:${encodeURIComponent(project)}:${encodeURIComponent(session)}`;
   const persist = (value: string, pending: Attempt | null) => {
@@ -67,6 +73,19 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     void read(); const timer = setInterval(() => void read(), 2000);
     return () => { alive = false; clearInterval(timer); };
   }, [endpoint, round, active, session]);
+  const rows = sessionRows(data?.entries ?? []);
+  const mineWith = (value: string) => rows.filter((r) => r.kind === 'you' && r.text === value).length;
+  useEffect(() => { if (pending && mineWith(pending.text) > pending.seen) setPending(null); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const el = end.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const watch = new IntersectionObserver((seen) => { pinned.current = seen.some((e) => e.isIntersecting); });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const working = data?.state === 'working' || data?.state === 'starting';
+  const rowsKey = `${rows.length}:${rows.at(-1)?.id ?? ''}:${rows.at(-1)?.kind === 'reply' ? rows.at(-1)!.text.length : 0}`;
+  useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: 'end' }); }, [rowsKey, pending, working]);
   const send = async (queue: boolean) => {
     const value = text.trim(); if (!data || !value || busy || readError || refreshing) return;
     const running = data.state === 'working' || data.state === 'starting';
@@ -76,11 +95,12 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     const sent = attempt.current;
     if (draftKeyReady === storageKey) persist(text, sent);
     setBusy(true); setError(null); setNotice(null);
+    setPending({ text: value, seen: mineWith(value) }); pinned.current = true;
     try {
       const result = await request<{ accepted?: boolean; status?: string }>(`${endpoint}/input`, { action: sent.action, request_id: sent.id, text: value });
       if (!result.accepted) throw new Error('The session did not accept the message.');
       attempt.current = null; setText(''); setNotice(result.status ? `Message ${result.status}.` : 'Message accepted.'); setRound((value) => value + 1);
-    } catch (problem) { setError(reason(problem)); }
+    } catch (problem) { setPending(null); setError(reason(problem)); }
     finally { setBusy(false); }
   };
   const stop = async () => {
@@ -106,14 +126,17 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
-    <div className="c-col" role="log" aria-label="Session">{sessionRows(data?.entries ?? []).map((row) => {
+    <div className="c-col" role="log" aria-label="Session">{rows.map((row) => {
       const md = (text: string) => <MessageMarkdown text={text} project={project === 'no-project' ? undefined : project} />;
       if (row.kind === 'assigned') return <article className="c-you" key={row.id} aria-label={`Task given: ${row.task}`}><b>Task given</b><p><strong>{row.task}</strong></p>{row.text && <p className="c-meta">{row.text}</p>}</article>;
       if (row.kind === 'you' || row.kind === 'delivered') return <article className="c-you" key={row.id} aria-label={row.kind === 'you' ? 'Your message' : 'Message delivered'}><b>{row.kind === 'you' ? 'You' : 'Delivered'}</b>{md(row.text)}</article>;
       if (row.kind === 'reply') return <article className="c-say" key={row.id} aria-label="Reply"><b>{row.model ?? 'Reply'}</b>{md(row.text)}</article>;
       if (row.kind !== 'tool') return null;
       return <article className="c-tool c-meta" key={row.id} aria-label={`Tool ${row.tool}`} data-failed={row.failed || undefined}><span>{row.failed ? `${row.tool} failed` : row.tool}</span>{row.text && <> · <code>{row.text}</code></>}</article>;
-    })}</div>
+    })}
+    {pending && <article className="c-you" aria-label="Your message" data-pending="true"><b>You</b><p>{pending.text}</p><p className="c-meta"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> Sending…</p></article>}
+    {working && !pending && <p className="c-working-line" role="status" aria-label="Pi working"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span><span>{data?.context?.model ?? data?.owner?.model ?? 'Pi'} is working</span></p>}
+    <div ref={end} aria-hidden="true" /></div>
     {data?.held?.map((held) => <article key={held.key}><b>Message from another session</b><MessageMarkdown text={held.text} project={project === 'no-project' ? undefined : project} /></article>)}
     {data?.approvals?.map((approval) => <article key={approval.id} aria-label={`Edit approval ${approval.path}`}><h2>Review edit: {approval.path}</h2>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>

@@ -104,6 +104,10 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set());
+  // A message you sent, shown at once until the engine's own letter carries it (Elroy, 8 Dec: "takes a few business days
+  // to reflect on the UI"). `seen` counts your letters with these words when it was sent, so a repeat waits for a new one.
+  const [pending, setPending] = useState<{ text: string; at: string; seen: number } | null>(null);
+  const sameWords = (text: string) => team.channel.filter((l) => l.from === 'human' && l.text === text).length;
   const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l)) });
   const plan = team.plan && !team.plan.approved ? team.plan : null;
   // The engine's own parked flag (runtime.rs PlanningFailed, 699bb00), set once per failed plan and cleared by retry_plan;
@@ -125,11 +129,21 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   }, [prefill?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (prefill && !min) input.current?.focus(); }, [prefill?.nonce, min]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keep the newest letter in view unless the reader scrolled up (prototype drawChan).
+  // The engine's letter has arrived: the echo gives way to it.
+  useEffect(() => { if (pending && sameWords(pending.text) > pending.seen) setPending(null); }, [team.channel, pending]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the newest row in view unless the reader scrolled up (prototype drawChan): on every new row, whether a letter, a
+  // reply, a status line or a card, not only when the letter count changes.
   useEffect(() => {
     const b = box.current;
     if (b && stick.current) b.scrollTop = b.scrollHeight;
-  }, [team.channel.length, replyCount, !!plan]);
+  }, [team.channel.length, replyCount, !!plan, pending]);
+  useEffect(() => {
+    const b = box.current;
+    if (!b || typeof MutationObserver === 'undefined') return;
+    const follow = new MutationObserver(() => { if (stick.current) b.scrollTop = b.scrollHeight; });
+    follow.observe(b, { childList: true, subtree: true, characterData: true });
+    return () => follow.disconnect();
+  }, [min]);
 
   const send = () => {
     // One message per intent: Enter again while the engine still has it does not send it a second time.
@@ -140,8 +154,11 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
     // The draft stays until the engine took the message; a rejection keeps it and says why (audit #9).
     setError(null);
     sending.current = true;
+    // Shown at once and scrolled to, wherever you were reading: you just wrote it.
+    setPending({ text: parsed.text, at: new Date().toISOString(), seen: sameWords(parsed.text) });
+    stick.current = true;
     void Promise.resolve(dispatch({ kind: 'message', to: parsed.to, text: parsed.text }))
-      .then(() => setDraft(''), (err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .then(() => setDraft(''), (err: unknown) => { setPending(null); setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { sending.current = false; });
   };
 
@@ -254,6 +271,14 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
               }
               return letterRow(row.letter, false);
             })}
+            {pending && (<>
+              <li className="c-msg" data-pending="true">
+                <time dateTime={pending.at}>{teamClock(pending.at, team.limits.timezone)}</time>
+                <span className="c-msg-w" data-who="you">You</span>
+                <span>{pending.text}</span>
+              </li>
+              <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> Sending…</span></li>
+            </>)}
             {plan && (
               <li className="c-msg c-msg-card">
                 <time />
