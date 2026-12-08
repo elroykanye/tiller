@@ -101,6 +101,17 @@ describe('the PA screen', () => {
     expect(within(log).getByText('pwd')).toBeInTheDocument();
   });
 
+  // The engine records a reply under the model it ran on ("openai-codex", "GPT"); in PA's conversation the one answering
+  // is PA (Manager, 8 Dec). Your own rows stay "You" and Tiller's service lines stay "Tiller".
+  it('names PA’s replies "PA", never the model or provider they ran on', () => {
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ messages: [
+      { speaker: 'You', text: 'Status?' }, { speaker: 'openai-codex', text: 'Two teams are working.' },
+      { speaker: 'GPT', text: 'One is parked.' }, { speaker: 'Tiller', text: 'PA was restarted.' }] })} />);
+    const log = screen.getByRole('log', { name: 'PA conversation' });
+    expect([...log.querySelectorAll('article > b')].map((b) => b.textContent)).toEqual(['You', 'PA', 'PA', 'Tiller']);
+    expect(log).not.toHaveTextContent('openai-codex');
+  });
+
   it('keeps the draft and shows the engine’s reason when a message is refused', async () => {
     const user = userEvent.setup();
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ send: async () => { throw new Error('The PA is busy.'); } })} />);
@@ -194,6 +205,31 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const pick = await screen.findByRole('combobox', { name: 'Model' });
     await waitFor(() => expect(pick).toHaveValue('openai-codex/gpt-5.2'));
     expect([...pick.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Pi default (openai-codex)', 'gpt-5.1', 'GPT-5.2', 'Pi default (claude-code-cli)', 'sonnet']);
+  });
+
+  // The engine names a chat started on Pi's default by its provider (create_chat: "openai-codex"), not "GPT"; PA showed
+  // "No models" although Pi listed them (native PA walk, 8 Dec).
+  it('shows the model when the engine names PA’s chat by Pi’s provider', async () => {
+    const c = paClient({ model: 'openai-codex', model_id: 'gpt-5.2' });
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
+    render(<Screen />);
+    const pick = await screen.findByRole('combobox', { name: 'Model' });
+    await waitFor(() => expect(pick).toHaveValue('openai-codex/gpt-5.2'));
+  });
+
+  // PA uses the composer every chat has (Elroy, 8 Dec: "its message box is bigger than sidebar"): the model as a chip that
+  // may shrink inside the panel, and the round arrow send, not a field-width select and a grey Send button.
+  it('composes like every chat: the model as a chip and the round arrow send', async () => {
+    const c = paClient({ model: 'GPT', model_id: 'gpt-5.2' });
+    const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
+    render(<Screen />);
+    const pick = await screen.findByRole('combobox', { name: 'Model' });
+    expect(pick).toHaveClass('c-chip', 'c-model-chip');
+    expect(pick).not.toHaveClass('c-field');
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toHaveClass('c-send');
+    expect(send).toHaveAttribute('type', 'submit');
+    expect(send.textContent).toBe('');
   });
 
   it('moves PA to the chosen model through the chat route, with Pi’s own default id for a provider default', async () => {

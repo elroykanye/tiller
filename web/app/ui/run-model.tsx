@@ -40,15 +40,16 @@ export function startArgs(pick: RunPick, mode?: ChatMode): [Family, ChatMode?, s
 }
 
 /** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. */
-export function ModelPicker({ models, names, problem, pick, onPick, disabled }: {
+export function ModelPicker({ models, names, problem, pick, onPick, disabled, chip }: {
   models: Model[]; /** Pi's display name per "provider/id"; an id with none shows as itself. */ names?: Record<string, string>; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
+  /** Drawn as the chats' model chip (a composer row), which shrinks to its row and cuts a long name short. */ chip?: boolean;
 }) {
   const providers = providersOf(models);
   if (!providers.length || !pick) {
     return <span className="c-meta c-model-empty" role="note">No models: {problem || 'Pi lists none. Sign in to a provider in Settings.'}</span>;
   }
   return (
-    <select className="c-field c-model-pick" aria-label="Model" disabled={disabled} value={`${pick.provider}/${pick.id ?? ''}`}
+    <select className={chip ? 'c-chip c-model-chip' : 'c-field c-model-pick'} aria-label="Model" disabled={disabled} value={`${pick.provider}/${pick.id ?? ''}`}
       onChange={(e) => { const [provider, ...id] = e.target.value.split('/'); onPick({ provider, id: id.join('/') || null }); }}>
       {providers.map((p) => (
         <optgroup key={p} label={p}>

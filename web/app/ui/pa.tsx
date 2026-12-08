@@ -9,6 +9,7 @@
 // - The oversight is what each team's own snapshot reports, read across every project (GET v1/projects/{id}/teams).
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
+import { ArrowUp } from 'lucide-react';
 import type { Model, Team } from '../../lib/teams-api';
 import type { Attention } from './attention';
 import { DecisionCard } from './decision-card';
@@ -82,7 +83,8 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     const chat = (await client.chats()).chats.find((c) => c.id === chatId);
     if (!chat) { setState((s) => ({ ...s, status: 'failed', error: 'The engine does not list the PA chat.' })); return; }
     model.current = chat.model;
-    const provider = providerOfFamily(chat.model);
+    // A chat started on Pi's default carries the provider itself ("openai-codex"), not its family (create_chat).
+    const provider = providerOfFamily(chat.model) ?? (['openai-codex', 'claude-code-cli'].includes(chat.model) ? chat.model : null);
     setPick(provider ? { provider, id: chat.model_id ?? null } : null);
     setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text, steps: m.steps })) }));
   }, [client, chatId]);
@@ -259,7 +261,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
   const [changing, setChanging] = useState(false);
   const open = chat?.status === 'live';
   const entries: ChatEntry[] = (chat?.messages ?? []).map((m, i) => (m.speaker === 'You'
-    ? { kind: 'you', id: `m${i}`, text: m.text } : { kind: 'say', id: `m${i}`, by: m.speaker, text: m.text }));
+    ? { kind: 'you', id: `m${i}`, text: m.text } : { kind: 'say', id: `m${i}`, by: paSpeaker(m.speaker), text: m.text }));
   const wait = useWaiting({ entries, running: !!chat?.busy }, chat?.live);
   const choose = async (next: RunPick) => {
     if (!chat?.setModel || changing) return;
@@ -280,7 +282,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
     {open && (
       <div className="c-pa-log" role="log" aria-label="PA conversation">
         {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
-          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{m.speaker}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<p>{m.text}</p></article>; })}
+          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{paSpeaker(m.speaker)}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<p>{m.text}</p></article>; })}
         {wait.stalled ? <Stalled model={chat.modelName} onStop={chat.stop && (() => void chat.stop!().catch((e: unknown) => setProblem(message(e))))}
             onRetry={chat.retry && (() => void chat.retry!().catch((e: unknown) => setProblem(message(e))))} />
           : wait.waiting && <Working model={chat.modelName} live={chat.live} seconds={wait.seconds} />}
@@ -292,12 +294,22 @@ function PaComposer({ chat }: { chat?: PaChat }) {
         aria-describedby={reason ? 'c-pa-why' : undefined} placeholder={open ? 'Message PA. Enter sends.' : 'PA cannot be messaged.'} />
       <div className="c-crow">
         {reason && <p id="c-pa-why" className="c-meta c-pa-why">{reason}</p>}
-        {open && chat.setModel && <ModelPicker models={chat.models ?? []} names={chat.names} problem={chat.modelsProblem} pick={chat.pick ?? null} onPick={(p) => void choose(p)} disabled={changing} />}
-        <Button variant="default" type="submit" disabled={!open || sending || !draft.trim()} {...(reason ? { 'aria-describedby': 'c-pa-why' } : {})}>{sending ? 'Sending…' : 'Send'}</Button>
+        {open && chat.setModel && <ModelPicker chip models={chat.models ?? []} names={chat.names} problem={chat.modelsProblem} pick={chat.pick ?? null} onPick={(p) => void choose(p)} disabled={changing} />}
+        <span className="c-crow-fill" />
+        {/* The chats' round arrow send (chat.tsx), so PA composes like every other chat (Elroy, 8 Dec). */}
+        <button type="submit" className="c-send" aria-label="Send" aria-busy={sending || undefined} disabled={!open || sending || !draft.trim()}
+          {...(reason ? { 'aria-describedby': 'c-pa-why' } : {})}><ArrowUp size={16} aria-hidden="true" /></button>
       </div>
     </form>
     {problem && <p className="c-meta" role="alert">{problem}</p>}
   </>);
+}
+
+/** Who speaks a row of PA's conversation. The engine records a reply under the model it ran on ("openai-codex", "GPT",
+ * which it reads back to resume the session); to you the one answering is PA. Your rows and Tiller's service lines keep
+ * their own names. */
+function paSpeaker(speaker: string): string {
+  return speaker === 'You' || speaker === 'Tiller' ? speaker : 'PA';
 }
 
 function PaGrants({ grants, rows }: { grants: PaGrant[] | null; rows: PaRow[] }) {

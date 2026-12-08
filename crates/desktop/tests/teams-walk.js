@@ -21,6 +21,8 @@ const frame = async name => { await new Promise(r => setTimeout(r, 400)); window
 
 async function teamsWalk() {
   const project = new URLSearchParams(location.search).get('project');
+  // On a copy of Elroy's runtime, his own project, as he opens it (native.rs TILLER_PA_RUNTIME_COPY).
+  if (!project && window.paCopyProject) { location.assign('/?project=' + encodeURIComponent(window.paCopyProject)); return; }
   if (!project) {
     const reply = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: window.testProject }) });
     if (!reply.ok) throw Error('Registering the disposable project returned ' + reply.status);
@@ -37,6 +39,7 @@ async function teamsWalk() {
   if (window.verifyTeamsLive) return teamsLive(teams);
   if (window.verifyTeamsParked) return teamsParked(project, teams);
   if (window.verifyTeamsSteps) return teamsSteps(project);
+  if (window.verifyPa) return teamsPa();
   trace(`C17 (desktop side, docs/TEAMS-API.md) Calm reads the registered project's teams endpoint (cursor ${first.cursor}, ${first.teams.length} teams, ${first.templates.length} templates)`);
 
   // C16: a live project is not labelled as sample data.
@@ -536,6 +539,41 @@ async function teamsParked(project, teams) {
   row.scrollIntoView({ block: 'center' });
   await frame('parked-manager-reply-at');
   trace(`Manager reply row (${row.dataset.reply === 'true' ? 'a reply under the message, from the session entry' : 'a Manager letter in the channel'}): "${row.textContent.trim().slice(0, 140)}" with <time datetime="${time.getAttribute('datetime')}"> shown as "${time.textContent}"; engine: ${brief(await now())}`);
+  window.ipc.postMessage('PASS');
+}
+
+// PA's composer in its panel with Pi listing models (TILLER_VERIFY_PA, Elroy 8 Dec: "its message box is bigger than
+// sidebar"): opened from the title bar as he did, then measured at 1360, at its narrowest and in the 900 drawer.
+async function teamsPa() {
+  await walkWait(() => document.querySelector('button[aria-label="PA: oversight of every team"]'), 'No PA button in the title bar');
+  // The title bar settles once the engine's first read lands; wait for the board button as the other walks do.
+  await walkWait(() => { const b = walkButton('Board: manager and lanes'); return b && !b.disabled && b; }, 'Calm did not read the engine for the project');
+  await new Promise(r => setTimeout(r, 1000));
+  await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar');
+  const panel = await walkWait(() => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]')), 'PA did not open in the side panel', 200);
+  await walkWait(() => panel.querySelector('select[aria-label="Model"], [aria-label="Model"]'), 'PA shows no model choice, so this walk would not measure it', 200)
+    .catch(async e => {
+      const models = await fetch('/api/settings/pi/models').then(async r => r.status + ' ' + (await r.text()).slice(0, 300));
+      const pa = await (await fetch('/api/pa')).json();
+      const chat = (await (await fetch('/api/state')).json()).chats.find(c => c.id === pa.chatId);
+      throw Error(e.message + '. Composer: ' + panel.querySelector('form.c-pa-box')?.textContent + '; models: ' + models + '; PA chat model ' + JSON.stringify([chat?.model, chat?.model_id]));
+    });
+  // A long log row as people paste them, one unbroken path, sent through the composer so the measure covers the log too.
+  const long = 'Check /home/elroy/Dev/pi-workbench-ui-hp/crates/desktop/tests/fixtures/a-very-long-folder-name-without-any-break/' + 'x'.repeat(120) + '.log';
+  const box = panel.querySelector('textarea[aria-label="Message PA"]');
+  await walkWait(() => !box.disabled && box, 'PA could not be messaged: ' + (panel.querySelector('#c-pa-why')?.textContent ?? ''), 200);
+  inputValue(box, long);
+  await new Promise(r => setTimeout(r, 100));
+  await realClick(panel.querySelector('form.c-pa-box button[type="submit"]'), 'Send to PA');
+  await walkWait(() => panel.querySelector('[role="log"][aria-label="PA conversation"]')?.textContent.includes(long.slice(0, 60)), 'The long message did not show in the PA conversation', 200);
+  await paComposerFits();
+  // A PA reply is spoken by PA, never the model or provider it ran on (Manager, 8 Dec: not "openai-codex").
+  const paLog = [...document.querySelectorAll('aside[aria-label="Side panel"] [role="log"][aria-label="PA conversation"]')][0];
+  const speakers = [...(paLog?.querySelectorAll('article > b') ?? [])].map(b => b.textContent);
+  const odd = speakers.filter(s => !['You', 'PA', 'Tiller'].includes(s));
+  if (!speakers.includes('PA') || odd.length) throw Error(`PA's conversation names its speakers ${JSON.stringify(speakers)}; a reply must read "PA"`);
+  trace(`PA conversation speakers: ${speakers.length} rows, ${[...new Set(speakers)].join(', ')}${window.paCopyProject ? ' (a copy of Elroy\'s runtime, his PA history)' : ''}`);
+  trace('PA walk passed');
   window.ipc.postMessage('PASS');
 }
 

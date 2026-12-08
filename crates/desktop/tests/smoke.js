@@ -156,6 +156,86 @@ async function realInput() {
   trace('Real pointer input: New task, its Close, the bell (centre and edge), the theme toggle (edge and centre), the chip and an outside dismiss, the Files rail button and Settings all reacted');
 }
 
+// Elroy, 8 Dec, on the preview (1360x860): "its message box is bigger than sidebar". The composer and every control in it
+// stay inside PA's panel: the 1360 column, that column dragged to its narrowest, and the drawer below 1000 px. Called with
+// PA open in the side panel; leaves it open at 1360. Shared by the smoke and the PA walk (TILLER_VERIFY_PA).
+async function paComposerFits() {
+  const paPanel = () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(a => a.querySelector('textarea[aria-label="Message PA"]'));
+  const paFits = async (why, name) => {
+    const panel = await waitFor(paPanel, `${why}: PA is not open in the side panel`, 100);
+    await pause(400);
+    // The panel's own room: the side panel (or its drawer) up to the icon rail beside it, which is not PA's space.
+    const area = (panel.querySelector('[data-drawer="true"]') ?? panel).getBoundingClientRect();
+    const rail = panel.querySelector('[role="toolbar"][aria-label="Panels"]')?.getBoundingClientRect();
+    const edge = { left: area.left, right: rail && rail.left > area.left + 100 ? Math.min(area.right, rail.left) : area.right };
+    const form = panel.querySelector('form.c-pa-box'), box = form.getBoundingClientRect();
+    const name_ = el => el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/)[0] : '')
+      + (el.getAttribute('aria-label') ? `[${el.getAttribute('aria-label')}]` : el.textContent.trim() ? ` "${el.textContent.trim().slice(0, 20)}"` : '');
+    // Every element PA draws in its panel, not only the composer (Manager, 8 Dec): chips, the model choice, the log rows.
+    // An element inside a scroller counts at its own width, since a row wider than the panel scrolls sideways. The icon
+    // rail is not PA's, and a screen-reader-only span has no box a person sees.
+    const pick = panel.querySelector('select[aria-label="Model"]');
+    const pickWidth = pick ? Math.round(pick.getBoundingClientRect().width) : null;
+    const drawn = [...(panel.querySelector('[data-drawer="true"]') ?? panel).querySelectorAll('*')]
+      .filter(el => !el.closest('[role="toolbar"][aria-label="Panels"]') && !el.closest('.c-sr'));
+    const outside = drawn.map(el => [el, el.getBoundingClientRect()]).filter(([, r]) => r.width > 1 && (r.right > edge.right + 0.5 || r.left < edge.left - 0.5));
+    // Text that runs past its own box (a long unbroken path in a log row) leaves the box's rectangle unchanged, so the
+    // content is measured too: wider than its box and not cut short on purpose (overflow hidden, as an ellipsis is).
+    const spills = drawn.filter(el => el.tagName !== 'SELECT' && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'hidden');
+    const detail = `window ${innerWidth}x${innerHeight}, panel ${Math.round(edge.left)} to ${Math.round(edge.right)} (${Math.round(edge.right - edge.left)} px), composer ${Math.round(box.left)} to ${Math.round(box.right)}, model choice ${pickWidth} px`;
+    await shot(name);
+    const found = [];
+    if (edge.right > innerWidth + 0.5) found.push(`PA's panel ends past the window`);
+    if (outside.length) found.push(`${outside.length} element(s) go past the panel: ` + outside.slice(0, 6).map(([el, r]) => `${name_(el)} ${Math.round(r.left)} to ${Math.round(r.right)}`).join(', '));
+    if (spills.length) found.push(`${spills.length} element(s) hold content wider than themselves: ` + spills.slice(0, 6).map(el => `${name_(el)} ${el.scrollWidth} in ${el.clientWidth}`).join(', '));
+    // PA's composer is the one every chat has (Elroy, 8 Dec): the model as a chip and the round arrow send.
+    const send = form.querySelector('button[type="submit"]');
+    if (!send?.classList.contains('c-send') || send.getAttribute('aria-label') !== 'Send') found.push(`the send is not the chats' round arrow (c-send) but ${send?.className.split(' ').find(c => c.includes('Button')) ?? send?.className}`);
+    if (pick && !pick.classList.contains('c-chip')) found.push(`the model choice is a field, not the chats' chip: ${pick.className}`);
+    if (pick && send) {
+      const a = pick.getBoundingClientRect(), b = send.getBoundingClientRect();
+      if (Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) > 6) found.push(`the send wraps onto its own row below the model chip (chip ${Math.round(a.top)} to ${Math.round(a.bottom)}, send ${Math.round(b.top)} to ${Math.round(b.bottom)})`);
+    }
+    if (found.length) { problems.push(`${why} (${detail}): ${found.join('; ')}`); trace(`FAIL ${why} (${detail}): ${found.join('; ')}`); return; }
+    trace(`${why}: ${detail}; every one of the ${drawn.length} elements in PA's panel and its content is inside it; send is the round arrow`);
+  };
+  const problems = [];
+  await paFits('PA at 1360, side panel column', 'pa-composer-1360');
+  const sideDivider = document.querySelector('[role="separator"][aria-label="Resize the side panel"]');
+  const sideKey = 'react-resizable-panels:tiller.panes:side:main:right', keptLayout = localStorage.getItem(sideKey);
+  if (sideDivider) {
+    const r = sideDivider.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    let released = false; const up = e => { if (e.isTrusted) released = true; };
+    window.addEventListener('pointerup', up, true);
+    window.ipc.postMessage(`DRAG ${x} ${y} ${x + 600} ${y}`);
+    try { await waitFor(() => released, 'The side panel divider drag was never released', 60); } finally { window.removeEventListener('pointerup', up, true); }
+    await paFits('PA at 1360, side panel dragged to its narrowest', 'pa-composer-1360-narrowest');
+    window.ipc.postMessage(`DRAG ${x + 600} ${y} ${x} ${y}`);
+    await pause(1200);
+  }
+  window.ipc.postMessage('RESIZE 900 860');
+  await waitFor(() => Math.abs(innerWidth - 900) < 4, 'The window did not resize to 900 wide', 80);
+  await pause(600);
+  // Below 1000 px a panel opened again is a drawer: open PA as a person would, from its button.
+  if (!paPanel()?.querySelector('[data-drawer="true"] textarea[aria-label="Message PA"]'))
+    await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar at 900 wide');
+  await paFits('PA at 900, the side panel drawer', 'pa-composer-900-drawer');
+  // Elroy's screen is 1920x1080 and Tiller may be maximised there; the private Xvfb screen is 1920x1080 and has no
+  // window manager, so the window sized to the whole screen is that maximised window.
+  window.ipc.postMessage('RESIZE 1920 1080');
+  await waitFor(() => Math.abs(innerWidth - 1920) < 4, 'The window did not resize to 1920 wide', 80);
+  await pause(800);
+  if (!paPanel()) await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar at 1920 wide');
+  await paFits('PA at 1920x1080 (maximised), side panel column', 'pa-composer-1920');
+  window.ipc.postMessage('RESIZE 1360 860');
+  await waitFor(() => Math.abs(innerWidth - 1360) < 4, 'The window did not resize back to 1360 wide', 80);
+  if (keptLayout !== null) localStorage.setItem(sideKey, keptLayout);
+  await pause(800);
+  if (!paPanel()) await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar, back at 1360');
+  await waitFor(paPanel, 'PA did not come back in the side panel at 1360', 100);
+  if (problems.length) throw Error(`PA's panel does not fit at ${problems.length} of the sizes: ` + problems.join(' | '));
+}
+
 // Row 4: PA is the engine's own chat (GET /api/pa). A real message is sent from its composer and the engine records it on
 // the PA chat; a recommendation (a labelled smoke fixture written where the engine keeps PA's) pops up as a card and stays
 // in Needs you, with the engine's own choices. It is left unanswered: only a real PA session can receive the decision.
@@ -196,6 +276,7 @@ async function paSmoke() {
   // The recommendation also waits on top of PA's side panel, above its conversation.
   await waitFor(() => main.querySelector('article[aria-label="Create Smoke fixture team?"]'), 'PA\'s side panel does not show the waiting recommendation');
   await shot('pa-side-recommendation');
+  await paComposerFits();
   await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar, to close it');
   await waitFor(() => !document.querySelector('textarea[aria-label="Message PA"]'), 'The PA button did not close PA');
   // PA has one way in, its panel (Manager, 7 Dec): its chat, which now has messages, is not a row in the task list.

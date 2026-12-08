@@ -439,9 +439,21 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   display: flex; flex-direction: column; gap: 10px; max-height: 40vh; overflow: auto; margin: 12px 0;
 }
 .c-pa-msg p {
-  /* Keeps PA's line breaks. */
-  margin: 2px 0 0; white-space: pre-wrap;
+  /* Keeps PA's line breaks, and breaks a long unbroken path or link inside the panel instead of running past it. */
+  margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.c-pa-side > *, .c-pa-side .c-pa-log > *, .c-pa-side .c-crow > * {
+  /* Nothing in PA's panel is wider than the panel (Elroy, 8 Dec: "its message box is bigger than sidebar"). */
+  min-width: 0; max-width: 100%;
+}
+.c-model-chip {
+  /* The model as the chats' chip: it shrinks to its row and cuts a long name short with an ellipsis. */
+  appearance: none; -webkit-appearance: none; border: 0; font: inherit; font-size: 12px; cursor: pointer;
+  flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.c-model-chip:hover { background: var(--sunk); }
+.c-model-chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--teal-soft); }
+.c-model-chip:disabled { color: var(--ink-3); cursor: not-allowed; }
 .c-conn-board-col {
   /* One Jira status category on the ticket board (row 6). */
   margin-top: 12px;
@@ -492,4 +504,5 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-pa-side .c-pa-row > .mantine-Button-root { grid-row: auto; grid-column: 1; justify-self: start; }
 .c-pa-side .c-pa-log { flex: 1; min-height: 0; overflow: auto; }
 .c-pa-side .c-pa-box { flex: none; margin-top: auto; }
-.c-pa-side .c-pa-box .c-crow { flex-wrap: wrap; }
+.c-pa-side .c-pa-box .c-crow { /* One row like every chat's composer: the model chip shrinks and cuts its name short, the send stays beside it. */ flex-wrap: nowrap; }
+.c-pa-side .c-pa-box .c-send { flex: none; }

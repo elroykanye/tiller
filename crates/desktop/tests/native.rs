@@ -52,6 +52,25 @@ fn smoke(folder: &std::path::Path) {
     gtk::init().unwrap();
     let runtime = Runtime::new().unwrap();
     let state_dir = folder.join("state");
+    // TILLER_PA_RUNTIME_COPY=<dir>: PA as Elroy opens it (Manager, 8 Dec), from a COPY of his runtime made beforehand
+    // without its Pi bundle, socket, lock and connectors; never his runtime itself. Its projects are pointed at this
+    // run's disposable repo, so no folder of his is opened; Pi stays the fixture, so no real model is called.
+    let pa_copy_project = std::env::var_os("TILLER_PA_RUNTIME_COPY").map(|copy| {
+        let copy = std::path::PathBuf::from(copy);
+        assert!(!copy.starts_with("/home/elroy/Dev/tiller-preview-0.1.0-calm"), "TILLER_PA_RUNTIME_COPY must be a copy, never Elroy's runtime");
+        fs::create_dir_all(&state_dir).unwrap();
+        assert!(Command::new("cp").arg("-a").arg(copy.join(".")).arg(&state_dir).status().unwrap().success());
+        let mut id = String::new();
+        for name in ["state.json", "state.previous.json"] {
+            let path = state_dir.join(name);
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let mut state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for p in state["projects"].as_array_mut().into_iter().flatten() { p["root"] = serde_json::json!(project.to_str().unwrap()); }
+            if id.is_empty() { id = state["projects"][0]["id"].as_str().unwrap_or_default().to_owned(); }
+            fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+        id
+    });
     let verify_code = std::env::var_os("TILLER_VERIFY_CODE").is_some();
     let mut pi = install_pi(&state_dir).unwrap();
     // TILLER_VERIFY_TEAMS_PARKED: the Manager runs for real against the fixture model of workspace_delivery.rs
@@ -60,11 +79,27 @@ fn smoke(folder: &std::path::Path) {
     // TILLER_VERIFY_TEAMS_STEPS: a chat turn runs for real against the same fixture model, which thinks and then makes a
     // slow Bash call, so the walk sees the turn's steps live and then folded (Manager, 8 Dec).
     let steps = std::env::var_os("TILLER_VERIFY_TEAMS_STEPS").is_some();
+    // TILLER_VERIFY_PA: PA's composer with Pi listing models (the fixture provider), measured in its panel (Elroy, 8 Dec).
+    let pa = std::env::var_os("TILLER_VERIFY_PA").is_some();
     let release_plan = state_dir.join("parked-release-plan");
-    if parked || steps {
+    if parked || steps || pa {
         let port = runtime.block_on(parked_model(release_plan.clone()));
         let provider = folder.join("fixture-provider.mjs");
-        fixture_pi::write_provider(&provider, port, "['openai-codex','claude-code-cli','fixture-provider']", "");
+        // PA mode lists the ids and names Pi gives on this machine (pi-ai's openai-codex registry and the Claude bridge's
+        // aliases, read 8 Dec), so the composer is measured with the names Elroy's PA shows, not "fixture-chat".
+        let real_models = if pa {
+            r#"
+  const real = (ids, names) => ids.map((id, i) => ({id, name: names[i], reasoning:false, input:['text'],
+    cost:{input:0,output:0,cacheRead:0,cacheWrite:0}, contextWindow:16000, maxTokens:2048}));
+  pi.registerProvider('openai-codex', {baseUrl:'http://127.0.0.1:PORT/v1', apiKey:'fixture-local', api:'openai-completions',
+    models: real(['gpt-5.6-luna','gpt-5.6-sol','gpt-5.6-terra','gpt-6-astra','gpt-6-luna','gpt-6-sol','gpt-6.1-sol'],
+      ['GPT-5.6 Luna','GPT-5.6 Sol','GPT-5.6 Terra','GPT-6 Astra','GPT-6 Luna','GPT-6 Sol','GPT-6.1 Sol'])});
+  pi.registerProvider('claude-code-cli', {baseUrl:'http://127.0.0.1:PORT/v1', apiKey:'fixture-local', api:'openai-completions',
+    models: real(['sonnet','opus','fable','haiku'],
+      ['Claude Code Sonnet alias','Claude Code Opus alias','Claude Code Fable alias','Claude Code Haiku alias'])});
+"#.replace("PORT", &port.to_string())
+        } else { String::new() };
+        fixture_pi::write_provider(&provider, port, "['openai-codex','claude-code-cli','fixture-provider']", &real_models);
         fixture_pi::wrap_cli(&mut pi, &provider, "");
         fixture_pi::write_launch(&state_dir, false);
     }
@@ -82,7 +117,7 @@ fn smoke(folder: &std::path::Path) {
     assert!(version.status.success(), "{}", String::from_utf8_lossy(&version.stderr));
     assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
-    if steps {
+    if steps || pa {
         // A chat checks its subscription before the turn; the disposable state reports it connected, as the managed-chat
         // tests do (workspace_delivery.rs, after the runner writes its assets), so the turn reaches the fixture model.
         fs::write(state_dir.join("provider-assets/connect.mjs"),
@@ -104,6 +139,7 @@ fn smoke(folder: &std::path::Path) {
     let frame_window = window.clone();
     let recommend_dir = state_dir.clone();
     let point_window = window.clone();
+    let resize_window = window.clone();
     let tooltip_failures: Rc<RefCell<Vec<String>>> = Default::default();
     let tooltips_seen = Rc::clone(&tooltip_failures);
     let frames = std::env::var_os("TILLER_NATIVE_FRAMES")
@@ -112,10 +148,11 @@ fn smoke(folder: &std::path::Path) {
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps}; window.verifyPa = {pa}; window.paCopyProject = {};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
+        serde_json::to_string(&pa_copy_project).unwrap(),
     );
     let mut context = WebContext::new(Some(state_dir.join("webview")));
     let view = webview(&mut context, &runtime, runner.router())
@@ -177,6 +214,13 @@ fn smoke(folder: &std::path::Path) {
             if let Some(chord) = body.strip_prefix("KEY ") {
                 let chord = chord.to_owned();
                 std::thread::spawn(move || real_key(&chord));
+                return;
+            }
+            // RESIZE w h: the window's size, as a person resizing it (the PA composer at 900 wide, 8 Dec).
+            if let Some(size) = body.strip_prefix("RESIZE ") {
+                let p: Vec<i32> = size.split(' ').map(|n| n.parse::<i32>().expect("RESIZE w h")).collect();
+                assert_eq!(p.len(), 2, "RESIZE w h");
+                resize_window.resize(p[0], p[1]);
                 return;
             }
             // DRAG x1 y1 x2 y2: press at the first point, move to the second in steps, release (a real pointer drag).
