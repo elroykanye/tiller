@@ -580,7 +580,8 @@ async function teamsSteps(project) {
     const sum = feed.querySelector('.c-steps-sum');
     return sum && /^Thought for \d+ s · 1 tool$/.test(sum.textContent.trim()) && sum;
   }, 'The finished turn shows no folded steps line within 40 seconds', 400).catch(async e => { throw Error(e.message + '. Saved: ' + brief((await saved())?.messages?.at(-1)?.steps) + '; feed: ' + feed.textContent.slice(-300)); });
-  const replies = [...feed.querySelectorAll('.c-say p')].filter(p => p.textContent === reply);
+  // A New task is a Build run, whose closing message puts its verdict ahead of Pi's reply; the reply must still show once.
+  const replies = [...feed.querySelectorAll('.c-say p')].filter(p => p.textContent.includes(reply));
   if (replies.length !== 1) throw Error('The reply shows ' + replies.length + ' times');
   if (!(fold.compareDocumentPosition(replies[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) throw Error('The folded line is not above the reply');
   if (feed.querySelector('ol[aria-label="Agent steps"]')) throw Error('The steps are still open after the turn ended');

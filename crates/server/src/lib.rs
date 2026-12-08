@@ -525,6 +525,9 @@ async fn state(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
+    // A project task's Pi turn runs under its run id (run_turn passes the run as the session), and it has no chat job:
+    // its live steps are read through the newest run started in this chat (Elroy, 8 Dec: real-time work in tasks).
+    let run_session = app.data.lock().await.runs.iter().rev().find(|run| run.chat_id == id).map(|run| run.id.clone());
     let jobs = app.chat_jobs.lock().await;
     let text = jobs.get(&id).map(|job| {
         job.preview
@@ -542,7 +545,7 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     });
-    let steps = session.map(|session| app.engine.pi_live_steps(session)).unwrap_or_default();
+    let steps = session.or(run_session.as_deref()).map(|session| app.engine.pi_live_steps(session)).unwrap_or_default();
     Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}))
 }
 
@@ -1079,6 +1082,18 @@ async fn project_run_conversation(
             let cursor = native_sessions::Cursor { revision: None, entry: None };
             match native_sessions::inspect(State(Arc::clone(&app)), Path((project, session)), Query(cursor)).await {
                 Ok(Json(snapshot)) => {
+                    // The saved steps of the latest turn (thinking and tool calls since the last user entry, as Pi's session
+                    // holds them) go on the run's newest reply, so a finished task keeps its work (Elroy, 8 Dec).
+                    let entries = snapshot["entries"].as_array().cloned().unwrap_or_default();
+                    let turn = entries.iter().rposition(|e| e["role"] == "user").map_or(0, |i| i + 1);
+                    let steps: Vec<Value> = entries[turn..].iter().filter(|e| e["role"] == "assistant")
+                        .flat_map(|e| e["steps"].as_array().cloned().unwrap_or_default()).collect();
+                    if !steps.is_empty()
+                        && let Some(reply) = response["messages"].as_array_mut()
+                            .and_then(|messages| messages.iter_mut().rev().find(|m| m["speaker"] != "You"))
+                    {
+                        reply["steps"] = json!(steps);
+                    }
                     response["nativeEvents"] = snapshot["entries"].clone();
                     response["nativeUnresolved"] = snapshot["unresolved"].clone();
                 }
