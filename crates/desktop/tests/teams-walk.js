@@ -36,6 +36,7 @@ async function teamsWalk() {
   const first = await teams();
   if (window.verifyTeamsLive) return teamsLive(teams);
   if (window.verifyTeamsParked) return teamsParked(project, teams);
+  if (window.verifyTeamsSteps) return teamsSteps(project);
   trace(`C17 (desktop side, docs/TEAMS-API.md) Calm reads the registered project's teams endpoint (cursor ${first.cursor}, ${first.teams.length} teams, ${first.templates.length} templates)`);
 
   // C16: a live project is not labelled as sample data.
@@ -226,6 +227,26 @@ async function teamsWalk() {
   if (/waiting for Manager to pick it up/.test(document.body.textContent)) throw Error('The channel still says it waits for the stopped Manager');
   await frame('c9-message-to-stopped');
   trace(`C9 a message to the stopped team reads "${line.textContent.trim().slice(0, 120)}"; Enter twice reached the engine once`);
+
+  // Elroy, 8 Dec: "why cant i resize the team channel upwards?" A real pointer presses on the channel's top edge and drags
+  // 160 px up; the channel must grow by that much, its top moving up, with the board above it still on screen.
+  const chan = document.querySelector('section[aria-label="Team channel"]');
+  const grip = chan.querySelector('[role="separator"][aria-label="Resize the team channel"]');
+  if (!grip) throw Error('The team channel has no resize edge');
+  const chanBefore = chan.getBoundingClientRect();
+  const g = grip.getBoundingClientRect();
+  const gx = Math.round(g.left + g.width / 2), gy = Math.round(g.top + g.height / 2);
+  const chanUnder = document.elementFromPoint(gx, gy);
+  trace(`Channel resize: before ${Math.round(chanBefore.height)} px high, top ${Math.round(chanBefore.top)} of ${innerHeight}; under the pointer at ${gx},${gy}: ${chanUnder?.tagName.toLowerCase()}.${[...(chanUnder?.classList ?? [])].join('.')}`);
+  window.ipc.postMessage(`DRAG ${gx} ${gy} ${gx} ${gy - 160}`);
+  const chanGrown = await walkWait(() => { const r = chan.getBoundingClientRect(); return r.height >= chanBefore.height + 120 && r; }, 'no growth', 40).catch(() => null);
+  const chanAfter = chan.getBoundingClientRect();
+  const chanBoard = document.querySelector('.c-lanes')?.getBoundingClientRect();
+  trace(`Channel resize: after a 160 px drag up, ${Math.round(chanAfter.height)} px high, top ${Math.round(chanAfter.top)}, bottom ${Math.round(chanAfter.bottom)} of ${innerHeight}; the lanes above ${chanBoard ? Math.round(chanBoard.height) : '?'} px; stored ${localStorage.getItem('tiller.channelHeight')}`);
+  await frame('channel-resized-up');
+  if (!chanGrown) throw Error(`Dragging the channel's top edge 160 px up did not grow it: ${Math.round(chanBefore.height)} px before, ${Math.round(chanAfter.height)} px after`);
+  if (chanAfter.top > chanBefore.top - 120) throw Error(`The channel grew but its top did not move up (${Math.round(chanBefore.top)} to ${Math.round(chanAfter.top)}): it grew off the bottom of the window`);
+  if (chanAfter.bottom > innerHeight + 1) throw Error(`The channel runs past the window: bottom ${Math.round(chanAfter.bottom)} of ${innerHeight}`);
 
   window.ipc.postMessage('PASS');
 }
@@ -461,6 +482,26 @@ async function teamsParked(project, teams) {
   await frame('parked-banner');
   trace(`Parked: the engine reports planningStopped ${parked.planningStopped}, Manager ${parked.manager.status}; the banner reads "${banner.textContent.trim()}"`);
 
+  // Elroy's path (8 Dec): on the parked team he sent "Hello" to the Manager without pressing Request a new plan, and nothing
+  // came back. A message to a Manager goes straight to its Pi session, so a reply row must start within a few seconds.
+  const hello = await walkWait(() => document.querySelector('input[aria-label="Message the team"]'), 'No channel composer on the parked team');
+  const helloSent = Date.now();
+  walkSet(hello, 'Hello');
+  hello.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  const helloRow = await walkWait(() => [...document.querySelectorAll('li.c-msg')].find(li => li.textContent.includes('Manager fixture reply: noted.')),
+    'The parked Manager did not answer "Hello" within 15 seconds (no retry pressed)', 150).catch(async e => {
+      await frame('parked-hello-no-reply');
+      throw Error(e.message + '. Engine: ' + brief(await now()));
+    });
+  helloRow.scrollIntoView({ block: 'center' });
+  await frame('parked-hello-reply');
+  // The answer does not unpark the plan: the team stays parked until Request a new plan (MGR, 8 Dec).
+  const afterHello = await now();
+  if (afterHello.planningStopped !== true || !document.querySelector('[role="alert"][aria-label="Planning stopped"]'))
+    throw Error('Answering "Hello" changed the parked state. Engine: ' + brief(afterHello));
+  trace(`After the Hello reply the engine still reports planningStopped ${afterHello.planningStopped}; the Planning stopped banner is still shown`);
+  trace(`Parked Manager answered "Hello" ${Math.round((Date.now() - helloSent) / 100) / 10} s after send, no retry: "${helloRow.textContent.trim().slice(0, 120)}"`);
+
   // retry_plan through the real pointer; the fixture holds the next planning answer until RELEASEPLAN, so the banner's
   // absence is framed while the new plan is being made, not after the fixture parks it again.
   const retry = [...banner.querySelectorAll('button')].find(b => b.textContent.trim() === 'Request a new plan');
@@ -483,7 +524,9 @@ async function teamsParked(project, teams) {
   // The answer shows either as a reply under the message (the Manager's session entry, with the engine's `at`) or, when the
   // engine has already posted the same text as a Manager letter, as that letter (channel-thread.ts drops the repeat). Both
   // carry the time; the trace says which one this run showed.
-  const row = await walkWait(() => [...document.querySelectorAll('li.c-msg')].find(li => li.querySelector('time[datetime]') && li.textContent.includes('Manager fixture reply: noted.')),
+  // The Hello reply above carries the same fixture words, so this must be a different row.
+  const row = await walkWait(() => { const rows = [...document.querySelectorAll('li.c-msg')].filter(li => li.querySelector('time[datetime]') && li.textContent.includes('Manager fixture reply: noted.'));
+    return rows.length >= 2 && rows.at(-1); },
     'No Manager reply row with a time within 90 seconds', 900).catch(async e => {
       const panel = document.querySelector('section[aria-label="Team channel"]') ?? document.body;
       await frame('parked-no-reply');
@@ -495,3 +538,65 @@ async function teamsParked(project, teams) {
   trace(`Manager reply row (${row.dataset.reply === 'true' ? 'a reply under the message, from the session entry' : 'a Manager letter in the channel'}): "${row.textContent.trim().slice(0, 140)}" with <time datetime="${time.getAttribute('datetime')}"> shown as "${time.textContent}"; engine: ${brief(await now())}`);
   window.ipc.postMessage('PASS');
 }
+
+// The agent's work shown live (Manager, 8 Dec): a chat turn runs for real against the fixture model of native.rs, which
+// thinks and then makes a slow Bash call. The walk reads the steps on screen while the call runs (steps-live), then the
+// folded line above the reply once the turn ends (steps-folded), and opens it (steps-folded-open). Every check is read
+// from the window and set beside the engine's own /live report and saved chat.
+async function teamsSteps(project) {
+  // A project task, as New task starts one (teams-client startRun): a chat without a folder has no Bash tool.
+  const prompt = 'Check the three readme links.';
+  const started = await fetch(`/api/projects/${encodeURIComponent(project)}/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task: prompt, model: 'GPT', permission: 'allow_all' }) });
+  if (!started.ok) throw Error('Starting the steps task returned ' + started.status + ': ' + await started.text());
+  const { chatId } = await started.json();
+  const live = async () => (await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`)).json();
+  // The saved turn as Pi's session holds it (native_sessions.rs): the reply entry carries the turn's steps.
+  const saved = async () => { const s = await (await fetch(`/api/v1/projects/${encodeURIComponent(project)}/sessions/${encodeURIComponent(chatId)}`)).json();
+    return { messages: (s.entries ?? []).filter(e => e.role === 'assistant' && e.text) }; };
+  const brief = steps => JSON.stringify((steps ?? []).map(s => [s.kind, s.tool, (s.summary ?? s.text ?? '').slice(0, 60), s.status, s.startedAt, s.endedAt]));
+  const nav = await walkWait(() => document.querySelector('nav[aria-label="Tasks"]'), 'No Tasks navigation');
+  (await walkWait(() => [...nav.querySelectorAll('button')].find(b => b.textContent.includes(prompt)), 'The steps chat is not in the task list')).click();
+  const feed = await walkWait(() => document.querySelector('[role="log"][aria-label="Conversation"]'), 'The steps chat did not open');
+
+  // Live: the thinking, then the Bash call running with its spinner, above where the reply will come.
+  const running = await walkWait(() => {
+    const list = feed.querySelector('ol[aria-label="Agent steps"]');
+    const row = list && [...list.querySelectorAll('li')].find(li => li.querySelector('b')?.textContent === 'Run' && li.querySelector('[aria-label="running"]'));
+    return row && list.querySelector('.c-step-think')?.textContent.includes('Fixture thinking') && { list, row };
+  }, 'No live steps (thinking, then Run running) within 30 seconds', 300).catch(async e => { const last = (await saved())?.messages?.at(-1);
+    throw Error(e.message + '. /live: ' + brief((await live()).steps) + '; saved: ' + JSON.stringify(last?.steps?.map(s => [s.tool, s.status, s.output, s.startedAt, s.endedAt])) + '; feed: ' + feed.textContent.slice(-300)); });
+  const engine = await live();
+  if (!engine.steps?.some(s => s.kind === 'tool' && s.tool === 'bash' && s.status === 'running')) throw Error('The window shows a running Run row but /live reports ' + brief(engine.steps));
+  trace(`Steps live: the window shows "${running.list.textContent.slice(0, 200)}"; /live reports ${brief(engine.steps)}`);
+  await frame('steps-live');
+  running.row.querySelector('button')?.click();
+  const partial = await walkWait(() => running.row.querySelector('pre')?.textContent, 'no partial output', 30).catch(() => null);
+  trace(`Steps live, Run row opened: output so far ${JSON.stringify(partial)}`);
+
+  // Folded: one line above the reply once the turn ends; the reply appears once.
+  const reply = 'Fixture reply: all 3 links answer.';
+  const fold = await walkWait(() => {
+    const sum = feed.querySelector('.c-steps-sum');
+    return sum && /^Thought for \d+ s · 1 tool$/.test(sum.textContent.trim()) && sum;
+  }, 'The finished turn shows no folded steps line within 40 seconds', 400).catch(async e => { throw Error(e.message + '. Saved: ' + brief((await saved())?.messages?.at(-1)?.steps) + '; feed: ' + feed.textContent.slice(-300)); });
+  const replies = [...feed.querySelectorAll('.c-say p')].filter(p => p.textContent === reply);
+  if (replies.length !== 1) throw Error('The reply shows ' + replies.length + ' times');
+  if (!(fold.compareDocumentPosition(replies[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) throw Error('The folded line is not above the reply');
+  if (feed.querySelector('ol[aria-label="Agent steps"]')) throw Error('The steps are still open after the turn ended');
+  const message = (await saved()).messages.find(m => m.text === reply);
+  trace(`Steps folded: "${fold.textContent.trim()}" above the reply, shown once; saved message steps ${brief(message?.steps)}`);
+  await frame('steps-folded');
+  fold.click();
+  const open = await walkWait(() => feed.querySelector('ol[aria-label="Agent steps"]'), 'The folded line did not open the steps');
+  const done = [...open.querySelectorAll('li')].find(li => li.querySelector('b')?.textContent === 'Run' && li.querySelector('[aria-label="done"]'));
+  if (!done) throw Error('The opened steps show no finished Run row: ' + open.textContent);
+  done.querySelector('button')?.click();
+  const output = await walkWait(() => done.querySelector('pre')?.textContent, 'The finished Run row did not open to its output');
+  if (!output.includes('all 3 links answer')) throw Error('The Run output reads ' + JSON.stringify(output));
+  trace(`Steps opened: ${open.querySelectorAll('li').length} steps; Run output ${JSON.stringify(output)}`);
+  await frame('steps-folded-open');
+  trace('Steps walk passed');
+  window.ipc.postMessage('PASS');
+}
+

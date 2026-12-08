@@ -669,8 +669,9 @@ pub(crate) fn apply(
             if team["state"] != "planning" || team["manager"]["id"] != session_id || team["planGeneration"].as_u64().unwrap_or(0)!=generation { return Err(conflict("Planning request changed")); }
             if team["planningStopped"] == true { return Ok(("team",session_id)); }
             let reason=format!("Manager received {key} and exited without proposing a plan. Open the manager conversation or request a fresh plan.");
+            // A parked plan is a state, not a start failure (TILLER-SPEC-0.1.0, 8 Dec): planningStopped records it, and the
+            // Manager stays wakeable, so a message to it starts its Pi session and gets an answer.
             team["planningStopped"] = json!(true);
-            team["manager"]["lastError"] = json!(reason);
             note(team,"service","team",&reason,at,None);
             team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
             Ok(("team",session_id))

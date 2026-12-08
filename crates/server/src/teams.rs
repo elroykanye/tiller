@@ -532,6 +532,7 @@ pub(super) async fn command(
     } else { None };
     let id = project.clone();
     let check_session = adopted.clone();
+    let message_team = if request.command["kind"] == "message" { request.team_id.clone() } else { None };
     let response = read(&app, &project, move |store| {
         if let Some(session) = check_session {
             for (pid, tid) in store.team_keys()? {
@@ -547,6 +548,16 @@ pub(super) async fn command(
         store.execute(&id, &request, evidence_now() as i64)
     })
     .await?;
+    // A message to a Manager goes straight to its Pi session (TILLER-SPEC-0.1.0, 8 Dec): the team loop's due time and
+    // backoff never decide it, and a parked plan is a state, so the Manager starts and answers.
+    if let Some(team_id) = message_team {
+        let (app, pid) = (app.clone(), project.clone());
+        tokio::spawn(async move {
+            let root = app.runtime.join("teams");
+            let Ok(Ok(team)) = tokio::task::spawn_blocking(move || Store::open(&root).and_then(|s| s.team(&pid, &team_id))).await else { return };
+            let _ = deliver_board_mail(&app, &team).await;
+        });
+    }
     if let Some((team, lane)) = target {
         let pid = project.clone();
         let Json(snapshot) = read(&app, &project, move |store| store.team(&pid, &team)).await?;

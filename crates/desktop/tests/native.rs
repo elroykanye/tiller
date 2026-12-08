@@ -57,8 +57,11 @@ fn smoke(folder: &std::path::Path) {
     // TILLER_VERIFY_TEAMS_PARKED: the Manager runs for real against the fixture model of workspace_delivery.rs
     // (common/fixture_pi.rs), which answers the planning request without a plan, so the engine parks the plan.
     let parked = std::env::var_os("TILLER_VERIFY_TEAMS_PARKED").is_some();
+    // TILLER_VERIFY_TEAMS_STEPS: a chat turn runs for real against the same fixture model, which thinks and then makes a
+    // slow Bash call, so the walk sees the turn's steps live and then folded (Manager, 8 Dec).
+    let steps = std::env::var_os("TILLER_VERIFY_TEAMS_STEPS").is_some();
     let release_plan = state_dir.join("parked-release-plan");
-    if parked {
+    if parked || steps {
         let port = runtime.block_on(parked_model(release_plan.clone()));
         let provider = folder.join("fixture-provider.mjs");
         fixture_pi::write_provider(&provider, port, "['openai-codex','claude-code-cli','fixture-provider']", "");
@@ -79,9 +82,15 @@ fn smoke(folder: &std::path::Path) {
     assert!(version.status.success(), "{}", String::from_utf8_lossy(&version.stderr));
     assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
+    if steps {
+        // A chat checks its subscription before the turn; the disposable state reports it connected, as the managed-chat
+        // tests do (workspace_delivery.rs, after the runner writes its assets), so the turn reaches the fixture model.
+        fs::write(state_dir.join("provider-assets/connect.mjs"),
+            "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
+    }
     // The desktop starts queued work and the teams loop at launch (service.rs). Only the live walk starts them here: in the
     // deterministic walk a manager would try to run without a sign-in and race the walk's own commands.
-    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked {
+    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked || steps {
         runtime.block_on(runner.start_queued());
     }
     assert!(Runner::open(&state_dir, ORIGIN.into()).is_err(), "a second runner opened the same state");
@@ -103,7 +112,7 @@ fn smoke(folder: &std::path::Path) {
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
@@ -257,9 +266,10 @@ fn smoke(folder: &std::path::Path) {
     println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings with the bundled Pi, project switch and dark theme passed.");
 }
 
-/// The parked walk's fixture model on a local port: the first planning request gets the planning-fail answer; the next
-/// (after Request a new plan) is held until the walk sends RELEASEPLAN and then proposes the Team fixture's plan; anything
-/// else gets a one-line Manager reply.
+/// The parked and steps walks' fixture model on a local port: the first planning request gets the planning-fail answer;
+/// the next (after Request a new plan) is held until the walk sends RELEASEPLAN and then proposes the Team fixture's plan;
+/// the steps walk's request thinks and calls Bash, then answers once the call's result is back; anything else gets a
+/// one-line Manager reply.
 async fn parked_model(release: std::path::PathBuf) -> u16 {
     use axum::{Json, response::IntoResponse, routing::post};
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -285,6 +295,13 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
                 let tool = (!planned).then(|| fixture_pi::team_plan_call(serde_json::Value::Null));
                 return fixture_pi::fixture_completion(messages.len(), tool, "Submitted.").into_response();
             }
+            if latest.contains(STEPS_PROMPT) {
+                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+                if messages[turn..].iter().any(|m| m["role"] == "tool") {
+                    return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY).into_response();
+                }
+                return steps_completion(messages.len()).into_response();
+            }
             fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
         }
     }));
@@ -294,6 +311,22 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
     port
 }
 const PARKED_REPLY: &str = "Manager fixture reply: noted.";
+/// The steps walk's message, its fixture thinking, its slow Bash call and its reply (teams-walk.js teamsSteps).
+const STEPS_PROMPT: &str = "Check the three readme links.";
+const STEPS_THINKING: &str = "Fixture thinking: the readme has three links, so I will check each one with a short script.";
+const STEPS_COMMAND: &str = "echo checking 3 links; sleep 8; echo all 3 links answer";
+const STEPS_REPLY: &str = "Fixture reply: all 3 links answer.";
+
+/// One streamed completion that thinks (reasoning_content, which Pi reads as a thinking block) and then calls Bash.
+fn steps_completion(turn: usize) -> ([(&'static str, &'static str); 1], String) {
+    let chunk = |delta: serde_json::Value, reason: serde_json::Value| serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
+        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
+    let thinking = chunk(serde_json::json!({"role":"assistant","reasoning_content":STEPS_THINKING}), serde_json::Value::Null);
+    let call = chunk(serde_json::json!({"tool_calls":[{"index":0,"id":format!("fixture_steps_{turn}"),"type":"function",
+        "function":{"name":"bash","arguments":serde_json::json!({"command":STEPS_COMMAND}).to_string()}}]}), serde_json::Value::Null);
+    let done = chunk(serde_json::json!({}), serde_json::json!("tool_calls"));
+    ([("content-type","text/event-stream")], format!("data: {thinking}\n\ndata: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+}
 
 /// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".
 fn files_named(dir: &std::path::Path, names: &[&str], depth: usize, found: &mut Vec<String>) {
