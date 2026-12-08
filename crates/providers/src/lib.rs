@@ -584,6 +584,8 @@ impl Engine {
             ),
             ("assembly.mjs", include_str!("../assets/assembly.mjs")),
             ("claude-child.sh", include_str!("../assets/claude-child.sh")),
+            // Keeps the next claude -p started and waiting, loaded before the bridge (Elroy, 8 Dec: no start-up wait).
+            ("claude-warm.mjs", include_str!("../assets/claude-warm.mjs")),
         ] {
             let output = assets.join(name);
             if fs::read_to_string(&output).as_deref().ok() != Some(source) {
@@ -951,6 +953,8 @@ impl Engine {
             "GPT" | "openai-codex" => "openai-codex",
             "Claude" | "claude-code-cli" => {
                 command
+                    .arg("--extension")
+                    .arg(self.assets.join("claude-warm.mjs"))
                     .arg("--extension")
                     .arg(&self.claude_bridge)
                     .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
@@ -1340,6 +1344,7 @@ impl Engine {
             } else { None }
         });
         let (namespace, general_model) = if provider == "Claude" || provider == "claude-code-cli" {
+            command.arg("--extension").arg(self.assets.join("claude-warm.mjs"));
             command.arg("--extension").arg(&self.claude_bridge);
             command
                 .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
