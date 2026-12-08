@@ -34,13 +34,25 @@ describe('the live reply of a running turn', () => {
     await vi.waitFor(() => expect(screen.getByRole('status', { name: 'Agent working' })).toHaveTextContent('Reading README.md'));
   });
 
-  it('does not read the live report while the turn is not running', async () => {
+  it('reads every 250 ms while the turn runs, so the steps move as they happen', async () => {
+    const user = userEvent.setup();
+    const live = vi.fn(async () => ({ text: null, activity: null }));
+    render(<CalmFrame workspace={sampleWorkspace} conversations={withRunning(true)} routes={{ live }} />);
+    await user.click(task(/Fix session restore/));
+    const from = live.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 900));
+    expect(live.mock.calls.length - from).toBeGreaterThanOrEqual(3);
+  });
+
+  it('reads once a second while the turn is idle and shows none of it', async () => {
     const user = userEvent.setup();
     const live = vi.fn(async () => ({ text: 'stale', activity: null }));
     render(<CalmFrame workspace={sampleWorkspace} conversations={withRunning(false)} routes={{ live }} />);
     await user.click(task(/Fix session restore/));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(live).not.toHaveBeenCalled();
+    const from = live.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 1_150));
+    expect(live.mock.calls.length - from).toBeGreaterThanOrEqual(1);
+    expect(live.mock.calls.length - from).toBeLessThanOrEqual(2);
     expect(screen.queryByText('stale')).toBeNull();
   });
 });

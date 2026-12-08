@@ -533,17 +533,18 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
-  // A running chat's live report, read every second while its turn runs (the agent row in ChatView); none for a lane.
+  // A chat's live report (the agent row and its steps in ChatView): read every 250 ms while its turn runs so the steps move
+  // as they happen, and once a second while idle (Manager, 8 Dec). Shown only while the turn runs; none for a lane.
   const liveRoute = routes.live;
   const turnRunning = !!(current && chats[current.id]?.running);
   const [live, setLive] = useState<{ task: string; reply: LiveReply | null } | null>(null);
   useEffect(() => {
-    if (!current || !turnRunning || !liveRoute) return;
+    if (!current || !liveRoute) return;
     let alive = true;
     const task = current.id;
     const read = () => void liveRoute(task).then((reply) => { if (alive) setLive({ task, reply }); }, () => {});
     read();
-    const timer = setInterval(read, 1_000);
+    const timer = setInterval(read, turnRunning ? 250 : 1_000);
     return () => { alive = false; clearInterval(timer); };
   }, [current?.id, turnRunning, liveRoute]); // eslint-disable-line react-hooks/exhaustive-deps
   const chatRoutes = current ? {

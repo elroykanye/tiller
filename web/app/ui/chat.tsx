@@ -8,6 +8,7 @@ import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, typ
 import { CHAT_MODES } from './chats-home';
 import { RingProgress, Button } from '@mantine/core';
 import { Kbd } from './frame-parts';
+import { FoldedSteps, StepList, stepsKey, type TurnStep } from './steps';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean; scope?: string };
 // Allowing every later edit changes the lane's permission, so it names the lane and appears only when the lane is known.
@@ -81,7 +82,7 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
     case 'you':
       return <div className="c-you">{e.text}{e.tag && <span className="c-chip c-chip-sm">{e.tag}</span>}</div>;
     case 'say':
-      return <div className="c-say"><p>{e.text}</p></div>;
+      return <>{e.steps && e.steps.length > 0 && <FoldedSteps steps={e.steps} />}<div className="c-say"><p>{e.text}</p></div></>;
     case 'tool': {
       const Icon = TOOL_ICON[e.tool] ?? FileText;
       return (
@@ -127,7 +128,9 @@ function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a
  * A missing one leaves its control disabled and labelled, never faked (engine request 9).
  */
 /** What the engine reports about a turn still running (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
-export type LiveReply = { text: string | null; activity: string | null };
+export type LiveReply = { text: string | null; activity: string | null;
+  /** The current turn's steps, in order, when the engine reports them; absent from an engine without them. */
+  steps?: TurnStep[] };
 
 /** No event for this long and the row stops spinning and says so, with Stop and Retry (Elroy, 7 Dec). */
 export const STALL_MS = 120_000;
@@ -144,7 +147,7 @@ export function useWaiting(conversation: Pick<Conversation, 'entries' | 'running
   const replied = sent ? entries.slice(sent.base).some((e) => e.kind !== 'you') : false;
   const waiting = sent ? !replied : running && entries[entries.length - 1]?.kind === 'you';
   useEffect(() => { if (sent && replied) setSent(null); }, [sent, replied]);
-  useEffect(() => { const t = Date.now(); setLastEvent(t); setNow(t); }, [entries.length, live?.text, live?.activity, sent]);
+  useEffect(() => { const t = Date.now(); setLastEvent(t); setNow(t); }, [entries.length, live?.text, live?.activity, stepsKey(live?.steps), sent]);
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => setNow(Date.now()), 1_000);
@@ -159,14 +162,19 @@ export function useWaiting(conversation: Pick<Conversation, 'entries' | 'running
 
 export function Working({ model, live, seconds }: { model?: string | null; live?: LiveReply | null; seconds: number | null }) {
   const dots = <span className="c-typing" aria-hidden="true"><i /><i /><i /></span>;
-  return (
-    <div className="c-working" role="status" aria-label="Agent working">
-      {live?.text
-        ? <p className="c-say c-working-text">{live.text} {dots}</p>
-        : <p className="c-working-line">{dots}<span>{live?.activity || 'Thinking'}</span>
-          {model && <span className="c-meta">· {model}</span>}{seconds != null && <span className="c-meta">· {seconds}s</span>}</p>}
-    </div>
-  );
+  const steps = live?.steps ?? [];
+  // With steps on screen they are the sign of life; the row then carries only the reply streaming in under them.
+  return (<>
+    {steps.length > 0 && <StepList steps={steps} />}
+    {(steps.length === 0 || live?.text) && (
+      <div className="c-working" role="status" aria-label="Agent working">
+        {live?.text
+          ? <p className="c-say c-working-text">{live.text} {dots}</p>
+          : <p className="c-working-line">{dots}<span>{live?.activity || 'Thinking'}</span>
+            {model && <span className="c-meta">· {model}</span>}{seconds != null && <span className="c-meta">· {seconds}s</span>}</p>}
+      </div>
+    )}
+  </>);
 }
 
 /** A reply with no event for STALL_MS: says so, with Stop and Retry where the engine has them. */
@@ -213,7 +221,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     onModeChange(modes[(i + 1) % modes.length].value);
   };
 
-  useEffect(() => { feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length, wait.waiting, wait.stalled, live?.text]);
+  // Pinned to the bottom while the turn streams, unless you have scrolled up to read; sending pins it again.
+  const pinned = useRef(true);
+  const onFeedScroll = () => { const f = feedRef.current; if (f) pinned.current = f.scrollHeight - f.scrollTop - f.clientHeight < 48; };
+  const liveKey = stepsKey(live?.steps);
+  useEffect(() => { if (pinned.current) feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length, wait.waiting, wait.stalled, live?.text, liveKey]);
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
@@ -224,7 +236,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
     setSending(true); setNotSent(null);
     try {
       await to(value);
-      if (to === onSend) wait.markSent();
+      if (to === onSend) { wait.markSent(); pinned.current = true; }
       if (draft?.clearIfUnchanged) draft.clearIfUnchanged(text);
       else if (!draft) setLocalText((current) => current === text ? '' : current);
       else setText('');
@@ -236,11 +248,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
 
   return (
     <div className="c-chat">
-      <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation">
+      <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation" onScroll={onFeedScroll}>
         <div className="c-col">
           {conversation.entries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
           {wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
-            : wait.waiting && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
+            : (wait.waiting || (conversation.running && !!live?.steps?.length)) && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
         </div>
       </div>
       <div className="c-composer">

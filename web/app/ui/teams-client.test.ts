@@ -143,6 +143,13 @@ describe('PA and approval routes', () => {
     expect(sent(f)).toMatchObject({ url: '/api/chats/c%207/live' });
   });
 
+  it('reads the turn’s steps from the live report, in order, and leaves them out when the engine sends none', async () => {
+    const steps = [{ id: 's1', kind: 'tool', text: null, tool: 'Bash', summary: 'npm test', status: 'running', output: 'ok', truncated: false, startedAt: '2026-12-08T09:00:00Z', endedAt: null }];
+    expect(await setup({ text: '', activity: null, steps }).c.liveReply!('c7')).toEqual({ text: null, activity: null, steps });
+    expect(await setup({ text: '', activity: null, steps: [{ id: 's2', kind: 'shell' }, ...steps] }).c.liveReply!('c7')).toEqual({ text: null, activity: null, steps });
+    expect(await setup({ text: 'Hi', activity: null }).c.liveReply!('c7')).toEqual({ text: 'Hi', activity: null });
+  });
+
   it('stops or retries a chat’s reply (POST /api/chats/{id}/reply, lib.rs:2207-2250)', async () => {
     const { f, c } = setup({});
     await c.replyAction!('c7', { action: 'retry', model: 'GPT' });

@@ -91,7 +91,8 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     let alive = true;
     const poll = () => void client.liveReply!(chatId).then((r) => { if (alive) setLive(r); }, () => {});
     poll();
-    const timer = setInterval(poll, 1_000);
+    // Every 250 ms while PA's turn runs, so its steps move as they happen (Manager, 8 Dec).
+    const timer = setInterval(poll, 250);
     return () => { alive = false; clearInterval(timer); };
   }, [active, chatId, state.busy, client]);
   useEffect(() => {

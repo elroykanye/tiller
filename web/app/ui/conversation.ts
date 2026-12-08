@@ -2,6 +2,7 @@
 // app/workspace.tsx) through conversationFromRun, so a later engine route for chat only needs a new adapter.
 import type { EditPrompt, InboxItem, LaneSpec, NativeConversation, NativeEntry } from '../../lib/teams-api';
 import type { Chat, Run } from '../../lib/runner';
+import { readSteps, type TurnStep } from './steps';
 
 export type PermissionMode = LaneSpec['mode'];
 // The spec's names, the same as a chat's mode (TILLER-SPEC section 2; Manager, frame 112). ask_edits has no spec name: it
@@ -18,7 +19,9 @@ export type DiffFile = { path: string; status: 'modified' | 'added' | 'deleted';
 
 export type ChatEntry =
   | { kind: 'you'; id: string; text: string; tag?: 'queued' | 'steering' }
-  | { kind: 'say'; id: string; by: string; text: string }
+  | { kind: 'say'; id: string; by: string; text: string;
+      /** The turn's steps (thinking, tools) when the saved message carries them; folded above the reply. */
+      steps?: TurnStep[] }
   | { kind: 'tool'; id: string; tool: string; target: string; running: boolean; failed?: boolean;
       /** What Pi's result measured (lines read, lines changed) and the first line of an error; absent when not reported. */
       meta?: string; note?: string }
@@ -137,7 +140,10 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   chat.messages.forEach((m, i) => {
     const id = `m${i}`;
     if (m.speaker === 'You') entries.push({ kind: 'you', id, text: m.text });
-    else entries.push({ kind: 'say', id, by: m.speaker === 'Workbench' ? 'Tiller' : m.speaker, text: m.text });
+    else {
+      const steps = readSteps(m.steps);
+      entries.push({ kind: 'say', id, by: m.speaker === 'Workbench' ? 'Tiller' : m.speaker, text: m.text, ...(steps?.length ? { steps } : {}) });
+    }
     const r = m.run_id ? mine.find((x) => x.id === m.run_id) : undefined;
     if (r && !placed.has(r.id)) { placed.add(r.id); entries.push(...runEntries(r)); }
   });

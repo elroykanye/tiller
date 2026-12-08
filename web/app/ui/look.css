@@ -439,6 +439,19 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   /* A script connector's name, command and keys, or a key's name and users (row 6), spaced apart on one line. */
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0;
 }
+.c-steps { /* A turn's steps above its reply (steps.tsx): thinking, then tool rows, in the engine's order. */ list-style: none; margin: 4px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.c-step { /* One step; a tool row opens to its output below it. */ min-width: 0; }
+.c-step-think { /* Thinking as it streams: muted, smaller than the reply, kept to its own lines. */ margin: 0; padding-left: 29px; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.c-step-row { /* A tool row that opens: the .c-tool line as a full-width button. */ width: 100%; padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+.c-step-row:hover .c-tool-what b { /* The row reads as openable on hover. */ text-decoration: underline; }
+.c-step-chev { /* Turns down when its row or the folded line is open. */ flex: none; color: var(--ink-3); transition: transform .12s; }
+[aria-expanded='true'] > .c-step-chev { /* Open. */ transform: rotate(90deg); }
+.c-step-out { /* A tool's output: its last lines in monospace, scrolled within a capped box. */ margin: 4px 0 4px 29px; }
+.c-step-out pre { /* The output itself. */ margin: 0; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--surface); font-family: var(--mono); font-size: 11.5px; line-height: 1.45; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.c-step-out .c-meta { /* "Earlier output not shown" above output cut to its last lines. */ margin: 0 0 4px; font-size: 11.5px; }
+.c-steps-fold { /* A finished turn's steps, folded above its reply. */ margin: 2px 0 4px; }
+.c-steps-sum { /* "Thought for 12 s · 6 tools": one muted line that opens the steps. */ display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; border-radius: 6px; }
+.c-steps-sum:hover { /* Openable. */ color: var(--ink-2); }
 .c-working { /* The agent row between Send and the reply (chat.tsx Working): the dots, what the engine reports, the model, the wait. */ margin: 4px 0 10px; color: var(--ink-2); }
 .c-working-line { /* One line, as the channel's "working on it" row; the gap spaces its parts, since a flex item drops leading spaces. */ display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; }
 .c-working-stall { /* A stalled reply: the words and its two actions on one row. */ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -1,6 +1,8 @@
 // The engine routes the Calm UI calls (docs/TEAMS-API.md at 22eac8a). One injectable fetch, so tests never reach a
 // live server. Paths are relative: the dev server rewrites /api to the local runner, the desktop build serves it.
 import type { Chat, Run } from '../../lib/runner';
+import type { LiveReply } from './chat';
+import { readSteps } from './steps';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot, SoloConversation } from '../../lib/teams-api';
 
 export interface TeamsClient {
@@ -31,7 +33,7 @@ export interface TeamsClient {
   /** Moves a chat to a model for its next turn (POST /api/chats/{id} action model, crates/server/src/lib.rs:1379-1449); the engine needs Pi's model id. */
   setChatModel?(chatId: string, provider: 'GPT' | 'Claude', modelId: string): Promise<{ model: string; model_id: string }>;
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
-  liveReply?(chatId: string): Promise<{ text: string | null; activity: string | null }>;
+  liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
   replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: 'GPT' | 'Claude' }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
@@ -94,8 +96,9 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     liveReply: async (chat) => {
-      const r = await call<{ text?: string | null; activity?: string | null }>(`/api/chats/${e(chat)}/live`);
-      return { text: r.text || null, activity: r.activity || null };
+      const r = await call<{ text?: string | null; activity?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
+      const steps = readSteps(r.steps);
+      return { text: r.text || null, activity: r.activity || null, ...(steps ? { steps } : {}) };
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),
