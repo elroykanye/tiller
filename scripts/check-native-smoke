@@ -8,6 +8,8 @@ repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
 xvfb=${XVFB:-$(command -v Xvfb || true)}
 [ -x "$xvfb" ] || { echo "Set XVFB to an Xvfb binary." >&2; exit 2; }
+# Display :0 is Elroy's own screen: the app never runs or is captured there by a check (Elroy, 8 Dec).
+case "${SMOKE_DISPLAY:-}" in :0|:0.*|*:0|*:0.*) echo "check-native-smoke: display :0 is Elroy's screen; use a private Xvfb." >&2; exit 2;; esac
 scratch=$(mktemp -d)
 cat > "$scratch/bus.conf" <<'CONF'
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">

@@ -17,9 +17,10 @@
 #   TOUR_THEMES="light dark"    which themes to walk        TOUR_OUT=<dir>  a new folder to write (default: a new
 #                               ../tiller-ui-logs/tour-<commit>-<time>/; an existing folder is refused, never cleared)
 #   TOUR_UNTIL=<n>              end each walk after step n (region frames during a rebuild; the full tour runs at the end)
-#   TOUR_DISPLAY=:0             watch it on a real display instead of Xvfb. Opt-in for a person at the screen only: it
-#                               takes over that display's pointer and keyboard, so never set it in an unattended run.
+#   TOUR_DISPLAY=:N             run on another private display instead of a new Xvfb. Display :0 (Elroy's own screen)
+#                               is refused: no frame of his screen is ever captured (Elroy, 8 Dec).
 set -eu
+case "${TOUR_DISPLAY:-}" in :0|:0.*|*:0|*:0.*) echo "check-native-tour: display :0 is Elroy's screen; frames come only from a private Xvfb." >&2; exit 2;; esac
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
 # Output is durable and never deleted by the tour: by default a new folder per run beside the checkout,
