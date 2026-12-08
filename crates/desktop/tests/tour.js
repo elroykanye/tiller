@@ -998,21 +998,22 @@ async function nativeTour() {
   await tourWalk();
   // Back to the full width: every pane has to come back, with nothing left collapsed by the narrow pass.
   T.pass = 'restored';
-  // Elroy's screen is 1920x1080 with Tiller maximised: PA must fit its panel there too (the private Xvfb is 1920x1080).
-  await T.resize(1920, 1080);
-  // PA may already be open from the step before, and the title bar button toggles it. PA counts as open only when its
-  // message box is the element under its own centre: a collapsed side panel keeps PA mounted out of sight.
+  // Elroy's screen is 1920x1080 with Tiller maximised, PA open in its panel: PA must fit there too (the private Xvfb is
+  // 1920x1080). PA is opened at 1360, where the title bar is settled, and the window then grows with PA open, as his
+  // does when maximised; a press right after the resize lands while the title bar is still being laid out (tours 5-7).
   const paShown = () => [...document.querySelectorAll('aside[aria-label="Side panel"] textarea[aria-label="Message PA"]')].some(t => {
-    const r = t.getBoundingClientRect(); return r.width > 100 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === t; });
-  let paClicks = 0;
-  const openPa = async () => {
-    while (!paShown() && paClicks < 2) { paClicks++; await T.click(T.byLabel('PA: oversight of every team')); await new Promise(r => setTimeout(r, 400)); }
-    return paClicks > 0;
-  };
-  await T.step('PA at 1920x1080 fits its panel', openPa, () => paShown() && paFits(), { mayNotChange: true });
-  // Leave PA as the pass found it.
-  if (paClicks % 2 === 1) await T.click(T.byLabel('PA: oversight of every team'));
+    const r = t.getBoundingClientRect();
+    if (r.width < 100 || r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) return false;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && (hit === t || t.contains(hit) || hit.closest('form') === t.closest('form')); });
   await T.resize(1360, 860);
+  const paWasShown = paShown();
+  if (!paWasShown) await T.click(T.byLabel('PA: oversight of every team'));
+  window.ipc.postMessage(`TRACE PA before 1920x1080: ${paWasShown ? 'already open' : paShown() ? 'opened at ' + innerWidth : 'still shut after one press at ' + innerWidth}`);
+  await T.resize(1920, 1080);
+  await T.step('PA at 1920x1080 fits its panel', null, () => paShown() && paFits(), { mayNotChange: true });
+  await T.resize(1360, 860);
+  if (!paWasShown && paShown()) await T.click(T.byLabel('PA: oversight of every team'));
   await T.step('width restored', null, () => [...document.querySelectorAll('aside[aria-label="Side panel"]')].find(T.visible));
   await T.step('open README.md after the resize', async () => {
     const rail = T.find('[role="toolbar"][aria-label="Panels"]');
