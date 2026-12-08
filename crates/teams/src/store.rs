@@ -147,6 +147,14 @@ impl Store {
    CREATE INDEX IF NOT EXISTS usage_by_team ON receipts(project,json_extract(payload,'$.teamId')) WHERE json_extract(payload,'$.command.kind')='usage';
    CREATE TABLE IF NOT EXISTS archived_teams(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));
    CREATE TABLE IF NOT EXISTS templates(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));")?;
+        // Builds before 085f763 stored a parked plan as the Manager's start error, and a stored start error refuses every
+        // wake, so a parked team's Manager never answered (Elroy, 8 Dec 12:44Z). A park is a state: clear that error.
+        store.connection()?.execute(
+            "UPDATE teams SET data=json_set(data,'$.manager.lastError',json('null'))
+             WHERE json_extract(data,'$.planningStopped')=1
+               AND json_extract(data,'$.manager.lastError') LIKE 'Manager received % and exited without proposing a plan%'",
+            [],
+        )?;
         Ok(store)
     }
     fn connection(&self) -> Result<Connection> {

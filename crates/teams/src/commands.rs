@@ -624,6 +624,10 @@ pub(crate) fn apply(
             let to = field(c, "to", 128)?;
             if to != "team" && to != team["manager"]["id"].as_str().unwrap_or("manager") {
                 find(team, "lanes", to)?;
+            } else if team["manager"].is_object() {
+                // A message from you is the request to try the Manager again: a stored start error never refuses it. Only a
+                // start that fails after this message records a new one (Elroy, 8 Dec).
+                team["manager"]["lastError"] = Value::Null;
             }
             Ok((
                 "channel",
