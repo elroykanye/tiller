@@ -4,8 +4,9 @@
 //
 // A text prompt cannot wait: `claude -p` gives up on stdin after 3 s ("no stdin data received in 3s"). With
 // `--input-format stream-json` it finishes its start-up (settings, sign-in, hooks) and then waits for its message, so
-// the spare runs in stream-json, and the prompt the bridge writes is sent as one stream-json user message. The bridge
-// reads both output formats (parseClaudeOutput), and it already runs this way for turns with images.
+// the spare runs in stream-json. Tiller's bridge (crates/desktop/pi/claude-code-pi) runs every turn that way, streaming
+// the reply as it is written; for an upstream bridge's text-mode turn, the prompt it writes is sent as one stream-json
+// user message.
 //
 // A spare is used only for a call with the same arguments, working folder and environment; otherwise the call starts
 // its own process as before. One spare per Pi worker, ended after TILLER_CLAUDE_WARM_IDLE_MS without a turn
@@ -18,14 +19,20 @@ const idleMs = Number(process.env.TILLER_CLAUDE_WARM_IDLE_MS) || 15 * 60 * 1000;
 const original = childProcess.spawn;
 let spare = null;
 
-/** The bridge's text-mode arguments as stream-json in and out; null when the call is not a plain text turn. */
-function streamArgs(args) {
-  if (args.includes('--input-format')) return null;
+/**
+ * The arguments for a waiting claude -p, and whether the bridge's text prompt must be wrapped as a stream-json message;
+ * null when the call is not a bridge turn. Tiller's bridge already streams (stream-json in and out, partial messages):
+ * its arguments and input are used as they are. An upstream bridge's text-mode turn is switched to stream-json.
+ */
+function warmArgs(args) {
+  if (!args.includes('-p')) return null;
+  const input = args.indexOf('--input-format');
+  if (input >= 0) return args[input + 1] === 'stream-json' ? { args, wrap: false } : null;
   const at = args.indexOf('--output-format');
   if (at < 0 || args[at + 1] !== 'json') return null;
   const out = [...args];
   out.splice(at, 2, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
-  return out;
+  return { args: out, wrap: true };
 }
 
 function end(entry) {
@@ -62,8 +69,9 @@ function asStreamJson(child) {
 
 if (bin) {
   childProcess.spawn = function spawn(command, args, options) {
-    const warm = command === bin && Array.isArray(args) ? streamArgs(args) : null;
-    if (!warm) return original.apply(this, arguments);
+    const plan = command === bin && Array.isArray(args) ? warmArgs(args) : null;
+    if (!plan) return original.apply(this, arguments);
+    const warm = plan.args;
     const key = JSON.stringify([warm, options?.cwd ?? null, options?.detached ?? false, options?.env ?? null]);
     let child;
     if (spare && spare.key === key && spare.child.exitCode === null && spare.child.signalCode === null) {
@@ -80,7 +88,7 @@ if (bin) {
       const ready = spare && spare.key === key && spare.child.exitCode === null && spare.child.signalCode === null;
       if (!ready) prepare(key, warm, options);
     });
-    return asStreamJson(child);
+    return plan.wrap ? asStreamJson(child) : child;
   };
   syncBuiltinESMExports();
   process.once('exit', () => end(spare));

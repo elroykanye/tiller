@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+// Elroy, 9 Dec: "i should not sit and not know what tiller is doing for even more than 5s ... it immediately thinks and
+// starts responding before proceeding with whatever tool calls". The Claude bridge read claude -p's output only after the
+// process exited, so a Claude turn showed nothing until the whole reply was done. These tests drive the bundled Pi in rpc
+// mode on the bundled bridge, with Tiller's claude-child.sh running a stand-in for Claude Code that writes its reply a
+// piece at a time, as `claude -p --include-partial-messages` does.
+const cli = fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js', import.meta.url));
+const bridge = fileURLToPath(new URL('../crates/desktop/pi/node_modules/claude-code-pi/src/index.ts', import.meta.url));
+const warm = fileURLToPath(new URL('../crates/providers/assets/claude-warm.mjs', import.meta.url));
+const childSh = fileURLToPath(new URL('../crates/providers/assets/claude-child.sh', import.meta.url));
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// The stand-in: logs its start and when it finished writing, then answers in pieces. With --include-partial-messages it
+// writes stream_event deltas as Claude Code does (thinking, then text); without it, only the final events, as claude -p
+// does. "use a tool" answers once with a tool marker split across pieces; "slowly" spreads the text over 6 s.
+const fake = (log, state) => `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const partial = args.includes('--include-partial-messages');
+const note = entry => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: process.pid, at: Date.now(), ...entry }) + '\\n');
+note({ event: 'start', args });
+const out = value => process.stdout.write(JSON.stringify(value) + '\\n');
+const delta = (index, d) => out({ type: 'stream_event', event: { type: 'content_block_delta', index, delta: d } });
+setTimeout(() => {
+  note({ event: 'ready' });
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => { input += chunk; });
+  process.stdin.on('end', async () => {
+    const lines = input.trim() ? input.trim().split('\\n') : [];
+    const prompt = args.includes('stream-json')
+      ? lines.map(line => JSON.parse(line).message.content.filter(b => b.type === 'text').map(b => b.text).join('')).join('')
+      : input;
+    const turn = (prompt.match(/turn number (\\d+)/g) ?? []).pop() ?? null;
+    note({ event: 'message', turn, messages: lines.length, streamJson: args.includes('stream-json') });
+    const pause = ms => new Promise(r => setTimeout(r, ms));
+    const tool = /use a tool/.test(prompt) && !fs.existsSync(${JSON.stringify(state)});
+    if (tool) fs.writeFileSync(${JSON.stringify(state)}, '1');
+    // The prompt is the whole conversation: only turn 2's own reply is slow.
+    const slow = /slowly/.test(prompt) && turn === 'turn number 2';
+    const thinking = ['Let me ', 'think about ', String(turn), '.'];
+    const pieces = tool
+      ? ['Checking ', 'the file. <pi_to', 'ol_call>{"name":"read","argu', 'ments":{"path":"notes.txt"}}</pi_tool_call>']
+      : slow ? ['One. ', 'Two. ', 'Three. ', 'Four. ', 'Five. ', 'Six. ', 'Seven. ', 'Eight. ', 'Nine. ', 'Ten. ', 'Eleven. ', 'Twelve.']
+      : ['Hello ', 'from ', 'Fixture ', 'for ', String(turn), '.'];
+    const text = pieces.join('');
+    if (partial) {
+      out({ type: 'stream_event', event: { type: 'message_start', message: { role: 'assistant', content: [] } } });
+      out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+      for (const piece of thinking) { delta(0, { type: 'thinking_delta', thinking: piece }); await pause(150); }
+      delta(0, { type: 'signature_delta', signature: 'sig-fixture' });
+      out({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+      out({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
+      for (const piece of pieces) { delta(1, { type: 'text_delta', text: piece }); await pause(slow ? 500 : 200); }
+      out({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } });
+      out({ type: 'stream_event', event: { type: 'message_stop' } });
+    } else {
+      await pause(1200);
+    }
+    await pause(1500);
+    note({ event: 'done' });
+    out({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: thinking.join('') }, { type: 'text', text }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: 1, output_tokens: 1 } });
+    process.exit(0);
+  });
+}, 400);
+`;
+
+async function pi(extensions) {
+  const tmp = await mkdtemp(join(tmpdir(), 'tiller-claude-stream-'));
+  const log = join(tmp, 'claude.log');
+  const bin = join(tmp, 'claude');
+  await writeFile(bin, fake(log, join(tmp, 'tool-used')));
+  await chmod(bin, 0o700);
+  const sessions = join(tmp, 'sessions');
+  const child = spawn(process.execPath, [cli, '--offline', '--mode', 'rpc', '--session-dir', sessions, '--no-extensions', '--no-tools',
+    ...extensions.flatMap(extension => ['--extension', extension]), '--provider', 'claude-code-cli', '--model', 'sonnet'],
+  { cwd: tmp, env: { ...process.env, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const events = [];
+  let diagnostics = '';
+  createInterface({ input: child.stdout }).on('line', line => { try { events.push({ ...JSON.parse(line), seen: Date.now() }); } catch {} });
+  child.stderr.on('data', chunk => { diagnostics += chunk; });
+  const until = async (predicate, what, tries = 600) => {
+    for (let index = 0; index < tries; index++) {
+      const value = predicate(); if (value) return value;
+      if (child.exitCode !== null) throw Error(`Pi exited while waiting for ${what}: ${diagnostics}`);
+      await wait(50);
+    }
+    throw Error(`Timed out waiting for ${what}: ${diagnostics.slice(-800)}`);
+  };
+  const send = packet => child.stdin.write(JSON.stringify(packet) + '\n');
+  const ended = () => events.filter(event => event.type === 'agent_end').length;
+  const calls = async () => existsSync(log) ? (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line)) : [];
+  const turn = async (message) => {
+    const before = ended();
+    const from = events.length;
+    const sent = Date.now();
+    send({ type: 'prompt', id: `p-${from}`, message });
+    await until(() => ended() > before, `"${message}" to end`);
+    return { sent, events: events.slice(from) };
+  };
+  const saved = async () => {
+    const files = existsSync(sessions) ? (await readdir(sessions, { recursive: true })).filter(f => f.endsWith('.jsonl')) : [];
+    const rows = [];
+    for (const file of files) rows.push(...(await readFile(join(sessions, file), 'utf8')).trim().split('\n').map(l => JSON.parse(l)));
+    return rows.filter(row => row.type === 'message' && row.message?.role === 'assistant').map(row => row.message);
+  };
+  const close = async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await rm(tmp, { recursive: true, force: true }); };
+  return { send, until, turn, calls, saved, close, events };
+}
+
+/** The assistant updates of one turn's events, as [kind, delta] in arrival order. */
+const updates = events => events.filter(e => e.type === 'message_update').map(e => e.assistantMessageEvent)
+  .filter(Boolean).map(e => [e.type, e.delta ?? '']);
+const streamed = (events, kind) => updates(events).filter(([type]) => type === kind).map(([, d]) => d).join('');
+
+for (const [label, extensions] of [['cold', [bridge]], ['with claude-warm', [warm, bridge]]]) {
+  test(`a Claude reply shows its thinking and text while claude -p is still writing (${label})`, async () => {
+    const p = await pi(extensions);
+    try {
+      await p.turn('This is turn number 1.');
+      await wait(1200); // Time for claude-warm's spare to start, as when a person reads the reply.
+      const { sent, events } = await p.turn('This is turn number 2.');
+      const calls = await p.calls();
+      const message = calls.find(c => c.event === 'message' && c.turn === 'turn number 2');
+      const done = calls.find(c => c.event === 'done' && c.pid === message.pid);
+      const first = events.find(e => e.type === 'message_update' && ['thinking_delta', 'text_delta'].includes(e.assistantMessageEvent?.type));
+      assert.ok(first, `no thinking or text reached Pi during the turn: ${JSON.stringify(updates(events))}`);
+      assert.ok(first.seen < done.at - 1000, `the first piece reached Pi ${done.at - first.seen} ms before claude -p finished; it must arrive while it is still writing`);
+      const firstText = events.find(e => e.type === 'message_update' && e.assistantMessageEvent?.type === 'text_delta');
+      assert.ok(firstText.seen < done.at - 1000, 'the reply text streams before claude -p finishes');
+      // Thinking first, then the text, each in the order written, and nothing written twice.
+      const kinds = updates(events).map(([type]) => type).filter(t => /_(start|delta|end)$/.test(t));
+      assert.ok(kinds.indexOf('thinking_delta') < kinds.indexOf('text_delta'), `thinking before text: ${kinds}`);
+      assert.equal(streamed(events, 'thinking_delta'), 'Let me think about turn number 2.');
+      assert.equal(streamed(events, 'text_delta'), 'Hello from Fixture for turn number 2.');
+      // What Pi saved is exactly what streamed.
+      const last = (await p.saved()).pop();
+      assert.deepEqual(last.content.map(b => b.type), ['thinking', 'text']);
+      assert.equal(last.content[0].thinking, 'Let me think about turn number 2.');
+      assert.equal(last.content[1].text, 'Hello from Fixture for turn number 2.');
+      console.log(`[timing ${label}] first piece ${first.seen - sent} ms after send; claude -p finished ${done.at - sent} ms after send`);
+      if (label !== 'cold') assert.ok(calls.find(c => c.event === 'ready' && c.pid === message.pid).at <= sent, 'turn 2 took the waiting spare');
+    } finally { await p.close(); }
+  });
+}
+
+test('a tool call streams its text, never the raw marker, and runs after it', async () => {
+  const p = await pi([warm, bridge]);
+  try {
+    const { events: all } = await p.turn('Please use a tool for turn number 1.');
+    // The turn's first reply (the tool call); after the tool runs, the second reply answers.
+    const events = all.slice(0, all.findIndex(e => e.type === 'message_end' && e.message?.role === 'assistant') + 1);
+    const text = streamed(events, 'text_delta');
+    assert.ok(!/<pi|pi_tool|tool_call|<\/?p/.test(text), `a marker piece was shown: ${JSON.stringify(text)}`);
+    const firstAssistant = events.find(e => e.type === 'message_end' && e.message?.role === 'assistant').message;
+    assert.deepEqual(firstAssistant.content.map(b => b.type), ['thinking', 'text', 'toolCall']);
+    assert.equal(firstAssistant.content[1].text, 'Checking the file. ');
+    assert.equal(firstAssistant.content[2].name, 'read');
+    assert.deepEqual(firstAssistant.content[2].arguments, { path: 'notes.txt' });
+    // Order on screen: thinking, the text, then the tool step.
+    const order = events.filter(e => e.type === 'message_update').map(e => e.assistantMessageEvent?.type);
+    assert.ok(order.indexOf('thinking_delta') < order.indexOf('text_delta') && order.indexOf('text_delta') < order.indexOf('toolcall_start'), String(order));
+    // The streamed text is the text Pi saved, whole and once.
+    const saved = (await p.saved())[0];
+    assert.equal(saved.content.filter(b => b.type === 'text').map(b => b.text).join(''), text);
+  } finally { await p.close(); }
+});
+
+test('stopping mid-reply keeps the text shown so far, and the next turn answers', async () => {
+  const p = await pi([warm, bridge]);
+  try {
+    await p.turn('This is turn number 1.');
+    await wait(1200);
+    const from = p.events.length;
+    const before = p.events.filter(e => e.type === 'agent_end').length;
+    p.send({ type: 'prompt', id: 'slow', message: 'Answer turn number 2 slowly.' });
+    await p.until(() => streamed(p.events.slice(from), 'text_delta').length >= 'One. Two. '.length, 'text to start streaming');
+    p.send({ type: 'abort', id: 'stop' });
+    await p.until(() => p.events.filter(e => e.type === 'agent_end').length > before, 'the stopped turn to end');
+    const shown = streamed(p.events.slice(from), 'text_delta');
+    const stopped = p.events.slice(from).find(e => e.type === 'message_end' && e.message?.role === 'assistant').message;
+    assert.equal(stopped.stopReason, 'aborted');
+    assert.equal(stopped.content.filter(b => b.type === 'text').map(b => b.text).join(''), shown, 'the stopped reply keeps exactly what was shown');
+    assert.ok(shown.startsWith('One. Two. ') && !shown.includes('Twelve'), shown);
+    await wait(1200);
+    const { events } = await p.turn('This is turn number 3.');
+    assert.equal(streamed(events, 'text_delta'), 'Hello from Fixture for turn number 3.');
+    const saved = await p.saved();
+    assert.equal(saved.pop().content.filter(b => b.type === 'text').map(b => b.text).join(''), 'Hello from Fixture for turn number 3.');
+  } finally { await p.close(); }
+});

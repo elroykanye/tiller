@@ -192,22 +192,42 @@ test('after the model changes, the turn starts its own claude -p on the new mode
   } finally { await p.close(); }
 });
 
-// The wrapper changes only the bridge's own claude -p: any other spawn, and a claude -p in another mode, pass through.
-test('only the bridge\'s text-mode claude -p is touched', async () => {
-  const script = `
-    process.env.CLAUDE_CODE_PI_BIN = '/nonexistent/claude-child.sh';
-    const { spawn } = await import('node:child_process');
-    const before = spawn;
-    await import(${JSON.stringify(warm)});
-    const { spawn: after } = await import('node:child_process');
-    const run = (cmd, args) => new Promise(r => { const c = after(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] }); let o = ''; c.stdout.on('data', d => o += d); c.on('close', () => r(o.trim())); c.on('error', e => r('error ' + e.code)); });
-    const echo = await run('echo', ['--output-format', 'json']);
-    const image = await run('/nonexistent/claude-child.sh', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json']);
-    console.log(JSON.stringify({ patched: before !== after, echo, image }));
-  `;
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
-  const { patched, echo, image } = JSON.parse(out.trim().split('\n').pop());
-  assert.equal(patched, true);
-  assert.equal(echo, '--output-format json', 'another command runs unchanged');
-  assert.equal(image, 'error ENOENT', 'a claude -p already in stream-json runs as asked, with no spare');
+// The wrapper changes only the bridge's own claude -p. Tiller's bridge already streams (stream-json in and out, partial
+// messages): that call keeps its arguments and its input exactly. An upstream text-mode call is switched to stream-json
+// and its prompt wrapped. Any other command, and the bridge's `claude --version`, pass through untouched.
+test('the bridge\'s claude -p keeps a streaming call as it is and converts a text-mode one; other spawns pass through', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'tiller-claude-warm-filter-'));
+  try {
+    const bin = join(tmp, 'claude');
+    // Prints its arguments and its whole input, so the test sees exactly what claude -p was given.
+    await writeFile(bin, `#!/usr/bin/env node
+let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', c => { input += c; });
+process.stdin.on('end', () => { process.stdout.write(JSON.stringify({ args: process.argv.slice(2), input })); });
+`);
+    await chmod(bin, 0o700);
+    const script = `
+      process.env.CLAUDE_CODE_PI_BIN = ${JSON.stringify(bin)};
+      process.env.TILLER_CLAUDE_WARM_IDLE_MS = '1';
+      const { spawn } = await import('node:child_process');
+      const before = spawn;
+      await import(${JSON.stringify(warm)});
+      const { spawn: after } = await import('node:child_process');
+      const run = (cmd, args, input) => new Promise(r => { const c = after(cmd, args, { stdio: ['pipe', 'pipe', 'ignore'] }); let o = ''; c.stdout.on('data', d => o += d); c.on('close', () => r(o.trim())); c.on('error', e => r('error ' + e.code)); if (input !== undefined) c.stdin.end(input); else c.stdin.end(); });
+      const echo = await run('echo', ['--output-format', 'json']);
+      const streaming = await run(${JSON.stringify(bin)}, ['-p', '--model', 'm', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'], '{"type":"user"}\\n');
+      const text = await run(${JSON.stringify(bin)}, ['-p', '--model', 'm', '--output-format', 'json'], 'hello');
+      const version = await run(${JSON.stringify(bin)}, ['--version']);
+      console.log(JSON.stringify({ patched: before !== after, echo, streaming: JSON.parse(streaming), text: JSON.parse(text), version: JSON.parse(version) }));
+      process.exit(0);
+    `;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    const { patched, echo, streaming, text, version } = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(patched, true);
+    assert.equal(echo, '--output-format json', 'another command runs unchanged');
+    assert.deepEqual(streaming.args, ['-p', '--model', 'm', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'], 'a streaming call keeps its arguments');
+    assert.equal(streaming.input, '{"type":"user"}\n', 'and its input, unwrapped');
+    assert.deepEqual(text.args, ['-p', '--model', 'm', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], 'a text-mode call is switched to stream-json');
+    assert.deepEqual(JSON.parse(text.input.trim()), { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } });
+    assert.deepEqual(version.args, ['--version'], 'the version check passes through');
+  } finally { await rm(tmp, { recursive: true, force: true }); }
 });

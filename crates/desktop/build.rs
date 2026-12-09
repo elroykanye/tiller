@@ -38,9 +38,18 @@ fn bundle_pi() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     let mut hash = DefaultHasher::new();
     "pi-runtime-tar-v1".hash(&mut hash);
-    for name in ["package.json", "package-lock.json"] {
+    // Tiller's streaming copy of claude-code-pi (pi/claude-code-pi) is installed as a link from node_modules, so its
+    // files are part of the bundle's identity and are archived next to node_modules.
+    for name in [
+        "package.json",
+        "package-lock.json",
+        "claude-code-pi/package.json",
+        "claude-code-pi/README.md",
+        "claude-code-pi/src/index.ts",
+    ] {
         let file = root.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
+        name.hash(&mut hash);
         fs::read(&file)
             .expect("bundled Pi dependency lock")
             .hash(&mut hash);
@@ -82,6 +91,7 @@ fn bundle_pi() {
         ])
         .arg(&stage)
         .arg("node_modules")
+        .arg("claude-code-pi")
         .status()
         .expect("tar and gzip are required to package Pi");
     assert!(status.success(), "Could not archive the Pi runtime.");
