@@ -2102,6 +2102,21 @@ pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Val
     Ok(json!({"allowed":team["state"]=="active" && lane["state"]=="running"}))
 }
 
+/// Whether the Manager's team_plan answers something: the service's current planning request, any turn of an active
+/// conversation team, or the operator's own letter while the team waits for a plan. A picked team whose planning
+/// stopped (planningStopped: no service request is coming) had no other way to get a plan from chat (Elroy's preview,
+/// 9 Dec). The plan still waits for the operator's approval (runtime.rs Plan sets awaiting_approval) before anything runs.
+fn plan_answers_request(team: &Value, delivery: Option<&Value>) -> bool {
+    if team["source"]["kind"] == "conversation" && matches!(team["state"].as_str(), Some("active" | "awaiting_approval")) {
+        return true;
+    }
+    let waiting = matches!(team["state"].as_str(), Some("planning" | "awaiting_approval"));
+    delivery.is_some_and(|event| {
+        (event["details"]["key"] == plan_key(team).as_str() && event["details"]["source"] == "service")
+            || (waiting && !post_manager_reply(true, Some(event)))
+    })
+}
+
 fn post_manager_reply(manager: bool, delivery: Option<&Value>) -> bool {
     !(manager && delivery.is_some_and(|entry| entry["details"]["source"] == "human"
         && entry["details"]["key"].as_str().is_some_and(|key| key.starts_with("team-letter-"))))
@@ -2596,12 +2611,7 @@ pub(super) async fn native(
             Ok(json!({"parked":true}))
         }
         "team_plan" if binding.lane.is_none() => {
-            let key = plan_key(&team);
-            let conversational = team["source"]["kind"] == "conversation"
-                && matches!(team["state"].as_str(), Some("active" | "awaiting_approval"));
-            if !conversational && active_delivery.is_none_or(|event| {
-                event["details"]["key"] != key || event["details"]["source"] != "service"
-            }) {
+            if !plan_answers_request(&team, active_delivery) {
                 return Err("A plan must answer the current planning request".into());
             }
             let tasks = serde_json::from_value(args["tasks"].clone())
@@ -3248,6 +3258,77 @@ mod manager_pulse_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    /// Elroy's preview, 9 Dec: a picked team (no tasks) whose planning stopped at generation 10. He wrote "can you build
+    /// a basic portfolio?"; the Manager's team_plan was refused, and nothing in chat could ever unstick the team. The
+    /// team is built from his stored fields, or read from a copy of his teams store when TILLER_TEAMS_COPY names one.
+    #[tokio::test]
+    async fn operator_letter_lets_a_stopped_planning_team_plan_and_nothing_runs_before_approval() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let (project, team_id) = ("7e0aa639-d6ee-4b56-b9bd-31a36e8b7240", "3853ae9e-1f01-4407-b321-1026b4a1594d");
+        let build = "a3690a74-182e-40b3-ab7b-03090c9f87af";
+        let teams = app.runtime.join("teams");
+        if let Ok(copy) = std::env::var("TILLER_TEAMS_COPY") {
+            fs::create_dir_all(&teams).unwrap();
+            fs::copy(copy, teams.join("teams-v1.sqlite3")).unwrap();
+        } else {
+            Store::open(&teams).unwrap();
+            let lane = |id: &str| json!({"id":id,"state":"idle","taskId":null,"mailSlot":null,"budget":{"used":0,"limit":100000},
+                "session":{"id":null}});
+            let team = json!({"id":team_id,"projectId":project,"name":"Team","state":"planning","planGeneration":10,"planningStopped":true,
+                "plan":null,"source":{"kind":"picked","taskIds":[]},"tasks":[],"inbox":[],"channel":[],"jobs":[],"removedLanes":[],"revision":1,
+                "rules":tiller_teams::Rules::default(),"limits":{"exhaustion":"pause","timezone":"UTC"},"budget":{"used":0,"limit":100000},
+                "manager":{"id":team_id,"status":"idle","entryId":null,"model":{"provider":"openai-codex","id":"gpt"}},
+                "lanes":[lane(build),lane("97a5c926-be29-4f39-816c-b00a059c54dc"),lane("b5d08584-0000-4000-8000-000000000000")]});
+            rusqlite::Connection::open(teams.join("teams-v1.sqlite3")).unwrap()
+                .execute("INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)", rusqlite::params![project, team_id, team.to_string()]).unwrap();
+        }
+        let before = Store::open(&teams).unwrap().team(project, team_id).unwrap();
+        assert_eq!((before["state"].as_str(), before["planningStopped"].as_bool()), (Some("planning"), Some(true)));
+        let session = app.engine.native_registry().directory(team_id).unwrap();
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("team-binding.json"), json!({"project":project,"team":team_id,"lane":null}).to_string()).unwrap();
+        let letter = json!({"type":"custom_message","customType":"tiller.delivery",
+            "details":{"key":"team-letter-bc42b9d8-9b79-4674-9a42-3bc727031d83","source":"human"}});
+        let plan = json!({"text":"Build a basic portfolio in elroy.html with placeholder content.",
+            "tasks":[{"title":"Build elroy.html portfolio with About, Projects, and Contact sections","laneId":build,"sourceRef":null}]});
+        let planned = native(app, team_id, "59a13770", "team_plan", &plan, "plan-request", "epoch", Some(&letter)).await;
+        assert!(planned.is_ok(), "the operator's letter must let the Manager plan: {planned:?}");
+        let after = Store::open(&teams).unwrap().team(project, team_id).unwrap();
+        assert_eq!(after["state"], "awaiting_approval");
+        assert_eq!(after["planningStopped"], false);
+        assert_eq!((after["plan"]["approved"].as_bool(), after["plan"]["approval"].as_str()), (Some(false), Some("pending")));
+        assert_eq!(after["plan"]["proposedTasks"][0]["laneId"], build);
+        assert_eq!(after["tasks"].as_array().map(Vec::len), Some(0), "no task enters the backlog before approval");
+        // Nothing runs before approval: the engine refuses to dispatch any task while the plan waits.
+        let claim = record(app, project, team_id, "claim-before-approval",
+            tiller_teams::RuntimeEvent::Claim { lane_id: build.into(), task_id: after["plan"]["proposedTasks"][0]["id"].as_str().unwrap().into() });
+        assert!(claim.as_ref().is_err_and(|e| e.contains("An active, approved plan is required")),
+            "a task must not start before the operator approves, and for that reason: {claim:?}");
+        // A lane's mail is not the operator: it still cannot make the Manager plan.
+        let mail = json!({"details":{"key":"peer:mail","source":build}});
+        assert!(!plan_answers_request(&after, Some(&mail)));
+        assert!(!plan_answers_request(&after, None));
+    }
+
+    #[test]
+    fn plan_requests_the_manager_may_answer() {
+        let picked = |state: &str| json!({"state":state,"planGeneration":10,"source":{"kind":"picked","taskIds":[]}});
+        let letter = json!({"details":{"key":"team-letter-1","source":"human"}});
+        let service = json!({"details":{"key":"team-plan-10","source":"service"}});
+        let stale = json!({"details":{"key":"team-plan-9","source":"service"}});
+        assert!(plan_answers_request(&picked("planning"), Some(&service)));
+        assert!(!plan_answers_request(&picked("planning"), Some(&stale)));
+        assert!(plan_answers_request(&picked("planning"), Some(&letter)));
+        assert!(plan_answers_request(&picked("awaiting_approval"), Some(&letter)));
+        assert!(!plan_answers_request(&picked("active"), Some(&letter)), "a running picked team re-plans only when asked by the service");
+        assert!(!plan_answers_request(&picked("planning"), None));
+        let chat = json!({"state":"active","source":{"kind":"conversation"}});
+        assert!(plan_answers_request(&chat, None));
+    }
+
     #[test]
     fn manager_planning_precedes_queued_chat_and_identifies_request() {
         let team=json!({"state":"planning","planGeneration":7,"planningStopped":false});

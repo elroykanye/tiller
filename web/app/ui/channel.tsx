@@ -192,7 +192,10 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                     <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
                       {r.at ? <time dateTime={r.at}>{teamClock(r.at, team.limits.timezone)}</time> : <time />}
                       <span className="c-msg-w">{thread.target.name}</span>
-                      {r.failed
+                      {/* A refused team tool is Tiller saying no, not a run that failed: another model would get the same answer. */}
+                      {r.failed && r.tool
+                        ? <span className="c-msg-fail" role="alert">Tiller refused {r.tool}: {r.text}</span>
+                        : r.failed
                         ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
                           {onChangeModel && <button type="button" className="c-ghl" onClick={() => onChangeModel(thread.target.laneId)}>Change model</button>}</span>
                         : <span className="c-msg-reply">{r.text}</span>}

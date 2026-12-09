@@ -140,6 +140,16 @@ describe('TeamChannel', () => {
       expect(onChangeModel).toHaveBeenCalledWith(null);
     });
 
+    it("says Tiller refused a team tool and offers no model change, which would not help (Elroy, 9 Dec)", async () => {
+      const refused = { entry: 'r', type: 'message', role: 'toolResult', text: 'A plan must answer the current planning request', model: null, tool: 'team_plan', error: true, calls: [] };
+      vi.mocked(request).mockResolvedValue(pi([mail('build a portfolio'), refused]));
+      render(<TeamChannel team={withMine('build a portfolio')} dispatch={vi.fn()} onChangeModel={vi.fn()} />);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Tiller refused team_plan: A plan must answer the current planning request');
+      expect(alert).not.toHaveTextContent("Couldn't run");
+      expect(screen.queryByRole('button', { name: 'Change model' })).toBeNull();
+    });
+
     it('says the manager is working on it while its session runs', async () => {
       vi.mocked(request).mockResolvedValue(pi([mail('plan it')], 'working'));
       render(<TeamChannel team={withMine('plan it')} dispatch={vi.fn()} />);

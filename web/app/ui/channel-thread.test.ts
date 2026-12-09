@@ -33,6 +33,12 @@ describe('the channel as a chat', () => {
     expect(t.get('a')!.replies).toEqual([{ entry: '2', at: null, failed: true, text: "The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account." }]);
   });
 
+  it("names a team tool Tiller refused, apart from a failed run (Elroy, 9 Dec: the Manager's plan was refused)", () => {
+    const t = threadsFor([letter('a', 'build a portfolio')], session([mail('1', 'build a portfolio'),
+      entry('2', 'toolResult', 'A plan must answer the current planning request', { error: true, tool: 'team_plan' })]), new Set());
+    expect(t.get('a')!.replies).toEqual([{ entry: '2', at: null, failed: true, tool: 'team_plan', text: 'A plan must answer the current planning request' }]);
+  });
+
   it('does not repeat an answer the agent already posted to the channel with its team tool', () => {
     const t = threadsFor([letter('a', 'hi')], session([mail('1', 'hi'), entry('2', 'assistant', 'Posted already')]), new Set(['2']));
     expect(t.get('a')!.replies).toEqual([]);

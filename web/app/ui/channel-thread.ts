@@ -15,7 +15,8 @@ export function deliveredText(entry: NativeEntry): string | null {
   } catch { return null; }
 }
 
-export type Reply = { entry: string; text: string; failed?: boolean; /** When Pi wrote it, as the engine reports. */ at?: string | null };
+export type Reply = { entry: string; text: string; failed?: boolean; /** When Pi wrote it, as the engine reports. */ at?: string | null;
+  /** The team tool Tiller refused, when the failure is a refused tool call rather than a failed run (Elroy, 9 Dec). */ tool?: string };
 /** What follows one of your messages in the session it went to. */
 export type Thread = {
   replies: Reply[];
@@ -47,7 +48,11 @@ export function threadsFor(letters: Letter[], session: NativeSessionInspection, 
     }
     if (!current) continue;
     if (entry.role === 'assistant' && postedEntries.has(entry.entry)) continue;
-    if (entry.error && entry.text.trim()) { current.replies.push({ entry: entry.entry, text: firstLine(entry.text), failed: true, at: entry.at ?? null }); continue; }
+    if (entry.error && entry.text.trim()) {
+      const refused = entry.role === 'toolResult' && entry.tool ? { tool: entry.tool } : {};
+      current.replies.push({ entry: entry.entry, text: firstLine(entry.text), failed: true, at: entry.at ?? null, ...refused });
+      continue;
+    }
     if (entry.role === 'assistant' && entry.text.trim()) current.replies.push({ entry: entry.entry, text: entry.text.trim(), at: entry.at ?? null });
   }
   // The newest delivered message is the one the session is working on.
