@@ -30,6 +30,8 @@ tiller-providers = { path = "../providers" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The native smoke's fixture model streams a reply a word at a time (tests/native.rs streamed_reply).
+futures-util = "0.3"
 # The native smoke clicks through XTest, the X server's own pointer injection, so a click the app ignores fails it.
 x11-dl = "2.21"
 

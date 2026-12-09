@@ -640,6 +640,28 @@ async function teamsPa() {
   if (!code || logText().includes('```')) throw Error(`PA shows the command ${code ? 'as a code block but also the fence marks' : 'without a code block'}: "${logText().slice(-200)}"`);
   trace(`PA code block: <pre><code> ${code.getBoundingClientRect().width.toFixed(0)} px wide, no fence marks`);
   await paComposerFits('code-block');
+  // A reply measured while it is being written (Elroy, 9 Dec: see the reply as it is written; Manager: PA at 254 px while
+  // it streams). The fixture model sends PA_LONG_REPLY a word every 250 ms (native.rs streamed_reply), so the text on
+  // screen grows inside PA's working row; every size is measured with part of it there and the rest still to come.
+  await ask('Where does every team stand? (fixture: stream the reply)', 'streaming reply');
+  const growing = () => pa()?.querySelector('[role="status"][aria-label="Agent working"] .c-working-text')?.textContent ?? '';
+  await walkWait(() => growing().includes('Here is where every team stands'), 'The reply did not start to show while it was written', 300);
+  const firstSeen = growing().length;
+  await new Promise(r => setTimeout(r, 1200));
+  if (growing().length <= firstSeen) throw Error(`PA's streaming reply did not grow on screen (${firstSeen} characters, then ${growing().length})`);
+  trace(`PA streaming reply on screen: ${firstSeen} then ${growing().length} characters of ${'Here is where every team stands'.length}+, still being written`);
+  await paComposerFits('streaming', panel => {
+    const text = panel.querySelector('[role="status"][aria-label="Agent working"] .c-working-text')?.textContent ?? '';
+    return text && !text.includes('the same model has now failed to plan twice') ? [] : ['the reply was not mid-stream when this size was measured'];
+  });
+  await walkWait(() => logText().includes('failed to plan twice') && idle(), 'The streamed reply did not settle as one message', 600);
+  {
+    const text = logText();
+    const count = text.split('Here is where every team stands').length - 1;
+    // Once from the long reply above, once from this one: the streamed text is kept once, never doubled by the saved reply.
+    if (count !== 2) throw Error(`After the streamed reply settled, its opening appears ${count} times in PA's conversation, not 2`);
+    trace('PA streamed reply settled as one message: its opening appears twice in the log, once for the long reply above and once for it');
+  }
   trace('PA walk passed');
   window.ipc.postMessage('PASS');
 }

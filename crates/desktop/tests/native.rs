@@ -379,6 +379,9 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
             if latest.contains(PA_CODE_MARK) {
                 return fixture_pi::fixture_completion(messages.len(), None, PA_CODE_REPLY).into_response();
             }
+            if latest.contains(PA_STREAM_MARK) {
+                return streamed_reply(PA_LONG_REPLY).into_response();
+            }
             if latest.contains(PA_THINK_MARK) {
                 // PA mid-reply for the measure (Manager, 8 Dec): the model takes 25 s, so "Thinking" stays on screen.
                 tokio::time::sleep(Duration::from_secs(25)).await;
@@ -405,6 +408,28 @@ const PA_ERROR_MARK: &str = "fixture: fail this reply";
 const PA_LONG_MARK: &str = "fixture: a long reply";
 const PA_LONG_REPLY: &str = "Here is where every team stands this afternoon.\n\nBuilder and reviewer: planning is stopped since this morning, because the Manager exited without proposing a plan. Build, Review and Lane 1 are idle and hold no task. Nothing is waiting on you there until you ask for a new plan.\n\nYour budget: 23k of the 500k team budget is used today, all of it by the Manager's planning attempts. No lane has spent anything since yesterday evening.\n\nWhat I would do next: open the board, read the Manager's last message, and either ask for a new plan with the same goal or change the Manager's model first, since the same model has now failed to plan twice.";
 const PA_CODE_MARK: &str = "fixture: a code block";
+/// PA's reply written a word at a time over about 25 s, as a model streams it (Elroy, 9 Dec: see the reply as it is written).
+const PA_STREAM_MARK: &str = "fixture: stream the reply";
+
+/// A completion whose text arrives a word every 250 ms, so the walk can measure PA while the reply is half written.
+fn streamed_reply(text: &'static str) -> ([(&'static str, &'static str); 1], axum::body::Body) {
+    let words: Vec<String> = text.split_inclusive(' ').map(String::from).collect();
+    let chunk = |delta: serde_json::Value, reason: serde_json::Value| serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
+        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
+    let pieces: Vec<String> = words.iter().enumerate()
+        .map(|(i, word)| chunk(if i == 0 { serde_json::json!({"role":"assistant","content":word}) } else { serde_json::json!({"content":word}) }, serde_json::Value::Null).to_string())
+        .chain([chunk(serde_json::json!({}), serde_json::json!("stop")).to_string(), "[DONE]".to_string()])
+        .collect();
+    let body = futures_util::stream::unfold(0usize, move |i| {
+        let next = pieces.get(i).cloned();
+        async move {
+            let piece = next?;
+            if i > 0 { tokio::time::sleep(Duration::from_millis(250)).await; }
+            Some((Ok::<_, std::convert::Infallible>(format!("data: {piece}\n\n")), i + 1))
+        }
+    });
+    ([("content-type", "text/event-stream")], axum::body::Body::from_stream(body))
+}
 const PA_CODE_REPLY: &str = "Run this in the project to see the lanes' branches:\n\n```bash\ngit for-each-ref --format='%(refname:short) %(committerdate:relative) %(subject)' refs/heads/tiller/lanes/ | sort -k2\n```\n\nEach line is one lane's branch, its last commit time and subject.";
 
 /// One streamed completion that thinks (reasoning_content, which Pi reads as a thinking block) and then calls Bash.
