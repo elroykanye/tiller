@@ -46,6 +46,42 @@ async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, 
     )
 }
 
+// Pi exited in 40 ms to 1.7 s in ten runs, but once took over 10 s under a loaded, CPU-capped run (9 Dec). When the
+// wait times out, the panic carries the load average and Pi's whole process tree, so the next failure shows whether
+// load or a lingering child held it.
+async fn pi_exits_within_10s(child: &mut tokio::process::Child, what: &str) -> std::process::ExitStatus {
+    let pid = child.id().unwrap_or(0);
+    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(status) => status.unwrap(),
+        Err(_) => {
+            let load = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+            let mut parents = Vec::new();
+            for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+                let Ok(id) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+                let Ok(stat) = fs::read_to_string(format!("/proc/{id}/stat")) else { continue };
+                let Some((_, fields)) = stat.rsplit_once(") ") else { continue };
+                let mut fields = fields.split(' ');
+                let state = fields.next().unwrap_or("?").to_owned();
+                let parent = fields.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+                parents.push((id, parent, state));
+            }
+            let mut tree = vec![pid];
+            let mut index = 0;
+            while index < tree.len() {
+                let id = tree[index];
+                tree.extend(parents.iter().filter(|(_, parent, _)| *parent == id).map(|(child, _, _)| *child));
+                index += 1;
+            }
+            let lines = tree.iter().map(|id| {
+                let state = parents.iter().find(|(x, _, _)| x == id).map_or("gone", |(_, _, state)| state.as_str());
+                let command = fs::read(format!("/proc/{id}/cmdline")).map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " ")).unwrap_or_default();
+                format!("{id} {state} {}", command.chars().take(200).collect::<String>())
+            }).collect::<Vec<_>>().join("\n");
+            panic!("{what} did not exit within 10 s; load {}; process tree:\n{lines}", load.trim());
+        }
+    }
+}
+
 async fn request(router: &Router, path: &str, data: Option<Value>) -> Value {
     let (status, value) = call(router, path, data).await;
     assert!(status.is_success(), "{path}: {status} {value}");
@@ -5945,6 +5981,10 @@ async fn terminal_live_case(root: &std::path::Path, router: &Router, pi: &PiRunt
         let mut terminal=tokio::process::Command::new("/usr/bin/script");
         terminal.args(["-q","-e","-c",&line,"/dev/null"]).current_dir(&folder).env("TERM","xterm-256color");
         for (key,value) in spec.get_envs() {if let Some(value)=value {terminal.env(key,value);} else {terminal.env_remove(key);}}
+        // Interactive Pi downloads ripgrep into its fresh agent folder before it runs its first message, and the fixture
+        // waits 30 s for that message's step. A slow download failed the test (9 Dec, captured screen: "ripgrep not found.
+        // Downloading..." with the message never sent). The fixture runs offline; it needs no network.
+        terminal.env("PI_OFFLINE","1");
         terminal.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
     } else {
         cmd.args(["--mode","rpc"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
@@ -6007,7 +6047,7 @@ async fn terminal_live_case(root: &std::path::Path, router: &Router, pi: &PiRunt
     }}).await.expect("terminal history did not retain its completed work");
     if interactive {child.stdin.as_mut().unwrap().write_all(b"/quit\r").await.unwrap();}
     drop(child.stdin.take());
-    assert!(tokio::time::timeout(Duration::from_secs(10),child.wait()).await.unwrap().unwrap().success());
+    assert!(pi_exits_within_10s(&mut child,"the terminal Pi after its input ended").await.success());
     let ended=request(router,&live,None).await;
     assert!(ended["steps"].as_array().is_some_and(Vec::is_empty),"the ended terminal writer must not leave a live stream: {ended}");
     let workspace=request(router,"/api/state",None).await;
@@ -6071,7 +6111,7 @@ async fn assert_terminal_takeover(
     assert!(history["entries"].as_array().unwrap().iter().any(|entry|
         entry["text"]=="The terminal continued the same native history."),"{history}");
     drop(input);
-    assert!(tokio::time::timeout(Duration::from_secs(10),child.wait()).await.unwrap().unwrap().success());
+    assert!(pi_exits_within_10s(&mut child,"the taken-over terminal Pi after its input ended").await.success());
 }
 
 #[tokio::test]
