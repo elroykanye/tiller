@@ -288,5 +288,15 @@ async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
     let completion = completion_for(&mut events, task.task_id).await;
     assert!(completion.status.stopped);
     assert!(!completion.status.success);
-    assert!(!process_is_live(descendant));
+    // The kill is queued when stop sends it, and the killed sleep closes its output pipe before the kernel finishes
+    // its exit, so completion can arrive while /proc still shows it running. Under a CPU-capped run this check failed
+    // 16 times in 30 when it was immediate (9 Dec). The sleep would otherwise live 4 s, so dying within 2 s still
+    // proves the stop killed it.
+    timeout(Duration::from_secs(2), async {
+        while process_is_live(descendant) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("stop did not kill the shell's child");
 }
