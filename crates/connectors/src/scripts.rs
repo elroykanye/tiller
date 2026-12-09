@@ -256,7 +256,10 @@ mod tests {
         };
         let catalog = Catalog::at(root.path().join("catalog"));
         catalog.save(script.clone()).unwrap();
-        assert_eq!(catalog.list().unwrap().as_slice(), std::slice::from_ref(&script));
+        assert_eq!(
+            catalog.list().unwrap().as_slice(),
+            std::slice::from_ref(&script)
+        );
         assert_eq!(script.arguments().unwrap()[1], "one argument");
         let before = script.pin().unwrap();
         fs::write(&file, "#!/bin/sh\nprintf changed\n").unwrap();
@@ -465,16 +468,18 @@ mod execution_tests {
         assert_eq!(result.stdout, "[redacted]");
         assert_eq!(result.stderr, "[redacted]");
         fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        assert!(execute(
-            &script,
-            &pin,
-            &[],
-            &keys,
-            dir.path(),
-            std::time::Duration::from_secs(2)
-        )
-        .await
-        .is_err());
+        assert!(
+            execute(
+                &script,
+                &pin,
+                &[],
+                &keys,
+                dir.path(),
+                std::time::Duration::from_secs(2)
+            )
+            .await
+            .is_err()
+        );
     }
     #[tokio::test]
     async fn timeout_stops_script_group() {

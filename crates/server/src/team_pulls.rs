@@ -73,18 +73,25 @@ fn opposite_vendor(author: &str, reviewer: &str) -> bool {
         "claude-code-cli" | "Claude" => Some("anthropic"),
         _ => None,
     };
-    vendor(author).zip(vendor(reviewer)).is_some_and(|(a,b)|a!=b)
+    vendor(author)
+        .zip(vendor(reviewer))
+        .is_some_and(|(a, b)| a != b)
 }
 
-fn reviewer_signoff(receipts: &[Value], author: &str, author_provider: &str, provider_for: impl Fn(&str, &str) -> Option<String>) -> Option<Value> {
+fn reviewer_signoff(
+    receipts: &[Value],
+    author: &str,
+    author_provider: &str,
+    provider_for: impl Fn(&str, &str) -> Option<String>,
+) -> Option<Value> {
     let latest = receipts.iter().filter_map(|r| r["at"].as_u64()).max()?;
     let mut signoff = None;
     for row in receipts.iter().filter(|r| r["at"] == latest) {
         if row["stage"] != "result"
             || row["verdict"] != "PASS"
             || row["session"].as_str()? == author
-            || !provider_for(row["session"].as_str()?,row["entry"].as_str()?)
-                .is_some_and(|provider|opposite_vendor(author_provider,&provider))
+            || !provider_for(row["session"].as_str()?, row["entry"].as_str()?)
+                .is_some_and(|provider| opposite_vendor(author_provider, &provider))
         {
             return None;
         }
@@ -134,48 +141,100 @@ async fn passing_verdict(
 
 /// Check acceptance against the exact committed checkpoint and authoritative Pi review.
 /// The caller holds release_push so verdict and review evidence cannot change midway.
-pub(super) async fn verify_task_acceptance(app: &App, team: &str, task: &Value) -> Result<(), (StatusCode, Json<Value>)> {
-    if task["visualEvidenceRequired"] == true && !team_visual::has_evidence(app,team,task)? {
-        return Err(conflict("Attach a screenshot or video for this UI task before acceptance."));
+pub(super) async fn verify_task_acceptance(
+    app: &App,
+    team: &str,
+    task: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if task["visualEvidenceRequired"] == true && !team_visual::has_evidence(app, team, task)? {
+        return Err(conflict(
+            "Attach a screenshot or video for this UI task before acceptance.",
+        ));
     }
-    let point=&task["checkpoint"];
-    let session=point["sessionId"].as_str().ok_or_else(||conflict("This task has no Pi checkpoint."))?;
-    let commit=point["commit"].as_str().ok_or_else(||conflict("Commit the task before accepting it."))?;
-    let registry=app.engine.native_registry();
-    let native=registry.get(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
-    let directory=registry.directory(session).map_err(|_|conflict("The task's Pi session is unavailable."))?;
-    let project=fs::read_to_string(directory.join("project-id")).map_err(|_|conflict("The task has no project binding."))?;
-    let project_root=active_working_folder(app,&project,"").await?;
-    let root=native.cwd.clone();
-    if root.to_str()!=point["cwd"].as_str() {return Err(conflict("The task working folder changed."));}
-    if root!=project_root {
-        async fn common(dir:&FsPath)->Option<PathBuf> {
-            let out=tokio::process::Command::new("git").args(["rev-parse","--path-format=absolute","--git-common-dir"]).current_dir(dir).output().await.ok()?;
-            if !out.status.success() {return None;}
-            PathBuf::from(String::from_utf8(out.stdout).ok()?.trim()).canonicalize().ok()
+    let point = &task["checkpoint"];
+    let session = point["sessionId"]
+        .as_str()
+        .ok_or_else(|| conflict("This task has no Pi checkpoint."))?;
+    let commit = point["commit"]
+        .as_str()
+        .ok_or_else(|| conflict("Commit the task before accepting it."))?;
+    let registry = app.engine.native_registry();
+    let native = registry
+        .get(session)
+        .map_err(|_| conflict("The task's Pi session is unavailable."))?;
+    let directory = registry
+        .directory(session)
+        .map_err(|_| conflict("The task's Pi session is unavailable."))?;
+    let project = fs::read_to_string(directory.join("project-id"))
+        .map_err(|_| conflict("The task has no project binding."))?;
+    let project_root = active_working_folder(app, &project, "").await?;
+    let root = native.cwd.clone();
+    if root.to_str() != point["cwd"].as_str() {
+        return Err(conflict("The task working folder changed."));
+    }
+    if root != project_root {
+        async fn common(dir: &FsPath) -> Option<PathBuf> {
+            let out = tokio::process::Command::new("git")
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .current_dir(dir)
+                .output()
+                .await
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            PathBuf::from(String::from_utf8(out.stdout).ok()?.trim())
+                .canonicalize()
+                .ok()
         }
-        let (worktree,project)=tokio::join!(common(&root),common(&project_root));
-        if worktree.is_none() || worktree!=project { return Err(conflict("The task working folder is not a worktree of this project.")); }
+        let (worktree, project) = tokio::join!(common(&root), common(&project_root));
+        if worktree.is_none() || worktree != project {
+            return Err(conflict(
+                "The task working folder is not a worktree of this project.",
+            ));
+        }
     }
-    if project::revision(&root,"HEAD").await.map_err(conflict)?!=commit
+    if project::revision(&root, "HEAD").await.map_err(conflict)? != commit
         || !project::clean_checkout(&root).await.map_err(conflict)?
-    {return Err(conflict("The task files or commit changed after the checkpoint. Verify the current work first."));}
-    super::teams::recheck_gate(app,team,task,&project,&native.cwd).await.map_err(conflict)?;
-    if project::revision(&root,"HEAD").await.map_err(conflict)?!=commit || !project::clean_checkout(&root).await.map_err(conflict)? {
-        return Err(conflict("The project gate changed the task files or commit. Verify the current work first."));
+    {
+        return Err(conflict(
+            "The task files or commit changed after the checkpoint. Verify the current work first.",
+        ));
     }
-    let ticket=task["sourceRef"].as_str().filter(|s|!s.trim().is_empty()).or_else(||task["id"].as_str())
-        .ok_or_else(||conflict("The task has no ticket or ID."))?;
-    if !passing_verdict(app,&project,ticket,commit,&root).await? {
-        return Err(conflict("Run the project gate for this task and commit before accepting it."));
+    super::teams::recheck_gate(app, team, task, &project, &native.cwd)
+        .await
+        .map_err(conflict)?;
+    if project::revision(&root, "HEAD").await.map_err(conflict)? != commit
+        || !project::clean_checkout(&root).await.map_err(conflict)?
+    {
+        return Err(conflict(
+            "The project gate changed the task files or commit. Verify the current work first.",
+        ));
     }
-    let rows=reviewer_receipts::list(app,&project,ticket,commit).map_err(conflict)?;
-    let provider=point["model"]["provider"].as_str().unwrap_or("");
-    let review=reviewer_signoff(&rows,session,provider,|reviewer,entry| {
-        registry.entries(reviewer).ok()?.into_iter().find(|row|row["id"]==entry && row["type"]=="message" && row["message"]["role"]=="assistant")?
-            ["message"]["provider"].as_str().map(str::to_owned)
+    let ticket = task["sourceRef"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| task["id"].as_str())
+        .ok_or_else(|| conflict("The task has no ticket or ID."))?;
+    if !passing_verdict(app, &project, ticket, commit, &root).await? {
+        return Err(conflict(
+            "Run the project gate for this task and commit before accepting it.",
+        ));
+    }
+    let rows = reviewer_receipts::list(app, &project, ticket, commit).map_err(conflict)?;
+    let provider = point["model"]["provider"].as_str().unwrap_or("");
+    let review = reviewer_signoff(&rows, session, provider, |reviewer, entry| {
+        registry.entries(reviewer).ok()?.into_iter().find(|row| {
+            row["id"] == entry && row["type"] == "message" && row["message"]["role"] == "assistant"
+        })?["message"]["provider"]
+            .as_str()
+            .map(str::to_owned)
     });
-    if review.is_none() {return Err(conflict("A fresh reviewer on the other vendor must PASS this exact commit before acceptance."));}
+    if review.is_none() {
+        return Err(conflict(
+            "A fresh reviewer on the other vendor must PASS this exact commit before acceptance.",
+        ));
+    }
     Ok(())
 }
 
@@ -263,13 +322,20 @@ async fn execute(
         ));
     }
     let passed = passing_verdict(&app, &project_id, &input.ticket, &head, &root).await?;
-    let author_provider=point["model"]["provider"].as_str().unwrap_or("");
+    let author_provider = point["model"]["provider"].as_str().unwrap_or("");
     let signoff = || {
         reviewer_receipts::list(&app, &project_id, &input.ticket, &head)
-            .map(|rows| reviewer_signoff(&rows, session, author_provider, |reviewer,entry| {
-                registry.entries(reviewer).ok()?.into_iter().find(|row|row["id"]==entry && row["type"]=="message" && row["message"]["role"]=="assistant")?
-                    ["message"]["provider"].as_str().map(str::to_owned)
-            }))
+            .map(|rows| {
+                reviewer_signoff(&rows, session, author_provider, |reviewer, entry| {
+                    registry.entries(reviewer).ok()?.into_iter().find(|row| {
+                        row["id"] == entry
+                            && row["type"] == "message"
+                            && row["message"]["role"] == "assistant"
+                    })?["message"]["provider"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+            })
             .map_err(conflict)
     };
     match input.action {
@@ -295,8 +361,13 @@ async fn execute(
             ))
         }
         act => {
-            if matches!(act, Action::Open { .. } | Action::Merge { .. }) && task["visualEvidenceRequired"] == true && !team_visual::has_evidence(&app,&team_id,task)? {
-                return Err(conflict("Attach a screenshot or video for this UI task before publishing."));
+            if matches!(act, Action::Open { .. } | Action::Merge { .. })
+                && task["visualEvidenceRequired"] == true
+                && !team_visual::has_evidence(&app, &team_id, task)?
+            {
+                return Err(conflict(
+                    "Attach a screenshot or video for this UI task before publishing.",
+                ));
             }
             if !passed {
                 return Err(conflict(
@@ -304,7 +375,9 @@ async fn execute(
                 ));
             }
             if matches!(act, Action::Open { .. } | Action::Merge { .. }) && signoff()?.is_none() {
-                return Err(conflict("Opening or merging a pull request requires an independent reviewer PASS from the other vendor for this commit."));
+                return Err(conflict(
+                    "Opening or merging a pull request requires an independent reviewer PASS from the other vendor for this commit.",
+                ));
             }
             let (payload, title_body, merge) = match act {
                 Action::Merge { branch, number } => (branch, None, Some(number)),
@@ -558,17 +631,46 @@ mod tests {
     #[test]
     fn a_new_review_or_failure_invalidates_an_old_pass_and_authors_cannot_sign_off() {
         let pass = json!({"at":1,"stage":"result","verdict":"PASS","session":"reviewer","entry":"leaf","head":"h"});
-        let claude = |_:&str,_:&str| Some("claude-code-cli".to_owned());
-        let gpt = |_:&str,_:&str| Some("openai-codex".to_owned());
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", claude).is_some());
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "reviewer", "openai-codex", claude).is_none());
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", gpt).is_none());
-        assert!(reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", |_,_|None).is_none());
+        let claude = |_: &str, _: &str| Some("claude-code-cli".to_owned());
+        let gpt = |_: &str, _: &str| Some("openai-codex".to_owned());
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "worker",
+                "openai-codex",
+                claude
+            )
+            .is_some()
+        );
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "reviewer",
+                "openai-codex",
+                claude
+            )
+            .is_none()
+        );
+        assert!(
+            reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", gpt).is_none()
+        );
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "worker",
+                "openai-codex",
+                |_, _| None
+            )
+            .is_none()
+        );
         for later in [
             json!({"at":2,"stage":"inventory"}),
             json!({"at":2,"stage":"result","verdict":"FAIL"}),
         ] {
-            assert!(reviewer_signoff(&[pass.clone(), later], "worker", "openai-codex", claude).is_none());
+            assert!(
+                reviewer_signoff(&[pass.clone(), later], "worker", "openai-codex", claude)
+                    .is_none()
+            );
         }
     }
 

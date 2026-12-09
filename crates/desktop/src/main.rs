@@ -99,17 +99,30 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
     });
     // The web context must outlive the view built from it; both live until the main loop ends.
     let shown: std::rc::Rc<std::cell::RefCell<Option<(WebView, WebContext)>>> = Default::default();
-    let failure: std::rc::Rc<std::cell::RefCell<Option<Box<dyn std::error::Error>>>> = Default::default();
+    let failure: std::rc::Rc<std::cell::RefCell<Option<Box<dyn std::error::Error>>>> =
+        Default::default();
     {
-        let (shown, failure, runtime, window) = (shown.clone(), failure.clone(), runtime.clone(), window.clone());
+        let (shown, failure, runtime, window) = (
+            shown.clone(),
+            failure.clone(),
+            runtime.clone(),
+            window.clone(),
+        );
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
             let result = match attached.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(io::Error::other("The Tiller service stopped while starting.").into()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    return gtk::glib::ControlFlow::Continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err(io::Error::other("The Tiller service stopped while starting.").into())
+                }
                 Ok(Err(e)) => Err(e.into()),
                 Ok(Ok(router)) => {
                     let mut context = WebContext::new(Some(state_dir.join("webview")));
-                    webview(&mut context, &runtime, router).build_gtk(&container).map(|view| (view, context)).map_err(Into::into)
+                    webview(&mut context, &runtime, router)
+                        .build_gtk(&container)
+                        .map(|view| (view, context))
+                        .map_err(Into::into)
                 }
             };
             match result {
@@ -186,7 +199,7 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
             let epoch = owner["epoch"]
                 .as_str()
                 .ok_or("The other writer is starting. Try again shortly.")?;
-            registry.request_release(&session.id, epoch,"terminal")?;
+            registry.request_release(&session.id, epoch, "terminal")?;
             eprintln!(
                 "Waiting for the current Pi turn to settle before taking ownership. Ctrl-C cancels waiting."
             );
@@ -284,7 +297,13 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
         home: store.root(),
         operation: dir.path(),
     });
-    let command = runtime.block_on(engine.terminal_session_resolved(&cwd, &session.id, provider, edits, mcp))?;
+    let command = runtime.block_on(engine.terminal_session_resolved(
+        &cwd,
+        &session.id,
+        provider,
+        edits,
+        mcp,
+    ))?;
     drop(runtime);
     eprintln!("Tiller Pi session {}", session.id);
     let status = command.into_std().status()?;

@@ -49,11 +49,11 @@ impl Registry {
     }
 
     pub fn create(&self, cwd: &Path) -> io::Result<Session> {
-        self.ensure_session(&Uuid::new_v4().to_string(),cwd)
+        self.ensure_session(&Uuid::new_v4().to_string(), cwd)
     }
 
     /// Recover an engine-allocated session after a crash between registry and team commits.
-    pub fn ensure_session(&self, id:&str, cwd:&Path)->io::Result<Session>{
+    pub fn ensure_session(&self, id: &str, cwd: &Path) -> io::Result<Session> {
         valid_id(id)?;
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
@@ -64,17 +64,21 @@ impl Registry {
             .mode(0o700)
             .create(&self.0)?;
         let dir = self.directory(id)?;
-        if dir.exists(){
-            let existing=self.get(id)?;
-            if existing.cwd!=cwd{return Err(io::Error::other("Session already belongs to a different folder"))}
-            return Ok(existing)
+        if dir.exists() {
+            let existing = self.get(id)?;
+            if existing.cwd != cwd {
+                return Err(io::Error::other(
+                    "Session already belongs to a different folder",
+                ));
+            }
+            return Ok(existing);
         }
         let stage = tempfile::Builder::new()
             .prefix(".creating-")
             .tempdir_in(&self.0)?;
         let session = Session {
             version: 1,
-            id:id.to_owned(),
+            id: id.to_owned(),
             cwd,
             origin: None,
         };
@@ -83,13 +87,17 @@ impl Registry {
         metadata.flush()?;
         metadata.sync_all()?;
         File::open(stage.path())?.sync_all()?;
-        if let Err(error)=fs::rename(stage.path(), &dir){
-            if dir.is_dir(){
-                let existing=self.get(id)?;
-                if existing.cwd==session.cwd{return Ok(existing)}
-                return Err(io::Error::other("Concurrent session creation selected a different folder"))
+        if let Err(error) = fs::rename(stage.path(), &dir) {
+            if dir.is_dir() {
+                let existing = self.get(id)?;
+                if existing.cwd == session.cwd {
+                    return Ok(existing);
+                }
+                return Err(io::Error::other(
+                    "Concurrent session creation selected a different folder",
+                ));
             }
-            return Err(error)
+            return Err(error);
         }
         File::open(&self.0)?.sync_all()?;
         Ok(session)
@@ -131,30 +139,49 @@ impl Registry {
     }
 
     /// Only the service creating an explicitly isolated worktree writes this private relationship.
-    pub fn link_worktree(&self, child:&str,parent:&str)->io::Result<()> {
+    pub fn link_worktree(&self, child: &str, parent: &str) -> io::Result<()> {
         self.get(parent)?;
-        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .open(self.directory(child)?.join("worktree-parent"))?;
         f.write_all(parent.as_bytes())?;
         f.sync_all()
     }
 
-    pub fn worktree_peers(&self,a:&str,b:&str)->bool {
-        [(a,b),(b,a)].iter().any(|(child,parent)|self.directory(child).ok()
-            .and_then(|dir|fs::read_to_string(dir.join("worktree-parent")).ok()).as_deref()==Some(*parent))
+    pub fn worktree_peers(&self, a: &str, b: &str) -> bool {
+        [(a, b), (b, a)].iter().any(|(child, parent)| {
+            self.directory(child)
+                .ok()
+                .and_then(|dir| fs::read_to_string(dir.join("worktree-parent")).ok())
+                .as_deref()
+                == Some(*parent)
+        })
     }
 
     pub fn list(&self, cwd: &Path) -> io::Result<Vec<Session>> {
         let cwd = cwd.canonicalize()?;
-        Ok(self.sessions()?.into_iter().filter(|session| session.cwd == cwd).collect())
+        Ok(self
+            .sessions()?
+            .into_iter()
+            .filter(|session| session.cwd == cwd)
+            .collect())
     }
 
     /// Include directly linked worktree conversations, without linking sibling lanes.
     pub fn inbox_sessions(&self, cwd: &Path) -> io::Result<Vec<Session>> {
         let cwd = cwd.canonicalize()?;
         let sessions = self.sessions()?;
-        let local: Vec<_> = sessions.iter().filter(|s| s.cwd == cwd).map(|s| s.id.clone()).collect();
-        Ok(sessions.into_iter().filter(|s| s.cwd == cwd || local.iter().any(|id| self.worktree_peers(id, &s.id))).collect())
+        let local: Vec<_> = sessions
+            .iter()
+            .filter(|s| s.cwd == cwd)
+            .map(|s| s.id.clone())
+            .collect();
+        Ok(sessions
+            .into_iter()
+            .filter(|s| s.cwd == cwd || local.iter().any(|id| self.worktree_peers(id, &s.id)))
+            .collect())
     }
 
     fn sessions(&self) -> io::Result<Vec<Session>> {
@@ -243,10 +270,16 @@ impl Registry {
     pub fn grant_cross_project_origin(&self, child: &str, parent: &str) -> io::Result<()> {
         let child_session = self.get(child)?;
         let parent_session = self.get(parent)?;
-        let origin = child_session.origin.as_ref().filter(|origin| origin.session == parent)
+        let origin = child_session
+            .origin
+            .as_ref()
+            .filter(|origin| origin.session == parent)
             .ok_or_else(|| io::Error::other("Fork origin does not match the selected session"))?;
         if child_session.cwd == parent_session.cwd
-            || !self.entries(parent)?.iter().any(|entry| entry["id"] == origin.entry)
+            || !self
+                .entries(parent)?
+                .iter()
+                .any(|entry| entry["id"] == origin.entry)
         {
             return Err(io::Error::other("Cross-folder fork origin is invalid"));
         }
@@ -259,8 +292,12 @@ impl Registry {
         staged.as_file().sync_all()?;
         match staged.persist_noclobber(&path) {
             Ok(_) => File::open(dir)?.sync_all(),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists
-                && serde_json::from_reader::<_,Value>(File::open(path)?)? == expected => Ok(()),
+            Err(error)
+                if error.error.kind() == io::ErrorKind::AlreadyExists
+                    && serde_json::from_reader::<_, Value>(File::open(path)?)? == expected =>
+            {
+                Ok(())
+            }
             Err(error) => Err(error.error),
         }
     }
@@ -287,10 +324,16 @@ impl Registry {
             if parent.cwd != current.cwd {
                 let expected = serde_json::json!({"version":1,"parent":parent.id,"entry":from.entry,
                     "source":parent.cwd,"target":current.cwd});
-                let grant = File::open(self.directory(&current.id)?.join("cross-project-origin.json"))
-                    .ok().and_then(|file| serde_json::from_reader::<_,Value>(file).ok());
+                let grant = File::open(
+                    self.directory(&current.id)?
+                        .join("cross-project-origin.json"),
+                )
+                .ok()
+                .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
                 if grant.as_ref() != Some(&expected) {
-                    return Err(io::Error::other("Fork crosses project directories without an inheritance grant"));
+                    return Err(io::Error::other(
+                        "Fork crosses project directories without an inheritance grant",
+                    ));
                 }
             }
             let rows = self.entries(&parent.id)?;
@@ -357,11 +400,11 @@ impl Registry {
         Ok(())
     }
 
-    pub fn usage(&self,id:&str)->io::Result<Option<Value>>{
-        match fs::read(self.directory(id)?.join("usage.json")){
-            Ok(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(None),
-            Err(e)=>Err(e)
+    pub fn usage(&self, id: &str) -> io::Result<Option<Value>> {
+        match fs::read(self.directory(id)?.join("usage.json")) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
     }
 

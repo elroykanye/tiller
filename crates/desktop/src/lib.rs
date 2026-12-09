@@ -82,7 +82,11 @@ async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>
 
 /// The exported UI file for a path: the app's one page at `/`, and its assets.
 fn ui_asset(path: &str) -> Option<&'static include_dir::File<'static>> {
-    let asset = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    let asset = if path == "/" {
+        "index.html"
+    } else {
+        path.trim_start_matches('/')
+    };
     if asset.split('/').any(|part| part == ".." || part.is_empty()) {
         return None;
     }
@@ -639,12 +643,11 @@ pub fn webview<'a>(
         .with_new_window_req_handler(|url, _| {
             if url.parse::<Uri>().is_ok_and(|uri| {
                 matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
-            })
-                && let Err(error) =
-                    gio::AppInfo::launch_default_for_uri(&url, gio::AppLaunchContext::NONE)
-                {
-                    eprintln!("Unable to open external link: {error}");
-                }
+            }) && let Err(error) =
+                gio::AppInfo::launch_default_for_uri(&url, gio::AppLaunchContext::NONE)
+            {
+                eprintln!("Unable to open external link: {error}");
+            }
             NewWindowResponse::Deny
         })
 }
@@ -655,7 +658,8 @@ mod tests {
 
     #[test]
     fn the_app_is_served_from_its_one_page() {
-        let name = |path: &str| ui_asset(path).map(|file| file.path().to_string_lossy().into_owned());
+        let name =
+            |path: &str| ui_asset(path).map(|file| file.path().to_string_lossy().into_owned());
         assert_eq!(name("/").as_deref(), Some("index.html"));
         assert_eq!(name("/index.html").as_deref(), Some("index.html"));
         assert_eq!(name("/no-such-page"), None);

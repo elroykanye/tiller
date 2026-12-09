@@ -52,17 +52,23 @@ pub(super) async fn record(
     if ticket.len() > 160 || ticket.chars().any(char::is_control) {
         return Err("Invalid ticket.".into());
     }
-    let registry=app.engine.native_registry();
-    let scope_path=registry.directory(session).map_err(|e|e.to_string())?.join("team-review.json");
-    let scope=match fs::read(scope_path) {
-        Ok(bytes)=>{
-            let scope:chat_workflow::TeamReviewScope=serde_json::from_slice(&bytes).map_err(|_|"Invalid team review scope")?;
-            if scope.reviewer!=session || scope.ticket!=ticket || args["head"]!=scope.head {return Err("The review does not match its assigned task and commit.".into());}
-            teams::validate_team_review_scope(app,&scope)?;
+    let registry = app.engine.native_registry();
+    let scope_path = registry
+        .directory(session)
+        .map_err(|e| e.to_string())?
+        .join("team-review.json");
+    let scope = match fs::read(scope_path) {
+        Ok(bytes) => {
+            let scope: chat_workflow::TeamReviewScope =
+                serde_json::from_slice(&bytes).map_err(|_| "Invalid team review scope")?;
+            if scope.reviewer != session || scope.ticket != ticket || args["head"] != scope.head {
+                return Err("The review does not match its assigned task and commit.".into());
+            }
+            teams::validate_team_review_scope(app, &scope)?;
             Some(scope)
-        },
-        Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
-        Err(e)=>return Err(e.to_string()),
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
     };
     let (project, cwd) = {
         let data = app.data.lock().await;
@@ -76,7 +82,10 @@ pub(super) async fn record(
             .iter()
             .find(|c| Some(&c.id) == reviewer.agent_parent.as_ref())
             .ok_or("Reviewer parent is unavailable.")?;
-        if scope.as_ref().is_some_and(|scope|scope.manager!=parent.id || reviewer.project_id.as_deref()!=Some(&scope.target_project)) {
+        if scope.as_ref().is_some_and(|scope| {
+            scope.manager != parent.id
+                || reviewer.project_id.as_deref() != Some(&scope.target_project)
+        }) {
             return Err("The review session no longer belongs to its assigned project.".into());
         }
         let cwd = data
@@ -87,7 +96,11 @@ pub(super) async fn record(
             .root
             .clone();
         (
-            scope.as_ref().map(|scope|scope.target_project.clone()).or_else(||parent.project_id.clone()).ok_or("No parent project.")?,
+            scope
+                .as_ref()
+                .map(|scope| scope.target_project.clone())
+                .or_else(|| parent.project_id.clone())
+                .ok_or("No parent project.")?,
             PathBuf::from(cwd),
         )
     };

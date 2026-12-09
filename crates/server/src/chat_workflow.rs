@@ -659,58 +659,137 @@ pub(super) struct AgentBrief {
     model: Option<String>,
 }
 
-#[derive(Clone,serde::Serialize,Deserialize,PartialEq,Eq)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
+#[derive(Clone, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TeamReviewScope {
-    pub manager:String, pub team_project:String, pub team:String, pub task:String,
-    pub checkpoint:String, pub head:String, pub ticket:String, pub target_project:String,
-    pub reviewer:String, pub delivery:String,
+    pub manager: String,
+    pub team_project: String,
+    pub team: String,
+    pub task: String,
+    pub checkpoint: String,
+    pub head: String,
+    pub ticket: String,
+    pub target_project: String,
+    pub reviewer: String,
+    pub delivery: String,
 }
 
 fn reviewer_goal(brief: &str) -> String {
-    format!("Independently derive the contract from the original sources before reading the implementation narrative. Use review_record to freeze the original sources and coverage inventory for the assigned ticket and exact HEAD before proceeding. Use review_record again to save findings and evidence. Record the exact revision, reproduce the evidence, and probe changed behavior with reversible mutations. Default to FAIL when evidence is missing. Respect the user’s testing schedule.\n\n{brief}")
+    format!(
+        "Independently derive the contract from the original sources before reading the implementation narrative. Use review_record to freeze the original sources and coverage inventory for the assigned ticket and exact HEAD before proceeding. Use review_record again to save findings and evidence. Record the exact revision, reproduce the evidence, and probe changed behavior with reversible mutations. Default to FAIL when evidence is missing. Respect the user’s testing schedule.\n\n{brief}"
+    )
 }
 
 /// A team checkpoint gets a deterministic fresh reviewer and delivery. A retry
 /// after a crash can recreate a missing delivery without creating another chat.
 pub(super) async fn spawn_team_reviewer(
-    app:&Arc<App>, manager:&str, team_project:&str, team:&str, target_project:&str, task:&str, checkpoint:&str, head:&str, ticket:&str, provider:&str, origin_entry:&str,
-) -> Result<Value,String> {
-    use sha2::{Digest,Sha256};
-    let digest=Sha256::digest(format!("{manager}\0{team_project}\0{team}\0{target_project}\0{task}\0{checkpoint}\0{head}").as_bytes());
-    let mut bytes=[0u8;16]; bytes.copy_from_slice(&digest[..16]);
-    let stable=uuid::Uuid::from_bytes(bytes);
-    let reviewer=stable.to_string();
-    let scope=TeamReviewScope{manager:manager.into(),team_project:team_project.into(),team:team.into(),task:task.into(),checkpoint:checkpoint.into(),head:head.into(),ticket:ticket.into(),target_project:target_project.into(),reviewer:reviewer.clone(),delivery:format!("peer:{stable}")};
-    let registry=app.engine.native_registry();
-    let directory=registry.directory(manager).map_err(|e|e.to_string())?;
-    let lock=std::fs::File::options().read(true).write(true).create(true).truncate(false)
-        .open(directory.join(format!("review-{reviewer}.lock"))).map_err(|e|e.to_string())?;
-    lock.try_lock().map_err(|_|"This review is already starting. Try again.".to_owned())?;
-    let brief=format!("Review team task {task}, ticket {ticket}, at exact commit {head}. Independently run the configured checks, investigate the changes, and use review_record to save inventory, a mutation probe, and a PASS or FAIL. Report concrete findings and the revision.");
-    let existing={
-        let data=app.data.lock().await;
-        data.chats.iter().find(|chat|chat.id==reviewer).cloned()
+    app: &Arc<App>,
+    manager: &str,
+    team_project: &str,
+    team: &str,
+    target_project: &str,
+    task: &str,
+    checkpoint: &str,
+    head: &str,
+    ticket: &str,
+    provider: &str,
+    origin_entry: &str,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        format!(
+            "{manager}\0{team_project}\0{team}\0{target_project}\0{task}\0{checkpoint}\0{head}"
+        )
+        .as_bytes(),
+    );
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    let stable = uuid::Uuid::from_bytes(bytes);
+    let reviewer = stable.to_string();
+    let scope = TeamReviewScope {
+        manager: manager.into(),
+        team_project: team_project.into(),
+        team: team.into(),
+        task: task.into(),
+        checkpoint: checkpoint.into(),
+        head: head.into(),
+        ticket: ticket.into(),
+        target_project: target_project.into(),
+        reviewer: reviewer.clone(),
+        delivery: format!("peer:{stable}"),
     };
-    if let Some(existing)=existing {
-        if existing.agent_parent.as_deref()!=Some(manager) || existing.agent_kind.as_deref()!=Some("reviewer") || existing.project_id.as_deref()!=Some(target_project) || existing.archived {
+    let registry = app.engine.native_registry();
+    let directory = registry.directory(manager).map_err(|e| e.to_string())?;
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("review-{reviewer}.lock")))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "This review is already starting. Try again.".to_owned())?;
+    let brief = format!(
+        "Review team task {task}, ticket {ticket}, at exact commit {head}. Independently run the configured checks, investigate the changes, and use review_record to save inventory, a mutation probe, and a PASS or FAIL. Report concrete findings and the revision."
+    );
+    let existing = {
+        let data = app.data.lock().await;
+        data.chats.iter().find(|chat| chat.id == reviewer).cloned()
+    };
+    if let Some(existing) = existing {
+        if existing.agent_parent.as_deref() != Some(manager)
+            || existing.agent_kind.as_deref() != Some("reviewer")
+            || existing.project_id.as_deref() != Some(target_project)
+            || existing.archived
+        {
             return Err("The saved review session no longer matches this task.".into());
         }
-        let saved:TeamReviewScope=serde_json::from_slice(&std::fs::read(registry.directory(&reviewer).map_err(|e|e.to_string())?.join("team-review.json")).map_err(|_|"Review scope is unavailable")?).map_err(|_|"Invalid review scope")?;
-        if saved!=scope {return Err("The saved review scope changed.".into());}
-        let key=format!("peer:{stable}");
-        let mail=registry.directory(&reviewer).map_err(|e|e.to_string())?.join("mail");
-        if !mail.join(format!("{key}.json")).exists() && !mail.join(format!("{key}.received")).exists() {
+        let saved: TeamReviewScope = serde_json::from_slice(
+            &std::fs::read(
+                registry
+                    .directory(&reviewer)
+                    .map_err(|e| e.to_string())?
+                    .join("team-review.json"),
+            )
+            .map_err(|_| "Review scope is unavailable")?,
+        )
+        .map_err(|_| "Invalid review scope")?;
+        if saved != scope {
+            return Err("The saved review scope changed.".into());
+        }
+        let key = format!("peer:{stable}");
+        let mail = registry
+            .directory(&reviewer)
+            .map_err(|e| e.to_string())?
+            .join("mail");
+        if !mail.join(format!("{key}.json")).exists()
+            && !mail.join(format!("{key}.received")).exists()
+        {
             registry.enqueue_with(&reviewer,&key,manager,Some(origin_entry),&reviewer_goal(&brief),json!({
                 "assignment":true,"allow_review_edits":false,"role":"reviewer","notify_when_idle":true,
                 "sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000
             }),false).map_err(|e|e.to_string())?;
         }
-        super::native_sessions::wake_addressed(app,&reviewer).await;
+        super::native_sessions::wake_addressed(app, &reviewer).await;
         return Ok(json!({"chat_id":reviewer,"delivery":key,"type":"reviewer","reused":true}));
     }
-    spawn_agent(app,manager,AgentBrief{stable_id:Some(stable),team_review:Some(scope),isolated:false,profile:None,
-        name:format!("Review {}",&reviewer[..8]),kind:"reviewer".into(),brief,fork:false,model:Some(provider.into())},None).await
+    spawn_agent(
+        app,
+        manager,
+        AgentBrief {
+            stable_id: Some(stable),
+            team_review: Some(scope),
+            isolated: false,
+            profile: None,
+            name: format!("Review {}", &reviewer[..8]),
+            kind: "reviewer".into(),
+            brief,
+            fork: false,
+            model: Some(provider.into()),
+        },
+        None,
+    )
+    .await
 }
 
 async fn spawn_agent(
@@ -779,47 +858,117 @@ async fn spawn_agent(
     }
     let registry = app.engine.native_registry();
     let managed = registry.get(source).ok();
-    let selected_tools=profile.as_ref().and_then(|p|p.tools.clone());
+    let selected_tools = profile.as_ref().and_then(|p| p.tools.clone());
     if managed.is_none() && selected_tools.is_some() {
         return Err("A tool-restricted profile requires a managed Pi session.".into());
     }
-    let mut tools=selected_tools;
-    if managed.is_some() && matches!(kind,"planner"|"explore"|"web-fetch"|"reviewer") {
-        let mut allowed:Vec<String>=["read","ls","grep","find","list_agents","read_memory","notebook_list","inspect_project","project_roots","background_list","background_output","cron_list","artifact_list","artifact_open","watch_list","verdict_show","version_reservations","cluster_inventory","continue_lane"].into_iter().map(str::to_owned).collect();
-        if kind=="web-fetch"{allowed.push("public_page".into())}
-        if kind=="reviewer"{allowed.push("review_record".into())}
-        if let Some(custom)=tools{allowed.retain(|name|custom.contains(name))}
-        tools=Some(allowed);
+    let mut tools = selected_tools;
+    if managed.is_some() && matches!(kind, "planner" | "explore" | "web-fetch" | "reviewer") {
+        let mut allowed: Vec<String> = [
+            "read",
+            "ls",
+            "grep",
+            "find",
+            "list_agents",
+            "read_memory",
+            "notebook_list",
+            "inspect_project",
+            "project_roots",
+            "background_list",
+            "background_output",
+            "cron_list",
+            "artifact_list",
+            "artifact_open",
+            "watch_list",
+            "verdict_show",
+            "version_reservations",
+            "cluster_inventory",
+            "continue_lane",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        if kind == "web-fetch" {
+            allowed.push("public_page".into())
+        }
+        if kind == "reviewer" {
+            allowed.push("review_record".into())
+        }
+        if let Some(custom) = tools {
+            allowed.retain(|name| custom.contains(name))
+        }
+        tools = Some(allowed);
     }
     if managed.is_some() {
-        let inherited=registry.directory(source).map_err(|e|e.to_string())?.join("allowed-tools.json");
+        let inherited = registry
+            .directory(source)
+            .map_err(|e| e.to_string())?
+            .join("allowed-tools.json");
         match std::fs::read(inherited) {
-            Ok(bytes)=>{
-                let parent_tools: Vec<String>=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-                tools=Some(match tools { Some(mut selected)=>{selected.retain(|name|parent_tools.contains(name));selected},None=>parent_tools });
-            },
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-            Err(e)=>return Err(e.to_string()),
+            Ok(bytes) => {
+                let parent_tools: Vec<String> =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                tools = Some(match tools {
+                    Some(mut selected) => {
+                        selected.retain(|name| parent_tools.contains(name));
+                        selected
+                    }
+                    None => parent_tools,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
-    let review_project=brief.team_review.as_ref().map(|scope|data.projects.iter().find(|project|project.id==scope.target_project && !project.archived && project.backup_folder.is_none()).cloned().ok_or("The review project is unavailable")).transpose()?;
-    if review_project.is_some() && brief.isolated {return Err("A team reviewer uses the task's existing project folder.".into());}
-    let mut pending_worktree=None;
-    let isolated_project=if brief.isolated {
-        let native=managed.as_ref().ok_or("Open a managed Pi session to create a Git worktree.")?;
-        let mut project=data.projects.iter().find(|p|Some(&p.id)==parent.project_id.as_ref()&&!p.archived)
-            .cloned().ok_or("Parent project is unavailable.")?;
-        let checkout=super::project::agent_worktree(&native.cwd,&app.runtime).await?;
-        project.id=uuid::Uuid::new_v4().to_string();
-        project.name=format!("{} · {}",project.name,brief.name.trim());
-        project.root=checkout.path.to_string_lossy().into_owned();
-        pending_worktree=Some(checkout);
+    let review_project = brief
+        .team_review
+        .as_ref()
+        .map(|scope| {
+            data.projects
+                .iter()
+                .find(|project| {
+                    project.id == scope.target_project
+                        && !project.archived
+                        && project.backup_folder.is_none()
+                })
+                .cloned()
+                .ok_or("The review project is unavailable")
+        })
+        .transpose()?;
+    if review_project.is_some() && brief.isolated {
+        return Err("A team reviewer uses the task's existing project folder.".into());
+    }
+    let mut pending_worktree = None;
+    let isolated_project = if brief.isolated {
+        let native = managed
+            .as_ref()
+            .ok_or("Open a managed Pi session to create a Git worktree.")?;
+        let mut project = data
+            .projects
+            .iter()
+            .find(|p| Some(&p.id) == parent.project_id.as_ref() && !p.archived)
+            .cloned()
+            .ok_or("Parent project is unavailable.")?;
+        let checkout = super::project::agent_worktree(&native.cwd, &app.runtime).await?;
+        project.id = uuid::Uuid::new_v4().to_string();
+        project.name = format!("{} · {}", project.name, brief.name.trim());
+        project.root = checkout.path.to_string_lossy().into_owned();
+        pending_worktree = Some(checkout);
         project.version_reservations.clear();
         project.extra_roots.clear();
         Some(project)
-    } else {None};
-    let child_project=isolated_project.as_ref().or(review_project.as_ref()).map(|p|p.id.clone()).or_else(||parent.project_id.clone());
-    let worktree=isolated_project.as_ref().or(review_project.as_ref()).map(|p|std::path::Path::new(&p.root));
+    } else {
+        None
+    };
+    let child_project = isolated_project
+        .as_ref()
+        .or(review_project.as_ref())
+        .map(|p| p.id.clone())
+        .or_else(|| parent.project_id.clone());
+    let worktree = isolated_project
+        .as_ref()
+        .or(review_project.as_ref())
+        .map(|p| std::path::Path::new(&p.root));
     let id = if let Some(ref native) = managed {
         let id = if brief.fork {
             let history = registry.entries(source).map_err(|e| e.to_string())?;
@@ -828,42 +977,87 @@ async fn spawn_agent(
                 .and_then(|e| e["id"].as_str())
                 .ok_or("The parent has no native history to fork")?;
             app.engine
-                .session_history_for_worktree(&native.cwd, source, json!({"action":"fork","entry":leaf}),worktree)
+                .session_history_for_worktree(
+                    &native.cwd,
+                    source,
+                    json!({"action":"fork","entry":leaf}),
+                    worktree,
+                )
                 .await?["session"]
                 .as_str()
                 .ok_or("Pi did not return its fork identity")?
                 .to_owned()
-        } else if let Some(stable)=brief.stable_id {
-            registry.ensure_session(&stable.to_string(),worktree.unwrap_or(&native.cwd)).map_err(|e|e.to_string())?.id
+        } else if let Some(stable) = brief.stable_id {
+            registry
+                .ensure_session(&stable.to_string(), worktree.unwrap_or(&native.cwd))
+                .map_err(|e| e.to_string())?
+                .id
         } else {
-            registry.create(worktree.unwrap_or(&native.cwd)).map_err(|e| e.to_string())?.id
+            registry
+                .create(worktree.unwrap_or(&native.cwd))
+                .map_err(|e| e.to_string())?
+                .id
         };
-        if let Some(exact)=profile.as_ref().and_then(|p|p.exact_model.as_ref()){
-            let provider=brief.model.as_deref().or_else(||profile.as_ref().and_then(|p|p.model.as_deref())).unwrap_or(&parent.model);
-            super::continuity::atomic(&registry.directory(&id).map_err(|e|e.to_string())?.join("agent-model.json"),&serde_json::to_vec(&(provider,exact)).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        if let Some(exact) = profile.as_ref().and_then(|p| p.exact_model.as_ref()) {
+            let provider = brief
+                .model
+                .as_deref()
+                .or_else(|| profile.as_ref().and_then(|p| p.model.as_deref()))
+                .unwrap_or(&parent.model);
+            super::continuity::atomic(
+                &registry
+                    .directory(&id)
+                    .map_err(|e| e.to_string())?
+                    .join("agent-model.json"),
+                &serde_json::to_vec(&(provider, exact)).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
         }
-        if let Some(restrictions)=&tools {
-            super::continuity::atomic(&registry.directory(&id).map_err(|e|e.to_string())?.join("allowed-tools.json"),&serde_json::to_vec(restrictions).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        if let Some(restrictions) = &tools {
+            super::continuity::atomic(
+                &registry
+                    .directory(&id)
+                    .map_err(|e| e.to_string())?
+                    .join("allowed-tools.json"),
+                &serde_json::to_vec(restrictions).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
         }
         registry
             .bind_project(&id, child_project.as_deref().ok_or("Missing project")?)
             .map_err(|e| e.to_string())?;
-        if let Some(scope)=&brief.team_review {
-            if scope.reviewer!=id {return Err("Review session identity changed.".into());}
-            super::continuity::atomic(&registry.directory(&id).map_err(|e|e.to_string())?.join("team-review.json"),&serde_json::to_vec(scope).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        if let Some(scope) = &brief.team_review {
+            if scope.reviewer != id {
+                return Err("Review session identity changed.".into());
+            }
+            super::continuity::atomic(
+                &registry
+                    .directory(&id)
+                    .map_err(|e| e.to_string())?
+                    .join("team-review.json"),
+                &serde_json::to_vec(scope).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
         }
         id
     } else {
         uuid::Uuid::new_v4().to_string()
     };
-    if brief.isolated {registry.link_worktree(&id,source).map_err(|e|e.to_string())?;}
+    if brief.isolated {
+        registry
+            .link_worktree(&id, source)
+            .map_err(|e| e.to_string())?;
+    }
     let mut child = super::new_chat(id.clone(), child_project);
     child.title = brief.name.trim().into();
     child.custom_title = true;
-    child.agent_parent=Some(source.into());
-    child.agent_kind=Some(kind.into());
+    child.agent_parent = Some(source.into());
+    child.agent_kind = Some(kind.into());
     child.role = tiller_core::SessionRole::Lane;
-    child.model = brief.model.or_else(||profile.as_ref().and_then(|p|p.model.clone())).unwrap_or_else(|| parent.model.clone());
+    child.model = brief
+        .model
+        .or_else(|| profile.as_ref().and_then(|p| p.model.clone()))
+        .unwrap_or_else(|| parent.model.clone());
     if brief.fork && managed.is_none() {
         child.messages = parent.messages.clone();
         for m in &mut child.messages {
@@ -915,25 +1109,33 @@ async fn spawn_agent(
         None => goal,
     };
     let mut next = data.clone();
-    if let Some(project)=isolated_project {next.projects.push(project);}
+    if let Some(project) = isolated_project {
+        next.projects.push(project);
+    }
     let lane = next.chats.len();
     next.chats.push(child);
     if managed.is_some() {
-        let key = format!("peer:{}", brief.stable_id.unwrap_or_else(uuid::Uuid::new_v4));
+        let key = format!(
+            "peer:{}",
+            brief.stable_id.unwrap_or_else(uuid::Uuid::new_v4)
+        );
         let history = registry.entries(source).map_err(|e| e.to_string())?;
         let entry = history.last().and_then(|e| e["id"].as_str());
         persist(app, &mut next).map_err(|_| "Could not save the new lane")?;
-        if let Some(checkout)=&mut pending_worktree {checkout.publish();}
+        if let Some(checkout) = &mut pending_worktree {
+            checkout.publish();
+        }
         *data = next;
         drop(data);
-        let mut delivery=json!({"assignment":true,"allow_review_edits":mode=="Build",
+        let mut delivery = json!({"assignment":true,"allow_review_edits":mode=="Build",
             "role":kind,"notify_when_idle":true,"sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000});
-        if mode=="Build" {
-            let target=registry.get(&id).map_err(|e|e.to_string())?;
-            delivery["authority"]=json!({"root":target.cwd,"scope":"reviewed_edits","origin":entry.unwrap_or(&key)});
+        if mode == "Build" {
+            let target = registry.get(&id).map_err(|e| e.to_string())?;
+            delivery["authority"] =
+                json!({"root":target.cwd,"scope":"reviewed_edits","origin":entry.unwrap_or(&key)});
         }
         registry
-            .enqueue_with(&id,&key,source,entry,&goal,delivery,false)
+            .enqueue_with(&id, &key, source, entry, &goal, delivery, false)
             .map_err(|e| e.to_string())?;
         app.native_views
             .lock()
@@ -993,7 +1195,16 @@ pub(super) async fn assign_lane(
 ) -> ResultJson {
     origin(&app, &headers)?;
     if app.engine.native_registry().get(&source).is_ok() {
-        return super::native_sessions::send_from_directory(&app,&source,&task.lane_id,task.goal.trim(),true,Some(task.mode.as_str()),None).await;
+        return super::native_sessions::send_from_directory(
+            &app,
+            &source,
+            &task.lane_id,
+            task.goal.trim(),
+            true,
+            Some(task.mode.as_str()),
+            None,
+        )
+        .await;
     }
     let options = RunOptions {
         provider: String::new(),
@@ -1155,7 +1366,16 @@ pub(super) async fn send_direct(
     }
     let registry = app.engine.native_registry();
     if input.run_id.is_none() && registry.get(&source).is_ok() {
-        return super::native_sessions::send_from_directory(&app,&source,&input.chat_id,input.question.trim(),input.notify_when_idle,None,input.reply_to.as_deref()).await;
+        return super::native_sessions::send_from_directory(
+            &app,
+            &source,
+            &input.chat_id,
+            input.question.trim(),
+            input.notify_when_idle,
+            None,
+            input.reply_to.as_deref(),
+        )
+        .await;
     }
     let (id, _, waiting) = begin_exchange(
         &app,

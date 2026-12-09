@@ -522,79 +522,224 @@ mod delivery_tests {
         let registry = tiller_native_sessions::Registry::at(runtime.path());
         let session = registry.create(project.path()).unwrap();
         let chat = super::super::new_chat(session.id.clone(), Some("p".into()));
-        let project_record: tiller_core::Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let project_record: tiller_core::Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         // The stand-in records process launch; it does not contact a model provider.
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, super::super::fake_model_and_wake_script("headless-started")).unwrap();
-        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
-        let runner = super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("headless-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
+        let runner =
+            super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi))
+                .unwrap();
         let app = &runner.app;
-        assert_eq!(app.engine.resolve_subscription_model("GPT", None, None).await.unwrap(), "fixture-gpt");
+        assert_eq!(
+            app.engine
+                .resolve_subscription_model("GPT", None, None)
+                .await
+                .unwrap(),
+            "fixture-gpt"
+        );
         listen(app);
-        let task = app.background.manager.launch_with(LaunchRequest { chat_id: session.id.clone(), project_dir: project.path().to_path_buf(), script: "printf completed".into() }, |_| {
-            let mut command = tokio::process::Command::new("/bin/sh"); command.args(["-c", "printf completed"]); command
-        }).await.unwrap();
-        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(format!("background:{}.json", task.task_id));
+        let task = app
+            .background
+            .manager
+            .launch_with(
+                LaunchRequest {
+                    chat_id: session.id.clone(),
+                    project_dir: project.path().to_path_buf(),
+                    script: "printf completed".into(),
+                },
+                |_| {
+                    let mut command = tokio::process::Command::new("/bin/sh");
+                    command.args(["-c", "printf completed"]);
+                    command
+                },
+            )
+            .await
+            .unwrap();
+        let mailbox = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join(format!("background:{}.json", task.task_id));
         timeout(Duration::from_secs(5), async {
-            while !mailbox.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.unwrap();
+            while !mailbox.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
         let started = project.path().join("headless-started");
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("completion should wake the session even when no UI tab is visible");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("completion should wake the session even when no UI tab is visible");
         assert_eq!(fs::read_to_string(&started).unwrap(), "headless");
         fs::remove_file(&started).unwrap();
-        *app.operations.lock().unwrap() = serde_json::from_value(json!({"halted":true,"until":null,"quiet":null,"reason":"test hold"})).unwrap();
+        *app.operations.lock().unwrap() = serde_json::from_value(
+            json!({"halted":true,"until":null,"quiet":null,"reason":"test hold"}),
+        )
+        .unwrap();
         // A task can finish after a hold starts; its result is queued, but no writer starts.
-        let second = app.background.manager.launch_with(LaunchRequest { chat_id: session.id.clone(), project_dir: project.path().to_path_buf(), script: "printf completed".into() }, |_| {
-            let mut command = tokio::process::Command::new("/bin/sh"); command.args(["-c", "printf completed"]); command
-        }).await.unwrap();
-        let held_mail = registry.directory(&session.id).unwrap().join("mail").join(format!("background:{}.json", second.task_id));
+        let second = app
+            .background
+            .manager
+            .launch_with(
+                LaunchRequest {
+                    chat_id: session.id.clone(),
+                    project_dir: project.path().to_path_buf(),
+                    script: "printf completed".into(),
+                },
+                |_| {
+                    let mut command = tokio::process::Command::new("/bin/sh");
+                    command.args(["-c", "printf completed"]);
+                    command
+                },
+            )
+            .await
+            .unwrap();
+        let held_mail = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join(format!("background:{}.json", second.task_id));
         timeout(Duration::from_secs(5), async {
-            while !held_mail.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.unwrap();
+            while !held_mail.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
-        assert!(!started.exists(), "a global hold must prevent the headless writer from starting");
-        *app.operations.lock().unwrap() = serde_json::from_value(json!({"halted":false,"until":null,"quiet":null,"reason":""})).unwrap();
+        assert!(
+            !started.exists(),
+            "a global hold must prevent the headless writer from starting"
+        );
+        *app.operations.lock().unwrap() =
+            serde_json::from_value(json!({"halted":false,"until":null,"quiet":null,"reason":""}))
+                .unwrap();
         super::super::native_sessions::resume_mail(app).await;
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("queued completions should wake when the hold is lifted");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("queued completions should wake when the hold is lifted");
     }
 
     #[tokio::test]
-    async fn completion_is_not_delivered_until_it_is_journaled_and_retries_after_storage_recovers() {
+    async fn completion_is_not_delivered_until_it_is_journaled_and_retries_after_storage_recovers()
+    {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let registry = tiller_native_sessions::Registry::at(runtime.path());
         let session = registry.create(project.path()).unwrap();
         let chat = super::super::new_chat(session.id.clone(), None);
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], ..Workbench::default() }).unwrap();
-        let pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
-        let runner = super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/missing/node".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            super::super::Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi))
+                .unwrap();
         let app = &runner.app;
         let pending = &app.background.pending;
         fs::remove_dir(pending).unwrap();
         fs::write(pending, b"temporarily unavailable").unwrap();
         listen(app);
-        let task = app.background.manager.launch_with(LaunchRequest { chat_id: session.id.clone(), project_dir: project.path().to_path_buf(), script: "printf completed".into() }, |_| {
-            let mut command = tokio::process::Command::new("/bin/sh");
-            command.args(["-c", "printf completed"]); command
-        }).await.unwrap();
-        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(format!("background:{}.json", task.task_id));
+        let task = app
+            .background
+            .manager
+            .launch_with(
+                LaunchRequest {
+                    chat_id: session.id.clone(),
+                    project_dir: project.path().to_path_buf(),
+                    script: "printf completed".into(),
+                },
+                |_| {
+                    let mut command = tokio::process::Command::new("/bin/sh");
+                    command.args(["-c", "printf completed"]);
+                    command
+                },
+            )
+            .await
+            .unwrap();
+        let mailbox = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join(format!("background:{}.json", task.task_id));
         timeout(Duration::from_secs(5), async {
             loop {
-                if app.background.manager.list(&session.id).await.iter().any(|task| !matches!(task.phase, tiller_background_tasks::TaskPhase::Starting | tiller_background_tasks::TaskPhase::Running)) { break; }
+                if app
+                    .background
+                    .manager
+                    .list(&session.id)
+                    .await
+                    .iter()
+                    .any(|task| {
+                        !matches!(
+                            task.phase,
+                            tiller_background_tasks::TaskPhase::Starting
+                                | tiller_background_tasks::TaskPhase::Running
+                        )
+                    })
+                {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(1250)).await;
-        assert!(!mailbox.exists(), "a completion must not be acknowledged before its journal is durable");
-        fs::remove_file(pending).unwrap(); fs::create_dir(pending).unwrap();
+        assert!(
+            !mailbox.exists(),
+            "a completion must not be acknowledged before its journal is durable"
+        );
+        fs::remove_file(pending).unwrap();
+        fs::create_dir(pending).unwrap();
         timeout(Duration::from_secs(5), async {
-            while !mailbox.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.unwrap();
+            while !mailbox.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
         let delivery: Value = serde_json::from_slice(&fs::read(&mailbox).unwrap()).unwrap();
         assert_eq!(delivery["target"], session.id);
         assert!(delivery["text"].as_str().unwrap().contains("passed"));

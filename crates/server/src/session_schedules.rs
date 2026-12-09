@@ -172,7 +172,14 @@ async fn tick(app: &Arc<App>, now: i64) {
         let Ok(store) = Scheduler::open(path) else {
             continue;
         };
-        let busy=app.engine.native_registry().get(&id).is_ok() && app.engine.native_registry().owner(&id).ok().flatten().is_some_and(|o|o["busy"]==true);
+        let busy = app.engine.native_registry().get(&id).is_ok()
+            && app
+                .engine
+                .native_registry()
+                .owner(&id)
+                .ok()
+                .flatten()
+                .is_some_and(|o| o["busy"] == true);
         let Ok(Some(delivery)) = store.claim_due(now, !busy, 60_000) else {
             continue;
         };
@@ -228,7 +235,9 @@ pub(super) fn start(app: &Arc<App>) {
             let held = super::operations::held(&app).is_some();
             if previously_held && !held {
                 super::native_sessions::resume_mail(&app).await;
-                if !first_tick { super::operations::alert(&app, "The dispatch hold ended."); }
+                if !first_tick {
+                    super::operations::alert(&app, "The dispatch hold ended.");
+                }
                 super::schedule(app.clone()).await;
             }
             first_tick = false;
@@ -321,7 +330,8 @@ async fn wake_managers(app: &Arc<App>) {
             },
             true,
         )
-        .await.is_ok();
+        .await
+        .is_ok();
         if delivered && app.engine.native_registry().get(&chat).is_ok() {
             super::native_sessions::wake_addressed(app, &chat).await;
         }
@@ -342,21 +352,57 @@ mod delivery_tests {
         let session = registry.create(project.path()).unwrap();
         let mut chat = new_chat(session.id.clone(), Some("p".into()));
         chat.role = tiller_core::SessionRole::Manager;
-        add_message(&mut chat, "Tiller", "Lane finished the fixture.", Some("fixture-run".into()));
+        add_message(
+            &mut chat,
+            "Tiller",
+            "Lane finished the fixture.",
+            Some("fixture-run".into()),
+        );
         chat.messages.last_mut().unwrap().assignment_status = Some("completed".into());
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, super::super::fake_model_and_wake_script("manager-started")).unwrap();
-        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("manager-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         wake_managers(&runner.app).await;
-        let mailbox = registry.directory(&session.id).unwrap().join("mail").join("assignment:fixture-run:0.json");
-        assert!(mailbox.is_file(), "the status should reach the manager mailbox");
+        let mailbox = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join("assignment:fixture-run:0.json");
+        assert!(
+            mailbox.is_file(),
+            "the status should reach the manager mailbox"
+        );
         let started = project.path().join("manager-started");
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("the status should wake the manager");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the status should wake the manager");
         assert_eq!(fs::read_to_string(started).unwrap(), "headless");
     }
 
@@ -366,8 +412,12 @@ mod delivery_tests {
         let chat = new_chat("schedule-test".into(), None);
         store(
             &runtime.path().join("state.json"),
-            &Workbench { chats: vec![chat], ..Workbench::default() },
-        ).unwrap();
+            &Workbench {
+                chats: vec![chat],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let pi = PiRuntime {
             node: "/bin/false".into(),
             cli: "/nonexistent".into(),
@@ -382,7 +432,8 @@ mod delivery_tests {
             Path("schedule-test".into()),
             headers,
             Json(Edit::Delete { id: Uuid::new_v4() }),
-        ).await;
+        )
+        .await;
         assert_eq!(result.unwrap_err().0, StatusCode::NOT_FOUND);
     }
 
@@ -393,24 +444,62 @@ mod delivery_tests {
         let registry = tiller_native_sessions::Registry::at(runtime.path());
         let session = registry.create(project.path()).unwrap();
         let chat = new_chat(session.id.clone(), Some("p".into()));
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         // This stand-in records the local process launch and does not call a model provider.
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, super::super::fake_model_and_wake_script("schedule-started")).unwrap();
-        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("schedule-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let app = &runner.app;
         let scheduler = Scheduler::open(folder(app, &session.id)).unwrap();
         let start = evidence_now() as i64;
-        scheduler.create(NewSchedule { cron: "@every 30s".into(), prompt: "Check the work".into(), timezone: Some("UTC".into()), recurring: true, expires_after_days: Some(1) }, start).unwrap();
+        scheduler
+            .create(
+                NewSchedule {
+                    cron: "@every 30s".into(),
+                    prompt: "Check the work".into(),
+                    timezone: Some("UTC".into()),
+                    recurring: true,
+                    expires_after_days: Some(1),
+                },
+                start,
+            )
+            .unwrap();
         tick(app, start + 31_000).await;
         let mailbox = registry.directory(&session.id).unwrap().join("mail");
-        assert!(mailbox.is_dir(), "the due schedule must be delivered to the session mailbox");
+        assert!(
+            mailbox.is_dir(),
+            "the due schedule must be delivered to the session mailbox"
+        );
         let started = project.path().join("schedule-started");
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("the due schedule should wake the session without a visible tab");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the due schedule should wake the session without a visible tab");
         assert_eq!(fs::read_to_string(started).unwrap(), "headless");
     }
 }

@@ -61,7 +61,9 @@ pub struct Limits {
     pub smaller_models: BTreeMap<String, Model>,
     pub timezone: String,
 }
-fn default_manager_check_seconds() -> u32 { 300 }
+fn default_manager_check_seconds() -> u32 {
+    300
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Environment {
@@ -119,8 +121,11 @@ impl Model {
 }
 impl LaneSpec {
     pub fn validate(&self) -> Result<(), String> {
-        if !text(&self.name, 96) || self.scope.len() > 4000 || self.daily_tokens == 0
-            || self.project_id.as_deref().is_some_and(|id| !text(id, 256)) {
+        if !text(&self.name, 96)
+            || self.scope.len() > 4000
+            || self.daily_tokens == 0
+            || self.project_id.as_deref().is_some_and(|id| !text(id, 256))
+        {
             return Err("Invalid lane name, scope or token limit".into());
         }
         if self.environment == Environment::Docker
@@ -154,7 +159,9 @@ impl TeamSpec {
     /// Unset lane limits inherit the explicit team budget, rather than a fabricated preset.
     pub fn inherit_lane_budgets(&mut self) {
         for lane in &mut self.lanes {
-            if lane.daily_tokens==0 {lane.daily_tokens=self.limits.daily_tokens;}
+            if lane.daily_tokens == 0 {
+                lane.daily_tokens = self.limits.daily_tokens;
+            }
         }
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -165,7 +172,10 @@ impl TeamSpec {
             || self.limits.timezone.parse::<Tz>().is_err()
             || self.lanes.len() > 100
         {
-            return Err("Invalid name, manager check interval, token budget, time zone or lane count".into());
+            return Err(
+                "Invalid name, manager check interval, token budget, time zone or lane count"
+                    .into(),
+            );
         }
         for (provider, model) in &self.limits.smaller_models {
             model.validate()?;

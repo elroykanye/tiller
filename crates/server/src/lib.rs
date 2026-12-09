@@ -15,24 +15,24 @@ mod hooks;
 mod image_reference;
 mod integration_reference;
 mod ledger;
-mod project_gate;
-mod native_protocol;
 mod native_live;
-mod npm_dependencies;
+mod native_protocol;
 mod native_sessions;
 mod notebook;
+mod npm_dependencies;
 mod operations;
-mod pa_recommendations;
-mod personal_assistant;
 mod outbox;
+mod pa_recommendations;
 mod pdf_reference;
+mod personal_assistant;
 mod phone;
 mod pi_context;
 mod pi_project_options;
 mod pi_runtime;
 mod project;
-mod project_roots;
+mod project_gate;
 mod project_inspector;
+mod project_roots;
 mod record_paths;
 mod records_sync;
 mod release_verdict;
@@ -40,14 +40,14 @@ mod reviewer_receipts;
 mod routing;
 mod run_inputs;
 mod run_queue;
-mod session_schedules;
 mod script_connectors;
-mod teams;
-mod team_links;
-mod team_streams;
-mod team_pulls;
-mod team_visual;
+mod session_schedules;
 mod shell;
+mod team_links;
+mod team_pulls;
+mod team_streams;
+mod team_visual;
+mod teams;
 mod verification;
 mod watchers;
 mod workspace_backup;
@@ -94,7 +94,9 @@ type ResultJson = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 #[cfg(test)]
 fn fake_model_and_wake_script(marker: &str) -> String {
-    format!("case \" $* \" in *' --no-session '*) read -r line; printf '%s\\n' '{{\"type\":\"response\",\"id\":\"1\",\"command\":\"get_available_models\",\"success\":true,\"data\":{{\"models\":[{{\"provider\":\"openai-codex\",\"id\":\"fixture-gpt\"}},{{\"provider\":\"claude-code-cli\",\"id\":\"fixture-claude\"}}]}}}}';; *) printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/{marker}\";; esac\n")
+    format!(
+        "case \" $* \" in *' --no-session '*) read -r line; printf '%s\\n' '{{\"type\":\"response\",\"id\":\"1\",\"command\":\"get_available_models\",\"success\":true,\"data\":{{\"models\":[{{\"provider\":\"openai-codex\",\"id\":\"fixture-gpt\"}},{{\"provider\":\"claude-code-cli\",\"id\":\"fixture-claude\"}}]}}}}';; *) printf '%s' \"$TILLER_NATIVE_SURFACE\" > \"$PWD/{marker}\";; esac\n"
+    )
 }
 
 struct App {
@@ -130,7 +132,7 @@ struct App {
     outbox_update: Mutex<()>,
     remote: Mutex<Option<phone::Remote>>,
     update_state: Mutex<Value>,
-    update_cache: Mutex<Option<(std::time::Instant,Value)>>,
+    update_cache: Mutex<Option<(std::time::Instant, Value)>>,
     operations: SyncMutex<operations::Policy>,
     operations_update: Mutex<()>,
     applying: Mutex<()>,
@@ -232,86 +234,209 @@ fn model(value: &str) -> bool {
     matches!(value, "GPT" | "Claude")
 }
 fn pi_provider(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 fn provider_namespace(provider: &str) -> &str {
-    match provider { "GPT" => "openai-codex", "Claude" => "claude-code-cli", other => other }
+    match provider {
+        "GPT" => "openai-codex",
+        "Claude" => "claude-code-cli",
+        other => other,
+    }
 }
 
 #[derive(Deserialize)]
-struct JiraBoardQuery { jql: String, next: Option<String> }
-async fn jira_board(State(app): State<Arc<App>>, Query(query): Query<JiraBoardQuery>) -> ResultJson {
-    let board=app.integrations.jira_board(&query.jql,query.next.as_deref()).await
-        .map_err(|reason|error(StatusCode::BAD_REQUEST,reason))?;
+struct JiraBoardQuery {
+    jql: String,
+    next: Option<String>,
+}
+async fn jira_board(
+    State(app): State<Arc<App>>,
+    Query(query): Query<JiraBoardQuery>,
+) -> ResultJson {
+    let board = app
+        .integrations
+        .jira_board(&query.jql, query.next.as_deref())
+        .await
+        .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?;
     Ok(Json(board))
 }
 
 async fn get_update(State(app): State<Arc<App>>) -> ResultJson {
-    let stale=app.runtime.join("updates");
-    if fs::symlink_metadata(&stale).is_ok_and(|m|m.is_dir()) {cleanup_stale_updates(&stale);}
-    let mut cache=app.update_cache.lock().await;
-    let mut value=if let Some((_,value))=cache.as_ref().filter(|(at,_)|at.elapsed()<std::time::Duration::from_secs(900)) {value.clone()} else {
-        let value=app.integrations.latest_tiller_release(env!("CARGO_PKG_VERSION")).await.map_err(|reason|error(StatusCode::BAD_GATEWAY,reason))?;
-        *cache=Some((std::time::Instant::now(),value.clone()));value
+    let stale = app.runtime.join("updates");
+    if fs::symlink_metadata(&stale).is_ok_and(|m| m.is_dir()) {
+        cleanup_stale_updates(&stale);
+    }
+    let mut cache = app.update_cache.lock().await;
+    let mut value = if let Some((_, value)) = cache
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(900))
+    {
+        value.clone()
+    } else {
+        let value = app
+            .integrations
+            .latest_tiller_release(env!("CARGO_PKG_VERSION"))
+            .await
+            .map_err(|reason| error(StatusCode::BAD_GATEWAY, reason))?;
+        *cache = Some((std::time::Instant::now(), value.clone()));
+        value
     };
     drop(cache);
-    value["install"]=app.update_state.lock().await.clone();
+    value["install"] = app.update_state.lock().await.clone();
     Ok(Json(value))
 }
-fn cleanup_stale_updates(root:&FsPath) {
-    let Ok(entries)=fs::read_dir(root) else {return};
+fn cleanup_stale_updates(root: &FsPath) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
     for entry in entries.flatten() {
-        let name=entry.file_name();let Some(name)=name.to_str() else {continue};
-        if !name.starts_with("update-"){continue;}
-        let Ok(kind)=entry.file_type() else {continue};if !kind.is_dir(){continue;}
-        if entry.metadata().ok().and_then(|m|m.modified().ok()).and_then(|m|m.elapsed().ok()).is_some_and(|age|age>std::time::Duration::from_secs(86400)) {let _=fs::remove_dir_all(entry.path());}
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("update-") {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        if entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(86400))
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UpdateAction {action:String}
-async fn install_update(State(app):State<Arc<App>>,headers:HeaderMap,Json(input):Json<UpdateAction>)->ResultJson {
-    origin(&app,&headers)?;
-    if input.action!="install" {return Err(error(StatusCode::BAD_REQUEST,"Choose install."));}
-    let mut state=app.update_state.lock().await;
-    if matches!(state["state"].as_str(),Some("checking"|"downloading"|"installing")) {return Err(error(StatusCode::CONFLICT,"An update is already in progress."));}
-    if !FsPath::new("/usr/bin/pkexec").is_file() || !FsPath::new("/usr/bin/apt-get").is_file() || !FsPath::new("/usr/bin/dpkg-deb").is_file() {
-        return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Installing updates requires the system package manager and graphical authorization."));
+struct UpdateAction {
+    action: String,
+}
+async fn install_update(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateAction>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if input.action != "install" {
+        return Err(error(StatusCode::BAD_REQUEST, "Choose install."));
     }
-    *state=json!({"state":"checking"});drop(state);
+    let mut state = app.update_state.lock().await;
+    if matches!(
+        state["state"].as_str(),
+        Some("checking" | "downloading" | "installing")
+    ) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "An update is already in progress.",
+        ));
+    }
+    if !FsPath::new("/usr/bin/pkexec").is_file()
+        || !FsPath::new("/usr/bin/apt-get").is_file()
+        || !FsPath::new("/usr/bin/dpkg-deb").is_file()
+    {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Installing updates requires the system package manager and graphical authorization.",
+        ));
+    }
+    *state = json!({"state":"checking"});
+    drop(state);
     tokio::spawn(async move {
-        let result=run_update(&app).await;
-        *app.update_state.lock().await=match result {Ok(())=>json!({"state":"installed","message":"Update installed. Restart Tiller to use it."}),Err(reason)=>json!({"state":"error","message":reason})};
+        let result = run_update(&app).await;
+        *app.update_state.lock().await = match result {
+            Ok(()) => {
+                json!({"state":"installed","message":"Update installed. Restart Tiller to use it."})
+            }
+            Err(reason) => json!({"state":"error","message":reason}),
+        };
     });
     Ok(Json(json!({"started":true,"state":"checking"})))
 }
-async fn run_update(app:&App)->Result<(),String> {
-    use std::os::unix::fs::{DirBuilderExt,PermissionsExt};
-    let arch=match std::env::consts::ARCH {"x86_64"=>"amd64","aarch64"=>"arm64",_=>return Err("This architecture has no Tiller package.".into())};
-    let asset=app.integrations.tiller_update_asset(arch).await?;
-    let current=semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_|"Invalid installed version.")?;
-    let latest=semver::Version::parse(&asset.version).map_err(|_|"The latest release has an invalid version.")?;
-    if latest<=current {return Err("The installed version is already up to date.".into());}
-    let root=app.runtime.join("updates");fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).map_err(|_|"Could not create the private update folder.")?;
-    let meta=fs::symlink_metadata(&root).map_err(|_|"Could not inspect the update folder.")?;
-    if !meta.is_dir() || meta.permissions().mode()&0o077!=0  {return Err("The update folder is not private.".into());}
+async fn run_update(app: &App) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => return Err("This architecture has no Tiller package.".into()),
+    };
+    let asset = app.integrations.tiller_update_asset(arch).await?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|_| "Invalid installed version.")?;
+    let latest = semver::Version::parse(&asset.version)
+        .map_err(|_| "The latest release has an invalid version.")?;
+    if latest <= current {
+        return Err("The installed version is already up to date.".into());
+    }
+    let root = app.runtime.join("updates");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .map_err(|_| "Could not create the private update folder.")?;
+    let meta = fs::symlink_metadata(&root).map_err(|_| "Could not inspect the update folder.")?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err("The update folder is not private.".into());
+    }
     cleanup_stale_updates(&root);
-    let stage=tempfile::Builder::new().prefix("update-").tempdir_in(&root).map_err(|_|"Could not prepare the update.")?;
-    let package=stage.path().join("tiller.deb");
-    *app.update_state.lock().await=json!({"state":"downloading","version":asset.version});
-    app.integrations.download_tiller_update(&asset,&package).await?;
-    verify_update_package(&package,arch,&asset.version).await?;
-    *app.update_state.lock().await=json!({"state":"installing","version":asset.version});
-    let persistent=stage.keep();
-    let result=tokio::process::Command::new("/usr/bin/pkexec").arg("/usr/bin/apt-get").args(["-y","install","--"]).arg(persistent.join("tiller.deb")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await;
-    let _=fs::remove_dir_all(&persistent);
-    match result {Ok(status) if status.success()=>Ok(()),Ok(_)=>Err("The system package manager did not install the update.".into()),Err(_)=>Err("Could not start the system package manager.".into())}
+    let stage = tempfile::Builder::new()
+        .prefix("update-")
+        .tempdir_in(&root)
+        .map_err(|_| "Could not prepare the update.")?;
+    let package = stage.path().join("tiller.deb");
+    *app.update_state.lock().await = json!({"state":"downloading","version":asset.version});
+    app.integrations
+        .download_tiller_update(&asset, &package)
+        .await?;
+    verify_update_package(&package, arch, &asset.version).await?;
+    *app.update_state.lock().await = json!({"state":"installing","version":asset.version});
+    let persistent = stage.keep();
+    let result = tokio::process::Command::new("/usr/bin/pkexec")
+        .arg("/usr/bin/apt-get")
+        .args(["-y", "install", "--"])
+        .arg(persistent.join("tiller.deb"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    let _ = fs::remove_dir_all(&persistent);
+    match result {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err("The system package manager did not install the update.".into()),
+        Err(_) => Err("Could not start the system package manager.".into()),
+    }
 }
 
-async fn verify_update_package(package:&FsPath,arch:&str,version:&str)->Result<(),String> {
-    for (field,expected) in [("Package","tiller"),("Architecture",arch),("Version",version)] {
-        let output=tokio::time::timeout(std::time::Duration::from_secs(15),tokio::process::Command::new("/usr/bin/dpkg-deb").args(["--field"]).arg(package).arg(field).output()).await.map_err(|_|"Package inspection timed out.")?.map_err(|_|"Could not inspect the release package.")?;
-        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim()!=expected {return Err("The release package identity does not match this computer.".into());}
+async fn verify_update_package(package: &FsPath, arch: &str, version: &str) -> Result<(), String> {
+    for (field, expected) in [
+        ("Package", "tiller"),
+        ("Architecture", arch),
+        ("Version", version),
+    ] {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            tokio::process::Command::new("/usr/bin/dpkg-deb")
+                .args(["--field"])
+                .arg(package)
+                .arg(field)
+                .output(),
+        )
+        .await
+        .map_err(|_| "Package inspection timed out.")?
+        .map_err(|_| "Could not inspect the release package.")?;
+        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != expected {
+            return Err("The release package identity does not match this computer.".into());
+        }
     }
     Ok(())
 }
@@ -320,21 +445,68 @@ mod update_install_tests {
     use super::*;
     #[tokio::test]
     async fn rejects_unknown_action_and_parallel_install_without_launching_processes() {
-        let root=tempfile::tempdir().unwrap();let runner=Runner::open(root.path(),"tiller://app".into()).unwrap();let app=runner.app.clone();
-        let mut headers=HeaderMap::new();headers.insert(header::ORIGIN,"tiller://app".parse().unwrap());
-        let invalid=install_update(State(app.clone()),headers.clone(),Json(UpdateAction{action:"other".into()})).await.unwrap_err();assert_eq!(invalid.0,StatusCode::BAD_REQUEST);
-        *app.update_state.lock().await=json!({"state":"downloading"});
-        let busy=install_update(State(app),headers,Json(UpdateAction{action:"install".into()})).await.unwrap_err();assert_eq!(busy.0,StatusCode::CONFLICT);
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let invalid = install_update(
+            State(app.clone()),
+            headers.clone(),
+            Json(UpdateAction {
+                action: "other".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(invalid.0, StatusCode::BAD_REQUEST);
+        *app.update_state.lock().await = json!({"state":"downloading"});
+        let busy = install_update(
+            State(app),
+            headers,
+            Json(UpdateAction {
+                action: "install".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(busy.0, StatusCode::CONFLICT);
     }
     #[tokio::test]
     async fn inspects_real_debian_package_identity_without_installing_it() {
-        if !FsPath::new("/usr/bin/dpkg-deb").is_file(){return;}
-        let root=tempfile::tempdir().unwrap();let package=root.path().join("fixture");fs::create_dir_all(package.join("DEBIAN")).unwrap();
+        if !FsPath::new("/usr/bin/dpkg-deb").is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("fixture");
+        fs::create_dir_all(package.join("DEBIAN")).unwrap();
         fs::write(package.join("DEBIAN/control"),"Package: tiller\nVersion: 0.2.0\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n").unwrap();
-        let archive=root.path().join("fixture.deb");let status=tokio::process::Command::new("/usr/bin/dpkg-deb").arg("--build").arg(package).arg(&archive).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.unwrap();assert!(status.success());
-        assert!(verify_update_package(&archive,"amd64","0.2.0").await.is_ok());
-        assert!(verify_update_package(&archive,"arm64","0.2.0").await.is_err());
-        assert!(verify_update_package(&archive,"amd64","0.3.0").await.is_err());
+        let archive = root.path().join("fixture.deb");
+        let status = tokio::process::Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(package)
+            .arg(&archive)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            verify_update_package(&archive, "amd64", "0.2.0")
+                .await
+                .is_ok()
+        );
+        assert!(
+            verify_update_package(&archive, "arm64", "0.2.0")
+                .await
+                .is_err()
+        );
+        assert!(
+            verify_update_package(&archive, "amd64", "0.3.0")
+                .await
+                .is_err()
+        );
     }
 }
 
@@ -348,7 +520,8 @@ async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn get_pi_models(State(app): State<Arc<App>>) -> ResultJson {
-    let models = app.engine
+    let models = app
+        .engine
         .subscription_models()
         .await
         .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))?;
@@ -383,13 +556,22 @@ async fn get_chat_model_target(
     match app.engine.subscription_models().await {
         Ok(catalog) => {
             let selected = catalog.resolve(&provider, configured.as_deref(), None);
-            let context = selected.as_ref().and_then(|id| catalog.context_labels.get(&format!("{namespace}/{id}"))).cloned();
-            let fallback = configured.as_ref().filter(|requested| selected.as_ref() != Some(*requested));
-            Ok(Json(json!({"model":selected,"requested_model":configured,"fallback_from":fallback,
-                "catalog_context":context,"unavailable_reason":if selected.is_none(){Some("Pi has no available model for this provider.")}else{None}})))
+            let context = selected
+                .as_ref()
+                .and_then(|id| catalog.context_labels.get(&format!("{namespace}/{id}")))
+                .cloned();
+            let fallback = configured
+                .as_ref()
+                .filter(|requested| selected.as_ref() != Some(*requested));
+            Ok(Json(
+                json!({"model":selected,"requested_model":configured,"fallback_from":fallback,
+                "catalog_context":context,"unavailable_reason":if selected.is_none(){Some("Pi has no available model for this provider.")}else{None}}),
+            ))
         }
-        Err(reason) => Ok(Json(json!({"model":null,"requested_model":configured,"fallback_from":null,
-            "catalog_context":null,"unavailable_reason":reason}))),
+        Err(reason) => Ok(Json(
+            json!({"model":null,"requested_model":configured,"fallback_from":null,
+            "catalog_context":null,"unavailable_reason":reason}),
+        )),
     }
 }
 
@@ -509,39 +691,83 @@ async fn set_harness_settings(
 }
 
 /// Build a read-only view of a chat from Pi's current branch without copying its content into Tiller state.
-fn project_chat(chat: &Chat, registry: &tiller_native_sessions::Registry, desktop_jobs: &HashSet<String>) -> Value {
+fn project_chat(
+    chat: &Chat,
+    registry: &tiller_native_sessions::Registry,
+    desktop_jobs: &HashSet<String>,
+) -> Value {
     let mut rendered = serde_json::to_value(chat).unwrap_or_else(|_| json!({}));
     let session = chat.reply_session.as_deref().unwrap_or(&chat.id);
     let owner = registry.owner(session).ok().flatten();
-    let external = matches!(native_sessions::last_writer_surface(registry, session).as_deref(), Some("terminal" | "headless"));
-    if external && owner.as_ref().is_some_and(|o| o["busy"] == true) { rendered["busy"] = json!(true); }
-    if !external && !chat.messages.iter().any(|message| message.native_entry.is_some()) { return rendered; }
-    let Ok(entries) = registry.entries(session) else { return rendered; };
+    let external = matches!(
+        native_sessions::last_writer_surface(registry, session).as_deref(),
+        Some("terminal" | "headless")
+    );
+    if external && owner.as_ref().is_some_and(|o| o["busy"] == true) {
+        rendered["busy"] = json!(true);
+    }
+    if !external
+        && !chat
+            .messages
+            .iter()
+            .any(|message| message.native_entry.is_some())
+    {
+        return rendered;
+    }
+    let Ok(entries) = registry.entries(session) else {
+        return rendered;
+    };
     let mut ancestors = HashSet::new();
-    let mut leaf = entries.iter().rev().find_map(|e| e["id"].as_str().filter(|_| e["type"] != "session"));
+    let mut leaf = entries
+        .iter()
+        .rev()
+        .find_map(|e| e["id"].as_str().filter(|_| e["type"] != "session"));
     for entry in entries.iter().rev() {
         if leaf.is_some() && entry["id"].as_str() == leaf {
             ancestors.insert(leaf.unwrap().to_owned());
             leaf = entry["parentId"].as_str();
         }
     }
-    let branch = entries.into_iter().filter(|e| e["id"].as_str().is_some_and(|id| ancestors.contains(id))).collect::<Vec<_>>();
+    let branch = entries
+        .into_iter()
+        .filter(|e| e["id"].as_str().is_some_and(|id| ancestors.contains(id)))
+        .collect::<Vec<_>>();
     let steps = tiller_providers::live_steps::saved_turn_steps(&branch);
-    let known: HashSet<&str> = chat.messages.iter().filter_map(|message| message.native_entry.as_deref()).collect();
-    let Some(messages) = rendered["messages"].as_array_mut() else { return rendered; };
+    let known: HashSet<&str> = chat
+        .messages
+        .iter()
+        .filter_map(|message| message.native_entry.as_deref())
+        .collect();
+    let Some(messages) = rendered["messages"].as_array_mut() else {
+        return rendered;
+    };
     for (message, rendered) in chat.messages.iter().zip(messages.iter_mut()) {
-        if let Some(work) = message.native_entry.as_deref().and_then(|id| steps.get(id)) { rendered["steps"] = json!(work); }
+        if let Some(work) = message.native_entry.as_deref().and_then(|id| steps.get(id)) {
+            rendered["steps"] = json!(work);
+        }
     }
-    if external && !desktop_jobs.contains(&chat.id)
-        && let Some(start) = native_sessions::external_history_start(chat, &branch) {
+    if external
+        && !desktop_jobs.contains(&chat.id)
+        && let Some(start) = native_sessions::external_history_start(chat, &branch)
+    {
         for entry in branch.iter().skip(start) {
-            let Some(id) = entry["id"].as_str().filter(|id| !known.contains(*id)) else { continue; };
-            if entry["type"] != "message" { continue; }
-            let Some(speaker) = native_sessions::entry_speaker(chat, entry) else { continue; };
+            let Some(id) = entry["id"].as_str().filter(|id| !known.contains(*id)) else {
+                continue;
+            };
+            if entry["type"] != "message" {
+                continue;
+            }
+            let Some(speaker) = native_sessions::entry_speaker(chat, entry) else {
+                continue;
+            };
             let text = native_sessions::entry_text(entry);
-            if text.is_empty() { continue; }
+            if text.is_empty() {
+                continue;
+            }
             let mut row = json!({"native_entry":id,"speaker":speaker,"text":text});
-            if let Some(work) = steps.get(id) { row["steps"] = json!(work); }
+            if let Some(work) = steps.get(id) {
+                row["steps"] = json!(work);
+            }
             messages.push(row);
         }
     }
@@ -564,28 +790,70 @@ async fn state(State(app): State<Arc<App>>) -> Json<Value> {
 async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
     // A project task's Pi turn runs under its run id (run_turn passes the run as the session), and it has no chat job:
     // its live steps are read through the newest run started in this chat (Elroy, 8 Dec: real-time work in tasks).
-    let run_session = app.data.lock().await.runs.iter().rev().find(|run| run.chat_id == id).map(|run| run.id.clone());
+    let run_session = app
+        .data
+        .lock()
+        .await
+        .runs
+        .iter()
+        .rev()
+        .find(|run| run.chat_id == id)
+        .map(|run| run.id.clone());
     let jobs = app.chat_jobs.lock().await;
-    let text = jobs.get(&id).map(|job| job.preview.lock().unwrap_or_else(|error| error.into_inner()).clone());
+    let text = jobs.get(&id).map(|job| {
+        job.preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    });
     let session = jobs.get(&id).and_then(|job| job.live_session.clone());
-    let activity = jobs.get(&id).and_then(|job| job.tool_activity.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let activity = jobs.get(&id).and_then(|job| {
+        job.tool_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    });
     drop(jobs);
     // No chat job: a project task's turn that is live now (its run id is its Pi session), then a terminal-owned Pi.
-    let session = session.or_else(|| run_session.filter(|run| !app.engine.pi_live_steps(run).is_empty() || app.engine.pi_accepts_live_input(run)));
+    let session = session.or_else(|| {
+        run_session.filter(|run| {
+            !app.engine.pi_live_steps(run).is_empty() || app.engine.pi_accepts_live_input(run)
+        })
+    });
     if let Some(session) = session {
         let steering = app.engine.pi_accepts_live_input(&session);
         let retry = app.engine.pi_retry_status(&session);
         let pending = app.engine.pi_pending_input(&session);
         let steps = app.engine.pi_live_steps(&session);
-        return Json(json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}));
+        return Json(
+            json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}),
+        );
     }
-    let session = app.data.lock().await.chats.iter().find(|chat| chat.id == id)
-        .map(|chat| chat.reply_session.clone().unwrap_or_else(|| chat.id.clone()));
-    let work = session.as_ref().and_then(|session| app.engine.native_registry().owner(session).ok().flatten()
-        .and_then(|owner| app.native_live.snapshot(session, &owner)));
-    Json(json!({"text":work.as_ref().and_then(|w| w["text"].as_str()),"retry":null,"steering":false,
+    let session = app
+        .data
+        .lock()
+        .await
+        .chats
+        .iter()
+        .find(|chat| chat.id == id)
+        .map(|chat| {
+            chat.reply_session
+                .clone()
+                .unwrap_or_else(|| chat.id.clone())
+        });
+    let work = session.as_ref().and_then(|session| {
+        app.engine
+            .native_registry()
+            .owner(session)
+            .ok()
+            .flatten()
+            .and_then(|owner| app.native_live.snapshot(session, &owner))
+    });
+    Json(
+        json!({"text":work.as_ref().and_then(|w| w["text"].as_str()),"retry":null,"steering":false,
         "activity":null,"pending":null,"streamProblem":work.as_ref().and_then(|w| w["streamProblem"].as_str()),
-        "steps":work.as_ref().and_then(|w| w["steps"].as_array()).cloned().unwrap_or_default()}))
+        "steps":work.as_ref().and_then(|w| w["steps"].as_array()).cloned().unwrap_or_default()}),
+    )
 }
 
 #[derive(Default, Deserialize)]
@@ -604,22 +872,31 @@ async fn create_chat(
     origin(&app, &headers)?;
     let mut options = options.map(|Json(input)| input).unwrap_or_default();
     if options.model.is_none() && app.engine.has_native_runtime() {
-        let (provider, default_id) = app.engine.default_pi_model().await
+        let (provider, default_id) = app
+            .engine
+            .default_pi_model()
+            .await
             .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
         options.model = Some(provider);
-        if options.model_id.is_none() { options.model_id = Some(default_id); }
+        if options.model_id.is_none() {
+            options.model_id = Some(default_id);
+        }
     }
-    if options
-        .model
-        .as_deref()
-        .is_some_and(|provider| !pi_provider(provider) || (!model(provider) && options.model_id.is_none()))
-    {
-        return Err(error(StatusCode::BAD_REQUEST, "Choose a Pi provider and exact model."));
+    if options.model.as_deref().is_some_and(|provider| {
+        !pi_provider(provider) || (!model(provider) && options.model_id.is_none())
+    }) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Choose a Pi provider and exact model.",
+        ));
     }
     if let Some(id) = options.model_id.as_deref() {
         validate_pi_model(&app, options.model.as_deref().unwrap_or("Claude"), id).await?;
         if !app.engine.has_native_runtime() {
-            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "A managed Pi session is required to select a model."));
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "A managed Pi session is required to select a model.",
+            ));
         }
     }
     let mut data = app.data.lock().await;
@@ -652,7 +929,10 @@ async fn create_chat(
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         if data.chats.iter().any(|c| c.id == session.id) {
             if options.model_id.is_some() {
-                return Err(error(StatusCode::CONFLICT, "Choose the model on the existing chat."));
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Choose the model on the existing chat.",
+                ));
             }
             return Ok(Json(json!({"id":session.id})));
         }
@@ -663,9 +943,13 @@ async fn create_chat(
             "Select the managed session’s project.",
         ));
     } else if project_id.is_none() && app.engine.has_native_runtime() {
-        let folder=app.runtime.join("no-project");
-        fs::create_dir_all(&folder).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?;
-        app.engine.native_registry().create(&folder).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?.id
+        let folder = app.runtime.join("no-project");
+        fs::create_dir_all(&folder).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        app.engine
+            .native_registry()
+            .create(&folder)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+            .id
     } else {
         Uuid::new_v4().to_string()
     };
@@ -674,7 +958,10 @@ async fn create_chat(
         chat.model = provider;
     }
     if let Some(model_id) = options.model_id {
-        let directory = app.engine.native_registry().directory(&id)
+        let directory = app
+            .engine
+            .native_registry()
+            .directory(&id)
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         let bytes = serde_json::to_vec(&(&chat.model, &model_id))
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -692,12 +979,16 @@ async fn create_chat(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AttachChatProject { project_id: String }
+struct AttachChatProject {
+    project_id: String,
+}
 
 /// Pi records its cwd in the session header. Changing projects therefore
 /// creates a linked native fork instead of rewriting the original history.
 async fn attach_chat_project(
-    State(app): State<Arc<App>>, Path(id): Path<String>, headers: HeaderMap,
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
     Json(input): Json<AttachChatProject>,
 ) -> ResultJson {
     origin(&app, &headers)?;
@@ -705,90 +996,206 @@ async fn attach_chat_project(
     validate_open_project(&app, &root).map_err(|reason| error(StatusCode::CONFLICT, reason))?;
     let source = {
         let data = app.data.lock().await;
-        if !data.projects.iter().any(|project| project.id == input.project_id && !project.archived && project.backup_folder.is_none() && FsPath::new(&project.root) == root) {
-            return Err(error(StatusCode::NOT_FOUND, "Open an active project first."));
+        if !data.projects.iter().any(|project| {
+            project.id == input.project_id
+                && !project.archived
+                && project.backup_folder.is_none()
+                && FsPath::new(&project.root) == root
+        }) {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "Open an active project first.",
+            ));
         }
-        let chat = data.chats.iter().find(|chat| chat.id == id && !chat.archived)
+        let chat = data
+            .chats
+            .iter()
+            .find(|chat| chat.id == id && !chat.archived)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
         if chat.busy || chat.role != tiller_core::SessionRole::Independent {
-            return Err(error(StatusCode::CONFLICT, "Choose an idle independent chat."));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Choose an idle independent chat.",
+            ));
         }
         chat.clone()
     };
     let registry = app.engine.native_registry();
-    let native = registry.get(&id).map_err(|_| error(StatusCode::CONFLICT, "This chat has no managed Pi session."))?;
+    let native = registry
+        .get(&id)
+        .map_err(|_| error(StatusCode::CONFLICT, "This chat has no managed Pi session."))?;
     if native.cwd == root {
         if source.project_id.as_deref() == Some(&input.project_id) {
             return Ok(Json(json!({"chatId":id,"sourceChatId":id,"forked":false})));
         }
-        return Err(error(StatusCode::CONFLICT, "This Pi session is already bound to this folder under another project."));
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This Pi session is already bound to this folder under another project.",
+        ));
     }
-    if let Some(owner) = registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))? {
+    if let Some(owner) = registry
+        .owner(&id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+    {
         if owner["surface"] != "desktop" || owner["busy"] != false {
-            return Err(error(StatusCode::CONFLICT, "Close or finish the other Pi writer before moving this chat."));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Close or finish the other Pi writer before moving this chat.",
+            ));
         }
-        teams::request_model_reload(&registry, &id, &owner).map_err(|e| error(StatusCode::CONFLICT, e))?;
+        teams::request_model_reload(&registry, &id, &owner)
+            .map_err(|e| error(StatusCode::CONFLICT, e))?;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if registry.owner(&id).map_err(|e| e.to_string())?.is_none() { return Ok::<(), String>(()); }
+                if registry.owner(&id).map_err(|e| e.to_string())?.is_none() {
+                    return Ok::<(), String>(());
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.map_err(|_| error(StatusCode::CONFLICT, "Pi is still releasing this chat. Try again."))?
-            .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
+        })
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::CONFLICT,
+                "Pi is still releasing this chat. Try again.",
+            )
+        })?
+        .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
     }
-    let directory = registry.directory(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-    let writer = fs::File::options().read(true).write(true).create(true).truncate(false)
-        .open(directory.join("writer.lock")).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-    writer.try_lock().map_err(|_| error(StatusCode::CONFLICT, "Another Pi writer opened this chat."))?;
-    let entries = registry.entries(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let directory = registry
+        .directory(&id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("writer.lock"))
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    writer
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "Another Pi writer opened this chat."))?;
+    let entries = registry
+        .entries(&id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     let leaf = entries.iter().rev().find_map(|entry| entry["id"].as_str());
     let (fork, has_history) = if let Some(leaf) = leaf {
-        let result = app.engine.session_history_for_worktree(&native.cwd, &id, json!({"action":"fork","entry":leaf}), Some(&root)).await
+        let result = app
+            .engine
+            .session_history_for_worktree(
+                &native.cwd,
+                &id,
+                json!({"action":"fork","entry":leaf}),
+                Some(&root),
+            )
+            .await
             .map_err(|e| error(StatusCode::CONFLICT, e))?;
-        (result["session"].as_str().ok_or_else(|| error(StatusCode::CONFLICT, "Pi did not return a forked session."))?.to_owned(), true)
+        (
+            result["session"]
+                .as_str()
+                .ok_or_else(|| error(StatusCode::CONFLICT, "Pi did not return a forked session."))?
+                .to_owned(),
+            true,
+        )
     } else {
-        if !source.messages.is_empty() { return Err(error(StatusCode::CONFLICT, "This chat's Pi history is missing; it cannot be attached safely.")); }
-        let fresh = registry.create(&root).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        if !source.messages.is_empty() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "This chat's Pi history is missing; it cannot be attached safely.",
+            ));
+        }
+        let fresh = registry
+            .create(&root)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         if let Some(model_id) = &source.model_id {
-            let target = registry.directory(&fresh.id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-            let bytes = serde_json::to_vec(&(&source.model,model_id)).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            continuity::atomic(&target.join("agent-model.json"), &bytes).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+            let target = registry
+                .directory(&fresh.id)
+                .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+            let bytes = serde_json::to_vec(&(&source.model, model_id))
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            continuity::atomic(&target.join("agent-model.json"), &bytes)
+                .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         }
         (fresh.id, false)
     };
-    if registry.get(&fork).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.cwd != root {
-        return Err(error(StatusCode::CONFLICT, "Pi returned a session for a different folder."));
+    if registry
+        .get(&fork)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+        .cwd
+        != root
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Pi returned a session for a different folder.",
+        ));
     }
     if has_history {
-        registry.grant_cross_project_origin(&fork, &id)
-            .map_err(|e| error(StatusCode::CONFLICT, format!("Could not record the explicit history link for Pi session {fork}: {e}")))?;
+        registry
+            .grant_cross_project_origin(&fork, &id)
+            .map_err(|e| {
+                error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Could not record the explicit history link for Pi session {fork}: {e}"
+                    ),
+                )
+            })?;
     }
-    registry.bind_project(&fork, &input.project_id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    registry
+        .bind_project(&fork, &input.project_id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     let mut child = new_chat(fork.clone(), Some(input.project_id.clone()));
     child.title = source.title.clone();
     child.custom_title = source.custom_title;
     child.model = source.model.clone();
     child.model_id = source.model_id.clone();
     child.mode = source.mode;
-    child.branch = Some(ChatBranch { chat_id:id.clone(), message_count:source.messages.len(), needs_seed:false });
+    child.branch = Some(ChatBranch {
+        chat_id: id.clone(),
+        message_count: source.messages.len(),
+        needs_seed: false,
+    });
     let mut data = app.data.lock().await;
-    if !data.projects.iter().any(|project| project.id == input.project_id && !project.archived && project.backup_folder.is_none() && FsPath::new(&project.root) == root)
-        || !data.chats.iter().any(|chat| chat.id == id && !chat.archived && !chat.busy && chat.role == tiller_core::SessionRole::Independent && chat.model == source.model && chat.model_id == source.model_id && chat.mode == source.mode)
-    {
-        return Err(error(StatusCode::CONFLICT, format!("The chat or project changed; Pi kept the new session {fork} for recovery.")));
+    if !data.projects.iter().any(|project| {
+        project.id == input.project_id
+            && !project.archived
+            && project.backup_folder.is_none()
+            && FsPath::new(&project.root) == root
+    }) || !data.chats.iter().any(|chat| {
+        chat.id == id
+            && !chat.archived
+            && !chat.busy
+            && chat.role == tiller_core::SessionRole::Independent
+            && chat.model == source.model
+            && chat.model_id == source.model_id
+            && chat.mode == source.mode
+    }) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            format!("The chat or project changed; Pi kept the new session {fork} for recovery."),
+        ));
     }
     data.chats.push(child);
     if let Err(problem) = save(&app, &mut data) {
         data.chats.pop();
-        return Err(error(StatusCode::CONFLICT, format!("Could not save the linked chat; Pi kept session {fork} for recovery: {}", problem.1.0["error"])));
+        return Err(error(
+            StatusCode::CONFLICT,
+            format!(
+                "Could not save the linked chat; Pi kept session {fork} for recovery: {}",
+                problem.1.0["error"]
+            ),
+        ));
     }
-    Ok(Json(json!({"chatId":fork,"sourceChatId":id,"forked":has_history,"projectId":input.project_id})))
+    Ok(Json(
+        json!({"chatId":fork,"sourceChatId":id,"forked":has_history,"projectId":input.project_id}),
+    ))
 }
 
 fn new_chat(id: String, project_id: Option<String>) -> Chat {
     Chat {
         mode: Default::default(),
-        agent_parent:None, agent_kind:None,
+        agent_parent: None,
+        agent_kind: None,
         role: Default::default(),
         created_at_ms: Some(evidence_now()),
         id,
@@ -833,16 +1240,28 @@ struct StartTaskInput {
     permission: Option<tiller_core::ChatMode>,
 }
 
-fn normalize_run_permission(app: &App, input: &mut ProjectRunInput) -> Result<(), (StatusCode, Json<Value>)> {
+fn normalize_run_permission(
+    app: &App,
+    input: &mut ProjectRunInput,
+) -> Result<(), (StatusCode, Json<Value>)> {
     if input.model_id.is_some() && input.permission.is_none() {
         input.permission = Some(tiller_core::ChatMode::default());
     }
     if input.permission.is_some() {
         if !app.engine.has_native_runtime() {
-            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is required to enforce chat permissions."));
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Pi is required to enforce chat permissions.",
+            ));
         }
-        if input.delivery.is_some_and(|mode| mode != DeliveryMode::Direct) {
-            return Err(error(StatusCode::BAD_REQUEST, "Chat permissions require direct project delivery."));
+        if input
+            .delivery
+            .is_some_and(|mode| mode != DeliveryMode::Direct)
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Chat permissions require direct project delivery.",
+            ));
         }
         input.delivery = Some(DeliveryMode::Direct);
     }
@@ -857,30 +1276,94 @@ async fn start_task(
 ) -> ResultJson {
     origin(&app, &headers)?;
     if let Some(project) = input.project {
-        return create_project_run(State(app), Path(project), headers, Json(ProjectRunInput {
-            task: input.task, model: input.model, model_id: input.model_id, permission: input.permission, mode: None, review_model: None,
-            base_revision: None, delivery: None, preview_version: None, integration_records: vec![],
-        })).await;
+        return create_project_run(
+            State(app),
+            Path(project),
+            headers,
+            Json(ProjectRunInput {
+                task: input.task,
+                model: input.model,
+                model_id: input.model_id,
+                permission: input.permission,
+                mode: None,
+                review_model: None,
+                base_revision: None,
+                delivery: None,
+                preview_version: None,
+                integration_records: vec![],
+            }),
+        )
+        .await;
     }
-    if input.task.trim().is_empty() || input.task.len() > 8000 || input.task.contains('\0') || !pi_provider(&input.model) || (!model(&input.model) && input.model_id.is_none()) {
-        return Err(error(StatusCode::BAD_REQUEST, "Enter a task and choose a valid model."));
+    if input.task.trim().is_empty()
+        || input.task.len() > 8000
+        || input.task.contains('\0')
+        || !pi_provider(&input.model)
+        || (!model(&input.model) && input.model_id.is_none())
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a task and choose a valid model.",
+        ));
     }
     if !app.engine.has_native_runtime() {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Pi is not available to start this chat."));
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Pi is not available to start this chat.",
+        ));
     }
-    let Json(created) = create_chat(State(Arc::clone(&app)), headers.clone(), Some(Json(ChatOptions {
-        native_session: None, model: Some(input.model.clone()), model_id: input.model_id.clone(), project_id: None,
-    }))).await?;
-    let id = created["id"].as_str().ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not create the Pi chat."))?.to_owned();
+    let Json(created) = create_chat(
+        State(Arc::clone(&app)),
+        headers.clone(),
+        Some(Json(ChatOptions {
+            native_session: None,
+            model: Some(input.model.clone()),
+            model_id: input.model_id.clone(),
+            project_id: None,
+        })),
+    )
+    .await?;
+    let id = created["id"]
+        .as_str()
+        .ok_or_else(|| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create the Pi chat.",
+            )
+        })?
+        .to_owned();
     if let Some(mode) = input.permission {
-        let _ = chat_action(State(Arc::clone(&app)), Path(id.clone()), headers, Json(ChatAction::Mode { mode })).await?;
+        let _ = chat_action(
+            State(Arc::clone(&app)),
+            Path(id.clone()),
+            headers,
+            Json(ChatAction::Mode { mode }),
+        )
+        .await?;
     }
-    let _ = deliver_message(Arc::clone(&app), id.clone(), Input {
-        text: input.task, chat_model: input.model.clone(), run_model: input.model,
-        auto: false, manual: false, mode: None, review_model: None, references: vec![],
-        request_id: None, resume_live_input: false, delivery: None, context_version: None,
-    }, false).await?;
-    Ok(Json(json!({"chatId":id,"runId":null,"modelId":input.model_id,"permission":input.permission.unwrap_or_default()})))
+    let _ = deliver_message(
+        Arc::clone(&app),
+        id.clone(),
+        Input {
+            text: input.task,
+            chat_model: input.model.clone(),
+            run_model: input.model,
+            auto: false,
+            manual: false,
+            mode: None,
+            review_model: None,
+            references: vec![],
+            request_id: None,
+            resume_live_input: false,
+            delivery: None,
+            context_version: None,
+        },
+        false,
+    )
+    .await?;
+    Ok(Json(
+        json!({"chatId":id,"runId":null,"modelId":input.model_id,"permission":input.permission.unwrap_or_default()}),
+    ))
 }
 
 async fn resolve_project_run(
@@ -1021,7 +1504,11 @@ async fn prepared_project_prompt(
     );
     let context = records + &board;
     let prompt = if input.permission == Some(tiller_core::ChatMode::Plan) {
-        format!("Plan this task without changing files or running commands:\n\n{}\n\n{}", input.task.trim(), context)
+        format!(
+            "Plan this task without changing files or running commands:\n\n{}\n\n{}",
+            input.task.trim(),
+            context
+        )
     } else if direct {
         run_inputs::direct_build_prompt(input.task.trim(), &paths, &context)
     } else {
@@ -1041,7 +1528,9 @@ async fn preview_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     normalize_run_permission(&app, &mut input)?;
-    if let Some(model_id) = input.model_id.as_deref() { validate_pi_model(&app, &input.model, model_id).await?; }
+    if let Some(model_id) = input.model_id.as_deref() {
+        validate_pi_model(&app, &input.model, model_id).await?;
+    }
     let (root, revision) = resolve_project_run(&app, &id, &input).await?;
     let verification = {
         let data = app.data.lock().await;
@@ -1060,8 +1549,14 @@ fn run_model_context(samples: &[Value]) -> (Option<String>, Option<f64>) {
     let Some(sample) = samples.last() else {
         return (None, None);
     };
-    let model = sample["model"].as_str().filter(|m| !m.is_empty()).map(str::to_owned);
-    let percent = match (sample["context_tokens"].as_f64(), sample["context_window"].as_f64()) {
+    let model = sample["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
+    let percent = match (
+        sample["context_tokens"].as_f64(),
+        sample["context_window"].as_f64(),
+    ) {
         (Some(tokens), Some(window)) if window > 0.0 => Some((tokens / window * 100.0).round()),
         _ => None,
     };
@@ -1095,11 +1590,19 @@ async fn project_run_conversation(
     // A chat ID is not necessarily a Pi session ID. Only expose the mapping
     // when the native registry confirms both the session and its project root.
     let session_id = chat.reply_session.as_deref().unwrap_or(&chat.id);
-    let native_session = data.projects.iter().find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
+    let native_session = data
+        .projects
+        .iter()
+        .find(|item| item.id == project && !item.archived && item.backup_folder.is_none())
         .and_then(|item| {
             let root = std::path::PathBuf::from(&item.root);
-            if !root.canonicalize().is_ok_and(|resolved| resolved == root) { return None; }
-            app.engine.native_registry().get(session_id).ok()
+            if !root.canonicalize().is_ok_and(|resolved| resolved == root) {
+                return None;
+            }
+            app.engine
+                .native_registry()
+                .get(session_id)
+                .ok()
                 .filter(|session| session.cwd == root)
                 .map(|_| json!({"projectId":project,"sessionId":session_id}))
         });
@@ -1114,7 +1617,9 @@ async fn project_run_conversation(
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
     });
-    let verified_session = response["nativeSession"]["sessionId"].as_str().map(str::to_owned);
+    let verified_session = response["nativeSession"]["sessionId"]
+        .as_str()
+        .map(str::to_owned);
     let chat_snapshot = chat.clone();
     drop(data);
     response["chatBusy"] = json!(chat_snapshot.busy);
@@ -1130,18 +1635,35 @@ async fn project_run_conversation(
     }
     if let Some(session) = verified_session {
         if app.private_connector_host {
-            let cursor = native_sessions::Cursor { revision: None, entry: None };
-            match native_sessions::inspect(State(Arc::clone(&app)), Path((project, session)), Query(cursor)).await {
+            let cursor = native_sessions::Cursor {
+                revision: None,
+                entry: None,
+            };
+            match native_sessions::inspect(
+                State(Arc::clone(&app)),
+                Path((project, session)),
+                Query(cursor),
+            )
+            .await
+            {
                 Ok(Json(snapshot)) => {
                     // The saved steps of the latest turn (thinking and tool calls since the last user entry, as Pi's session
                     // holds them) go on the run's newest reply, so a finished task keeps its work (Elroy, 8 Dec).
                     let entries = snapshot["entries"].as_array().cloned().unwrap_or_default();
-                    let turn = entries.iter().rposition(|e| e["role"] == "user").map_or(0, |i| i + 1);
-                    let steps: Vec<Value> = entries[turn..].iter().filter(|e| e["role"] == "assistant")
-                        .flat_map(|e| e["steps"].as_array().cloned().unwrap_or_default()).collect();
+                    let turn = entries
+                        .iter()
+                        .rposition(|e| e["role"] == "user")
+                        .map_or(0, |i| i + 1);
+                    let steps: Vec<Value> = entries[turn..]
+                        .iter()
+                        .filter(|e| e["role"] == "assistant")
+                        .flat_map(|e| e["steps"].as_array().cloned().unwrap_or_default())
+                        .collect();
                     if !steps.is_empty()
-                        && let Some(reply) = response["messages"].as_array_mut()
-                            .and_then(|messages| messages.iter_mut().rev().find(|m| m["speaker"] != "You"))
+                        && let Some(reply) =
+                            response["messages"].as_array_mut().and_then(|messages| {
+                                messages.iter_mut().rev().find(|m| m["speaker"] != "You")
+                            })
                     {
                         reply["steps"] = json!(steps);
                     }
@@ -1151,7 +1673,8 @@ async fn project_run_conversation(
                 Err((_, Json(problem))) => response["nativeEventsError"] = problem["error"].clone(),
             }
         } else {
-            response["nativeEventsError"] = json!("Pi event details are available in the desktop session.");
+            response["nativeEventsError"] =
+                json!("Pi event details are available in the desktop session.");
         }
     } else {
         response["nativeEventsError"] = json!("No verified Pi session was reported for this run.");
@@ -1167,7 +1690,9 @@ async fn create_project_run(
 ) -> ResultJson {
     origin(&app, &headers)?;
     normalize_run_permission(&app, &mut input)?;
-    if let Some(model_id) = input.model_id.as_deref() { validate_pi_model(&app, &input.model, model_id).await?; }
+    if let Some(model_id) = input.model_id.as_deref() {
+        validate_pi_model(&app, &input.model, model_id).await?;
+    }
     let (root, base_revision) = resolve_project_run(&app, &id, &input).await?;
     let base_branch = project::starting_branch(&root, base_revision.as_deref()).await;
     let task = input.task.trim();
@@ -1222,15 +1747,26 @@ async fn create_project_run(
     let order = queue_order(&data, Some(&id))?;
     let chat_id = if input.permission.is_some() {
         let registry = app.engine.native_registry();
-        let session = registry.create(&root).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-        registry.bind_project(&session.id, &id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        let session = registry
+            .create(&root)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+        registry
+            .bind_project(&session.id, &id)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         session.id
-    } else { Uuid::new_v4().to_string() };
+    } else {
+        Uuid::new_v4().to_string()
+    };
     let run_id = Uuid::new_v4().to_string();
     let mut chat = new_chat(chat_id.clone(), Some(id.clone()));
-    if let Some(permission) = input.permission { chat.mode = permission; }
+    if let Some(permission) = input.permission {
+        chat.mode = permission;
+    }
     if let Some(model_id) = input.model_id.as_deref() {
-        let directory = app.engine.native_registry().directory(&chat_id)
+        let directory = app
+            .engine
+            .native_registry()
+            .directory(&chat_id)
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         let bytes = serde_json::to_vec(&(&input.model, model_id))
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1294,7 +1830,9 @@ async fn create_project_run(
     }
     drop(data);
     schedule(app).await;
-    Ok(Json(json!({"runId":run_id,"chatId":chat_id,"modelId":input.model_id,"permission":input.permission})))
+    Ok(Json(
+        json!({"runId":run_id,"chatId":chat_id,"modelId":input.model_id,"permission":input.permission}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1389,7 +1927,8 @@ async fn message_action(
             let branch = Chat {
                 mode: source.mode,
                 model_id: None,
-                agent_parent:None, agent_kind:None,
+                agent_parent: None,
+                agent_kind: None,
                 role: Default::default(),
                 created_at_ms: Some(evidence_now()),
                 id: id.clone(),
@@ -1477,17 +2016,35 @@ enum ChatAction {
     Archive { archived: bool },
 }
 
-async fn validate_pi_model(app: &App, provider: &str, model_id: &str) -> Result<(), (StatusCode, Json<Value>)> {
-    if !pi_provider(provider) || model_id.is_empty() || model_id.len() > 160
-        || !model_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
+async fn validate_pi_model(
+    app: &App,
+    provider: &str,
+    model_id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !pi_provider(provider)
+        || model_id.is_empty()
+        || model_id.len() > 160
+        || !model_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
     {
         return Err(error(StatusCode::BAD_REQUEST, "Choose a valid Pi model."));
     }
-    let catalog = app.engine.subscription_models().await
+    let catalog = app
+        .engine
+        .subscription_models()
+        .await
         .map_err(|reason| error(StatusCode::SERVICE_UNAVAILABLE, reason))?;
     let namespace = provider_namespace(provider);
-    if !catalog.available.iter().any(|choice| choice["provider"] == namespace && choice["id"] == model_id) {
-        return Err(error(StatusCode::BAD_REQUEST, "Pi does not list this model for the selected provider."));
+    if !catalog
+        .available
+        .iter()
+        .any(|choice| choice["provider"] == namespace && choice["id"] == model_id)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Pi does not list this model for the selected provider.",
+        ));
     }
     Ok(())
 }
@@ -1495,13 +2052,26 @@ async fn validate_pi_model(app: &App, provider: &str, model_id: &str) -> Result<
 async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) -> ResultJson {
     validate_pi_model(app, provider, model_id).await?;
     let registry = app.engine.native_registry();
-    let directory = registry.directory(id).map_err(|_| error(StatusCode::CONFLICT, "Choose a managed Pi chat."))?;
+    let directory = registry
+        .directory(id)
+        .map_err(|_| error(StatusCode::CONFLICT, "Choose a managed Pi chat."))?;
     if directory.join("team-binding.json").exists() {
-        return Err(error(StatusCode::CONFLICT, "Choose team models through team or lane settings."));
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Choose team models through team or lane settings.",
+        ));
     }
-    let owner = registry.owner(id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-    if owner.as_ref().is_some_and(|owner| owner["surface"] == "terminal") {
-        return Err(error(StatusCode::CONFLICT, "This Pi session is open in the terminal. Take over before changing its model."));
+    let owner = registry
+        .owner(id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    if owner
+        .as_ref()
+        .is_some_and(|owner| owner["surface"] == "terminal")
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This Pi session is open in the terminal. Take over before changing its model.",
+        ));
     }
     let path = directory.join("agent-model.json");
     let previous_file = match fs::read(&path) {
@@ -1510,10 +2080,18 @@ async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) 
         Err(problem) => return Err(error(StatusCode::CONFLICT, problem.to_string())),
     };
     let mut data = app.data.lock().await;
-    let index = data.chats.iter().position(|chat| chat.id == id)
+    let index = data
+        .chats
+        .iter()
+        .position(|chat| chat.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
     let previous = data.chats[index].clone();
-    if previous.archived { return Err(error(StatusCode::CONFLICT, "Restore this chat before changing its model.")); }
+    if previous.archived {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Restore this chat before changing its model.",
+        ));
+    }
     if previous.model != provider || previous.model_id.as_deref() != Some(model_id) {
         continuity::snapshot(app, &previous, "Model handoff")
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
@@ -1525,17 +2103,31 @@ async fn select_chat_model(app: &App, id: &str, provider: &str, model_id: &str) 
     data.chats[index].model_id = Some(model_id.into());
     if let Err(problem) = save(app, &mut data) {
         data.chats[index] = previous;
-        let restored = match previous_file { Some(bytes) => continuity::atomic(&path, &bytes), None => fs::remove_file(&path) };
-        if restored.is_err() { return Err(error(StatusCode::INTERNAL_SERVER_ERROR, "The model change could not be saved or rolled back. Reopen this session before sending.")); }
+        let restored = match previous_file {
+            Some(bytes) => continuity::atomic(&path, &bytes),
+            None => fs::remove_file(&path),
+        };
+        if restored.is_err() {
+            return Err(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The model change could not be saved or rolled back. Reopen this session before sending.",
+            ));
+        }
         return Err(problem);
     }
     let busy = data.chats[index].busy;
     drop(data);
     if let Some(owner) = owner.as_ref() {
-        teams::request_model_reload(&registry, id, owner)
-            .map_err(|reason| error(StatusCode::CONFLICT, format!("Model saved, but Pi could not be restarted: {reason}")))?;
+        teams::request_model_reload(&registry, id, owner).map_err(|reason| {
+            error(
+                StatusCode::CONFLICT,
+                format!("Model saved, but Pi could not be restarted: {reason}"),
+            )
+        })?;
     }
-    Ok(Json(json!({"chat":{"model":provider,"model_id":model_id},"applies":"next_turn","pending":busy})))
+    Ok(Json(
+        json!({"chat":{"model":provider,"model_id":model_id},"applies":"next_turn","pending":busy}),
+    ))
 }
 
 async fn chat_action(
@@ -1548,13 +2140,24 @@ async fn chat_action(
     if let ChatAction::Model { provider, model_id } = &action {
         return select_chat_model(&app, &id, provider, model_id).await;
     }
-    let requested_mode = match &action { ChatAction::Mode { mode } => Some(*mode), _ => None };
-    if requested_mode.is_some() && app.engine.native_registry().directory(&id).ok()
-        .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
-        .and_then(|contents| serde_json::from_slice::<Value>(&contents).ok())
-        .is_some_and(|binding| binding["lane"].is_string())
+    let requested_mode = match &action {
+        ChatAction::Mode { mode } => Some(*mode),
+        _ => None,
+    };
+    if requested_mode.is_some()
+        && app
+            .engine
+            .native_registry()
+            .directory(&id)
+            .ok()
+            .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
+            .and_then(|contents| serde_json::from_slice::<Value>(&contents).ok())
+            .is_some_and(|binding| binding["lane"].is_string())
     {
-        return Err(error(StatusCode::CONFLICT, "Change a team lane's permission through its lane settings."));
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Change a team lane's permission through its lane settings.",
+        ));
     }
     let mut data = app.data.lock().await;
     let index = data
@@ -1598,20 +2201,29 @@ async fn chat_action(
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                 if chat.model_id.is_some() {
                     let registry = app.engine.native_registry();
-                    if registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
-                        .as_ref().is_some_and(|owner| owner["surface"] == "terminal")
+                    if registry
+                        .owner(&id)
+                        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                        .as_ref()
+                        .is_some_and(|owner| owner["surface"] == "terminal")
                     {
-                        return Err(error(StatusCode::CONFLICT, "This Pi session is open in the terminal. Take over before changing its model."));
+                        return Err(error(
+                            StatusCode::CONFLICT,
+                            "This Pi session is open in the terminal. Take over before changing its model.",
+                        ));
                     }
                     if let Ok(directory) = registry.directory(&id) {
                         let path = directory.join("agent-model.json");
                         match fs::read(&path) {
                             Ok(bytes) => {
-                                fs::remove_file(&path).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                                fs::remove_file(&path)
+                                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                                 removed_model_binding = Some((path, bytes));
                             }
-                            Err(problem) if problem.kind() == io::ErrorKind::NotFound => {},
-                            Err(problem) => return Err(error(StatusCode::CONFLICT, problem.to_string())),
+                            Err(problem) if problem.kind() == io::ErrorKind::NotFound => {}
+                            Err(problem) => {
+                                return Err(error(StatusCode::CONFLICT, problem.to_string()));
+                            }
                         }
                     }
                     chat.model_id = None;
@@ -1626,14 +2238,25 @@ async fn chat_action(
         ChatAction::Archive { archived } => chat.archived = archived,
     }
     let previous_run_permissions: Vec<_> = if let Some(mode) = requested_mode {
-        data.runs.iter_mut().enumerate().filter_map(|(index, run)| {
-            if run.chat_id == id && run.permission.is_some() && (run.status == "Queued" || run_queue::working(&run.status)) {
-                let previous = run.permission;
-                run.permission = Some(mode);
-                Some((index, previous))
-            } else { None }
-        }).collect()
-    } else { vec![] };
+        data.runs
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, run)| {
+                if run.chat_id == id
+                    && run.permission.is_some()
+                    && (run.status == "Queued" || run_queue::working(&run.status))
+                {
+                    let previous = run.permission;
+                    run.permission = Some(mode);
+                    Some((index, previous))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     if let Err(problem) = save(&app, &mut data) {
         let chat = &mut data.chats[index];
         (
@@ -1646,9 +2269,16 @@ async fn chat_action(
             chat.archived,
             chat.mode,
         ) = previous;
-        for (index, permission) in previous_run_permissions { data.runs[index].permission = permission; }
+        for (index, permission) in previous_run_permissions {
+            data.runs[index].permission = permission;
+        }
         if let Some((path, bytes)) = removed_model_binding {
-            continuity::atomic(&path, &bytes).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The provider change could not be saved or rolled back."))?;
+            continuity::atomic(&path, &bytes).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The provider change could not be saved or rolled back.",
+                )
+            })?;
         }
         return Err(problem);
     }
@@ -1657,9 +2287,16 @@ async fn chat_action(
     drop(data);
     if removed_model_binding.is_some() {
         let registry = app.engine.native_registry();
-        if let Some(owner) = registry.owner(&id).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))? {
-            teams::request_model_reload(&registry, &id, &owner)
-                .map_err(|reason| error(StatusCode::CONFLICT, format!("Provider saved, but Pi could not be restarted: {reason}")))?;
+        if let Some(owner) = registry
+            .owner(&id)
+            .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+        {
+            teams::request_model_reload(&registry, &id, &owner).map_err(|reason| {
+                error(
+                    StatusCode::CONFLICT,
+                    format!("Provider saved, but Pi could not be restarted: {reason}"),
+                )
+            })?;
         }
     }
     Ok(Json(response))
@@ -1692,12 +2329,23 @@ async fn send(
     origin(&app, &headers)?;
     let change_provider = {
         let data = app.data.lock().await;
-        data.chats.iter().find(|chat| chat.id == id)
-            .is_some_and(|chat| !chat.busy && chat.model_id.is_some() && chat.model != input.chat_model)
+        data.chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .is_some_and(|chat| {
+                !chat.busy && chat.model_id.is_some() && chat.model != input.chat_model
+            })
     };
     if change_provider {
-        let _ = chat_action(State(Arc::clone(&app)), Path(id.clone()), headers,
-            Json(ChatAction::Provider { provider: input.chat_model.clone() })).await?;
+        let _ = chat_action(
+            State(Arc::clone(&app)),
+            Path(id.clone()),
+            headers,
+            Json(ChatAction::Provider {
+                provider: input.chat_model.clone(),
+            }),
+        )
+        .await?;
     }
     background::listen(&app);
     deliver_message(app, id, input, false).await
@@ -1736,7 +2384,11 @@ async fn deliver_message(
             "Select a valid run mode and review model.",
         ));
     }
-    if text.is_empty() || text.len() > 8000 || text.contains('\0') || !pi_provider(&input.chat_model) || !pi_provider(&input.run_model)
+    if text.is_empty()
+        || text.len() > 8000
+        || text.contains('\0')
+        || !pi_provider(&input.chat_model)
+        || !pi_provider(&input.run_model)
     {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -1765,8 +2417,17 @@ async fn deliver_message(
         .iter()
         .position(|c| c.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
-    if [&input.chat_model, &input.run_model].iter().any(|provider| !model(provider) && (data.chats[chat].model != **provider || data.chats[chat].model_id.is_none())) {
-        return Err(error(StatusCode::BAD_REQUEST, "Select the exact Pi model for this provider before sending."));
+    if [&input.chat_model, &input.run_model]
+        .iter()
+        .any(|provider| {
+            !model(provider)
+                && (data.chats[chat].model != **provider || data.chats[chat].model_id.is_none())
+        })
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Select the exact Pi model for this provider before sending.",
+        ));
     }
     let mut existing_request = None;
     if let Some(request_id) = &input.request_id {
@@ -1781,7 +2442,10 @@ async fn deliver_message(
             .position(|message| message.request_id.as_ref() == Some(request_id));
         if let Some(index) = existing_request {
             if input.resume_live_input && data.chats[chat].messages[index].text != text {
-                return Err(error(StatusCode::CONFLICT, "This live input ID belongs to another instruction."));
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This live input ID belongs to another instruction.",
+                ));
             }
             if !input.resume_live_input || data.chats[chat].busy {
                 return Ok(Json(json!({"accepted":true})));
@@ -1823,8 +2487,12 @@ async fn deliver_message(
         let problem = match owner["surface"].as_str() {
             Some("desktop") if owner["busy"] != true => None,
             Some("desktop") => Some("This chat is still answering."),
-            Some("terminal") => Some("This session is open in the terminal. Take over before sending."),
-            Some("headless") => Some("Pi is handling a background delivery. Send your message when it settles."),
+            Some("terminal") => {
+                Some("This session is open in the terminal. Take over before sending.")
+            }
+            Some("headless") => {
+                Some("Pi is handling a background delivery. Send your message when it settles.")
+            }
             _ => Some("Pi is acquiring this session. Try again when it is ready."),
         };
         if let Some(problem) = problem {
@@ -1833,22 +2501,45 @@ async fn deliver_message(
     }
     let previous = data.chats[chat].clone();
     let resumed = if input.resume_live_input {
-        if internal_event || input.manual || !input.references.is_empty() || input.context_version.is_some()
+        if internal_event
+            || input.manual
+            || !input.references.is_empty()
+            || input.context_version.is_some()
             || native.get(&id).is_err()
         {
-            return Err(error(StatusCode::CONFLICT, "Resume the saved instruction from its managed chat."));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Resume the saved instruction from its managed chat.",
+            ));
         }
-        let request_id = input.request_id.as_deref()
-            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Select an interrupted instruction."))?;
-        let entries = native.entries(&id).map_err(|_| error(StatusCode::CONFLICT, "Could not read the saved instruction."))?;
-        let receipt = native_sessions::live_input_receipts(&entries,&id,None).into_iter()
+        let request_id = input.request_id.as_deref().ok_or_else(|| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Select an interrupted instruction.",
+            )
+        })?;
+        let entries = native.entries(&id).map_err(|_| {
+            error(
+                StatusCode::CONFLICT,
+                "Could not read the saved instruction.",
+            )
+        })?;
+        let receipt = native_sessions::live_input_receipts(&entries, &id, None)
+            .into_iter()
             .find(|receipt| receipt["id"] == request_id && receipt["text"] == text)
-            .ok_or_else(|| error(StatusCode::CONFLICT, "This instruction could not be matched to the saved input."))?;
+            .ok_or_else(|| {
+                error(
+                    StatusCode::CONFLICT,
+                    "This instruction could not be matched to the saved input.",
+                )
+            })?;
         if receipt["status"] == "consumed" {
             return Ok(Json(json!({"accepted":true})));
         }
         Some(request_id.to_owned())
-    } else {None};
+    } else {
+        None
+    };
     let task = if internal_event || resumed.is_some() {
         None
     } else if input.manual {
@@ -1913,9 +2604,20 @@ async fn deliver_message(
         .image_references
         .attachments(&references)
         .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem))?;
-    if !internal_event && existing_request.is_none() && native.get(&id).is_ok()
-        && matches!(native_sessions::last_writer_surface(&native, &id).as_deref(), Some("terminal" | "headless")) {
-        let entries = native.entries(&id).map_err(|_| error(StatusCode::CONFLICT, "Could not read this Pi session's history."))?;
+    if !internal_event
+        && existing_request.is_none()
+        && native.get(&id).is_ok()
+        && matches!(
+            native_sessions::last_writer_surface(&native, &id).as_deref(),
+            Some("terminal" | "headless")
+        )
+    {
+        let entries = native.entries(&id).map_err(|_| {
+            error(
+                StatusCode::CONFLICT,
+                "Could not read this Pi session's history.",
+            )
+        })?;
         native_sessions::bind_external_history(&mut data.chats[chat], &entries);
     }
     data.chats[chat].model = input.chat_model.clone();
@@ -2053,12 +2755,16 @@ fn launch_chat(
             && project.is_some()
             && validate_open_project(&app, &folder).is_ok()
             && operations::held(&app).is_none()
-            && if native { true } else { workflow_options.as_ref().is_some_and(|options| {
-                options.mode == "Build"
-                    && (native
-                        || (options.delivery == Some(DeliveryMode::Direct)
-                            && options.reviewer.is_none()))
-            }) };
+            && if native {
+                true
+            } else {
+                workflow_options.as_ref().is_some_and(|options| {
+                    options.mode == "Build"
+                        && (native
+                            || (options.delivery == Some(DeliveryMode::Direct)
+                                && options.reviewer.is_none()))
+                })
+            };
         let access = if direct {
             if !native {
                 prompt.push_str("\nWork directly in this project with Pi's tools. Verify changed files here before reporting success.");
@@ -2248,14 +2954,14 @@ fn launch_chat(
                     if compacted
                         && let Err(e) =
                             continuity::snapshot(&app, chat, "After automatic Pi compaction")
-                        {
-                            add_message(
-                                chat,
-                                "Tiller",
-                                format!("Could not save the compaction handover: {e}"),
-                                None,
-                            );
-                        }
+                    {
+                        add_message(
+                            chat,
+                            "Tiller",
+                            format!("Could not save the compaction handover: {e}"),
+                            None,
+                        );
+                    }
                 }
                 Err(problem) => add_message(chat, "Tiller", problem, None),
             }
@@ -2378,13 +3084,22 @@ async fn reply_action(
             let registry = app.engine.native_registry();
             let native = registry.get(&id).is_ok();
             let resumed = if native && let Some(request_id) = &original.request_id {
-                let entries = registry.entries(&id).map_err(|_| error(StatusCode::CONFLICT, "Could not recover Pi's saved input."))?;
-                native_sessions::live_input_receipts(&entries,&id,None).iter().any(|receipt|
-                    receipt["id"] == *request_id && receipt["text"] == original.text && receipt["status"] == "interrupted")
+                let entries = registry.entries(&id).map_err(|_| {
+                    error(StatusCode::CONFLICT, "Could not recover Pi's saved input.")
+                })?;
+                native_sessions::live_input_receipts(&entries, &id, None)
+                    .iter()
+                    .any(|receipt| {
+                        receipt["id"] == *request_id
+                            && receipt["text"] == original.text
+                            && receipt["status"] == "interrupted"
+                    })
                     .then_some(request_id)
-            } else {None};
+            } else {
+                None
+            };
             let prompt = if let Some(request_id) = resumed {
-                format!("\0tiller:resume:{request_id}:{}",original.text)
+                format!("\0tiller:resume:{request_id}:{}", original.text)
             } else if native {
                 format!("{}{references}", original.text)
             } else {
@@ -2924,7 +3639,8 @@ mod chat_reference_tests {
             version: excerpt.version,
             image: false,
         });
-        let prompt = read_references(folder.path(), std::slice::from_ref(&reference), None).unwrap();
+        let prompt =
+            read_references(folder.path(), std::slice::from_ref(&reference), None).unwrap();
         assert!(prompt.contains("lines 2–2") && prompt.contains("selected"));
         assert!(!prompt.contains("first") && !prompt.contains("last"));
         fs::write(&file, "first\nchanged\nlast\n").unwrap();
@@ -2997,25 +3713,45 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
         let candidates = {
             let jobs = app.jobs.lock().await;
             let data = app.data.lock().await;
-            if operations::held(&app).is_some() { return; }
-            run_queue::dispatchable(&data, jobs.iter().map(|(id, job)| (id.as_str(), job.project.as_deref())))
-                .into_iter().filter_map(|id| {
-                    let run = data.runs.iter().find(|run| run.id == id && run.base_branch.is_none())?;
-                    let root = run.workspace_root.as_ref()?;
-                    let project = data.projects.iter().find(|project| Some(&project.id) == run.project_id.as_ref() && !project.archived && project.backup_folder.is_none() && &project.root == root)?;
-                    Some((id, project.root.clone(), run.base_revision.clone()))
-                }).collect::<Vec<_>>()
+            if operations::held(&app).is_some() {
+                return;
+            }
+            run_queue::dispatchable(
+                &data,
+                jobs.iter()
+                    .map(|(id, job)| (id.as_str(), job.project.as_deref())),
+            )
+            .into_iter()
+            .filter_map(|id| {
+                let run = data
+                    .runs
+                    .iter()
+                    .find(|run| run.id == id && run.base_branch.is_none())?;
+                let root = run.workspace_root.as_ref()?;
+                let project = data.projects.iter().find(|project| {
+                    Some(&project.id) == run.project_id.as_ref()
+                        && !project.archived
+                        && project.backup_folder.is_none()
+                        && &project.root == root
+                })?;
+                Some((id, project.root.clone(), run.base_revision.clone()))
+            })
+            .collect::<Vec<_>>()
         };
         let mut branches = HashMap::new();
         for (id, root, revision) in candidates {
             let path = FsPath::new(&root);
             let probe = async {
                 let canonical = tokio::fs::canonicalize(path).await.ok()?;
-                if canonical != path { return None; }
+                if canonical != path {
+                    return None;
+                }
                 project::starting_branch(path, revision.as_deref()).await
             };
             // Metadata must not hold up a task indefinitely on a slow filesystem.
-            if let Ok(Some(branch)) = tokio::time::timeout(std::time::Duration::from_secs(1), probe).await {
+            if let Ok(Some(branch)) =
+                tokio::time::timeout(std::time::Duration::from_secs(1), probe).await
+            {
                 branches.insert(id, (root, revision, branch));
             }
         }
@@ -3032,9 +3768,12 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
         if chosen.is_empty() {
             return;
         }
-        let current_roots: HashMap<_, _> = data.projects.iter()
+        let current_roots: HashMap<_, _> = data
+            .projects
+            .iter()
             .filter(|project| !project.archived && project.backup_folder.is_none())
-            .map(|project| (project.id.clone(), project.root.clone())).collect();
+            .map(|project| (project.id.clone(), project.root.clone()))
+            .collect();
         let mut admitted = Vec::new();
         for id in chosen {
             if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) {
@@ -3477,7 +4216,10 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         context.push_str(&run.patch);
     }
     let prompt = if run.permission == Some(tiller_core::ChatMode::Plan) {
-        format!("Plan this task without changing files or running commands:\n\n{}\n\n{}", run.goal, context)
+        format!(
+            "Plan this task without changing files or running commands:\n\n{}\n\n{}",
+            run.goal, context
+        )
     } else if native_workspace_edit {
         run_inputs::direct_build_prompt(&run.goal, &project::files(&dir).await?, &context)
     } else if run.workspace_root.is_some() {
@@ -3503,11 +4245,18 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     let summary: String = answer.text.chars().take(4000).collect();
     let is_plan = if run.permission.is_some() {
         let data = app.data.lock().await;
-        data.chats.iter().find(|chat| chat.id == run.chat_id)
+        data.chats
+            .iter()
+            .find(|chat| chat.id == run.chat_id)
             .is_some_and(|chat| chat.mode == tiller_core::ChatMode::Plan)
-    } else { false };
+    } else {
+        false
+    };
     if is_plan {
-        update_run(app, id, |run| run.plan = answer.text.chars().take(7_000).collect()).await?;
+        update_run(app, id, |run| {
+            run.plan = answer.text.chars().take(7_000).collect()
+        })
+        .await?;
         return Ok(format!("Plan finished with {answering_model}. {summary}"));
     }
     if run.mode != "Build" {
@@ -3773,7 +4522,11 @@ async fn routed_turn(
     access: ToolAccess,
     images: &[ImageAttachment],
 ) -> Result<tiller_providers::Response, String> {
-    let transcript = if run.permission.is_some() { run.chat_id.as_str() } else { id };
+    let transcript = if run.permission.is_some() {
+        run.chat_id.as_str()
+    } else {
+        id
+    };
     let outcome = observed_turn(app, id, transcript, &run.model, dir, prompt, access, images).await;
     let Err(TurnError::Limit {
         connector_started, ..
@@ -3808,7 +4561,18 @@ async fn routed_turn(
     let continuation = format!("{prompt}
 
 Tiller switched providers after a usage limit. Continue from the existing Pi history in the same {location}. Inspect the work already done before proposing or making changes.");
-    match observed_turn(app, id, transcript, alternate, dir, &continuation, access, images).await {
+    match observed_turn(
+        app,
+        id,
+        transcript,
+        alternate,
+        dir,
+        &continuation,
+        access,
+        images,
+    )
+    .await
+    {
         Err(TurnError::Limit { .. }) => Err(format!(
             "{alternate} also reported a usage limit. Both providers were tried for this turn."
         )),
@@ -3855,16 +4619,17 @@ async fn observed_turn(
         .map_err(|_| "Could not save the prepared run input.")?;
     let operation = connectors::operation(app, project.as_deref(), id, "run")?;
     let harness = app.engine.harness_settings();
-    let workflow =
-        if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
-            && harness.cross_chat && !matches!(access, ToolAccess::Fixture) {
-            Some(
-                chat_workflow::Operation::open()
-                    .map_err(|_| "Could not open session messaging for the run.")?,
-            )
-        } else {
-            None
-        };
+    let workflow = if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
+        && harness.cross_chat
+        && !matches!(access, ToolAccess::Fixture)
+    {
+        Some(
+            chat_workflow::Operation::open()
+                .map_err(|_| "Could not open session messaging for the run.")?,
+        )
+    } else {
+        None
+    };
     let call = app.engine.call_with_transcript(
         model,
         dir,
@@ -4307,7 +5072,7 @@ async fn register_project(
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Project path must be UTF-8."))?;
     let mut data = app.data.lock().await;
     let before = data.projects.clone();
-    let already_registered=data.projects.iter().any(|project|project.root==root);
+    let already_registered = data.projects.iter().any(|project| project.root == root);
     let id = if let Some(existing) = data
         .projects
         .iter_mut()
@@ -4351,30 +5116,70 @@ async fn register_project(
         data.projects = before;
         return Err(problem);
     }
-    let records=if !already_registered {record_paths::ensure(&app.runtime,&id,&path)} else {record_paths::resolve(&app.runtime,&id)};
-    Ok(Json(json!({"id":id,"recordsLocation":records.as_ref().ok(),"recordsWarning":records.err().map(|e|e.to_string())})))
+    let records = if !already_registered {
+        record_paths::ensure(&app.runtime, &id, &path)
+    } else {
+        record_paths::resolve(&app.runtime, &id)
+    };
+    Ok(Json(
+        json!({"id":id,"recordsLocation":records.as_ref().ok(),"recordsWarning":records.err().map(|e|e.to_string())}),
+    ))
 }
 
-async fn project_records_location(State(app):State<Arc<App>>,Path(id):Path<String>)->ResultJson {
-    let data=app.data.lock().await;
-    let project=data.projects.iter().find(|p|p.id==id && !p.archived).ok_or_else(||error(StatusCode::NOT_FOUND,"Project not found."))?;
-    let location=record_paths::resolve(&app.runtime,&id).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?;
-    Ok(Json(json!({"path":location,"adjacent":location.parent()==FsPath::new(&project.root).parent(),"privateProfile":location.starts_with(&app.runtime)})))
+async fn project_records_location(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ResultJson {
+    let data = app.data.lock().await;
+    let project = data
+        .projects
+        .iter()
+        .find(|p| p.id == id && !p.archived)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project not found."))?;
+    let location = record_paths::resolve(&app.runtime, &id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    Ok(Json(
+        json!({"path":location,"adjacent":location.parent()==FsPath::new(&project.root).parent(),"privateProfile":location.starts_with(&app.runtime)}),
+    ))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum ProjectAction {
-    RootAccess { path: String, read: bool, edit: bool, command: bool },
-    ReserveVersion { version: String, ticket: String },
-    ReleaseVersion { reservation_id: String },
-    Rename { name: String },
-    Relocate { path: String },
-    LinkBackup { project_id: String },
-    Archive { archived: bool },
-    Move { direction: ProjectDirection },
-    RunLimit { limit: usize },
-    Routing { routing: ProjectRouting },
+    RootAccess {
+        path: String,
+        read: bool,
+        edit: bool,
+        command: bool,
+    },
+    ReserveVersion {
+        version: String,
+        ticket: String,
+    },
+    ReleaseVersion {
+        reservation_id: String,
+    },
+    Rename {
+        name: String,
+    },
+    Relocate {
+        path: String,
+    },
+    LinkBackup {
+        project_id: String,
+    },
+    Archive {
+        archived: bool,
+    },
+    Move {
+        direction: ProjectDirection,
+    },
+    RunLimit {
+        limit: usize,
+    },
+    Routing {
+        routing: ProjectRouting,
+    },
 }
 
 #[derive(Deserialize)]
@@ -4418,9 +5223,14 @@ async fn manage_project(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project not found."))?;
     let before = data.projects.clone();
     match action {
-        ProjectAction::RootAccess { path, read, edit, command } => {
-            project_roots::update(&app,&mut data.projects[index],&path,read,edit,command)
-                .map_err(|problem|error(StatusCode::BAD_REQUEST,problem))?;
+        ProjectAction::RootAccess {
+            path,
+            read,
+            edit,
+            command,
+        } => {
+            project_roots::update(&app, &mut data.projects[index], &path, read, edit, command)
+                .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))?;
         }
         ProjectAction::ReserveVersion { version, ticket } => {
             let project = &mut data.projects[index];
@@ -4639,8 +5449,10 @@ struct ReleaseCheck {
     target: String,
 }
 
-fn ci_snapshot_path(app:&App, project:&str)->PathBuf{
-    app.runtime.join("ci-snapshots").join(format!("{:x}.json",Sha256::digest(project.as_bytes())))
+fn ci_snapshot_path(app: &App, project: &str) -> PathBuf {
+    app.runtime
+        .join("ci-snapshots")
+        .join(format!("{:x}.json", Sha256::digest(project.as_bytes())))
 }
 async fn release_check(
     State(app): State<Arc<App>>,
@@ -4670,10 +5482,11 @@ async fn release_check(
         ));
     }
     let branch = project::current_branch(&root).await;
-    let path=ci_snapshot_path(&app,&id);
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e|problem(e.to_string()))?;
-    let snapshot=json!({"head":head,"queued":queued,"target":target,"at":evidence_now()});
-    continuity::atomic(&path,&serde_json::to_vec(&snapshot).unwrap()).map_err(|e|problem(e.to_string()))?;
+    let path = ci_snapshot_path(&app, &id);
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| problem(e.to_string()))?;
+    let snapshot = json!({"head":head,"queued":queued,"target":target,"at":evidence_now()});
+    continuity::atomic(&path, &serde_json::to_vec(&snapshot).unwrap())
+        .map_err(|e| problem(e.to_string()))?;
     Ok(Json(
         json!({"branch":branch,"repository":repository.slug(),"target":target,"head":head,"target_head":target_head,"queued":queued,
         "behind":behind,"queue_limit":5,"ready":behind==0 && queued<=5,"checked_at_ms":evidence_now(),"versions":versions}),
@@ -4695,11 +5508,16 @@ async fn push_release_branch(
     headers: HeaderMap,
     Json(input): Json<PushReleaseBranch>,
 ) -> ResultJson {
-    push_release_checked(app,id,headers,input, |_| Ok(())).await
+    push_release_checked(app, id, headers, input, |_| Ok(())).await
 }
 
-async fn push_release_checked(app:Arc<App>,id:String,headers:HeaderMap,input:PushReleaseBranch,
-    authorize:impl FnOnce(&App) -> Result<(), (StatusCode,Json<Value>)>) -> ResultJson {
+async fn push_release_checked(
+    app: Arc<App>,
+    id: String,
+    headers: HeaderMap,
+    input: PushReleaseBranch,
+    authorize: impl FnOnce(&App) -> Result<(), (StatusCode, Json<Value>)>,
+) -> ResultJson {
     origin(&app, &headers)?;
     operations::gate(&app)?;
     let _serial = app.release_push.lock().await;
@@ -5343,7 +6161,15 @@ async fn chat_run_context(app: &App, id: &str) -> chat_context::Resolved {
             ),
         )
     } else {
-        (if let Ok(meta)=app.engine.native_registry().get(id){meta.cwd}else{app.runtime.join("fixture")}, ToolAccess::None, String::new())
+        (
+            if let Ok(meta) = app.engine.native_registry().get(id) {
+                meta.cwd
+            } else {
+                app.runtime.join("fixture")
+            },
+            ToolAccess::None,
+            String::new(),
+        )
     };
     let Some(run) = linked else {
         return chat_context::Resolved {
@@ -5955,12 +6781,16 @@ async fn browse(
         let (paths, truncated, incomplete) = project::files_with_status(&folder)
             .await
             .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
-        Ok(Json(json!({"paths":paths, "truncated":truncated, "incomplete":incomplete})))
+        Ok(Json(
+            json!({"paths":paths, "truncated":truncated, "incomplete":incomplete}),
+        ))
     }
 }
 
 #[derive(Deserialize)]
-struct FileNameSearch { query: String }
+struct FileNameSearch {
+    query: String,
+}
 
 async fn find_project_files(
     State(app): State<Arc<App>>,
@@ -5969,22 +6799,29 @@ async fn find_project_files(
 ) -> ResultJson {
     let query = input.query.trim().to_owned();
     if query.is_empty() || query.len() > 256 {
-        return Err(error(StatusCode::BAD_REQUEST, "Enter a file name up to 256 bytes."));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a file name up to 256 bytes.",
+        ));
     }
     let root = active_working_folder(&app, &id, "").await?;
     tokio::task::spawn_blocking(move || project::find_files(&root, &query))
         .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not search project files."))?
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not search project files.",
+            )
+        })?
         .map(Json)
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
-async fn project_tree_status(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-) -> ResultJson {
+async fn project_tree_status(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
     let root = active_working_folder(&app, &id, "").await?;
-    project::tree_status(&root).await.map(Json)
+    project::tree_status(&root)
+        .await
+        .map(Json)
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
@@ -5997,7 +6834,12 @@ async fn browse_tree(
     let folder = query.path.unwrap_or_default();
     let entries = tokio::task::spawn_blocking(move || project::tree(&root, &folder))
         .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read the project folder."))?
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not read the project folder.",
+            )
+        })?
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     Ok(Json(json!({"entries":entries})))
 }
@@ -6020,7 +6862,9 @@ async fn mutate_tree(
     origin(&app, &headers)?;
     let _guard = app.applying.lock().await;
     let path = match &action {
-        TreeAction::CreateFile { path } | TreeAction::CreateDirectory { path } | TreeAction::Delete { path } => path,
+        TreeAction::CreateFile { path }
+        | TreeAction::CreateDirectory { path }
+        | TreeAction::Delete { path } => path,
         TreeAction::Rename {
             source,
             destination,
@@ -6333,10 +7177,10 @@ async fn integration_action(
                 .await
                 .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
             let entries = match channel {
-                Some(view)=>app.integrations.github_actions(&repository,&view).await,
-                None=>app.integrations.github_repository(&repository).await
+                Some(view) => app.integrations.github_actions(&repository, &view).await,
+                None => app.integrations.github_repository(&repository).await,
             }
-                .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
             return Ok(Json(
                 json!({"repository":repository.slug(),"entries":entries}),
             ));
@@ -7049,9 +7893,15 @@ impl Runner {
         let file = runtime.join("state.json");
         let mut data = load(&file)?;
         native_sessions::hydrate(&tiller_native_sessions::Registry::at(&runtime), &mut data)?;
-        for project in data.projects.iter().filter(|p|!p.archived && p.backup_folder.is_none()) {
-            if let Err(problem)=record_paths::ensure(&runtime,&project.id,FsPath::new(&project.root)) {
-                eprintln!("Could not prepare project records: {}",problem.kind());
+        for project in data
+            .projects
+            .iter()
+            .filter(|p| !p.archived && p.backup_folder.is_none())
+        {
+            if let Err(problem) =
+                record_paths::ensure(&runtime, &project.id, FsPath::new(&project.root))
+            {
+                eprintln!("Could not prepare project records: {}", problem.kind());
             }
         }
         for chat in &mut data.chats {
@@ -7165,18 +8015,42 @@ impl Runner {
         let mut routes = Router::new();
         if private_connector_host {
             routes = routes
-                .route("/api/v1/projects/{pid}/mail",get(native_sessions::inbox))
-                .route("/api/v1/projects/{pid}/sessions/{id}/input",post(native_sessions::input))
-                .route("/api/v1/projects/{pid}/sessions/{id}/stop",post(native_sessions::stop_owner))
-                .route("/api/v1/reviews",get(native_sessions::review_history))
-                .route("/api/v1/projects/{pid}/docker-images",get(teams::docker_images))
-                .route("/api/v1/projects/{pid}/teams",get(teams::snapshot))
-                .route("/api/v1/projects/{pid}/teams/events",get(teams::events))
-                .route("/api/v1/projects/{pid}/teams/commands",post(teams::command))
-                .route("/api/v1/projects/{pid}/teams/jira-create-options",post(teams::jira_create_options))
-                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",post(team_pulls::handle))
-                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual",get(team_visual::list).post(team_visual::attach))
-                .route("/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual/{id}",get(team_visual::view))
+                .route("/api/v1/projects/{pid}/mail", get(native_sessions::inbox))
+                .route(
+                    "/api/v1/projects/{pid}/sessions/{id}/input",
+                    post(native_sessions::input),
+                )
+                .route(
+                    "/api/v1/projects/{pid}/sessions/{id}/stop",
+                    post(native_sessions::stop_owner),
+                )
+                .route("/api/v1/reviews", get(native_sessions::review_history))
+                .route(
+                    "/api/v1/projects/{pid}/docker-images",
+                    get(teams::docker_images),
+                )
+                .route("/api/v1/projects/{pid}/teams", get(teams::snapshot))
+                .route("/api/v1/projects/{pid}/teams/events", get(teams::events))
+                .route(
+                    "/api/v1/projects/{pid}/teams/commands",
+                    post(teams::command),
+                )
+                .route(
+                    "/api/v1/projects/{pid}/teams/jira-create-options",
+                    post(teams::jira_create_options),
+                )
+                .route(
+                    "/api/v1/projects/{pid}/teams/{team}/tasks/{task}/pull",
+                    post(team_pulls::handle),
+                )
+                .route(
+                    "/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual",
+                    get(team_visual::list).post(team_visual::attach),
+                )
+                .route(
+                    "/api/v1/projects/{pid}/teams/{team}/tasks/{task}/visual/{id}",
+                    get(team_visual::view),
+                )
                 .route("/api/v1/command-center", get(native_sessions::overview))
                 .route(
                     "/api/v1/projects/{pid}/sessions/{id}/mail/{key}",
@@ -7202,7 +8076,10 @@ impl Runner {
                     "/api/v1/projects/{pid}/sessions/{id}/release",
                     post(native_sessions::release),
                 )
-                .route("/api/v1/projects/{pid}/sessions/{id}/history", post(native_sessions::history))
+                .route(
+                    "/api/v1/projects/{pid}/sessions/{id}/history",
+                    post(native_sessions::history),
+                )
                 .route("/api/chats/{id}/outbox", post(outbox::handle))
                 .route("/api/phone", post(phone::configure))
                 .route("/api/update", get(get_update).post(install_update))
@@ -7213,7 +8090,10 @@ impl Runner {
                 )
                 .route("/api/projects/{id}/cluster", post(cluster::handle))
                 .route("/api/chats/{id}/artifacts", post(artifacts::handle))
-                .route("/api/projects/{id}/inspect", post(project_inspector::handle))
+                .route(
+                    "/api/projects/{id}/inspect",
+                    post(project_inspector::handle),
+                )
                 .route("/api/projects/{id}/notebook", post(notebook::handle))
                 .route("/api/projects/{id}/scratchpad", post(notebook::scratch))
                 .route(
@@ -7243,7 +8123,10 @@ impl Runner {
                 )
                 .route("/api/chats/{id}/image-reference", get(saved_image))
                 .route("/api/workspace/backup", get(workspace_backup::export))
-                .route("/api/workspace/backup/coverage", get(workspace_backup::coverage))
+                .route(
+                    "/api/workspace/backup/coverage",
+                    get(workspace_backup::coverage),
+                )
                 .route(
                     "/api/workspace/backup/preview",
                     post(workspace_backup::preview).layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES)),
@@ -7263,7 +8146,10 @@ impl Runner {
                     get(pi_runtime::inventory),
                 )
                 .route("/api/projects/{id}/pi/cache", get(pi_runtime::cache_report))
-                .route("/api/projects/{id}/pi/skills", post(pi_runtime::toggle_skill))
+                .route(
+                    "/api/projects/{id}/pi/skills",
+                    post(pi_runtime::toggle_skill),
+                )
                 .route(
                     "/api/projects/{id}/pi/setting",
                     post(pi_project_options::field),
@@ -7305,8 +8191,14 @@ impl Runner {
                 get(get_harness_settings).post(set_harness_settings),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
-            .route("/api/projects/{id}/gate", get(project_gate::get).put(project_gate::set))
-            .route("/api/projects/{id}/tree", get(browse_tree).post(mutate_tree))
+            .route(
+                "/api/projects/{id}/gate",
+                get(project_gate::get).put(project_gate::set),
+            )
+            .route(
+                "/api/projects/{id}/tree",
+                get(browse_tree).post(mutate_tree),
+            )
             .route("/api/projects/{id}/find-files", get(find_project_files))
             .route("/api/projects/{id}/tree-status", get(project_tree_status))
             .route(
@@ -7319,13 +8211,25 @@ impl Runner {
             )
             .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
-            .route("/api/v1/personal-assistant",get(personal_assistant::get).post(personal_assistant::set))
-            .route("/api/v1/personal-assistant/recommendations",get(pa_recommendations::list))
-            .route("/api/v1/personal-assistant/recommendations/{id}",post(pa_recommendations::decide))
-            .route("/api/pa",get(personal_assistant::get_or_create))
-            .route("/api/pa/inbox",get(pa_recommendations::inbox))
-            .route("/api/pa/inbox/{id}",post(pa_recommendations::choose))
-            .route("/api/v1/team-manager-links",get(team_links::get).post(team_links::set))
+            .route(
+                "/api/v1/personal-assistant",
+                get(personal_assistant::get).post(personal_assistant::set),
+            )
+            .route(
+                "/api/v1/personal-assistant/recommendations",
+                get(pa_recommendations::list),
+            )
+            .route(
+                "/api/v1/personal-assistant/recommendations/{id}",
+                post(pa_recommendations::decide),
+            )
+            .route("/api/pa", get(personal_assistant::get_or_create))
+            .route("/api/pa/inbox", get(pa_recommendations::inbox))
+            .route("/api/pa/inbox/{id}", post(pa_recommendations::choose))
+            .route(
+                "/api/v1/team-manager-links",
+                get(team_links::get).post(team_links::set),
+            )
             .route("/api/runs", post(start_task))
             .route("/api/chats/{id}", post(chat_action))
             .route("/api/chats/{id}/project", post(attach_chat_project))
@@ -7381,9 +8285,18 @@ impl Runner {
             )
             .route("/api/verification/preflight", post(verification::preflight))
             .route("/api/projects", post(register_project))
-            .route("/api/projects/{id}/records-location",get(project_records_location))
-            .route("/api/projects/{id}/records-sync",get(records_sync::status).post(records_sync::configure))
-            .route("/api/projects/{id}/records-sync/run",post(records_sync::sync_now))
+            .route(
+                "/api/projects/{id}/records-location",
+                get(project_records_location),
+            )
+            .route(
+                "/api/projects/{id}/records-sync",
+                get(records_sync::status).post(records_sync::configure),
+            )
+            .route(
+                "/api/projects/{id}/records-sync/run",
+                post(records_sync::sync_now),
+            )
             .route("/api/projects/{id}", post(manage_project))
             .route("/api/projects/{id}/runs", post(create_project_run))
             .route("/api/projects/{id}/runs/preview", post(preview_project_run))
@@ -7421,10 +8334,20 @@ impl Runner {
             .route("/api/projects/{id}/image", get(image))
             .route("/api/integrations", get(integration_status))
             .route("/api/integrations/jira/board", get(jira_board))
-            .route("/api/connectors/scripts",get(script_connectors::scripts).post(script_connectors::save_script))
-            .route("/api/connectors/scripts/{name}",axum::routing::delete(script_connectors::delete_script))
-            .route("/api/keys",get(script_connectors::keys))
-            .route("/api/keys/{name}",axum::routing::put(script_connectors::save_key).delete(script_connectors::delete_key))
+            .route(
+                "/api/connectors/scripts",
+                get(script_connectors::scripts).post(script_connectors::save_script),
+            )
+            .route(
+                "/api/connectors/scripts/{name}",
+                axum::routing::delete(script_connectors::delete_script),
+            )
+            .route("/api/keys", get(script_connectors::keys))
+            .route(
+                "/api/keys/{name}",
+                axum::routing::put(script_connectors::save_key)
+                    .delete(script_connectors::delete_key),
+            )
             .route("/api/integrations/{tool}", post(integration_action))
             .route("/api/connections", get(connections))
             .route("/api/readiness", get(readiness))
@@ -7476,13 +8399,33 @@ mod chat_mode_tests {
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let registry = runner.app.engine.native_registry();
         let session = registry.create(folder.path()).unwrap();
-        fs::write(registry.directory(&session.id).unwrap().join("team-binding.json"),
-            json!({"project":"p","team":session.id,"lane":null}).to_string()).unwrap();
-        runner.app.data.lock().await.chats.push(new_chat(session.id.clone(), Some("p".into())));
+        fs::write(
+            registry
+                .directory(&session.id)
+                .unwrap()
+                .join("team-binding.json"),
+            json!({"project":"p","team":session.id,"lane":null}).to_string(),
+        )
+        .unwrap();
+        runner
+            .app
+            .data
+            .lock()
+            .await
+            .chats
+            .push(new_chat(session.id.clone(), Some("p".into())));
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let Json(result) = chat_action(State(runner.app.clone()), Path(session.id), headers,
-            Json(ChatAction::Mode { mode:tiller_core::ChatMode::Plan })).await.unwrap();
+        let Json(result) = chat_action(
+            State(runner.app.clone()),
+            Path(session.id),
+            headers,
+            Json(ChatAction::Mode {
+                mode: tiller_core::ChatMode::Plan,
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(result["chat"]["mode"], "plan_first");
     }
 
@@ -7492,57 +8435,168 @@ mod chat_mode_tests {
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let Json(created) = create_chat(State(runner.app.clone()), headers.clone(), None).await.unwrap();
+        let Json(created) = create_chat(State(runner.app.clone()), headers.clone(), None)
+            .await
+            .unwrap();
         let id = created["id"].as_str().unwrap().to_owned();
-        assert_eq!(json!(runner.app.data.lock().await.chats[0])["mode"], "allow_all");
-        let action: ChatAction = serde_json::from_value(json!({"action":"mode","mode":"plan"})).unwrap();
-        let _ = chat_action(State(runner.app.clone()), Path(id.clone()), headers, Json(action)).await.unwrap();
+        assert_eq!(
+            json!(runner.app.data.lock().await.chats[0])["mode"],
+            "allow_all"
+        );
+        let action: ChatAction =
+            serde_json::from_value(json!({"action":"mode","mode":"plan"})).unwrap();
+        let _ = chat_action(
+            State(runner.app.clone()),
+            Path(id.clone()),
+            headers,
+            Json(action),
+        )
+        .await
+        .unwrap();
         drop(runner);
         let restored = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
-        assert_eq!(json!(restored.app.data.lock().await.chats[0])["mode"], "plan_first");
+        assert_eq!(
+            json!(restored.app.data.lock().await.chats[0])["mode"],
+            "plan_first"
+        );
     }
 
     #[tokio::test]
     async fn project_run_permission_is_bound_to_the_managed_pi_chat() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        store(&runtime.path().join("state.json"), &Workbench {
-            projects: vec![Project { id:"p".into(), name:"Project".into(), root:project.path().to_string_lossy().into(),
-                extra_roots:vec![], version_reservations:vec![], check:String::new(), backup_folder:None,
-                verification_setup:String::new(), verification_runtimes:Default::default(), routing:Default::default(), archived:false, run_limit:1 }],
-            ..Workbench::default()
-        }).unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![Project {
+                    id: "p".into(),
+                    name: "Project".into(),
+                    root: project.path().to_string_lossy().into(),
+                    extra_roots: vec![],
+                    version_reservations: vec![],
+                    check: String::new(),
+                    backup_folder: None,
+                    verification_setup: String::new(),
+                    verification_runtimes: Default::default(),
+                    routing: Default::default(),
+                    archived: false,
+                    run_limit: 1,
+                }],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let sdk = runtime.path().join("sdk.js");
         fs::write(&sdk, "").unwrap();
         fs::write(runtime.path().join("cli.js"), "").unwrap();
-        let pi = PiRuntime { node:"/bin/true".into(), cli:"/missing/pi".into(), sdk, claude_bridge:"/missing/bridge".into() };
+        let pi = PiRuntime {
+            node: "/bin/true".into(),
+            cli: "/missing/pi".into(),
+            sdk,
+            claude_bridge: "/missing/bridge".into(),
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let preview_input: ProjectRunInput = serde_json::from_value(json!({"task":"Plan the work", "model":"GPT", "permission":"plan_first"})).unwrap();
-        let Json(preview) = preview_project_run(State(runner.app.clone()), Path("p".into()), headers.clone(), Json(preview_input)).await.unwrap();
-        assert!(preview["text"].as_str().unwrap().contains("without changing files"));
+        let preview_input: ProjectRunInput = serde_json::from_value(
+            json!({"task":"Plan the work", "model":"GPT", "permission":"plan_first"}),
+        )
+        .unwrap();
+        let Json(preview) = preview_project_run(
+            State(runner.app.clone()),
+            Path("p".into()),
+            headers.clone(),
+            Json(preview_input),
+        )
+        .await
+        .unwrap();
+        assert!(
+            preview["text"]
+                .as_str()
+                .unwrap()
+                .contains("without changing files")
+        );
         let input: ProjectRunInput = serde_json::from_value(json!({"task":"Plan the work", "model":"GPT", "permission":"plan_first", "preview_version":preview["version"]})).unwrap();
-        let Json(started) = create_project_run(State(runner.app.clone()), Path("p".into()), headers.clone(), Json(input)).await.unwrap();
+        let Json(started) = create_project_run(
+            State(runner.app.clone()),
+            Path("p".into()),
+            headers.clone(),
+            Json(input),
+        )
+        .await
+        .unwrap();
         let run = started["runId"].as_str().unwrap();
         let chat = started["chatId"].as_str().unwrap();
         assert_eq!(started["permission"], "plan_first");
-        assert_eq!(runner.app.engine.native_registry().get(chat).unwrap().cwd, project.path());
+        assert_eq!(
+            runner.app.engine.native_registry().get(chat).unwrap().cwd,
+            project.path()
+        );
         let data = runner.app.data.lock().await;
-        assert_eq!(json!(data.runs.iter().find(|r| r.id == run).unwrap())["permission"], "plan_first");
-        assert_eq!(json!(data.chats.iter().find(|c| c.id == chat).unwrap())["mode"], "plan_first");
+        assert_eq!(
+            json!(data.runs.iter().find(|r| r.id == run).unwrap())["permission"],
+            "plan_first"
+        );
+        assert_eq!(
+            json!(data.chats.iter().find(|c| c.id == chat).unwrap())["mode"],
+            "plan_first"
+        );
         drop(data);
-        let Json(conversation) = project_run_conversation(State(runner.app.clone()), Path(("p".into(),run.into())), headers).await.unwrap();
+        let Json(conversation) = project_run_conversation(
+            State(runner.app.clone()),
+            Path(("p".into(), run.into())),
+            headers,
+        )
+        .await
+        .unwrap();
         assert_eq!(conversation["permission"], "plan_first");
-        for job in runner.app.jobs.lock().await.values() { job.abort.abort(); }
-        runner.app.data.lock().await.runs.iter_mut().find(|r|r.id==run).unwrap().status = "Running".into();
+        for job in runner.app.jobs.lock().await.values() {
+            job.abort.abort();
+        }
+        runner
+            .app
+            .data
+            .lock()
+            .await
+            .runs
+            .iter_mut()
+            .find(|r| r.id == run)
+            .unwrap()
+            .status = "Running".into();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let _ = chat_action(State(runner.app.clone()), Path(chat.into()), headers.clone(),
-            Json(ChatAction::Mode { mode:tiller_core::ChatMode::FullAuto })).await.unwrap();
-        let Json(conversation) = project_run_conversation(State(runner.app.clone()), Path(("p".into(),run.into())), headers).await.unwrap();
+        let _ = chat_action(
+            State(runner.app.clone()),
+            Path(chat.into()),
+            headers.clone(),
+            Json(ChatAction::Mode {
+                mode: tiller_core::ChatMode::FullAuto,
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(conversation) = project_run_conversation(
+            State(runner.app.clone()),
+            Path(("p".into(), run.into())),
+            headers,
+        )
+        .await
+        .unwrap();
         assert_eq!(conversation["permission"], "allow_all");
-        assert_eq!(json!(runner.app.data.lock().await.runs.iter().find(|r|r.id==run).unwrap())["permission"], "allow_all");
+        assert_eq!(
+            json!(
+                runner
+                    .app
+                    .data
+                    .lock()
+                    .await
+                    .runs
+                    .iter()
+                    .find(|r| r.id == run)
+                    .unwrap()
+            )["permission"],
+            "allow_all"
+        );
     }
 }
 
@@ -7556,13 +8610,19 @@ mod run_model_context_tests {
             json!({"model":"old","context_tokens":10,"context_window":100}),
             json!({"model":"gpt-5.5","provider":"openai-codex","context_tokens":48000,"context_window":200000}),
         ];
-        assert_eq!(run_model_context(&samples), (Some("gpt-5.5".into()), Some(24.0)));
+        assert_eq!(
+            run_model_context(&samples),
+            (Some("gpt-5.5".into()), Some(24.0))
+        );
     }
 
     #[test]
     fn leaves_out_what_the_sample_did_not_report() {
         assert_eq!(run_model_context(&[]), (None, None));
-        assert_eq!(run_model_context(&[json!({"model":"","context_tokens":5})]), (None, None));
+        assert_eq!(
+            run_model_context(&[json!({"model":"","context_tokens":5})]),
+            (None, None)
+        );
     }
 }
 
@@ -7759,36 +8819,70 @@ mod file_tree_route_tests {
     async fn tree_mutations_use_origin_and_do_not_replace_files() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        let workspace = Workbench { projects: vec![Project {
-            id: "tree-project".into(), name: "Tree fixture".into(),
-            root: project.path().to_string_lossy().into(), extra_roots: Vec::new(),
-            version_reservations: Vec::new(), check: String::new(), backup_folder: None,
-            verification_setup: String::new(), verification_runtimes: Default::default(),
-            routing: Default::default(), archived: false, run_limit: 1,
-        }], ..Workbench::default() };
+        let workspace = Workbench {
+            projects: vec![Project {
+                id: "tree-project".into(),
+                name: "Tree fixture".into(),
+                root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(),
+                version_reservations: Vec::new(),
+                check: String::new(),
+                backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
+                routing: Default::default(),
+                archived: false,
+                run_limit: 1,
+            }],
+            ..Workbench::default()
+        };
         store(&runtime.path().join("state.json"), &workspace).unwrap();
         let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let server =
+            tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
         async fn post(address: std::net::SocketAddr, origin: &str, body: &str) -> String {
             let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-            let request = format!("POST /api/projects/tree-project/tree HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let request = format!(
+                "POST /api/projects/tree-project/tree HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(request.as_bytes()).await.unwrap();
-            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await.unwrap();
             String::from_utf8(response).unwrap()
         }
         let create = r#"{"action":"create_file","path":"new.txt"}"#;
-        assert!(post(address, "http://evil.example", create).await.starts_with("HTTP/1.1 403"));
+        assert!(
+            post(address, "http://evil.example", create)
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
         assert!(!project.path().join("new.txt").exists());
-        assert!(post(address, "http://127.0.0.1", create).await.starts_with("HTTP/1.1 200"));
+        assert!(
+            post(address, "http://127.0.0.1", create)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
         fs::write(project.path().join("existing.txt"), "keep").unwrap();
         let rename = r#"{"action":"rename","source":"new.txt","destination":"existing.txt"}"#;
-        assert!(post(address, "http://127.0.0.1", rename).await.starts_with("HTTP/1.1 400"));
-        assert_eq!(fs::read_to_string(project.path().join("existing.txt")).unwrap(), "keep");
+        assert!(
+            post(address, "http://127.0.0.1", rename)
+                .await
+                .starts_with("HTTP/1.1 400")
+        );
+        assert_eq!(
+            fs::read_to_string(project.path().join("existing.txt")).unwrap(),
+            "keep"
+        );
         assert!(project.path().join("new.txt").exists());
         let delete = r#"{"action":"delete","path":"new.txt"}"#;
-        assert!(post(address, "http://127.0.0.1", delete).await.starts_with("HTTP/1.1 200"));
+        assert!(
+            post(address, "http://127.0.0.1", delete)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
         assert!(!project.path().join("new.txt").exists());
         server.abort();
     }
@@ -7797,7 +8891,11 @@ mod file_tree_route_tests {
     async fn tree_route_lists_the_requested_project_folder() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(project.path())
+            .status()
+            .unwrap();
         assert!(init.success());
         fs::create_dir(project.path().join("src")).unwrap();
         fs::write(project.path().join("src/main.txt"), "hello").unwrap();
@@ -7822,7 +8920,8 @@ mod file_tree_route_tests {
         let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let server =
+            tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
         stream.write_all(b"GET /api/projects/tree-project/tree?path=src HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
         let mut response = Vec::new();
@@ -7838,12 +8937,18 @@ mod file_tree_route_tests {
         server.abort();
         let status_response = String::from_utf8(status_response).unwrap();
         let (status_headers, status_body) = status_response.split_once("\r\n\r\n").unwrap();
-        assert!(status_headers.starts_with("HTTP/1.1 200"), "{status_headers}");
+        assert!(
+            status_headers.starts_with("HTTP/1.1 200"),
+            "{status_headers}"
+        );
         let status_value: serde_json::Value = serde_json::from_str(status_body).unwrap();
         assert_eq!(status_value["entries"]["src/main.txt"], "untracked");
         let search_response = String::from_utf8(search_response).unwrap();
         let (search_headers, search_body) = search_response.split_once("\r\n\r\n").unwrap();
-        assert!(search_headers.starts_with("HTTP/1.1 200"), "{search_headers}");
+        assert!(
+            search_headers.starts_with("HTTP/1.1 200"),
+            "{search_headers}"
+        );
         let search_value: serde_json::Value = serde_json::from_str(search_body).unwrap();
         assert_eq!(search_value["paths"], serde_json::json!(["src/main.txt"]));
         let response = String::from_utf8(response).unwrap();
@@ -7863,23 +8968,49 @@ mod research_desk_route_tests {
     async fn research_notes_and_saved_searches_round_trip() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        store(&runtime.path().join("state.json"), &Workbench {
-            projects: vec![Project { id: "study".into(), name: "Study".into(), root: project.path().to_string_lossy().into(),
-                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
-                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
-            ..Workbench::default()
-        }).unwrap();
-        let fake_pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
-        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![Project {
+                    id: "study".into(),
+                    name: "Study".into(),
+                    root: project.path().to_string_lossy().into(),
+                    extra_roots: Vec::new(),
+                    version_reservations: Vec::new(),
+                    check: String::new(),
+                    backup_folder: None,
+                    verification_setup: String::new(),
+                    verification_runtimes: Default::default(),
+                    routing: Default::default(),
+                    archived: false,
+                    run_limit: 1,
+                }],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
+        let fake_pi = PiRuntime {
+            node: "/missing/node".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let server =
+            tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
         async fn post(address: std::net::SocketAddr, value: Value) -> Value {
             let body = value.to_string();
             let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-            let wire = format!("POST /api/projects/study/notebook HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let wire = format!(
+                "POST /api/projects/study/notebook HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(wire.as_bytes()).await.unwrap();
-            let mut response = Vec::new(); stream.read_to_end(&mut response).await.unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await.unwrap();
             let response = String::from_utf8(response).unwrap();
             let (headers, body) = response.split_once("\r\n\r\n").unwrap();
             assert!(headers.starts_with("HTTP/1.1 200"), "{headers}: {body}");
@@ -7893,14 +9024,29 @@ mod research_desk_route_tests {
         let claim = &book["claims"][0];
         let source = &claim["sources"][0];
         let book = post(address, json!({"action":"annotate","id":id,"revision":claim["revision"],"document":source["documentId"],"version":source["version"],"span":source["locator"]["span"],"note":"Check method","tags":["review"]})).await;
-        assert_eq!(book["claims"][0]["sources"][0]["annotation"], "Check method");
-        let book = post(address, json!({"action":"save_search","query":"climate","remove":false})).await;
+        assert_eq!(
+            book["claims"][0]["sources"][0]["annotation"],
+            "Check method"
+        );
+        let book = post(
+            address,
+            json!({"action":"save_search","query":"climate","remove":false}),
+        )
+        .await;
         assert_eq!(book["searches"], json!(["climate"]));
         let book = post(address, json!({"action":"list"})).await;
         assert_eq!(book["claims"][0]["sources"][0]["tags"], json!(["review"]));
         assert_eq!(book["searches"], json!(["climate"]));
-        fs::write(project.path().join("notes.txt"), "A cloud forms from condensed water.\n").unwrap();
-        let book = post(address, json!({"action":"practice","path":"notes.txt","first":1,"last":1,"quiz":true})).await;
+        fs::write(
+            project.path().join("notes.txt"),
+            "A cloud forms from condensed water.\n",
+        )
+        .unwrap();
+        let book = post(
+            address,
+            json!({"action":"practice","path":"notes.txt","first":1,"last":1,"quiz":true}),
+        )
+        .await;
         let card = &book["deck"]["cards"][0];
         let book = post(address, json!({"action":"grade","attempt":book["attempt"],"card":card["id"],"assessment":"got-it","answer":"incorrect-answer"})).await;
         assert_eq!(book["grades"][0]["assessment"], "review");
@@ -7926,21 +9072,65 @@ mod solo_native_mapping_tests {
         let mut other_chat = new_chat("chat-two".into(), Some("p".into()));
         other_chat.reply_session = Some(foreign.id);
         let data = Workbench {
-            projects: vec![Project { id: "p".into(), name: "P".into(), root: project.path().to_string_lossy().into(),
-                extra_roots: Vec::new(), version_reservations: Vec::new(), check: String::new(), backup_folder: None,
-                verification_setup: String::new(), verification_runtimes: Default::default(), routing: Default::default(), archived: false, run_limit: 1 }],
+            projects: vec![Project {
+                id: "p".into(),
+                name: "P".into(),
+                root: project.path().to_string_lossy().into(),
+                extra_roots: Vec::new(),
+                version_reservations: Vec::new(),
+                check: String::new(),
+                backup_folder: None,
+                verification_setup: String::new(),
+                verification_runtimes: Default::default(),
+                routing: Default::default(),
+                archived: false,
+                run_limit: 1,
+            }],
             chats: vec![chat, other_chat],
-            runs: vec![Run { id: "r1".into(), project_id: Some("p".into()), chat_id: "chat-one".into(), status: "Completed".into(), ..Run::default() },
-                Run { id: "r2".into(), project_id: Some("p".into()), chat_id: "chat-two".into(), status: "Completed".into(), ..Run::default() }],
+            runs: vec![
+                Run {
+                    id: "r1".into(),
+                    project_id: Some("p".into()),
+                    chat_id: "chat-one".into(),
+                    status: "Completed".into(),
+                    ..Run::default()
+                },
+                Run {
+                    id: "r2".into(),
+                    project_id: Some("p".into()),
+                    chat_id: "chat-two".into(),
+                    status: "Completed".into(),
+                    ..Run::default()
+                },
+            ],
         };
         store(&runtime.path().join("state.json"), &data).unwrap();
         let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
-        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
-        let Json(found) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r1".into())), headers.clone()).await.unwrap();
-        assert_eq!(found["nativeSession"], json!({"projectId":"p","sessionId":native.id}));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
+        let Json(found) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r1".into())),
+            headers.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            found["nativeSession"],
+            json!({"projectId":"p","sessionId":native.id})
+        );
         assert!(found["nativeEvents"].is_null());
-        assert_eq!(found["nativeEventsError"], "Pi event details are available in the desktop session.");
-        let Json(unrelated) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r2".into())), headers).await.unwrap();
+        assert_eq!(
+            found["nativeEventsError"],
+            "Pi event details are available in the desktop session."
+        );
+        let Json(unrelated) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r2".into())),
+            headers,
+        )
+        .await
+        .unwrap();
         assert!(unrelated["nativeSession"].is_null());
         assert!(unrelated["nativeEvents"].is_null());
     }
@@ -7963,39 +9153,76 @@ mod solo_native_event_tests {
             json!({"type":"message","id":"r","parentId":"a","timestamp":"2026-12-08T00:00:02Z","message":{"role":"toolResult","toolCallId":"c","toolName":"bash","content":[{"type":"text","text":"private-output-fixture"}]}}),
             json!({"type":"message","id":"final","parentId":"r","timestamp":"2026-12-08T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}),
         ];
-        let transcript = entries.iter().map(|row| format!("{row}\n")).collect::<String>();
-        fs::write(registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl",session.id)), transcript).unwrap();
+        let transcript = entries
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        fs::write(
+            registry
+                .directory(&session.id)
+                .unwrap()
+                .join(format!("fixture_{}.jsonl", session.id)),
+            transcript,
+        )
+        .unwrap();
         let mut chat = new_chat(session.id.clone(), Some("project".into()));
         add_message(&mut chat, "GPT", "Done", None);
         chat.messages[0].native_entry = Some("final".into());
-        store(&runtime.path().join("state.json"), &Workbench { projects: vec![], chats: vec![chat], runs: vec![] }).unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![],
+                chats: vec![chat],
+                runs: vec![],
+            },
+        )
+        .unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let Json(local) = state(State(Arc::clone(&runner.app))).await;
         let steps = &local["chats"][0]["messages"][0]["steps"];
-        assert_eq!(steps[0]["text"],"private-thought-fixture");
-        assert_eq!(steps[1]["summary"],"private-command-fixture");
-        assert_eq!(steps[1]["output"],"private-output-fixture");
-        ledger::append(runtime.path(), &[json!({"entity":"chat","action":"completed","chat":session.id,"project":"project"})]).unwrap();
+        assert_eq!(steps[0]["text"], "private-thought-fixture");
+        assert_eq!(steps[1]["summary"], "private-command-fixture");
+        assert_eq!(steps[1]["output"], "private-output-fixture");
+        ledger::append(
+            runtime.path(),
+            &[json!({"entity":"chat","action":"completed","chat":session.id,"project":"project"})],
+        )
+        .unwrap();
         for file in ["state.json", "activity.jsonl"] {
-            let content=fs::read_to_string(runtime.path().join(file)).unwrap();
-            for secret in ["private-thought-fixture","private-command-fixture","private-output-fixture"] { assert!(!content.contains(secret),"{file} leaked {secret}"); }
+            let content = fs::read_to_string(runtime.path().join(file)).unwrap();
+            for secret in [
+                "private-thought-fixture",
+                "private-command-fixture",
+                "private-output-fixture",
+            ] {
+                assert!(!content.contains(secret), "{file} leaked {secret}");
+            }
         }
         let records = tempfile::tempdir().unwrap();
-        records_sync::snapshot_records(&runner.app, "project", records.path()).await.unwrap();
+        records_sync::snapshot_records(&runner.app, "project", records.path())
+            .await
+            .unwrap();
         for file in ["activity.jsonl", "decisions.json"] {
-            let content=fs::read_to_string(records.path().join("tiller-exports").join(file)).unwrap();
-            for secret in ["private-thought-fixture","private-command-fixture","private-output-fixture"] { assert!(!content.contains(secret),"sync {file} leaked {secret}"); }
+            let content =
+                fs::read_to_string(records.path().join("tiller-exports").join(file)).unwrap();
+            for secret in [
+                "private-thought-fixture",
+                "private-command-fixture",
+                "private-output-fixture",
+            ] {
+                assert!(!content.contains(secret), "sync {file} leaked {secret}");
+            }
         }
     }
 
     #[tokio::test]
     async fn project_run_reports_terminal_history_and_current_writer_state() {
-        let runtime=tempfile::tempdir().unwrap();
-        let project=tempfile::tempdir().unwrap();
-        let registry=tiller_native_sessions::Registry::at(runtime.path());
-        let session=registry.create(project.path()).unwrap();
-        let directory=registry.directory(&session.id).unwrap();
-        let entries=[
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let directory = registry.directory(&session.id).unwrap();
+        let entries = [
             json!({"type":"session","id":session.id,"cwd":session.cwd}),
             json!({"type":"custom","id":"mark","parentId":null,"customType":"tiller.terminal-turn","data":{"version":1}}),
             json!({"type":"message","id":"u","parentId":"mark","message":{"role":"user","content":"Terminal question"}}),
@@ -8004,23 +9231,70 @@ mod solo_native_event_tests {
             json!({"type":"message","id":"final","parentId":"r","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"text","text":"Terminal answer"}]}}),
             json!({"type":"message","id":"u2","parentId":"final","message":{"role":"user","content":"Another question"}}),
         ];
-        fs::write(directory.join(format!("fixture_{}.jsonl",session.id)),entries.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
-        let lock=fs::File::create(directory.join("writer.lock")).unwrap();
+        fs::write(
+            directory.join(format!("fixture_{}.jsonl", session.id)),
+            entries
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let lock = fs::File::create(directory.join("writer.lock")).unwrap();
         lock.lock().unwrap();
-        fs::write(directory.join("owner.json"),json!({"surface":"terminal","epoch":"epoch","pid":std::process::id(),"busy":true}).to_string()).unwrap();
-        let chat=new_chat(session.id.clone(),Some("p".into()));
-        let project_record:Project=serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"),&Workbench{projects:vec![project_record],chats:vec![chat],runs:vec![Run{id:"run".into(),project_id:Some("p".into()),chat_id:session.id.clone(),status:"Completed".into(),..Run::default()}]}).unwrap();
-        let pi=PiRuntime{node:"/missing/node".into(),cli:"/missing/pi".into(),sdk:"/missing/sdk".into(),claude_bridge:"/missing/bridge".into()};
-        let runner=Runner::open_with_pi(runtime.path(),"tiller://app".into(),Some(pi)).unwrap();
-        let mut headers=HeaderMap::new();headers.insert(header::ORIGIN,"tiller://app".parse().unwrap());
-        let Json(value)=project_run_conversation(State(Arc::clone(&runner.app)),Path(("p".into(),"run".into())),headers).await.unwrap();
-        assert_eq!(value["chatBusy"],true,"{value}");
-        let messages=value["messages"].as_array().unwrap();
-        assert!(messages.iter().any(|m|m["text"]=="Another question"),"{value}");
-        let answer=messages.iter().find(|m|m["text"]=="Terminal answer").unwrap();
-        assert_eq!(answer["steps"][0]["text"],"thinking fixture");
-        assert_eq!(answer["steps"][1]["output"],"terminal output");
+        fs::write(
+            directory.join("owner.json"),
+            json!({"surface":"terminal","epoch":"epoch","pid":std::process::id(),"busy":true})
+                .to_string(),
+        )
+        .unwrap();
+        let chat = new_chat(session.id.clone(), Some("p".into()));
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![project_record],
+                chats: vec![chat],
+                runs: vec![Run {
+                    id: "run".into(),
+                    project_id: Some("p".into()),
+                    chat_id: session.id.clone(),
+                    status: "Completed".into(),
+                    ..Run::default()
+                }],
+            },
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/missing/node".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "run".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["chatBusy"], true, "{value}");
+        let messages = value["messages"].as_array().unwrap();
+        assert!(
+            messages.iter().any(|m| m["text"] == "Another question"),
+            "{value}"
+        );
+        let answer = messages
+            .iter()
+            .find(|m| m["text"] == "Terminal answer")
+            .unwrap();
+        assert_eq!(answer["steps"][0]["text"], "thinking fixture");
+        assert_eq!(answer["steps"][1]["output"], "terminal output");
     }
 
     #[tokio::test]
@@ -8034,20 +9308,52 @@ mod solo_native_event_tests {
             json!({"type":"message","id":"call-entry","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"src/main.rs"}}]}}),
             json!({"type":"message","id":"result-entry","parentId":"call-entry","message":{"role":"toolResult","toolCallId":"call-1","toolName":"read","content":[{"type":"text","text":"source content"}]}}),
         ];
-        let transcript = records.iter().map(|row| format!("{row}\n")).collect::<String>();
-        let transcript_path = registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl", session.id));
+        let transcript = records
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        let transcript_path = registry
+            .directory(&session.id)
+            .unwrap()
+            .join(format!("fixture_{}.jsonl", session.id));
         fs::write(&transcript_path, transcript).unwrap();
         let mut chat = new_chat("chat".into(), Some("p".into()));
         chat.reply_session = Some(session.id.clone());
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench {
-            projects: vec![project_record], chats: vec![chat],
-            runs: vec![Run { id: "r".into(), project_id: Some("p".into()), chat_id: "chat".into(), mode: "Build".into(), ..Run::default() }],
-        }).unwrap();
-        let pi = PiRuntime { node: "/missing/node".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![project_record],
+                chats: vec![chat],
+                runs: vec![Run {
+                    id: "r".into(),
+                    project_id: Some("p".into()),
+                    chat_id: "chat".into(),
+                    mode: "Build".into(),
+                    ..Run::default()
+                }],
+            },
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/missing/node".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
-        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let Json(value) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r".into())), headers).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r".into())),
+            headers,
+        )
+        .await
+        .unwrap();
         assert_eq!(value["runMode"], "Build");
         let events = value["nativeEvents"].as_array().expect("native events");
         assert_eq!(events[0]["calls"][0]["name"], "read");
@@ -8055,8 +9361,15 @@ mod solo_native_event_tests {
         assert_eq!(events[1]["role"], "toolResult");
         assert_eq!(events[1]["text"], "source content");
         fs::write(&transcript_path, b"not valid JSON\n").unwrap();
-        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
-        let Json(broken) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "r".into())), headers).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(broken) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r".into())),
+            headers,
+        )
+        .await
+        .unwrap();
         assert!(broken["nativeEvents"].is_null());
         assert!(broken["nativeEventsError"].is_string());
         assert!(broken["messages"].is_array());
@@ -8070,7 +9383,11 @@ mod run_base_branch_tests {
     async fn slow_git_does_not_block_branch_metadata() {
         const FIXTURE: &str = "TILLER_SLOW_GIT_FIXTURE";
         if std::env::var_os(FIXTURE).is_some() {
-            assert!(project::starting_branch(FsPath::new("/"), Some("fixture")).await.is_none());
+            assert!(
+                project::starting_branch(FsPath::new("/"), Some("fixture"))
+                    .await
+                    .is_none()
+            );
             return;
         }
         use std::os::unix::fs::PermissionsExt;
@@ -8080,15 +9397,29 @@ mod run_base_branch_tests {
         fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
         let started = std::time::Instant::now();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "run_base_branch_tests::slow_git_does_not_block_branch_metadata"])
+            .args([
+                "--exact",
+                "run_base_branch_tests::slow_git_does_not_block_branch_metadata",
+            ])
             .env(FIXTURE, "1")
             .env("PATH", dir.path())
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(status.success());
-        assert!(started.elapsed() < std::time::Duration::from_secs(3), "branch metadata delayed task creation");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "branch metadata delayed task creation"
+        );
     }
     fn git(root: &FsPath, args: &[&str]) {
-        assert!(std::process::Command::new("git").args(args).current_dir(root).status().unwrap().success());
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     #[tokio::test]
     async fn run_records_the_actual_starting_branch_and_never_invents_one_for_detached_head() {
@@ -8097,24 +9428,95 @@ mod run_base_branch_tests {
         git(project.path(), &["init", "-q", "-b", "research-base"]);
         fs::write(project.path().join("hello.txt"), "hello").unwrap();
         git(project.path(), &["add", "hello.txt"]);
-        git(project.path(), &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { projects: vec![project_record], ..Workbench::default() }).unwrap();
+        git(
+            project.path(),
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let runner = Runner::open(runtime.path(), "http://127.0.0.1".into()).unwrap();
         // Occupy the only project slot so this fixture never starts a model process.
         let occupied = tokio::spawn(std::future::pending::<()>());
-        runner.app.jobs.lock().await.insert("fixture-occupied".into(), RunJob { abort: occupied.abort_handle(), project: Some("p".into()) });
-        let mut headers = HeaderMap::new(); headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
-        let input = || Json(ProjectRunInput { task: "Make a plan".into(), model: "GPT".into(), model_id: None, permission: None, mode: Some("Plan".into()), review_model: None, base_revision: None, delivery: None, preview_version: None, integration_records: vec![] });
-        let Json(first) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
+        runner.app.jobs.lock().await.insert(
+            "fixture-occupied".into(),
+            RunJob {
+                abort: occupied.abort_handle(),
+                project: Some("p".into()),
+            },
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "http://127.0.0.1".parse().unwrap());
+        let input = || {
+            Json(ProjectRunInput {
+                task: "Make a plan".into(),
+                model: "GPT".into(),
+                model_id: None,
+                permission: None,
+                mode: Some("Plan".into()),
+                review_model: None,
+                base_revision: None,
+                delivery: None,
+                preview_version: None,
+                integration_records: vec![],
+            })
+        };
+        let Json(first) = create_project_run(
+            State(Arc::clone(&runner.app)),
+            Path("p".into()),
+            headers.clone(),
+            input(),
+        )
+        .await
+        .unwrap();
         let id = first["runId"].as_str().unwrap().to_owned();
-        let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers.clone()).await.unwrap();
+        let Json(view) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), id)),
+            headers.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(view["baseBranch"], "research-base");
-        assert!(project::starting_branch(project.path(), Some("not-the-recorded-commit")).await.is_none());
+        assert!(
+            project::starting_branch(project.path(), Some("not-the-recorded-commit"))
+                .await
+                .is_none()
+        );
         git(project.path(), &["checkout", "--quiet", "--detach"]);
-        let Json(second) = create_project_run(State(Arc::clone(&runner.app)), Path("p".into()), headers.clone(), input()).await.unwrap();
+        let Json(second) = create_project_run(
+            State(Arc::clone(&runner.app)),
+            Path("p".into()),
+            headers.clone(),
+            input(),
+        )
+        .await
+        .unwrap();
         let id = second["runId"].as_str().unwrap().to_owned();
-        let Json(view) = project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), id)), headers).await.unwrap();
+        let Json(view) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), id)),
+            headers,
+        )
+        .await
+        .unwrap();
         assert!(view["baseBranch"].is_null());
         occupied.abort();
     }
@@ -8127,24 +9529,71 @@ mod queued_chat_base_tests {
     async fn queued_chat_run_records_its_branch_when_admitted() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(project.path()).status().unwrap().success());
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(project.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
         git(&["init", "-q", "-b", "chat-work"]);
         fs::write(project.path().join("note.txt"), "fixture").unwrap();
         git(&["add", "note.txt"]);
-        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1})).unwrap();
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ]);
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":"","run_limit":1}),
+        )
+        .unwrap();
         let chat = new_chat("chat".into(), Some("p".into()));
-        let run = Run { id: "r".into(), chat_id: "chat".into(), project_id: Some("p".into()), workspace_root: Some(project.path().to_string_lossy().into_owned()), status: "Queued".into(), queue_order: Some(1), mode: "Build".into(), model: "GPT".into(), goal: "Fixture".into(), ..Run::default() };
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], runs: vec![run] }).unwrap();
+        let run = Run {
+            id: "r".into(),
+            chat_id: "chat".into(),
+            project_id: Some("p".into()),
+            workspace_root: Some(project.path().to_string_lossy().into_owned()),
+            status: "Queued".into(),
+            queue_order: Some(1),
+            mode: "Build".into(),
+            model: "GPT".into(),
+            goal: "Fixture".into(),
+            ..Run::default()
+        };
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                runs: vec![run],
+            },
+        )
+        .unwrap();
         // A nonfunctional local binary prevents any model-provider request.
-        let fake_pi = PiRuntime { node: "/bin/false".into(), cli: "/missing/pi".into(), sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into() };
-        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        let fake_pi = PiRuntime {
+            node: "/bin/false".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
         schedule(Arc::clone(&runner.app)).await;
         let data = runner.app.data.lock().await;
         let value = serde_json::to_value(&data.runs[0]).unwrap();
         assert_eq!(value["base_branch"], "chat-work");
         drop(data);
-        for job in runner.app.jobs.lock().await.values() { job.abort.abort(); }
+        for job in runner.app.jobs.lock().await.values() {
+            job.abort.abort();
+        }
     }
 }
 
@@ -8159,15 +9608,25 @@ mod projectless_task_route_tests {
         let sdk = runtime.path().join("sdk.js");
         fs::write(&sdk, "").unwrap();
         fs::write(runtime.path().join("cli.js"), "").unwrap();
-        let fake_pi = PiRuntime { node: "/bin/true".into(), cli: "/missing/pi".into(), sdk, claude_bridge: "/missing/bridge".into() };
-        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
+        let fake_pi = PiRuntime {
+            node: "/bin/true".into(),
+            cli: "/missing/pi".into(),
+            sdk,
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(fake_pi)).unwrap();
         let app = Arc::clone(&runner.app);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        let server =
+            tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
         let body = json!({"task":"Explain how photosynthesis works","model":"GPT"}).to_string();
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-        let wire = format!("POST /api/runs HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let wire = format!(
+            "POST /api/runs HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         stream.write_all(wire.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
@@ -8183,6 +9642,13 @@ mod projectless_task_route_tests {
         assert!(chat.project_id.is_none());
         assert_eq!(chat.messages[0].text, "Explain how photosynthesis works");
         assert!(data.runs.is_empty());
-        assert!(!runtime.path().join("runs").join(chat_id).join("calendar.mjs").exists());
+        assert!(
+            !runtime
+                .path()
+                .join("runs")
+                .join(chat_id)
+                .join("calendar.mjs")
+                .exists()
+        );
     }
 }

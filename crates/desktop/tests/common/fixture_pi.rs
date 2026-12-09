@@ -12,11 +12,16 @@ use tiller_server::PiRuntime;
 pub const PLAN_FAIL_ANSWER: &str = "I cannot propose a plan without a clear goal.";
 
 /// Whether the latest user message is the Manager's planning request (its key is team-plan or team-plan-<n>).
-pub fn asks_for_plan(latest: &str) -> bool { latest.contains("team-plan") }
+pub fn asks_for_plan(latest: &str) -> bool {
+    latest.contains("team-plan")
+}
 
 /// The Team fixture's plan: one unassigned task, proposed through the team_plan tool (`source_ref` null or a ref).
 pub fn team_plan_call(source_ref: serde_json::Value) -> (&'static str, serde_json::Value) {
-    ("team_plan", json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":source_ref}]}))
+    (
+        "team_plan",
+        json!({"text":"Create the requested page.","tasks":[{"title":"Write hello-world.html","laneId":null,"sourceRef":source_ref}]}),
+    )
 }
 
 /// One streamed chat completion: a tool call when `tool` is given, otherwise the answer text.
@@ -26,8 +31,11 @@ pub fn fixture_completion(
     answer: &str,
 ) -> ([(&'static str, &'static str); 1], String) {
     let (delta, reason) = if let Some((name, arguments)) = tool {
-        (json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fixture_{turn}"),
-            "type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}), "tool_calls")
+        (
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fixture_{turn}"),
+            "type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}),
+            "tool_calls",
+        )
     } else {
         (json!({"role":"assistant","content":answer}), "stop")
     };
@@ -35,7 +43,10 @@ pub fn fixture_completion(
         "model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
         "model":"fixture-chat","choices":[{"index":0,"delta":{},"finish_reason":reason}]});
-    ([("content-type","text/event-stream")], format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+    (
+        [("content-type", "text/event-stream")],
+        format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+    )
 }
 
 /// Writes the Pi extension that registers `provider_ids` (a JS array literal) against the endpoint on `port`, with

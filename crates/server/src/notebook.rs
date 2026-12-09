@@ -28,7 +28,11 @@ struct Claim {
 }
 impl Claim {
     fn status(&self) -> &str {
-        if self.assessment.is_empty() { "unverified" } else { &self.assessment }
+        if self.assessment.is_empty() {
+            "unverified"
+        } else {
+            &self.assessment
+        }
     }
 }
 #[derive(Deserialize)]
@@ -111,7 +115,10 @@ fn revision() -> String {
     Uuid::new_v4().to_string()
 }
 fn citation_location(source: &Value) -> String {
-    let span = source.pointer("/locator/span").and_then(Value::as_str).unwrap_or("");
+    let span = source
+        .pointer("/locator/span")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     match source.pointer("/locator/page").and_then(Value::as_u64) {
         Some(page) => format!("p. {page} · {span}"),
         None => span.to_owned(),
@@ -138,7 +145,9 @@ async fn passage(
         return Err("Choose a nonempty passage without credentials.".into());
     }
     let mut locator = json!({"span":format!("Lines {first}–{last}")});
-    if let Some(page) = excerpt.page { locator["page"] = json!(page); }
+    if let Some(page) = excerpt.page {
+        locator["page"] = json!(page);
+    }
     Ok(
         json!({"documentId":path,"file":path,"title":path,"version":excerpt.version,"locator":locator,"followUp":format!("Lines {first}–{last}"),"observed":evidence_now(),"excerpt":excerpt.text}),
     )
@@ -164,7 +173,9 @@ pub(super) async fn handle(
     let _root = super::pi_runtime::project_root(&app, &project_id).await?;
     let problem = |e: String| error(StatusCode::CONFLICT, e);
     let source = match &action {
-        Action::Practice { path, first, last, .. }
+        Action::Practice {
+            path, first, last, ..
+        }
         | Action::Source {
             path, first, last, ..
         } => {
@@ -192,21 +203,31 @@ pub(super) async fn handle(
             .map_err(problem)?;
         let search = Uuid::new_v4();
         let result = json!({"search":search,"read_at":evidence_now(),"results":results});
-        let cache_path=path.with_extension("search.json");
-        let snapshot=result.clone();
-        tokio::task::spawn_blocking(move|| -> io::Result<()> {
+        let cache_path = path.with_extension("search.json");
+        let snapshot = result.clone();
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
             fs::create_dir_all(&folder)?;
-            let lock=fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"))?;
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.with_extension("lock"))?;
             lock.lock()?;
-            let mut snapshots=match fs::read(&cache_path) {
-                Ok(bytes)=>match serde_json::from_slice(&bytes)? { Value::Array(rows)=>rows, previous=>vec![previous] },
-                Err(e) if e.kind()==io::ErrorKind::NotFound=>Vec::new(),
-                Err(e)=>return Err(e),
+            let mut snapshots = match fs::read(&cache_path) {
+                Ok(bytes) => match serde_json::from_slice(&bytes)? {
+                    Value::Array(rows) => rows,
+                    previous => vec![previous],
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(e),
             };
             snapshots.push(snapshot);
             snapshots.drain(..snapshots.len().saturating_sub(32));
-            super::continuity::atomic(&cache_path,&serde_json::to_vec(&snapshots)?)
-        }).await.map_err(|e|problem(e.to_string()))?.map_err(|e|problem(e.to_string()))?;
+            super::continuity::atomic(&cache_path, &serde_json::to_vec(&snapshots)?)
+        })
+        .await
+        .map_err(|e| problem(e.to_string()))?
+        .map_err(|e| problem(e.to_string()))?;
         return Ok(Json(result));
     }
     let result=tokio::task::spawn_blocking(move||->Result<Value,String>{
@@ -348,7 +369,12 @@ pub(super) async fn report(
     }
     let mut report = String::from("# Research notebook\n");
     for claim in data.claims {
-        report.push_str(&format!("\n## {}\n\nAssessment: {}\n\n{}\n", claim.title, claim.status(), claim.draft));
+        report.push_str(&format!(
+            "\n## {}\n\nAssessment: {}\n\n{}\n",
+            claim.title,
+            claim.status(),
+            claim.draft
+        ));
         for source in claim.citations {
             let field = |k: &str| source[k].as_str().unwrap_or("");
             report.push_str(&format!(
@@ -402,12 +428,14 @@ async fn export_notebook(book: &Notebook, format: &str) -> Result<Response, Stri
     for claim in &book.claims {
         tex.push_str(&format!(
             "\\section{{{}}}\nAssessment: {}\n\\par {}\n",
-            latex(&claim.title), latex(claim.status()),
+            latex(&claim.title),
+            latex(claim.status()),
             latex(&claim.draft)
         ));
         html_doc.push_str(&format!(
             "<h2>{}</h2><p>Assessment: {}</p><p>{}</p>",
-            html(&claim.title), html(claim.status()),
+            html(&claim.title),
+            html(claim.status()),
             html(&claim.draft).replace('\n', "<br>")
         ));
         for src in &claim.citations {

@@ -7,14 +7,27 @@ const LOCKFILE_LIMIT: u64 = 8 * 1024 * 1024;
 const DOWNLOAD_LIMIT: usize = 512 * 1024 * 1024;
 const INSTALL: &str = "npm ci --offline --no-audit --ignore-scripts";
 
-pub(super) fn describe(project:&rustix::fd::OwnedFd)->Result<Value,String> {
-    let lock=super::project::read_file_on_mount(project,"package-lock.json",LOCKFILE_LIMIT,"The npm lockfile exceeds 8 MiB.")?;
-    let archives=npm_registry::locked_archives(&lock)?;
-    let parsed:Value=serde_json::from_slice(&lock).map_err(|_|"Invalid package-lock.json.")?;
-    let names:Vec<_>=parsed["packages"].as_object().into_iter().flat_map(|packages|packages.keys())
-        .filter(|name|!name.is_empty()).take(50).cloned().collect();
-    Ok(json!({"sha256":format!("{:x}",Sha256::digest(&lock)),"archives":archives.len(),"packages":names,
-        "morePackages":parsed["packages"].as_object().is_some_and(|packages|packages.keys().filter(|name|!name.is_empty()).count()>50)}))
+pub(super) fn describe(project: &rustix::fd::OwnedFd) -> Result<Value, String> {
+    let lock = super::project::read_file_on_mount(
+        project,
+        "package-lock.json",
+        LOCKFILE_LIMIT,
+        "The npm lockfile exceeds 8 MiB.",
+    )?;
+    let archives = npm_registry::locked_archives(&lock)?;
+    let parsed: Value = serde_json::from_slice(&lock).map_err(|_| "Invalid package-lock.json.")?;
+    let names: Vec<_> = parsed["packages"]
+        .as_object()
+        .into_iter()
+        .flat_map(|packages| packages.keys())
+        .filter(|name| !name.is_empty())
+        .take(50)
+        .cloned()
+        .collect();
+    Ok(
+        json!({"sha256":format!("{:x}",Sha256::digest(&lock)),"archives":archives.len(),"packages":names,
+        "morePackages":parsed["packages"].as_object().is_some_and(|packages|packages.keys().filter(|name|!name.is_empty()).count()>50)}),
+    )
 }
 
 pub(super) async fn prepare(
@@ -29,7 +42,7 @@ pub(super) async fn prepare(
         LOCKFILE_LIMIT,
         "The npm lockfile exceeds 8 MiB.",
     )?;
-    if expected_hash.is_some_and(|expected|expected!=format!("{:x}",Sha256::digest(&lock))) {
+    if expected_hash.is_some_and(|expected| expected != format!("{:x}", Sha256::digest(&lock))) {
         return Err("The npm lockfile changed after approval. Request a new decision.".into());
     }
     let command = |install: String| match folder {
@@ -111,13 +124,26 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn changed_lockfile_cannot_use_the_approved_fingerprint() {
-        let project=tempfile::tempdir().unwrap();
-        let session=tempfile::tempdir().unwrap();
-        fs::write(project.path().join("package-lock.json"),br#"{"lockfileVersion":3,"packages":{}}"#).unwrap();
-        let root=super::super::project::open_project_root(project.path()).unwrap();
-        let context=describe(&root).unwrap();
-        fs::write(project.path().join("package-lock.json"),br#"{"lockfileVersion":3,"packages":{},"name":"changed"}"#).unwrap();
-        assert!(prepare(root,session.path(),None,context["sha256"].as_str()).await.unwrap_err().contains("changed after approval"));
+        let project = tempfile::tempdir().unwrap();
+        let session = tempfile::tempdir().unwrap();
+        fs::write(
+            project.path().join("package-lock.json"),
+            br#"{"lockfileVersion":3,"packages":{}}"#,
+        )
+        .unwrap();
+        let root = super::super::project::open_project_root(project.path()).unwrap();
+        let context = describe(&root).unwrap();
+        fs::write(
+            project.path().join("package-lock.json"),
+            br#"{"lockfileVersion":3,"packages":{},"name":"changed"}"#,
+        )
+        .unwrap();
+        assert!(
+            prepare(root, session.path(), None, context["sha256"].as_str())
+                .await
+                .unwrap_err()
+                .contains("changed after approval")
+        );
         assert!(!session.path().join("npm-downloads").exists());
     }
 }

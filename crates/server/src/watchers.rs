@@ -361,22 +361,70 @@ mod tests {
         let registry = tiller_native_sessions::Registry::at(runtime.path());
         let session = registry.create(project.path()).unwrap();
         let chat = new_chat(session.id.clone(), Some("p".into()));
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, super::super::fake_model_and_wake_script("watch-started")).unwrap();
-        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("watch-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
-        let watch = Watch { id: Uuid::new_v4(), chat: session.id.clone(), project: "p".into(), repository: "fixture/repo".into(), kind: "review".into(), number: 1, target: String::new(), start: 1, deadline: 2, interval: 30_000, next: 1, outcome: Some("Fixture event".into()), source_at: None, observed: Some(2), delivered: false, problem: None };
+        let watch = Watch {
+            id: Uuid::new_v4(),
+            chat: session.id.clone(),
+            project: "p".into(),
+            repository: "fixture/repo".into(),
+            kind: "review".into(),
+            number: 1,
+            target: String::new(),
+            start: 1,
+            deadline: 2,
+            interval: 30_000,
+            next: 1,
+            outcome: Some("Fixture event".into()),
+            source_at: None,
+            observed: Some(2),
+            delivered: false,
+            problem: None,
+        };
         let watch_id = watch.id;
         save(&runner.app, &watch).unwrap();
         observe(&runner.app, watch, 2).await;
-        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(format!("watch:{watch_id}.json"));
-        assert!(mailbox.is_file(), "the result should reach the session mailbox");
+        let mailbox = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join(format!("watch:{watch_id}.json"));
+        assert!(
+            mailbox.is_file(),
+            "the result should reach the session mailbox"
+        );
         let started = project.path().join("watch-started");
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("the watch should wake an unattended session");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the watch should wake an unattended session");
         assert_eq!(fs::read_to_string(started).unwrap(), "headless");
     }
 }

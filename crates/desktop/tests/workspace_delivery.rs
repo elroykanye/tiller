@@ -49,7 +49,10 @@ async fn call(router: &Router, path: &str, data: Option<Value>) -> (StatusCode, 
 // Pi exited in 40 ms to 1.7 s in ten runs, but once took over 10 s under a loaded, CPU-capped run (9 Dec). When the
 // wait times out, the panic carries the load average and Pi's whole process tree, so the next failure shows whether
 // load or a lingering child held it.
-async fn pi_exits_within_10s(child: &mut tokio::process::Child, what: &str) -> std::process::ExitStatus {
+async fn pi_exits_within_10s(
+    child: &mut tokio::process::Child,
+    what: &str,
+) -> std::process::ExitStatus {
     let pid = child.id().unwrap_or(0);
     match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
         Ok(status) => status.unwrap(),
@@ -57,27 +60,56 @@ async fn pi_exits_within_10s(child: &mut tokio::process::Child, what: &str) -> s
             let load = fs::read_to_string("/proc/loadavg").unwrap_or_default();
             let mut parents = Vec::new();
             for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-                let Ok(id) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
-                let Ok(stat) = fs::read_to_string(format!("/proc/{id}/stat")) else { continue };
-                let Some((_, fields)) = stat.rsplit_once(") ") else { continue };
+                let Ok(id) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let Ok(stat) = fs::read_to_string(format!("/proc/{id}/stat")) else {
+                    continue;
+                };
+                let Some((_, fields)) = stat.rsplit_once(") ") else {
+                    continue;
+                };
                 let mut fields = fields.split(' ');
                 let state = fields.next().unwrap_or("?").to_owned();
-                let parent = fields.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+                let parent = fields
+                    .next()
+                    .and_then(|x| x.parse::<u32>().ok())
+                    .unwrap_or(0);
                 parents.push((id, parent, state));
             }
             let mut tree = vec![pid];
             let mut index = 0;
             while index < tree.len() {
                 let id = tree[index];
-                tree.extend(parents.iter().filter(|(_, parent, _)| *parent == id).map(|(child, _, _)| *child));
+                tree.extend(
+                    parents
+                        .iter()
+                        .filter(|(_, parent, _)| *parent == id)
+                        .map(|(child, _, _)| *child),
+                );
                 index += 1;
             }
-            let lines = tree.iter().map(|id| {
-                let state = parents.iter().find(|(x, _, _)| x == id).map_or("gone", |(_, _, state)| state.as_str());
-                let command = fs::read(format!("/proc/{id}/cmdline")).map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " ")).unwrap_or_default();
-                format!("{id} {state} {}", command.chars().take(200).collect::<String>())
-            }).collect::<Vec<_>>().join("\n");
-            panic!("{what} did not exit within 10 s; load {}; process tree:\n{lines}", load.trim());
+            let lines = tree
+                .iter()
+                .map(|id| {
+                    let state = parents
+                        .iter()
+                        .find(|(x, _, _)| x == id)
+                        .map_or("gone", |(_, _, state)| state.as_str());
+                    let command = fs::read(format!("/proc/{id}/cmdline"))
+                        .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
+                        .unwrap_or_default();
+                    format!(
+                        "{id} {state} {}",
+                        command.chars().take(200).collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            panic!(
+                "{what} did not exit within 10 s; load {}; process tree:\n{lines}",
+                load.trim()
+            );
         }
     }
 }
@@ -90,27 +122,42 @@ async fn request(router: &Router, path: &str, data: Option<Value>) -> Value {
 
 #[test]
 fn pi_script_connector_requires_approval_and_runs_in_project() {
-    run_managed_chat_fixture("pi_script_connector_requires_approval_and_runs_in_project", ManagedFixture::Script);
+    run_managed_chat_fixture(
+        "pi_script_connector_requires_approval_and_runs_in_project",
+        ManagedFixture::Script,
+    );
 }
 
 #[test]
 fn pi_script_connector_denial_prevents_execution() {
-    run_managed_chat_fixture("pi_script_connector_denial_prevents_execution", ManagedFixture::ScriptDeny);
+    run_managed_chat_fixture(
+        "pi_script_connector_denial_prevents_execution",
+        ManagedFixture::ScriptDeny,
+    );
 }
 
 #[test]
 fn project_run_accepts_a_third_pi_provider_and_exact_model() {
-    run_managed_chat_fixture("project_run_accepts_a_third_pi_provider_and_exact_model", ManagedFixture::CustomProvider);
+    run_managed_chat_fixture(
+        "project_run_accepts_a_third_pi_provider_and_exact_model",
+        ManagedFixture::CustomProvider,
+    );
 }
 
 #[test]
 fn projectless_run_accepts_a_third_pi_provider_and_exact_model() {
-    run_managed_chat_fixture("projectless_run_accepts_a_third_pi_provider_and_exact_model", ManagedFixture::CustomProviderFolderless);
+    run_managed_chat_fixture(
+        "projectless_run_accepts_a_third_pi_provider_and_exact_model",
+        ManagedFixture::CustomProviderFolderless,
+    );
 }
 
 #[test]
 fn pi_skill_toggle_changes_the_next_turn_and_inventory() {
-    run_managed_chat_fixture("pi_skill_toggle_changes_the_next_turn_and_inventory", ManagedFixture::SkillToggle);
+    run_managed_chat_fixture(
+        "pi_skill_toggle_changes_the_next_turn_and_inventory",
+        ManagedFixture::SkillToggle,
+    );
 }
 
 #[test]
@@ -172,152 +219,272 @@ fn conversational_team_chats_then_builds_without_a_plan_gate() {
 
 #[test]
 fn failed_lane_pi_turn_is_visible_in_team_channel() {
-    run_managed_chat_fixture("failed_lane_pi_turn_is_visible_in_team_channel", ManagedFixture::TeamFailure);
+    run_managed_chat_fixture(
+        "failed_lane_pi_turn_is_visible_in_team_channel",
+        ManagedFixture::TeamFailure,
+    );
 }
 
 #[test]
 fn real_pi_usage_pauses_team_until_budget_decision() {
-    run_managed_chat_fixture("real_pi_usage_pauses_team_until_budget_decision", ManagedFixture::TeamBudget);
+    run_managed_chat_fixture(
+        "real_pi_usage_pauses_team_until_budget_decision",
+        ManagedFixture::TeamBudget,
+    );
 }
 
 #[test]
 fn team_lane_commits_its_real_pi_work_in_full_auto() {
-    run_managed_chat_fixture("team_lane_commits_its_real_pi_work_in_full_auto", ManagedFixture::TeamGit);
+    run_managed_chat_fixture(
+        "team_lane_commits_its_real_pi_work_in_full_auto",
+        ManagedFixture::TeamGit,
+    );
 }
 
 #[test]
 fn full_auto_manager_accepts_only_after_real_pi_review_and_gate() {
-    run_managed_chat_fixture("full_auto_manager_accepts_only_after_real_pi_review_and_gate", ManagedFixture::TeamAutoReview);
+    run_managed_chat_fixture(
+        "full_auto_manager_accepts_only_after_real_pi_review_and_gate",
+        ManagedFixture::TeamAutoReview,
+    );
 }
 
 #[test]
 fn edit_auto_team_requests_human_review_after_real_pi_work() {
-    run_managed_chat_fixture("edit_auto_team_requests_human_review_after_real_pi_work", ManagedFixture::TeamHumanReview);
+    run_managed_chat_fixture(
+        "edit_auto_team_requests_human_review_after_real_pi_work",
+        ManagedFixture::TeamHumanReview,
+    );
 }
 
 #[test]
 fn team_manager_reviews_a_lane_in_another_project() {
-    run_managed_chat_fixture("team_manager_reviews_a_lane_in_another_project", ManagedFixture::TeamCrossReview);
+    run_managed_chat_fixture(
+        "team_manager_reviews_a_lane_in_another_project",
+        ManagedFixture::TeamCrossReview,
+    );
 }
 
 #[test]
 fn team_dependency_download_requires_exact_human_approval() {
-    run_managed_chat_fixture("team_dependency_download_requires_exact_human_approval", ManagedFixture::TeamPackages);
+    run_managed_chat_fixture(
+        "team_dependency_download_requires_exact_human_approval",
+        ManagedFixture::TeamPackages,
+    );
 }
 
 #[test]
 fn lane_edit_grant_applies_only_to_the_current_real_pi_task() {
-    run_managed_chat_fixture("lane_edit_grant_applies_only_to_the_current_real_pi_task", ManagedFixture::TeamPhoneGrant);
+    run_managed_chat_fixture(
+        "lane_edit_grant_applies_only_to_the_current_real_pi_task",
+        ManagedFixture::TeamPhoneGrant,
+    );
 }
 
 #[test]
 fn team_lane_runs_approved_script_connector_through_real_pi() {
-    run_managed_chat_fixture("team_lane_runs_approved_script_connector_through_real_pi", ManagedFixture::TeamScript);
+    run_managed_chat_fixture(
+        "team_lane_runs_approved_script_connector_through_real_pi",
+        ManagedFixture::TeamScript,
+    );
 }
 
 #[test]
 fn team_outside_edits_require_exact_human_approval() {
-    run_managed_chat_fixture("team_outside_edits_require_exact_human_approval", ManagedFixture::TeamOutside);
+    run_managed_chat_fixture(
+        "team_outside_edits_require_exact_human_approval",
+        ManagedFixture::TeamOutside,
+    );
 }
 
 #[test]
 fn projectless_personal_assistant_uses_real_pi_team_status() {
-    run_managed_chat_fixture("projectless_personal_assistant_uses_real_pi_team_status",ManagedFixture::PaStatus);
+    run_managed_chat_fixture(
+        "projectless_personal_assistant_uses_real_pi_team_status",
+        ManagedFixture::PaStatus,
+    );
 }
 
 #[test]
 fn projectless_pa_asks_granted_manager_and_receives_real_pi_reply() {
-    run_managed_chat_fixture("projectless_pa_asks_granted_manager_and_receives_real_pi_reply",ManagedFixture::PaMessage);
+    run_managed_chat_fixture(
+        "projectless_pa_asks_granted_manager_and_receives_real_pi_reply",
+        ManagedFixture::PaMessage,
+    );
 }
 
 #[test]
 fn linked_team_managers_exchange_real_pi_messages_without_shared_files() {
-    run_managed_chat_fixture("linked_team_managers_exchange_real_pi_messages_without_shared_files",ManagedFixture::ManagerLink);
+    run_managed_chat_fixture(
+        "linked_team_managers_exchange_real_pi_messages_without_shared_files",
+        ManagedFixture::ManagerLink,
+    );
 }
 
 #[test]
 fn projectless_pa_recommends_team_but_only_human_approval_creates_it() {
-    run_managed_chat_fixture("projectless_pa_recommends_team_but_only_human_approval_creates_it",ManagedFixture::PaRecommendation);
+    run_managed_chat_fixture(
+        "projectless_pa_recommends_team_but_only_human_approval_creates_it",
+        ManagedFixture::PaRecommendation,
+    );
 }
 
 #[test]
 fn interrupted_team_lane_recovers_its_real_pi_history_after_restart() {
-    run_managed_chat_fixture("interrupted_team_lane_recovers_its_real_pi_history_after_restart",ManagedFixture::TeamCrash);
+    run_managed_chat_fixture(
+        "interrupted_team_lane_recovers_its_real_pi_history_after_restart",
+        ManagedFixture::TeamCrash,
+    );
 }
 
 #[test]
 fn scheduled_job_wakes_its_real_pi_session_without_the_window() {
-    run_managed_chat_fixture("scheduled_job_wakes_its_real_pi_session_without_the_window",ManagedFixture::NativeSchedule);
+    run_managed_chat_fixture(
+        "scheduled_job_wakes_its_real_pi_session_without_the_window",
+        ManagedFixture::NativeSchedule,
+    );
 }
 
 #[test]
 fn denying_team_dependency_download_stops_the_pi_turn() {
-    run_managed_chat_fixture("denying_team_dependency_download_stops_the_pi_turn", ManagedFixture::TeamPackagesDeny);
+    run_managed_chat_fixture(
+        "denying_team_dependency_download_stops_the_pi_turn",
+        ManagedFixture::TeamPackagesDeny,
+    );
 }
 
 #[test]
 fn projectless_task_runs_in_real_pi_without_fixture_files() {
-    run_managed_chat_fixture("projectless_task_runs_in_real_pi_without_fixture_files", ManagedFixture::Projectless);
+    run_managed_chat_fixture(
+        "projectless_task_runs_in_real_pi_without_fixture_files",
+        ManagedFixture::Projectless,
+    );
 }
 
 #[test]
 fn project_run_permissions_enforce_real_pi_tools() {
-    run_managed_chat_fixture("project_run_permissions_enforce_real_pi_tools", ManagedFixture::RunPermissions);
+    run_managed_chat_fixture(
+        "project_run_permissions_enforce_real_pi_tools",
+        ManagedFixture::RunPermissions,
+    );
 }
 
 #[test]
 fn lane_mode_changes_take_effect_during_real_pi_turn() {
-    run_managed_chat_fixture("lane_mode_changes_take_effect_during_real_pi_turn", ManagedFixture::TeamModes);
+    run_managed_chat_fixture(
+        "lane_mode_changes_take_effect_during_real_pi_turn",
+        ManagedFixture::TeamModes,
+    );
 }
 
 #[test]
 fn multiple_team_lanes_run_concurrently_on_real_pi() {
-    run_managed_chat_fixture("multiple_team_lanes_run_concurrently_on_real_pi", ManagedFixture::TeamConcurrent);
+    run_managed_chat_fixture(
+        "multiple_team_lanes_run_concurrently_on_real_pi",
+        ManagedFixture::TeamConcurrent,
+    );
 }
 
 #[test]
 fn solo_chat_uses_the_exact_selected_pi_model() {
-    run_managed_chat_fixture("solo_chat_uses_the_exact_selected_pi_model", ManagedFixture::ModelChoice);
+    run_managed_chat_fixture(
+        "solo_chat_uses_the_exact_selected_pi_model",
+        ManagedFixture::ModelChoice,
+    );
 }
 
 #[test]
 fn existing_pi_chat_becomes_team_manager_without_losing_history() {
-    run_managed_chat_fixture("existing_pi_chat_becomes_team_manager_without_losing_history", ManagedFixture::TeamAdopt);
+    run_managed_chat_fixture(
+        "existing_pi_chat_becomes_team_manager_without_losing_history",
+        ManagedFixture::TeamAdopt,
+    );
 }
 
 #[test]
 fn manager_plan_mode_requires_approval_before_dispatch() {
-    run_managed_chat_fixture("manager_plan_mode_requires_approval_before_dispatch", ManagedFixture::ManagerPlan);
+    run_managed_chat_fixture(
+        "manager_plan_mode_requires_approval_before_dispatch",
+        ManagedFixture::ManagerPlan,
+    );
 }
 
 #[test]
-fn manager_parks_once_when_plan_turn_settles_without_plan() { run_managed_chat_fixture("manager_parks_once_when_plan_turn_settles_without_plan", ManagedFixture::Team); }
+fn manager_parks_once_when_plan_turn_settles_without_plan() {
+    run_managed_chat_fixture(
+        "manager_parks_once_when_plan_turn_settles_without_plan",
+        ManagedFixture::Team,
+    );
+}
 
 #[test]
-fn manager_plans_before_queued_channel_chat() { run_managed_chat_fixture("manager_plans_before_queued_channel_chat", ManagedFixture::Team); }
+fn manager_plans_before_queued_channel_chat() {
+    run_managed_chat_fixture(
+        "manager_plans_before_queued_channel_chat",
+        ManagedFixture::Team,
+    );
+}
 
 #[test]
-fn team_gate_success_is_offered_after_real_pi_work() { run_managed_chat_fixture("team_gate_success_is_offered_after_real_pi_work", ManagedFixture::TeamHumanReview); }
+fn team_gate_success_is_offered_after_real_pi_work() {
+    run_managed_chat_fixture(
+        "team_gate_success_is_offered_after_real_pi_work",
+        ManagedFixture::TeamHumanReview,
+    );
+}
 #[test]
-fn team_gate_acceptance_succeeds_on_real_pi() { run_managed_chat_fixture("team_gate_acceptance_succeeds_on_real_pi", ManagedFixture::TeamAutoReview); }
+fn team_gate_acceptance_succeeds_on_real_pi() {
+    run_managed_chat_fixture(
+        "team_gate_acceptance_succeeds_on_real_pi",
+        ManagedFixture::TeamAutoReview,
+    );
+}
 #[test]
-fn team_gate_failure_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_failure_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
+fn team_gate_failure_blocks_real_pi_work() {
+    run_managed_chat_fixture(
+        "team_gate_failure_blocks_real_pi_work",
+        ManagedFixture::TeamHumanReview,
+    );
+}
 #[test]
-fn team_gate_timeout_blocks_real_pi_work() { run_managed_chat_fixture("team_gate_timeout_blocks_real_pi_work", ManagedFixture::TeamHumanReview); }
+fn team_gate_timeout_blocks_real_pi_work() {
+    run_managed_chat_fixture(
+        "team_gate_timeout_blocks_real_pi_work",
+        ManagedFixture::TeamHumanReview,
+    );
+}
 
 #[test]
 fn terminal_owned_pi_streams_live_work_into_tiller() {
-    run_managed_chat_fixture("terminal_owned_pi_streams_live_work_into_tiller", ManagedFixture::TerminalLive);
+    run_managed_chat_fixture(
+        "terminal_owned_pi_streams_live_work_into_tiller",
+        ManagedFixture::TerminalLive,
+    );
 }
 
 #[test]
-fn manager_retry_plan_is_working_while_pi_answers() { run_managed_chat_fixture("manager_retry_plan_is_working_while_pi_answers", ManagedFixture::Team); }
+fn manager_retry_plan_is_working_while_pi_answers() {
+    run_managed_chat_fixture(
+        "manager_retry_plan_is_working_while_pi_answers",
+        ManagedFixture::Team,
+    );
+}
 
 #[test]
-fn manager_running_turn_and_reply_have_one_pi_source() { run_managed_chat_fixture("manager_running_turn_and_reply_have_one_pi_source", ManagedFixture::TeamChat); }
+fn manager_running_turn_and_reply_have_one_pi_source() {
+    run_managed_chat_fixture(
+        "manager_running_turn_and_reply_have_one_pi_source",
+        ManagedFixture::TeamChat,
+    );
+}
 
 #[test]
-fn pa_uses_available_pi_default_when_only_gpt_is_connected() { run_managed_chat_fixture("pa_uses_available_pi_default_when_only_gpt_is_connected", ManagedFixture::PaDefault); }
+fn pa_uses_available_pi_default_when_only_gpt_is_connected() {
+    run_managed_chat_fixture(
+        "pa_uses_available_pi_default_when_only_gpt_is_connected",
+        ManagedFixture::PaDefault,
+    );
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManagedFixture {
@@ -373,18 +540,30 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
         return;
     }
     let root = tempfile::tempdir().unwrap();
-    if test_name.starts_with("team_gate_") { fs::write(root.path().join("gate-case"), test_name).unwrap(); }
-    if test_name == "manager_retry_plan_is_working_while_pi_answers" {
-        fs::write(root.path().join("planning-fail-case"),"1").unwrap();
-        fs::write(root.path().join("manager-retry-case"),"1").unwrap();
+    if test_name.starts_with("team_gate_") {
+        fs::write(root.path().join("gate-case"), test_name).unwrap();
     }
-    if test_name == "manager_running_turn_and_reply_have_one_pi_source" { fs::write(root.path().join("manager-live-case"),"1").unwrap(); }
-    if test_name == "manager_parks_once_when_plan_turn_settles_without_plan" { fs::write(root.path().join("planning-fail-case"),"1").unwrap(); }
-    if test_name == "manager_plans_before_queued_channel_chat" { fs::write(root.path().join("planning-chat-case"),"1").unwrap(); }
+    if test_name == "manager_retry_plan_is_working_while_pi_answers" {
+        fs::write(root.path().join("planning-fail-case"), "1").unwrap();
+        fs::write(root.path().join("manager-retry-case"), "1").unwrap();
+    }
+    if test_name == "manager_running_turn_and_reply_have_one_pi_source" {
+        fs::write(root.path().join("manager-live-case"), "1").unwrap();
+    }
+    if test_name == "manager_parks_once_when_plan_turn_settles_without_plan" {
+        fs::write(root.path().join("planning-fail-case"), "1").unwrap();
+    }
+    if test_name == "manager_plans_before_queued_channel_chat" {
+        fs::write(root.path().join("planning-chat-case"), "1").unwrap();
+    }
     let agent = root.path().join("empty-pi-agent");
     fs::create_dir(&agent).unwrap();
     if scenario == ManagedFixture::PaDefault {
-        fs::write(agent.join("settings.json"),json!({"defaultProvider":"openai-codex","defaultModel":"fixture-alt"}).to_string()).unwrap();
+        fs::write(
+            agent.join("settings.json"),
+            json!({"defaultProvider":"openai-codex","defaultModel":"fixture-alt"}).to_string(),
+        )
+        .unwrap();
     }
     let claude = root.path().join("fixture-claude-auth");
     fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
@@ -392,7 +571,11 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     // HP harness (Manager item 1, 7 Dec): the team script test stores a named key, which lives only in a Secret Service.
     // Its child runs on a private D-Bus session with a throwaway gnome-keyring under this tempdir (the smoke rig's
     // pattern), so it never reaches the keyring of the desktop running the tests.
-    let mut child = if scenario == ManagedFixture::TeamScript { private_keyring_command(root.path()) } else { Command::new(std::env::current_exe().unwrap()) };
+    let mut child = if scenario == ManagedFixture::TeamScript {
+        private_keyring_command(root.path())
+    } else {
+        Command::new(std::env::current_exe().unwrap())
+    };
     let result = child
         .args(["--exact", test_name, "--nocapture", "--include-ignored"])
         .env(FIXTURE, root.path())
@@ -446,15 +629,20 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
     let port = listener.local_addr().unwrap().port();
     let provider = root.join("fixture-provider.mjs");
     let fixture_gate = if scenario == ManagedFixture::Recovery {
-        format!(r#"
+        format!(
+            r#"
   pi.on('before_agent_start',async event=>{{
     if(event.prompt!=='Finish the checks after the correction.'||existsSync({go}))return;
     writeFileSync({ready},String(process.pid));
     while(!existsSync({go}))await new Promise(resolve=>setTimeout(resolve,25));
   }});
-"#, go=json!(root.join("resume-go")),ready=json!(root.join("resume-ready")))
+"#,
+            go = json!(root.join("resume-go")),
+            ready = json!(root.join("resume-ready"))
+        )
     } else if scenario == ManagedFixture::Assignment {
-        format!(r#"
+        format!(
+            r#"
   pi.on('session_shutdown',async (_,ctx)=>{{
     if(!process.argv.includes('claude-code-cli')||existsSync({go}))return;
     const result=ctx.sessionManager.getBranch().at(-1);
@@ -462,11 +650,23 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
     writeFileSync({ready},String(process.pid));
     while(!existsSync({go}))await new Promise(resolve=>setTimeout(resolve,25));
   }});
-"#, go=json!(root.join("worker-shutdown-go")),ready=json!(root.join("worker-shutdown-ready")))
-    } else { String::new() };
-    fixture_pi::write_provider(&provider, port,
-        if scenario==ManagedFixture::PaDefault { "['openai-codex']" } else { "['openai-codex','claude-code-cli','fixture-provider']" },
-        &fixture_gate);
+"#,
+            go = json!(root.join("worker-shutdown-go")),
+            ready = json!(root.join("worker-shutdown-ready"))
+        )
+    } else {
+        String::new()
+    };
+    fixture_pi::write_provider(
+        &provider,
+        port,
+        if scenario == ManagedFixture::PaDefault {
+            "['openai-codex']"
+        } else {
+            "['openai-codex','claude-code-cli','fixture-provider']"
+        },
+        &fixture_gate,
+    );
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let endpoint = Router::new().route("/v1/chat/completions", axum::routing::post({
@@ -851,7 +1051,9 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
     let mut bundled = tiller_desktop::install_pi(&state).unwrap();
     // Inject a provider extension into this disposable bundle before either
     // provider can make an API request. The real Pi CLI still runs every turn.
-    let barrier = if root.join("planning-chat-case").exists() { format!(r#"
+    let barrier = if root.join("planning-chat-case").exists() {
+        format!(
+            r#"
 import {{existsSync,readdirSync,writeFileSync}} from 'node:fs';
 const base={}; const release={};
 if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(release)) {{
@@ -863,7 +1065,13 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && !existsSync(rel
   }}
   if(!existsSync(release))throw Error('planning and chat mail were not both queued');
 }}
-"#,json!(state.join("native-v1")),json!(root.join("planning-chat-release"))) } else if root.join("manager-retry-case").exists() { format!(r#"
+"#,
+            json!(state.join("native-v1")),
+            json!(root.join("planning-chat-release"))
+        )
+    } else if root.join("manager-retry-case").exists() {
+        format!(
+            r#"
 import {{existsSync,writeFileSync}} from 'node:fs';
 if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) && !existsSync({})) {{
     writeFileSync({},'started');
@@ -871,11 +1079,25 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
     while(!existsSync({}) && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,25));
     if(!existsSync({})) throw Error('retry startup barrier timed out');
 }}
-"#,json!(root.join("manager-retry-requested")),json!(root.join("manager-retry-cli-release")),json!(root.join("manager-retry-cli-started")),json!(root.join("manager-retry-cli-release")),json!(root.join("manager-retry-cli-release"))) } else { String::new() };
+"#,
+            json!(root.join("manager-retry-requested")),
+            json!(root.join("manager-retry-cli-release")),
+            json!(root.join("manager-retry-cli-started")),
+            json!(root.join("manager-retry-cli-release")),
+            json!(root.join("manager-retry-cli-release"))
+        )
+    } else {
+        String::new()
+    };
     fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
-    fixture_pi::write_launch(&state, scenario==ManagedFixture::SkillToggle);
-    let restart_pi=PiRuntime {node:bundled.node.clone(),cli:bundled.cli.clone(),sdk:bundled.sdk.clone(),claude_bridge:bundled.claude_bridge.clone()};
+    fixture_pi::write_launch(&state, scenario == ManagedFixture::SkillToggle);
+    let restart_pi = PiRuntime {
+        node: bundled.node.clone(),
+        cli: bundled.cli.clone(),
+        sdk: bundled.sdk.clone(),
+        claude_bridge: bundled.claude_bridge.clone(),
+    };
     let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
     fs::write(assets.join("connect.mjs"),
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
@@ -886,190 +1108,484 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         server.abort();
         return;
     }
-    if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
-        let folder=root.join("script-project"); fs::create_dir(&folder).unwrap();
-        let script=root.join("fixture-script");
-        fs::write(&script,"#!/bin/sh\nprintf done > script-result.txt\nprintf SCRIPT_DONE\n").unwrap();
-        fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
-        request(&router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":[]}))).await;
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let project=project["id"].as_str().unwrap();
-        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
-        let chat=chat["id"].as_str().unwrap();
+    if matches!(
+        scenario,
+        ManagedFixture::Script | ManagedFixture::ScriptDeny
+    ) {
+        let folder = root.join("script-project");
+        fs::create_dir(&folder).unwrap();
+        let script = root.join("fixture-script");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf done > script-result.txt\nprintf SCRIPT_DONE\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        request(
+            &router,
+            "/api/connectors/scripts",
+            Some(json!({"name":"fixture","command":script,"keys":[]})),
+        )
+        .await;
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let project = project["id"].as_str().unwrap();
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":"GPT"})),
+        )
+        .await;
+        let chat = chat["id"].as_str().unwrap();
         request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({"text":"Run the fixture script.","chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
-        let url=format!("/api/v1/projects/{project}/sessions/{chat}");
-        let approval=tokio::time::timeout(Duration::from_secs(30),async {loop {
-            let state=request(&router,&url,None).await;
-            if let Some(item)=state["approvals"].as_array().unwrap().iter().find(|item|item["tool"]=="script_run") {break item.clone();}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Script approval did not appear");
+        let url = format!("/api/v1/projects/{project}/sessions/{chat}");
+        let approval = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let state = request(&router, &url, None).await;
+                if let Some(item) = state["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["tool"] == "script_run")
+                {
+                    break item.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Script approval did not appear");
         assert!(!folder.join("script-result.txt").exists());
         assert!(approval["patch"].as_str().unwrap().contains("SHA-256"));
-        request(&router,&format!("{url}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":scenario!=ManagedFixture::ScriptDeny,"epoch":approval["epoch"]}))).await;
-        tokio::time::timeout(Duration::from_secs(30),async {loop {
-            let state=request(&router,&url,None).await;
-            if state["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="script_run" && if scenario==ManagedFixture::ScriptDeny {entry["error"]==true} else {entry["error"]==false && entry["text"].as_str().is_some_and(|s|s.contains("SCRIPT_DONE"))}) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Pi script did not finish");
-        if scenario == ManagedFixture::ScriptDeny { assert!(!folder.join("script-result.txt").exists()); } else { assert_eq!(fs::read_to_string(folder.join("script-result.txt")).unwrap(),"done"); }
-        server.abort(); return;
+        request(
+            &router,
+            &format!("{url}/edits/{}", approval["id"].as_str().unwrap()),
+            Some(
+                json!({"approved":scenario!=ManagedFixture::ScriptDeny,"epoch":approval["epoch"]}),
+            ),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let state = request(&router, &url, None).await;
+                if state["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["tool"] == "script_run"
+                        && if scenario == ManagedFixture::ScriptDeny {
+                            entry["error"] == true
+                        } else {
+                            entry["error"] == false
+                                && entry["text"]
+                                    .as_str()
+                                    .is_some_and(|s| s.contains("SCRIPT_DONE"))
+                        }
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Pi script did not finish");
+        if scenario == ManagedFixture::ScriptDeny {
+            assert!(!folder.join("script-result.txt").exists());
+        } else {
+            assert_eq!(
+                fs::read_to_string(folder.join("script-result.txt")).unwrap(),
+                "done"
+            );
+        }
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::SkillToggle {
-        let folder=root.join("skill-project"); let skill=folder.join(".pi/skills/fixture-skill/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();fs::write(&skill,"---\nname: fixture-skill\ndescription: A fixture skill for testing.\n---\n# Fixture skill\n").unwrap();
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let project=project["id"].as_str().unwrap();
-        request(&router,&format!("/api/projects/{project}/pi/trust"),Some(json!({"decision":"allow"}))).await;
-        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
-        let chat=chat["id"].as_str().unwrap();
-        let send=|text|json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
-        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-before"))).await;
-        let inventory_url=format!("/api/projects/{project}/pi/resources");
-        let skill_path=skill.to_string_lossy().to_string();
-        tokio::time::timeout(Duration::from_secs(40),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let inventory=request(&router,&inventory_url,None).await;
-            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="loaded")) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Pi did not report the loaded fixture skill");
-        request(&router,&format!("/api/projects/{project}/pi/skills"),Some(json!({"path":skill_path,"enabled":false}))).await;
-        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-after"))).await;
-        tokio::time::timeout(Duration::from_secs(40),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let inventory=request(&router,&inventory_url,None).await;
-            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false && c["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Second skill turn done."))) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="disabled")) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Pi did not exclude the disabled skill on its next turn");
-        request(&router,&format!("/api/projects/{project}/pi/skills"),Some(json!({"path":skill_path,"enabled":true}))).await;
-        request(&router,&format!("/api/chats/{chat}/messages"),Some(send("skill-restored"))).await;
-        tokio::time::timeout(Duration::from_secs(40),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let inventory=request(&router,&inventory_url,None).await;
-            if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==chat && c["busy"]==false && c["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Restored skill turn done."))) && inventory["inventory"]["resources"].as_array().is_some_and(|items|items.iter().any(|item|item["path"]==skill_path && item["status"]=="loaded")) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Pi did not restore the enabled skill on its next turn");
-        server.abort();return;
+        let folder = root.join("skill-project");
+        let skill = folder.join(".pi/skills/fixture-skill/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill,"---\nname: fixture-skill\ndescription: A fixture skill for testing.\n---\n# Fixture skill\n").unwrap();
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let project = project["id"].as_str().unwrap();
+        request(
+            &router,
+            &format!("/api/projects/{project}/pi/trust"),
+            Some(json!({"decision":"allow"})),
+        )
+        .await;
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":"GPT"})),
+        )
+        .await;
+        let chat = chat["id"].as_str().unwrap();
+        let send = |text| json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
+        request(
+            &router,
+            &format!("/api/chats/{chat}/messages"),
+            Some(send("skill-before")),
+        )
+        .await;
+        let inventory_url = format!("/api/projects/{project}/pi/resources");
+        let skill_path = skill.to_string_lossy().to_string();
+        tokio::time::timeout(Duration::from_secs(40), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let inventory = request(&router, &inventory_url, None).await;
+                if state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == chat && c["busy"] == false)
+                    && inventory["inventory"]["resources"]
+                        .as_array()
+                        .is_some_and(|items| {
+                            items.iter().any(|item| {
+                                item["path"] == skill_path && item["status"] == "loaded"
+                            })
+                        })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Pi did not report the loaded fixture skill");
+        request(
+            &router,
+            &format!("/api/projects/{project}/pi/skills"),
+            Some(json!({"path":skill_path,"enabled":false})),
+        )
+        .await;
+        request(
+            &router,
+            &format!("/api/chats/{chat}/messages"),
+            Some(send("skill-after")),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(40), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let inventory = request(&router, &inventory_url, None).await;
+                if state["chats"].as_array().unwrap().iter().any(|c| {
+                    c["id"] == chat
+                        && c["busy"] == false
+                        && c["messages"].as_array().is_some_and(|items| {
+                            items.iter().any(|m| m["text"] == "Second skill turn done.")
+                        })
+                }) && inventory["inventory"]["resources"]
+                    .as_array()
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["path"] == skill_path && item["status"] == "disabled")
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Pi did not exclude the disabled skill on its next turn");
+        request(
+            &router,
+            &format!("/api/projects/{project}/pi/skills"),
+            Some(json!({"path":skill_path,"enabled":true})),
+        )
+        .await;
+        request(
+            &router,
+            &format!("/api/chats/{chat}/messages"),
+            Some(send("skill-restored")),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(40), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let inventory = request(&router, &inventory_url, None).await;
+                if state["chats"].as_array().unwrap().iter().any(|c| {
+                    c["id"] == chat
+                        && c["busy"] == false
+                        && c["messages"].as_array().is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|m| m["text"] == "Restored skill turn done.")
+                        })
+                }) && inventory["inventory"]["resources"]
+                    .as_array()
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["path"] == skill_path && item["status"] == "loaded")
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Pi did not restore the enabled skill on its next turn");
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::CustomProviderFolderless {
         let (invalid,_) = call(&router,"/api/runs",Some(json!({"task":"Explain the fixture","model":"fixture-provider","model_id":"unknown-model"}))).await;
-        assert_eq!(invalid,StatusCode::BAD_REQUEST);
-        assert!(request(&router,"/api/state",None).await["chats"].as_array().unwrap().is_empty());
+        assert_eq!(invalid, StatusCode::BAD_REQUEST);
+        assert!(
+            request(&router, "/api/state", None).await["chats"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         let started=request(&router,"/api/runs",Some(json!({"task":"Explain the fixture","model":"fixture-provider","model_id":"fixture-chat"}))).await;
-        let chat=started["chatId"].as_str().unwrap();
-        tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let current=state["chats"].as_array().unwrap().iter().find(|r|r["id"]==chat).unwrap();
-            if current["busy"]==false && current["messages"].as_array().is_some_and(|items|items.iter().any(|m|m["text"]=="Third provider completed.")) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("third-provider projectless session timed out");
-        server.abort();return;
+        let chat = started["chatId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let current = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == chat)
+                    .unwrap();
+                if current["busy"] == false
+                    && current["messages"].as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|m| m["text"] == "Third provider completed.")
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("third-provider projectless session timed out");
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::CustomProvider {
-        let folder=root.join("third-provider-project"); fs::create_dir(&folder).unwrap();
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let project=project["id"].as_str().unwrap();
+        let folder = root.join("third-provider-project");
+        fs::create_dir(&folder).unwrap();
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let project = project["id"].as_str().unwrap();
         let started=request(&router,&format!("/api/projects/{project}/runs"),Some(json!({"task":"Write third-provider.txt for the fixture.","model":"fixture-provider","model_id":"fixture-chat","permission":"allow_all"}))).await;
-        let run=started["runId"].as_str().unwrap(); let chat=started["chatId"].as_str().unwrap();
-        tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let current=state["runs"].as_array().unwrap().iter().find(|r|r["id"]==run).unwrap();
-            if current["status"]!="Queued" && current["status"]!="Running" {assert_eq!(current["status"],"Completed","{current}");break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("third provider run timed out");
-        let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{chat}"),None).await;
-        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["model"]=="fixture-chat" && entry["text"]=="Third provider completed."),"{history}");
-        assert_eq!(fs::read_to_string(folder.join("third-provider.txt")).unwrap(),"created by third provider\n");
-        server.abort();return;
+        let run = started["runId"].as_str().unwrap();
+        let chat = started["chatId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let current = state["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == run)
+                    .unwrap();
+                if current["status"] != "Queued" && current["status"] != "Running" {
+                    assert_eq!(current["status"], "Completed", "{current}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("third provider run timed out");
+        let history = request(
+            &router,
+            &format!("/api/v1/projects/{project}/sessions/{chat}"),
+            None,
+        )
+        .await;
+        assert!(
+            history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["role"] == "assistant"
+                    && entry["model"] == "fixture-chat"
+                    && entry["text"] == "Third provider completed."),
+            "{history}"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("third-provider.txt")).unwrap(),
+            "created by third provider\n"
+        );
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::TeamCrash {
-        crash_recovery_fixture(&router,root,restart_pi).await;
+        crash_recovery_fixture(&router, root, restart_pi).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::NativeSchedule {
-        native_schedule_fixture(&router,root).await;
+        native_schedule_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::ManagerPlan {
-        manager_plan_fixture(&router,root).await;
+        manager_plan_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::TeamAdopt {
-        adopt_manager_fixture(&router,root).await;
+        adopt_manager_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::ModelChoice {
-        let folder=root.join("model-choice-project");
+        let folder = root.join("model-choice-project");
         fs::create_dir(&folder).unwrap();
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let project=project["id"].as_str().unwrap();
-        let chat=request(&router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
-        let chat=chat["id"].as_str().unwrap();
-        let (status,_) = call(&router,&format!("/api/chats/{chat}"),Some(json!({
-            "action":"model","provider":"GPT","model_id":"not-in-pi"
-        }))).await;
-        assert_eq!(status,StatusCode::BAD_REQUEST);
-        let selected=request(&router,&format!("/api/chats/{chat}"),Some(json!({
-            "action":"model","provider":"GPT","model_id":"fixture-alt"
-        }))).await;
-        assert_eq!(selected["chat"]["model_id"],"fixture-alt");
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let project = project["id"].as_str().unwrap();
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":"GPT"})),
+        )
+        .await;
+        let chat = chat["id"].as_str().unwrap();
+        let (status, _) = call(
+            &router,
+            &format!("/api/chats/{chat}"),
+            Some(json!({
+                "action":"model","provider":"GPT","model_id":"not-in-pi"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let selected = request(
+            &router,
+            &format!("/api/chats/{chat}"),
+            Some(json!({
+                "action":"model","provider":"GPT","model_id":"fixture-alt"
+            })),
+        )
+        .await;
+        assert_eq!(selected["chat"]["model_id"], "fixture-alt");
         request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
             "text":"Complete the independent session fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
         }))).await;
-        let route=format!("/api/v1/projects/{project}/sessions/{chat}");
-        tokio::time::timeout(Duration::from_secs(45),async {
+        let route = format!("/api/v1/projects/{project}/sessions/{chat}");
+        tokio::time::timeout(Duration::from_secs(45), async {
             loop {
-                let history=request(&router,&route,None).await;
-                if history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["model"]=="fixture-alt" && entry["text"]=="Independent session finished.") {break;}
+                let history = request(&router, &route, None).await;
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["role"] == "assistant"
+                        && entry["model"] == "fixture-alt"
+                        && entry["text"] == "Independent session finished."
+                }) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("Pi did not use the selected model");
-        tokio::time::timeout(Duration::from_secs(15),async {
+        })
+        .await
+        .expect("Pi did not use the selected model");
+        tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                let state=request(&router,"/api/state",None).await;
-                if state["chats"].as_array().unwrap().iter().any(|item|item["id"]==chat && item["busy"]==false) {break;}
+                let state = request(&router, "/api/state", None).await;
+                if state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == chat && item["busy"] == false)
+                {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.unwrap();
-        request(&router,&format!("/api/chats/{chat}"),Some(json!({"action":"provider","provider":"Claude"}))).await;
-        assert!(!state.join("native-v1").join(chat).join("agent-model.json").exists());
-        request(&router,&format!("/api/chats/{chat}"),Some(json!({"action":"provider","provider":"GPT"}))).await;
-        let snapshot=request(&router,"/api/state",None).await;
-        let chat_state=snapshot["chats"].as_array().unwrap().iter().find(|item|item["id"]==chat).unwrap();
+        })
+        .await
+        .unwrap();
+        request(
+            &router,
+            &format!("/api/chats/{chat}"),
+            Some(json!({"action":"provider","provider":"Claude"})),
+        )
+        .await;
+        assert!(
+            !state
+                .join("native-v1")
+                .join(chat)
+                .join("agent-model.json")
+                .exists()
+        );
+        request(
+            &router,
+            &format!("/api/chats/{chat}"),
+            Some(json!({"action":"provider","provider":"GPT"})),
+        )
+        .await;
+        let snapshot = request(&router, "/api/state", None).await;
+        let chat_state = snapshot["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == chat)
+            .unwrap();
         assert!(chat_state["model_id"].is_null());
         request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
             "text":"MODEL_SWITCH_BARRIER", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
         }))).await;
-        tokio::time::timeout(Duration::from_secs(30),async {
-            while !root.join("model-switch-wait").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}
-        }).await.unwrap();
-        let selected=request(&router,&format!("/api/chats/{chat}"),Some(json!({
-            "action":"model","provider":"GPT","model_id":"fixture-alt"
-        }))).await;
-        assert_eq!(selected["pending"],true);
-        fs::write(root.join("model-switch-release"),"go").unwrap();
-        tokio::time::timeout(Duration::from_secs(30),async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !root.join("model-switch-wait").exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let selected = request(
+            &router,
+            &format!("/api/chats/{chat}"),
+            Some(json!({
+                "action":"model","provider":"GPT","model_id":"fixture-alt"
+            })),
+        )
+        .await;
+        assert_eq!(selected["pending"], true);
+        fs::write(root.join("model-switch-release"), "go").unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let state=request(&router,"/api/state",None).await;
-                if state["chats"].as_array().unwrap().iter().any(|item|item["id"]==chat && item["busy"]==false) {break;}
+                let state = request(&router, "/api/state", None).await;
+                if state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == chat && item["busy"] == false)
+                {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         request(&router,&format!("/api/chats/{chat}/messages"),Some(json!({
             "text":"Complete the independent session fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
         }))).await;
-        tokio::time::timeout(Duration::from_secs(30),async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let history=request(&router,&route,None).await;
-                let replies=history["entries"].as_array().unwrap().iter().filter(|entry|
-                    entry["role"]=="assistant" && entry["model"]=="fixture-alt" && entry["text"]=="Independent session finished.").count();
-                if replies>=2 {break;}
+                let history = request(&router, &route, None).await;
+                let replies = history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|entry| {
+                        entry["role"] == "assistant"
+                            && entry["model"] == "fixture-alt"
+                            && entry["text"] == "Independent session finished."
+                    })
+                    .count();
+                if replies >= 2 {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("Pi did not use the pending model on the next turn");
+        })
+        .await
+        .expect("Pi did not use the pending model on the next turn");
         server.abort();
         return;
     }
@@ -1084,83 +1600,155 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         return;
     }
     if scenario == ManagedFixture::TeamPhoneGrant {
-        team_phone_grant_fixture(&router,root).await;
-        server.abort(); return;
+        team_phone_grant_fixture(&router, root).await;
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::TeamScript {
-        team_script_fixture(&router,root).await;
-        server.abort(); return;
+        team_script_fixture(&router, root).await;
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::TeamOutside {
-        outside_lane_fixture(&router,root).await;
+        outside_lane_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::PaDefault {
-        let pa=request(&router,"/api/pa",None).await;
-        let id=pa["chatId"].as_str().unwrap();
-        let state=request(&router,"/api/state",None).await;
-        let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==id).unwrap();
-        assert!(matches!(chat["model"].as_str(),Some("GPT"|"openai-codex")),"PA chose an unavailable provider: {chat}");
-        assert_eq!(chat["model_id"],"fixture-alt","PA must use Pi's configured default model: {chat}");
-        let ordinary=request(&router,"/api/chats",Some(json!({}))).await;
-        let explicit=request(&router,"/api/chats",Some(json!({"model":"GPT","model_id":"fixture-chat"}))).await;
-        let current=request(&router,"/api/state",None).await;
-        let chats=current["chats"].as_array().unwrap();
-        assert_eq!(chats.iter().find(|chat|chat["id"]==ordinary["id"]).unwrap()["model_id"],"fixture-alt");
-        assert_eq!(chats.iter().find(|chat|chat["id"]==explicit["id"]).unwrap()["model_id"],"fixture-chat");
+        let pa = request(&router, "/api/pa", None).await;
+        let id = pa["chatId"].as_str().unwrap();
+        let state = request(&router, "/api/state", None).await;
+        let chat = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == id)
+            .unwrap();
+        assert!(
+            matches!(chat["model"].as_str(), Some("GPT" | "openai-codex")),
+            "PA chose an unavailable provider: {chat}"
+        );
+        assert_eq!(
+            chat["model_id"], "fixture-alt",
+            "PA must use Pi's configured default model: {chat}"
+        );
+        let ordinary = request(&router, "/api/chats", Some(json!({}))).await;
+        let explicit = request(
+            &router,
+            "/api/chats",
+            Some(json!({"model":"GPT","model_id":"fixture-chat"})),
+        )
+        .await;
+        let current = request(&router, "/api/state", None).await;
+        let chats = current["chats"].as_array().unwrap();
+        assert_eq!(
+            chats
+                .iter()
+                .find(|chat| chat["id"] == ordinary["id"])
+                .unwrap()["model_id"],
+            "fixture-alt"
+        );
+        assert_eq!(
+            chats
+                .iter()
+                .find(|chat| chat["id"] == explicit["id"])
+                .unwrap()["model_id"],
+            "fixture-chat"
+        );
         request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Hello PA","chat_model":chat["model"],"run_model":chat["model"],"auto":false,"manual":false}))).await;
-        tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let state=request(&router,"/api/state",None).await;
-            let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==id).unwrap();
-            if chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="PA default answered.") {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("PA did not answer through Pi's available model");
-        server.abort();return;
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let state = request(&router, "/api/state", None).await;
+                let chat = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|chat| chat["id"] == id)
+                    .unwrap();
+                if chat["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["text"] == "PA default answered.")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("PA did not answer through Pi's available model");
+        server.abort();
+        return;
     }
     if scenario == ManagedFixture::PaStatus {
-        let folder=root.join("pa-status-project");
+        let folder = root.join("pa-status-project");
         fs::create_dir(&folder).unwrap();
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let pid=project["id"].as_str().unwrap();
-        let team_url=format!("/api/v1/projects/{pid}/teams");
-        let board=request(&router,&team_url,None).await;
-        let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-        spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-        spec["source"]=json!({"kind":"conversation"});
-        spec["jobs"]=json!([]);
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let pid = project["id"].as_str().unwrap();
+        let team_url = format!("/api/v1/projects/{pid}/teams");
+        let board = request(&router, &team_url, None).await;
+        let mut spec = board["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "review")
+            .unwrap()["spec"]
+            .clone();
+        spec["limits"]["dailyTokens"] = json!(1_000_000);
+        for lane in spec["lanes"].as_array_mut().unwrap() {
+            lane["dailyTokens"] = json!(200_000);
+        }
+        spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+        spec["source"] = json!({"kind":"conversation"});
+        spec["jobs"] = json!([]);
         let created=request(&router,&format!("{team_url}/commands"),Some(json!({"requestId":"pa-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-        let team=created["teamId"].as_str().unwrap();
-        let chat=request(&router,"/api/chats",Some(json!({"model":"GPT"}))).await;
-        let id=chat["id"].as_str().unwrap();
+        let team = created["teamId"].as_str().unwrap();
+        let chat = request(&router, "/api/chats", Some(json!({"model":"GPT"}))).await;
+        let id = chat["id"].as_str().unwrap();
         let (status,_)=call(&router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[{"projectId":"missing","teamId":"missing","canMessage":true}]}))).await;
-        assert_eq!(status,StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         request(&router,"/api/v1/personal-assistant",Some(json!({"sessionId":id,"teams":[{"projectId":pid,"teamId":team,"canMessage":false}]}))).await;
-        let saved=request(&router,"/api/v1/personal-assistant",None).await;
-        assert_eq!(saved["configuration"]["sessionId"],id);
+        let saved = request(&router, "/api/v1/personal-assistant", None).await;
+        assert_eq!(saved["configuration"]["sessionId"], id);
         request(&router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Check my teams.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
-        tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let history=request(&router,&format!("/api/v1/projects/no-project/sessions/{id}"),None).await;
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="pa_status" && entry["error"]==false && entry["text"].as_str().is_some_and(|text|text.contains(team) && text.contains("canMessage"))) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("Projectless Pi did not invoke PA status");
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let history = request(
+                    &router,
+                    &format!("/api/v1/projects/no-project/sessions/{id}"),
+                    None,
+                )
+                .await;
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["tool"] == "pa_status"
+                        && entry["error"] == false
+                        && entry["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(team) && text.contains("canMessage"))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Projectless Pi did not invoke PA status");
         server.abort();
         return;
     }
     if scenario == ManagedFixture::PaMessage {
-        pa_message_fixture(&router,root).await;
+        pa_message_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::ManagerLink {
-        manager_link_fixture(&router,root).await;
+        manager_link_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::PaRecommendation {
-        pa_recommendation_fixture(&router,root).await;
+        pa_recommendation_fixture(&router, root).await;
         server.abort();
         return;
     }
@@ -1182,7 +1770,12 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
             tokio::time::timeout(Duration::from_secs(45), async {
                 loop {
                     let state = request(&router, "/api/state", None).await;
-                    let current = state["runs"].as_array().unwrap().iter().find(|item| item["id"] == run).unwrap();
+                    let current = state["runs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == run)
+                        .unwrap();
                     if current["status"] != "Queued" && current["status"] != "Running" {
                         assert_eq!(current["status"], "Completed", "{current}");
                         break;
@@ -1192,103 +1785,226 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
                         if let Some(approval) = history["approvals"].as_array().unwrap().first() {
                             assert_eq!(approval["tool"], "bash", "{approval}");
                             let id = approval["id"].as_str().unwrap();
-                            request(&router, &format!("{session}/edits/{id}"), Some(json!({
-                                "approved":false, "epoch":approval["epoch"]
-                            }))).await;
+                            request(
+                                &router,
+                                &format!("{session}/edits/{id}"),
+                                Some(json!({
+                                    "approved":false, "epoch":approval["epoch"]
+                                })),
+                            )
+                            .await;
                             denied = true;
                         }
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            }).await.unwrap();
-            assert_eq!(folder.join("permission-fixture.txt").exists(), mode != "plan_first");
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                folder.join("permission-fixture.txt").exists(),
+                mode != "plan_first"
+            );
             let history = request(&router, &session, None).await;
-            assert!(history["entries"].as_array().unwrap().iter().any(|entry|
-                entry["role"] == "assistant" && entry["model"] == "fixture-alt"), "{history}");
-            if mode == "allow_edits" { assert!(denied, "Edit auto did not ask about the command"); }
+            assert!(
+                history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["role"] == "assistant" && entry["model"] == "fixture-alt"),
+                "{history}"
+            );
+            if mode == "allow_edits" {
+                assert!(denied, "Edit auto did not ask about the command");
+            }
         }
         server.abort();
         return;
     }
     if scenario == ManagedFixture::Projectless {
-        let (invalid,_) = call(&router,"/api/runs",Some(json!({
-            "task":"Explain a topic", "model":"GPT", "model_id":"not-in-pi"
-        }))).await;
-        assert_eq!(invalid,StatusCode::BAD_REQUEST);
-        assert!(request(&router,"/api/state",None).await["chats"].as_array().unwrap().is_empty());
+        let (invalid, _) = call(
+            &router,
+            "/api/runs",
+            Some(json!({
+                "task":"Explain a topic", "model":"GPT", "model_id":"not-in-pi"
+            })),
+        )
+        .await;
+        assert_eq!(invalid, StatusCode::BAD_REQUEST);
+        assert!(
+            request(&router, "/api/state", None).await["chats"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         let started = request(&router, "/api/runs", Some(json!({
             "task":"Complete the independent session fixture", "model":"GPT", "model_id":"fixture-alt"
         }))).await;
         let chat = started["chatId"].as_str().unwrap();
         assert!(started["runId"].is_null());
-        assert_eq!(started["modelId"],"fixture-alt");
+        assert_eq!(started["modelId"], "fixture-alt");
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let state = request(&router, "/api/state", None).await;
-                let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+                let row = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == chat)
+                    .unwrap();
                 if row["busy"] == false {
-                    assert_eq!(row["model_id"],"fixture-alt");
-                    assert!(row["messages"].as_array().unwrap().iter().any(|message|
-                        message["text"] == "Independent session finished."), "{row}");
+                    assert_eq!(row["model_id"], "fixture-alt");
+                    assert!(
+                        row["messages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|message| message["text"] == "Independent session finished."),
+                        "{row}"
+                    );
                     assert!(state["runs"].as_array().unwrap().is_empty());
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.unwrap();
-        let history_dir=state.join("native-v1").join(chat);
-        let history=fs::read_dir(history_dir).unwrap().flatten().find(|entry|
-            entry.path().extension().is_some_and(|ext|ext=="jsonl")).unwrap();
-        let entries=fs::read_to_string(history.path()).unwrap();
-        assert!(entries.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
-            .any(|entry|entry["message"]["role"]=="assistant" && entry["message"]["model"]=="fixture-alt"));
+        })
+        .await
+        .unwrap();
+        let history_dir = state.join("native-v1").join(chat);
+        let history = fs::read_dir(history_dir)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+            .unwrap();
+        let entries = fs::read_to_string(history.path()).unwrap();
+        assert!(
+            entries
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|entry| entry["message"]["role"] == "assistant"
+                    && entry["message"]["model"] == "fixture-alt")
+        );
         assert!(!state.join("no-project/calendar.mjs").exists());
-        let folder=root.join("folderless-target");
+        let folder = root.join("folderless-target");
         fs::create_dir(&folder).unwrap();
-        let project=request(&router,"/api/projects",Some(json!({"path":folder}))).await;
-        let project=project["id"].as_str().unwrap();
-        let moved=request(&router,&format!("/api/chats/{chat}/project"),Some(json!({"project_id":project}))).await;
-        let fork=moved["chatId"].as_str().unwrap();
-        assert_ne!(fork,chat);
-        assert_eq!(moved["sourceChatId"],chat);
-        assert_eq!(moved["forked"],true);
-        let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{fork}"),None).await;
-        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Independent session finished."));
-        let snapshot=request(&router,"/api/state",None).await;
-        let child=snapshot["chats"].as_array().unwrap().iter().find(|row|row["id"]==fork).unwrap();
-        assert_eq!(child["branch"]["chat_id"],chat);
-        assert_eq!(child["project_id"],project);
-        assert!(snapshot["chats"].as_array().unwrap().iter().any(|row|row["id"]==chat));
+        let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
+        let project = project["id"].as_str().unwrap();
+        let moved = request(
+            &router,
+            &format!("/api/chats/{chat}/project"),
+            Some(json!({"project_id":project})),
+        )
+        .await;
+        let fork = moved["chatId"].as_str().unwrap();
+        assert_ne!(fork, chat);
+        assert_eq!(moved["sourceChatId"], chat);
+        assert_eq!(moved["forked"], true);
+        let history = request(
+            &router,
+            &format!("/api/v1/projects/{project}/sessions/{fork}"),
+            None,
+        )
+        .await;
+        assert!(
+            history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "Independent session finished.")
+        );
+        let snapshot = request(&router, "/api/state", None).await;
+        let child = snapshot["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == fork)
+            .unwrap();
+        assert_eq!(child["branch"]["chat_id"], chat);
+        assert_eq!(child["project_id"], project);
+        assert!(
+            snapshot["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == chat)
+        );
         request(&router,&format!("/api/chats/{fork}/messages"),Some(json!({
             "text":"Recall original fixture", "chat_model":"GPT", "run_model":"GPT", "auto":false, "manual":false
         }))).await;
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let history=request(&router,&format!("/api/v1/projects/{project}/sessions/{fork}"),None).await;
-                if history["entries"].as_array().unwrap().iter().any(|entry|entry["model"]=="fixture-alt" && entry["text"]=="Remembered original session.") {break;}
+                let history = request(
+                    &router,
+                    &format!("/api/v1/projects/{project}/sessions/{fork}"),
+                    None,
+                )
+                .await;
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["model"] == "fixture-alt"
+                        && entry["text"] == "Remembered original session."
+                }) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         server.abort();
         return;
     }
     if scenario == ManagedFixture::Team {
-        team_delivery_fixture(&router,root).await;
+        team_delivery_fixture(&router, root).await;
         server.abort();
         return;
     }
-    if matches!(scenario, ManagedFixture::TeamChat | ManagedFixture::TeamFailure | ManagedFixture::TeamBudget | ManagedFixture::TeamGit | ManagedFixture::TeamAutoReview | ManagedFixture::TeamHumanReview | ManagedFixture::TeamCrossReview | ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny) {
-        conversational_team_fixture(&router,root,scenario == ManagedFixture::TeamFailure,scenario == ManagedFixture::TeamBudget,matches!(scenario,ManagedFixture::TeamGit|ManagedFixture::TeamAutoReview|ManagedFixture::TeamHumanReview|ManagedFixture::TeamCrossReview),matches!(scenario,ManagedFixture::TeamAutoReview|ManagedFixture::TeamCrossReview),scenario==ManagedFixture::TeamHumanReview,scenario==ManagedFixture::TeamCrossReview,matches!(scenario,ManagedFixture::TeamPackages|ManagedFixture::TeamPackagesDeny),scenario==ManagedFixture::TeamPackagesDeny).await;
+    if matches!(
+        scenario,
+        ManagedFixture::TeamChat
+            | ManagedFixture::TeamFailure
+            | ManagedFixture::TeamBudget
+            | ManagedFixture::TeamGit
+            | ManagedFixture::TeamAutoReview
+            | ManagedFixture::TeamHumanReview
+            | ManagedFixture::TeamCrossReview
+            | ManagedFixture::TeamPackages
+            | ManagedFixture::TeamPackagesDeny
+    ) {
+        conversational_team_fixture(
+            &router,
+            root,
+            scenario == ManagedFixture::TeamFailure,
+            scenario == ManagedFixture::TeamBudget,
+            matches!(
+                scenario,
+                ManagedFixture::TeamGit
+                    | ManagedFixture::TeamAutoReview
+                    | ManagedFixture::TeamHumanReview
+                    | ManagedFixture::TeamCrossReview
+            ),
+            matches!(
+                scenario,
+                ManagedFixture::TeamAutoReview | ManagedFixture::TeamCrossReview
+            ),
+            scenario == ManagedFixture::TeamHumanReview,
+            scenario == ManagedFixture::TeamCrossReview,
+            matches!(
+                scenario,
+                ManagedFixture::TeamPackages | ManagedFixture::TeamPackagesDeny
+            ),
+            scenario == ManagedFixture::TeamPackagesDeny,
+        )
+        .await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::Roots {
-        project_roots_fixture(&router,root).await;
+        project_roots_fixture(&router, root).await;
         server.abort();
         return;
     }
     if scenario == ManagedFixture::Recovery {
-        interrupted_live_input_fixture(&router,root,&entered).await;
+        interrupted_live_input_fixture(&router, root, &entered).await;
         server.abort();
         return;
     }
@@ -1298,7 +2014,7 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         return;
     }
     if scenario == ManagedFixture::Lifecycle {
-        managed_lifecycle_fixture(&router,root).await;
+        managed_lifecycle_fixture(&router, root).await;
         server.abort();
         return;
     }
@@ -1307,43 +2023,85 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         fs::create_dir(&project).unwrap();
         let project = request(&router, "/api/projects", Some(json!({"path":project}))).await;
         let project = project["id"].as_str().unwrap();
-        let chat = request(&router, "/api/chats", Some(json!({"project_id":project,"model":"GPT"}))).await;
+        let chat = request(
+            &router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":"GPT"})),
+        )
+        .await;
         let chat = chat["id"].as_str().unwrap();
         let started = tokio::time::Instant::now();
-        request(&router, &format!("/api/chats/{chat}/messages"), Some(json!({
-            "text":"Run the sustained process fixture","chat_model":"GPT","run_model":"GPT",
-            "mode":"Build","delivery":"direct","auto":true,"manual":false
-        }))).await;
+        request(
+            &router,
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({
+                "text":"Run the sustained process fixture","chat_model":"GPT","run_model":"GPT",
+                "mode":"Build","delivery":"direct","auto":true,"manual":false
+            })),
+        )
+        .await;
         let live = format!("/api/chats/{chat}/live");
         tokio::time::timeout(Duration::from_secs(330), async {
             let mut checked_after_cutoff = false;
             loop {
                 let state = request(&router, "/api/state", None).await;
-                let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+                let row = state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == chat)
+                    .unwrap();
                 if row["busy"] == false {
-                    assert!(checked_after_cutoff, "Pi settled before the former five-minute cutoff");
+                    assert!(
+                        checked_after_cutoff,
+                        "Pi settled before the former five-minute cutoff"
+                    );
                     assert!(state["runs"].as_array().unwrap().is_empty());
                     break;
                 }
                 if !checked_after_cutoff && started.elapsed() > Duration::from_secs(301) {
                     let activity = request(&router, &live, None).await;
                     assert_eq!(activity["steering"], true, "{activity}");
-                    let session = request(&router, &format!("/api/v1/projects/{project}/sessions/{chat}"), None).await;
+                    let session = request(
+                        &router,
+                        &format!("/api/v1/projects/{project}/sessions/{chat}"),
+                        None,
+                    )
+                    .await;
                     let tools = session["owner"]["active_tools"].as_array().unwrap();
                     assert!(tools.iter().any(|tool| tool["name"] == "bash"), "{session}");
                     checked_after_cutoff = true;
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        }).await.unwrap();
-        let history = request(&router, &format!("/api/v1/projects/{project}/sessions/{chat}"), None).await;
+        })
+        .await
+        .unwrap();
+        let history = request(
+            &router,
+            &format!("/api/v1/projects/{project}/sessions/{chat}"),
+            None,
+        )
+        .await;
         let entries = history["entries"].as_array().unwrap();
-        let results = entries.iter().filter(|entry| entry["tool"] == "bash").collect::<Vec<_>>();
+        let results = entries
+            .iter()
+            .filter(|entry| entry["tool"] == "bash")
+            .collect::<Vec<_>>();
         assert_eq!(results.len(), 1, "{history}");
         assert_eq!(results[0]["error"], false, "{history}");
-        assert!(results[0]["text"].as_str().unwrap().contains("Sustained process finished"), "{history}");
-        assert!(entries.iter().any(|entry| entry["role"] == "assistant"
-            && entry["text"] == "Sustained fixture complete."), "{history}");
+        assert!(
+            results[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Sustained process finished"),
+            "{history}"
+        );
+        assert!(
+            entries.iter().any(|entry| entry["role"] == "assistant"
+                && entry["text"] == "Sustained fixture complete."),
+            "{history}"
+        );
         server.abort();
         return;
     }
@@ -1368,16 +2126,28 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         fs::create_dir(project.join("dependency")).unwrap();
         let manifest = json!({"name":"fixture","private":true,
             "dependencies":{"managed-fixture-dependency":"file:dependency"}});
-        fs::write(project.join("package.json"),manifest.to_string()).unwrap();
-        fs::write(project.join("package-lock.json"),json!({"name":"fixture","lockfileVersion":3,
-            "packages":{"":manifest,
-                "dependency":{"name":"managed-fixture-dependency","version":"1.0.0"},
-                "node_modules/managed-fixture-dependency":{"resolved":"dependency","link":true}
-            }
-        }).to_string()).unwrap();
-        fs::write(project.join("dependency/package.json"),
-            r#"{"name":"managed-fixture-dependency","version":"1.0.0","main":"index.cjs"}"#).unwrap();
-        fs::write(project.join("dependency/index.cjs"),"module.exports = 'DEPENDENCY_READY';\n").unwrap();
+        fs::write(project.join("package.json"), manifest.to_string()).unwrap();
+        fs::write(
+            project.join("package-lock.json"),
+            json!({"name":"fixture","lockfileVersion":3,
+                "packages":{"":manifest,
+                    "dependency":{"name":"managed-fixture-dependency","version":"1.0.0"},
+                    "node_modules/managed-fixture-dependency":{"resolved":"dependency","link":true}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            project.join("dependency/package.json"),
+            r#"{"name":"managed-fixture-dependency","version":"1.0.0","main":"index.cjs"}"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join("dependency/index.cjs"),
+            "module.exports = 'DEPENDENCY_READY';\n",
+        )
+        .unwrap();
         fs::write(project.join("check.sh"),concat!(
             "set -e\n",
             "node -p \"require('managed-fixture-dependency')\"\n",
@@ -1400,15 +2170,25 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         });
         let messages = format!("/api/chats/{id}/messages");
         request(&router, &messages, Some(input.clone())).await;
-        assert_eq!(request(&router, &messages, Some(input.clone())).await["accepted"], true);
-        let mut approved=std::collections::HashSet::new();
+        assert_eq!(
+            request(&router, &messages, Some(input.clone())).await["accepted"],
+            true
+        );
+        let mut approved = std::collections::HashSet::new();
         let workbench = tokio::time::timeout(Duration::from_secs(45), async {
             loop {
-                let session=format!("/api/v1/projects/{project_id}/sessions/{id}");
-                let native=request(&router,&session,None).await;
+                let session = format!("/api/v1/projects/{project_id}/sessions/{id}");
+                let native = request(&router, &session, None).await;
                 for item in native["approvals"].as_array().unwrap() {
-                    if item["tool"]=="prepare_npm_dependencies" && approved.insert(item["id"].as_str().unwrap().to_owned()) {
-                        request(&router,&format!("{session}/edits/{}",item["id"].as_str().unwrap()),Some(json!({"approved":true,"epoch":item["epoch"]}))).await;
+                    if item["tool"] == "prepare_npm_dependencies"
+                        && approved.insert(item["id"].as_str().unwrap().to_owned())
+                    {
+                        request(
+                            &router,
+                            &format!("{session}/edits/{}", item["id"].as_str().unwrap()),
+                            Some(json!({"approved":true,"epoch":item["epoch"]})),
+                        )
+                        .await;
                     }
                 }
                 let state = request(&router, "/api/state", None).await;
@@ -1434,19 +2214,36 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         )
         .await;
         let entries = history["entries"].as_array().unwrap();
-        assert_eq!(entries.iter().filter(|entry| entry["role"] == "user").count(), 1, "{history}");
-        assert_eq!(request(&router, &messages, Some(input)).await["accepted"], true);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["role"] == "user")
+                .count(),
+            1,
+            "{history}"
+        );
+        assert_eq!(
+            request(&router, &messages, Some(input)).await["accepted"],
+            true
+        );
         let tools: Vec<_> = entries
             .iter()
             .filter_map(|entry| entry["tool"].as_str())
             .collect();
-        let mut expected=vec!["read","write","prepare_npm_dependencies","bash","write","bash"];
+        let mut expected = vec![
+            "read",
+            "write",
+            "prepare_npm_dependencies",
+            "bash",
+            "write",
+            "bash",
+        ];
         if git {
             expected.push("git_inspect");
             expected.push("git_stage");
             expected.push("git_commit");
         }
-        assert_eq!(tools,expected,"{model}: {history}");
+        assert_eq!(tools, expected, "{model}: {history}");
         let read = entries
             .iter()
             .find(|entry| entry["tool"] == "read")
@@ -1478,23 +2275,43 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         let verification = checks[1]["text"].as_str().unwrap();
         assert!(verification.contains("DEPENDENCY_READY"), "{verification}");
         if git {
-            let status=entries.iter().find(|entry|entry["tool"]=="git_inspect").unwrap();
-            assert_eq!(status["error"],false,"{history}");
-            assert!(status["text"].as_str().unwrap().contains("?? answer.txt"),"{status}");
-            let stage=entries.iter().find(|entry|entry["tool"]=="git_stage").unwrap();
-            assert_eq!(stage["error"],false,"{history}");
-            let staged=Command::new("git").args(["show",":answer.txt"])
-                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
-                .current_dir(&project).output().unwrap();
+            let status = entries
+                .iter()
+                .find(|entry| entry["tool"] == "git_inspect")
+                .unwrap();
+            assert_eq!(status["error"], false, "{history}");
+            assert!(
+                status["text"].as_str().unwrap().contains("?? answer.txt"),
+                "{status}"
+            );
+            let stage = entries
+                .iter()
+                .find(|entry| entry["tool"] == "git_stage")
+                .unwrap();
+            assert_eq!(stage["error"], false, "{history}");
+            let staged = Command::new("git")
+                .args(["show", ":answer.txt"])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&project)
+                .output()
+                .unwrap();
             assert!(staged.status.success());
-            assert_eq!(staged.stdout,b"correct\n");
-            let commit=entries.iter().find(|entry|entry["tool"]=="git_commit").unwrap();
-            assert_eq!(commit["error"],false,"{history}");
-            let committed=Command::new("git").args(["show","HEAD:answer.txt"])
-                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
-                .current_dir(&project).output().unwrap();
+            assert_eq!(staged.stdout, b"correct\n");
+            let commit = entries
+                .iter()
+                .find(|entry| entry["tool"] == "git_commit")
+                .unwrap();
+            assert_eq!(commit["error"], false, "{history}");
+            let committed = Command::new("git")
+                .args(["show", "HEAD:answer.txt"])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&project)
+                .output()
+                .unwrap();
             assert!(committed.status.success());
-            assert_eq!(committed.stdout,b"correct\n");
+            assert_eq!(committed.stdout, b"correct\n");
         }
         assert!(!project.join("node_modules").exists());
         assert!(
@@ -1540,11 +2357,11 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         let steer = json!({"action":"steer","text":"Steering fixture input",
             "request_id":"f17e1111111111111111111111111111"});
         let (first, replay) = tokio::join!(
-            request(&router,&live,Some(steer.clone())),
-            request(&router,&live,Some(steer)),
+            request(&router, &live, Some(steer.clone())),
+            request(&router, &live, Some(steer)),
         );
-        assert_eq!(first["accepted"],true);
-        assert_eq!(replay["accepted"],true);
+        assert_eq!(first["accepted"], true);
+        assert_eq!(replay["accepted"], true);
         assert_eq!(
             request(
                 &router,
@@ -1555,32 +2372,65 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
             true
         );
         let activity = request(&router, &format!("/api/chats/{id}/live"), None).await;
-        assert_eq!(activity["pending"], json!({"steering":1,"follow_up":1}), "{activity}");
+        assert_eq!(
+            activity["pending"],
+            json!({"steering":1,"follow_up":1}),
+            "{activity}"
+        );
         let session = format!("/api/v1/projects/{project_id}/sessions/{id}");
         let queued = request(&router, &session, None).await;
-        assert_eq!(queued["live_inputs"].as_array().unwrap().len(), 2, "{queued}");
-        assert!(queued["live_inputs"].as_array().unwrap().iter()
-            .all(|receipt| receipt["status"] == "queued"), "{queued}");
+        assert_eq!(
+            queued["live_inputs"].as_array().unwrap().len(),
+            2,
+            "{queued}"
+        );
+        assert!(
+            queued["live_inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|receipt| receipt["status"] == "queued"),
+            "{queued}"
+        );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let history = request(&router,&format!("/api/v1/projects/{project_id}/sessions/{id}"),None).await;
-                let bash_active = history["owner"]["active_tools"].as_array().is_some_and(|tools|
-                    tools.iter().any(|tool| tool["name"] == "bash"));
+                let history = request(
+                    &router,
+                    &format!("/api/v1/projects/{project_id}/sessions/{id}"),
+                    None,
+                )
+                .await;
+                let bash_active = history["owner"]["active_tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"));
                 if bash_active {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("Pi did not start the waiting Bash tool");
+        })
+        .await
+        .expect("Pi did not start the waiting Bash tool");
         let live_work = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let live = request(&router,&format!("/api/chats/{id}/live"),None).await;
-                if live["steps"].as_array().is_some_and(|steps| steps.iter().any(|step|
-                    step["tool"]=="bash" && step["status"]=="running" && step["summary"].as_str().is_some_and(|summary|summary.contains("LIVE_BOUNDARY")))) { break live; }
+                let live = request(&router, &format!("/api/chats/{id}/live"), None).await;
+                if live["steps"].as_array().is_some_and(|steps| {
+                    steps.iter().any(|step| {
+                        step["tool"] == "bash"
+                            && step["status"] == "running"
+                            && step["summary"]
+                                .as_str()
+                                .is_some_and(|summary| summary.contains("LIVE_BOUNDARY"))
+                    })
+                }) {
+                    break live;
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("Pi's active Bash arguments did not appear in the local live view");
+        })
+        .await
+        .expect("Pi's active Bash arguments did not appear in the local live view");
         assert!(live_work["steps"].is_array());
 
         let other = request(
@@ -1625,11 +2475,18 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
-        .await.is_err() {
+        .await
+        .is_err()
+        {
             let history = request(
-                &router, &format!("/api/v1/projects/{project_id}/sessions/{other}"), None,
-            ).await;
-            panic!("{model} independent chat did not finish while the first Bash was active: {history}");
+                &router,
+                &format!("/api/v1/projects/{project_id}/sessions/{other}"),
+                None,
+            )
+            .await;
+            panic!(
+                "{model} independent chat did not finish while the first Bash was active: {history}"
+            );
         }
         fs::write(project.join("barrier.txt"), "go\n").unwrap();
         let history = tokio::time::timeout(Duration::from_secs(15), async {
@@ -1677,10 +2534,24 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
             "{model}: {history}"
         );
         assert_eq!(history["live_inputs"], json!([]), "{history}");
-        assert!(entries.iter().any(|entry| entry["steps"].as_array().is_some_and(|steps| steps.iter().any(|step|
-            step["tool"]=="bash" && step["status"]=="ok" && step["output"].as_str().is_some_and(|output|output.contains("LIVE_BOUNDARY"))))), "saved Pi work is missing: {history}");
-        let ledger = fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
-        assert!(!ledger.contains("LIVE_BOUNDARY"), "tool arguments or output leaked into the ledger");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["steps"]
+                    .as_array()
+                    .is_some_and(|steps| steps.iter().any(|step| step["tool"] == "bash"
+                        && step["status"] == "ok"
+                        && step["output"]
+                            .as_str()
+                            .is_some_and(|output| output.contains("LIVE_BOUNDARY"))))),
+            "saved Pi work is missing: {history}"
+        );
+        let ledger =
+            fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
+        assert!(
+            !ledger.contains("LIVE_BOUNDARY"),
+            "tool arguments or output leaked into the ledger"
+        );
     }
     server.abort();
 }
@@ -1692,189 +2563,319 @@ async fn interrupted_live_input_fixture(
 ) {
     let folder = root.join("interrupted-project");
     fs::create_dir(&folder).unwrap();
-    let project = request(router,"/api/projects",Some(json!({"path":folder}))).await;
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
     let project = project["id"].as_str().unwrap();
-    let chat = request(router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
+    let chat = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
     let chat = chat["id"].as_str().unwrap();
     let session = format!("/api/v1/projects/{project}/sessions/{chat}");
     let messages = format!("/api/chats/{chat}/messages");
     let live = format!("/api/chats/{chat}/live-input");
-    request(router,&messages,Some(json!({
-        "text":"Start the live input fixture","chat_model":"GPT","run_model":"GPT",
-        "mode":"Build","delivery":"direct","auto":true,"manual":false
-    }))).await;
-    tokio::time::timeout(Duration::from_secs(20),entered.notified()).await.unwrap();
+    request(
+        router,
+        &messages,
+        Some(json!({
+            "text":"Start the live input fixture","chat_model":"GPT","run_model":"GPT",
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        })),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(20), entered.notified())
+        .await
+        .unwrap();
     let input = json!({
         "action":"follow_up","text":"Finish the checks after the correction.",
         "request_id":"f17e0000000000000000000000000002"
     });
-    assert_eq!(request(router,&live,Some(input.clone())).await["status"],"queued");
-    let before = request(router,&session,None).await;
-    assert_eq!(before["live_inputs"][0]["status"],"queued");
-    assert_eq!(before["owner"]["surface"],"desktop");
+    assert_eq!(
+        request(router, &live, Some(input.clone())).await["status"],
+        "queued"
+    );
+    let before = request(router, &session, None).await;
+    assert_eq!(before["live_inputs"][0]["status"], "queued");
+    assert_eq!(before["owner"]["surface"], "desktop");
     kill_fixture_writer(&before);
-    tokio::time::timeout(Duration::from_secs(15),async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let state = request(router,"/api/state",None).await;
-            let history = request(router,&session,None).await;
-            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+            let state = request(router, "/api/state", None).await;
+            let history = request(router, &session, None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
             if history["owner"].is_null() && row["busy"] == false {
-                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
-                assert_eq!(history["live_inputs"][0]["text"],input["text"]);
+                assert_eq!(history["live_inputs"][0]["status"], "interrupted");
+                assert_eq!(history["live_inputs"][0]["text"], input["text"]);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.unwrap();
-    let replay = request(router,&live,Some(input.clone())).await;
-    assert_eq!(replay["accepted"],true);
-    assert_eq!(replay["status"],"interrupted");
+    })
+    .await
+    .unwrap();
+    let replay = request(router, &live, Some(input.clone())).await;
+    assert_eq!(replay["accepted"], true);
+    assert_eq!(replay["status"], "interrupted");
     let mut conflicting = input.clone();
     conflicting["text"] = json!("A different instruction.");
-    assert_eq!(call(router,&live,Some(conflicting)).await.0,StatusCode::CONFLICT);
-    request(router,&messages,Some(json!({
-        "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
-        "mode":"Build","delivery":"direct","auto":true,"manual":false
-    }))).await;
-    tokio::time::timeout(Duration::from_secs(20),async {
+    assert_eq!(
+        call(router, &live, Some(conflicting)).await.0,
+        StatusCode::CONFLICT
+    );
+    request(
+        router,
+        &messages,
+        Some(json!({
+            "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        })),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let history = request(router,&session,None).await;
+            let history = request(router, &session, None).await;
             let entries = history["entries"].as_array().unwrap();
-            let state = request(router,"/api/state",None).await;
-            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
-            if row["busy"] == false && entries.iter().any(|entry| entry["text"] == "Independent session finished.") {
-                assert_eq!(history["live_inputs"].as_array().unwrap().len(),1,"{history}");
-                assert_eq!(history["live_inputs"][0]["id"],input["request_id"]);
-                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
+            if row["busy"] == false
+                && entries
+                    .iter()
+                    .any(|entry| entry["text"] == "Independent session finished.")
+            {
+                assert_eq!(
+                    history["live_inputs"].as_array().unwrap().len(),
+                    1,
+                    "{history}"
+                );
+                assert_eq!(history["live_inputs"][0]["id"], input["request_id"]);
+                assert_eq!(history["live_inputs"][0]["status"], "interrupted");
                 assert!(entries.iter().all(|entry| entry["text"] != input["text"]));
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let resume = json!({
         "text":input["text"],"request_id":input["request_id"],"resume_live_input":true,
         "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
     });
-    assert_eq!(request(router,&messages,Some(resume.clone())).await["accepted"],true);
+    assert_eq!(
+        request(router, &messages, Some(resume.clone())).await["accepted"],
+        true
+    );
     let ready = root.join("resume-ready");
-    tokio::time::timeout(Duration::from_secs(15),async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&session,None).await;
-            if fs::read_to_string(&ready).ok().and_then(|pid|pid.parse::<u64>().ok())
+            let history = request(router, &session, None).await;
+            if fs::read_to_string(&ready)
+                .ok()
+                .and_then(|pid| pid.parse::<u64>().ok())
                 .is_some_and(|pid| history["owner"]["pid"] == pid)
             {
-                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                assert_eq!(history["live_inputs"][0]["status"], "interrupted");
                 kill_fixture_writer(&history);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("the first resume did not reach the Pi preflight gate");
-    tokio::time::timeout(Duration::from_secs(15),async {
+    })
+    .await
+    .expect("the first resume did not reach the Pi preflight gate");
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&session,None).await;
-            let state = request(router,"/api/state",None).await;
-            let row = state["chats"].as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap();
+            let history = request(router, &session, None).await;
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
             if history["owner"].is_null() && row["busy"] == false {
-                assert_eq!(history["live_inputs"][0]["status"],"interrupted");
+                assert_eq!(history["live_inputs"][0]["status"], "interrupted");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.unwrap();
-    fs::write(root.join("resume-go"),"go").unwrap();
-    assert_eq!(request(router,&messages,Some(resume.clone())).await["accepted"],true);
-    assert_eq!(request(router,&messages,Some(resume)).await["accepted"],true);
-    tokio::time::timeout(Duration::from_secs(15),async {
+    })
+    .await
+    .unwrap();
+    fs::write(root.join("resume-go"), "go").unwrap();
+    assert_eq!(
+        request(router, &messages, Some(resume.clone())).await["accepted"],
+        true
+    );
+    assert_eq!(
+        request(router, &messages, Some(resume)).await["accepted"],
+        true
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&session,None).await;
+            let history = request(router, &session, None).await;
             let entries = history["entries"].as_array().unwrap();
-            if entries.iter().any(|entry| entry["text"] == "Recovered instruction received.") {
-                assert_eq!(history["live_inputs"],json!([]),"{history}");
-                assert_eq!(entries.iter().filter(|entry| entry["role"] == "user" && entry["text"] == input["text"]).count(),1);
+            if entries
+                .iter()
+                .any(|entry| entry["text"] == "Recovered instruction received.")
+            {
+                assert_eq!(history["live_inputs"], json!([]), "{history}");
+                assert_eq!(
+                    entries
+                        .iter()
+                        .filter(|entry| entry["role"] == "user" && entry["text"] == input["text"])
+                        .count(),
+                    1
+                );
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.unwrap();
-    assert_eq!(request(router,&live,Some(input)).await["status"],"consumed");
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        request(router, &live, Some(input)).await["status"],
+        "consumed"
+    );
 }
 
 fn kill_fixture_writer(history: &Value) {
-    assert_eq!(history["owner"]["surface"],"desktop");
+    assert_eq!(history["owner"]["surface"], "desktop");
     let pid = history["owner"]["pid"].as_u64().unwrap();
     assert!(pid > 1);
-    assert!(Command::new("/usr/bin/kill").args(["-KILL",&pid.to_string()]).status().unwrap().success());
+    assert!(
+        Command::new("/usr/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
-fn roots_fixture_response(root: &std::path::Path, messages: &[Value]) -> (Option<(&'static str, Value)>, &'static str) {
-    let start = messages.iter().rposition(|message| message["role"] == "user").unwrap();
-    let turn = messages[start+1..].iter().filter(|message| message["role"]=="tool").collect::<Vec<_>>();
-    let action = |name,args| (Some((name,args)), "");
+fn roots_fixture_response(
+    root: &std::path::Path,
+    messages: &[Value],
+) -> (Option<(&'static str, Value)>, &'static str) {
+    let start = messages
+        .iter()
+        .rposition(|message| message["role"] == "user")
+        .unwrap();
+    let turn = messages[start + 1..]
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    let action = |name, args| (Some((name, args)), "");
     let input = messages[start]["content"].to_string();
     let worktree_grant = || {
         let output = turn[0]["content"].as_str().unwrap();
         let roots: Value = serde_json::from_str(output).unwrap();
-        roots["additional"].as_array().unwrap().iter()
-            .find(|grant| grant["path"] == root.join("worktree").to_str().unwrap()).unwrap().clone()
+        roots["additional"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|grant| grant["path"] == root.join("worktree").to_str().unwrap())
+            .unwrap()
+            .clone()
     };
     if input.contains("Delegate the granted worktree") {
         return match turn.len() {
-            0 => action("project_roots",json!({})),
-            1 => action("assign_session",json!({"to":"Root worker","sandbox_checks":true,
+            0 => action("project_roots", json!({})),
+            1 => action(
+                "assign_session",
+                json!({"to":"Root worker","sandbox_checks":true,
                 "message":"WF_ROOT_WORK Edit and test only the worktree granted to this assignment.",
-                "roots":[{"id":worktree_grant()["id"],"edit":true,"command":true}]})),
-            _ => (None,"Delegated the worktree."),
+                "roots":[{"id":worktree_grant()["id"],"edit":true,"command":true}]}),
+            ),
+            _ => (None, "Delegated the worktree."),
         };
     }
     if input.contains("WF_ROOT_WORK") {
         return match turn.len() {
-            0 => action("project_roots",json!({})),
-            1 => action("edit",json!({"path":root.join("worktree/main.txt"),
-                "edits":[{"oldText":"Worktree marker","newText":"Delegated marker"}]})),
+            0 => action("project_roots", json!({})),
+            1 => action(
+                "edit",
+                json!({"path":root.join("worktree/main.txt"),
+                "edits":[{"oldText":"Worktree marker","newText":"Delegated marker"}]}),
+            ),
             2 => {
                 let grant = worktree_grant();
                 let mount = grant["command_path"].as_str().unwrap();
-                action("bash",json!({"command":format!("grep -Fx 'Delegated marker' {mount}/main.txt")}))
+                action(
+                    "bash",
+                    json!({"command":format!("grep -Fx 'Delegated marker' {mount}/main.txt")}),
+                )
             }
-            _ => (None,"WF_ROOT_DONE The delegated worktree check passed."),
+            _ => (None, "WF_ROOT_DONE The delegated worktree check passed."),
         };
     }
     if input.contains("WF_ROOT_DONE") {
-        return (None,"Delegated worktree checks received.");
+        return (None, "Delegated worktree checks received.");
     }
     if input.contains("Check revoked project folders") {
         return match turn.len() {
-            0 => action("read",json!({"path":root.join("worktree/main.txt")})),
-            1 => action("read",json!({"path":root.join("evidence/guide.txt")})),
-            _ => (None,"Revocation checked."),
+            0 => action("read", json!({"path":root.join("worktree/main.txt")})),
+            1 => action("read", json!({"path":root.join("evidence/guide.txt")})),
+            _ => (None, "Revocation checked."),
         };
     }
     match turn.len() {
-        0 => action("project_roots",json!({})),
-        1 => action("read",json!({"path":"main.txt"})),
-        2 => action("read",json!({"path":root.join("evidence/guide.txt")})),
-        3 => action("edit",json!({"path":root.join("worktree/main.txt"),"edits":[{"oldText":"Source marker","newText":"Worktree marker"}]})),
-        4 => action("write",json!({"path":root.join("evidence/guide.txt"),"content":"Should not be written"})),
-        5 => action("read",json!({"path":root.join("worktree/.env")})),
-        6 => action("read",json!({"path":root.join("worktree/outside-link.txt")})),
-        7 => action("read",json!({"path":root.join("outside/notes.txt")})),
+        0 => action("project_roots", json!({})),
+        1 => action("read", json!({"path":"main.txt"})),
+        2 => action("read", json!({"path":root.join("evidence/guide.txt")})),
+        3 => action(
+            "edit",
+            json!({"path":root.join("worktree/main.txt"),"edits":[{"oldText":"Source marker","newText":"Worktree marker"}]}),
+        ),
+        4 => action(
+            "write",
+            json!({"path":root.join("evidence/guide.txt"),"content":"Should not be written"}),
+        ),
+        5 => action("read", json!({"path":root.join("worktree/.env")})),
+        6 => action(
+            "read",
+            json!({"path":root.join("worktree/outside-link.txt")}),
+        ),
+        7 => action("read", json!({"path":root.join("outside/notes.txt")})),
         8 => {
             let worktree = worktree_grant();
             let mount = worktree["command_path"].as_str().unwrap();
-            action("bash",json!({"command":format!("cat /work/main.txt {mount}/main.txt && test ! -e {mount}/.env && test ! -e {mount}/outside-link.txt")}))
+            action(
+                "bash",
+                json!({"command":format!("cat /work/main.txt {mount}/main.txt && test ! -e {mount}/.env && test ! -e {mount}/outside-link.txt")}),
+            )
         }
-        9 => action("git_inspect",json!({"view":"diff","paths":["main.txt"],"root_id":worktree_grant()["id"]})),
-        10 => action("prepare_npm_dependencies",json!({"root_id":worktree_grant()["id"]})),
+        9 => action(
+            "git_inspect",
+            json!({"view":"diff","paths":["main.txt"],"root_id":worktree_grant()["id"]}),
+        ),
+        10 => action(
+            "prepare_npm_dependencies",
+            json!({"root_id":worktree_grant()["id"]}),
+        ),
         11 => {
-            let prepared:Value=serde_json::from_str(turn[10]["content"].as_str().unwrap()).unwrap();
-            let mount=worktree_grant();
-            let path=mount["command_path"].as_str().unwrap();
-            let install=prepared["command"].as_str().unwrap();
-            action("bash",json!({"command":format!("{install} && cd {path} && node -p \"require('worktree-fixture')\"")}))
+            let prepared: Value =
+                serde_json::from_str(turn[10]["content"].as_str().unwrap()).unwrap();
+            let mount = worktree_grant();
+            let path = mount["command_path"].as_str().unwrap();
+            let install = prepared["command"].as_str().unwrap();
+            action(
+                "bash",
+                json!({"command":format!("{install} && cd {path} && node -p \"require('worktree-fixture')\"")}),
+            )
         }
-        _ => (None,"Root permissions checked."),
+        _ => (None, "Root permissions checked."),
     }
 }
 
@@ -1883,732 +2884,1915 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
     let evidence = root.join("evidence");
     let outside = root.join("outside");
     let worktree = root.join("worktree");
-    for folder in [&source,&evidence,&outside] {
+    for folder in [&source, &evidence, &outside] {
         fs::create_dir(folder).unwrap();
     }
-    fs::write(source.join("main.txt"),"Source marker\n").unwrap();
-    fs::write(evidence.join("guide.txt"),"Evidence instructions\n").unwrap();
-    fs::write(outside.join("notes.txt"),"UNGRANTED_FIXTURE\n").unwrap();
+    fs::write(source.join("main.txt"), "Source marker\n").unwrap();
+    fs::write(evidence.join("guide.txt"), "Evidence instructions\n").unwrap();
+    fs::write(outside.join("notes.txt"), "UNGRANTED_FIXTURE\n").unwrap();
     for args in [
-        vec!["init","-q"], vec!["add","main.txt"],
-        vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",
-            "commit","-qm","fixture"], vec!["worktree","add","--detach","-q",worktree.to_str().unwrap(),"HEAD"],
+        vec!["init", "-q"],
+        vec!["add", "main.txt"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        vec![
+            "worktree",
+            "add",
+            "--detach",
+            "-q",
+            worktree.to_str().unwrap(),
+            "HEAD",
+        ],
     ] {
-        assert!(Command::new("git").args(["-c","core.hooksPath=/dev/null"]).args(args)
-            .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
-            .current_dir(&source).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
-    fs::write(worktree.join(".env"),"PRIVATE_FIXTURE\n").unwrap();
+    fs::write(worktree.join(".env"), "PRIVATE_FIXTURE\n").unwrap();
     fs::create_dir(worktree.join("dependency")).unwrap();
-    let manifest=json!({"name":"worktree","private":true,"dependencies":{"worktree-fixture":"file:dependency"}});
-    fs::write(worktree.join("package.json"),manifest.to_string()).unwrap();
-    fs::write(worktree.join("package-lock.json"),json!({"name":"worktree","lockfileVersion":3,
-        "packages":{"":manifest,"dependency":{"name":"worktree-fixture","version":"1.0.0"},
-            "node_modules/worktree-fixture":{"resolved":"dependency","link":true}}
-    }).to_string()).unwrap();
-    fs::write(worktree.join("dependency/package.json"),r#"{"name":"worktree-fixture","version":"1.0.0","main":"index.cjs"}"#).unwrap();
-    fs::write(worktree.join("dependency/index.cjs"),"module.exports='WORKTREE_DEPENDENCY_READY';\n").unwrap();
-    std::os::unix::fs::symlink(outside.join("notes.txt"),worktree.join("outside-link.txt")).unwrap();
-    let project = request(router,"/api/projects",Some(json!({"path":source}))).await;
+    let manifest = json!({"name":"worktree","private":true,"dependencies":{"worktree-fixture":"file:dependency"}});
+    fs::write(worktree.join("package.json"), manifest.to_string()).unwrap();
+    fs::write(
+        worktree.join("package-lock.json"),
+        json!({"name":"worktree","lockfileVersion":3,
+            "packages":{"":manifest,"dependency":{"name":"worktree-fixture","version":"1.0.0"},
+                "node_modules/worktree-fixture":{"resolved":"dependency","link":true}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        worktree.join("dependency/package.json"),
+        r#"{"name":"worktree-fixture","version":"1.0.0","main":"index.cjs"}"#,
+    )
+    .unwrap();
+    fs::write(
+        worktree.join("dependency/index.cjs"),
+        "module.exports='WORKTREE_DEPENDENCY_READY';\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.join("notes.txt"), worktree.join("outside-link.txt"))
+        .unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":source}))).await;
     let id = project["id"].as_str().unwrap();
     let grant_route = format!("/api/projects/{id}");
-    for (path,edit,command) in [(&evidence,false,false),(&worktree,true,true)] {
-        let saved = request(router,&grant_route,Some(json!({
-            "action":"root_access","path":path,"read":true,"edit":edit,"command":command
-        }))).await;
-        let updated = saved["projects"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
-        assert!(updated["extra_roots"].as_array().unwrap().iter().any(|grant|grant["path"]==path.to_str().unwrap()));
+    for (path, edit, command) in [(&evidence, false, false), (&worktree, true, true)] {
+        let saved = request(
+            router,
+            &grant_route,
+            Some(json!({
+                "action":"root_access","path":path,"read":true,"edit":edit,"command":command
+            })),
+        )
+        .await;
+        let updated = saved["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert!(
+            updated["extra_roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|grant| grant["path"] == path.to_str().unwrap())
+        );
     }
-    assert_eq!(call(router,&grant_route,Some(json!({"action":"root_access","path":root.join("tiller-state"),
-        "read":true,"edit":true,"command":true}))).await.0,StatusCode::BAD_REQUEST);
-    assert_eq!(call(router,&grant_route,Some(json!({"action":"root_access","path":"/proc",
-        "read":true,"edit":false,"command":false}))).await.0,StatusCode::BAD_REQUEST);
-    let chat = request(router,"/api/chats",Some(json!({"project_id":id,"model":"GPT"}))).await;
+    assert_eq!(
+        call(
+            router,
+            &grant_route,
+            Some(
+                json!({"action":"root_access","path":root.join("tiller-state"),
+        "read":true,"edit":true,"command":true})
+            )
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            router,
+            &grant_route,
+            Some(json!({"action":"root_access","path":"/proc",
+        "read":true,"edit":false,"command":false}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let chat = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":id,"model":"GPT"})),
+    )
+    .await;
     let chat = chat["id"].as_str().unwrap();
     let session = format!("/api/v1/projects/{id}/sessions/{chat}");
-    let prompt = |text| json!({"text":text,"chat_model":"GPT","run_model":"GPT",
-        "auto":true,"manual":false,"mode":"Build","delivery":"direct"});
-    let messages=format!("/api/chats/{chat}/messages");
-    request(router,&messages,Some(prompt("Check the source, worktree and evidence roots."))).await;
+    let prompt = |text| {
+        json!({"text":text,"chat_model":"GPT","run_model":"GPT",
+        "auto":true,"manual":false,"mode":"Build","delivery":"direct"})
+    };
+    let messages = format!("/api/chats/{chat}/messages");
+    request(
+        router,
+        &messages,
+        Some(prompt("Check the source, worktree and evidence roots.")),
+    )
+    .await;
     let wait_for_answer = |answer: &'static str| {
         let session = &session;
         async move {
-        let mut approved = std::collections::HashSet::new();
-        tokio::time::timeout(Duration::from_secs(90),async {
-            loop {
-                let history=request(router,session,None).await;
-                for item in history["approvals"].as_array().unwrap() {
-                    let key=item["id"].as_str().unwrap();
-                    if approved.insert(key.to_owned()) {
-                        assert!(matches!(item["tool"].as_str(),Some("edit"|"prepare_npm_dependencies")),"unexpected approval: {item}");
-                        request(router,&format!("{session}/edits/{key}"),Some(json!({"approved":true,"epoch":item["epoch"]}))).await;
+            let mut approved = std::collections::HashSet::new();
+            tokio::time::timeout(Duration::from_secs(90), async {
+                loop {
+                    let history = request(router, session, None).await;
+                    for item in history["approvals"].as_array().unwrap() {
+                        let key = item["id"].as_str().unwrap();
+                        if approved.insert(key.to_owned()) {
+                            assert!(
+                                matches!(
+                                    item["tool"].as_str(),
+                                    Some("edit" | "prepare_npm_dependencies")
+                                ),
+                                "unexpected approval: {item}"
+                            );
+                            request(
+                                router,
+                                &format!("{session}/edits/{key}"),
+                                Some(json!({"approved":true,"epoch":item["epoch"]})),
+                            )
+                            .await;
+                        }
                     }
+                    let state = request(router, "/api/state", None).await;
+                    let row = state["chats"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|row| row["id"] == chat)
+                        .unwrap();
+                    if row["busy"] == false {
+                        let history = request(router, session, None).await;
+                        assert!(
+                            history["entries"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|entry| entry["text"] == answer),
+                            "{history}"
+                        );
+                        break history;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                let state = request(router,"/api/state",None).await;
-                let row = state["chats"].as_array().unwrap().iter().find(|row|row["id"]==chat).unwrap();
-                if row["busy"]==false {
-                    let history=request(router,session,None).await;
-                    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]==answer),"{history}");
-                    break history;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }).await.unwrap()
+            })
+            .await
+            .unwrap()
         }
     };
-    let history=wait_for_answer("Root permissions checked.").await;
-    let tools=history["entries"].as_array().unwrap().iter().filter(|e|e["role"]=="toolResult").collect::<Vec<_>>();
-    assert_eq!(tools.iter().map(|row|row["error"].as_bool().unwrap()).collect::<Vec<_>>(),
-        [false,false,false,false,true,true,true,true,false,false,false,false],"{history}");
-    assert!(tools[2]["text"].as_str().unwrap().contains("Evidence instructions"));
-    assert!(tools[8]["text"].as_str().unwrap().contains("Source marker\nWorktree marker"));
-    assert!(tools[9]["text"].as_str().unwrap().contains("+Worktree marker"));
-    assert!(tools[11]["text"].as_str().unwrap().contains("WORKTREE_DEPENDENCY_READY"));
+    let history = wait_for_answer("Root permissions checked.").await;
+    let tools = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["role"] == "toolResult")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|row| row["error"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            false, false, false, false, true, true, true, true, false, false, false, false
+        ],
+        "{history}"
+    );
+    assert!(
+        tools[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Evidence instructions")
+    );
+    assert!(
+        tools[8]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Source marker\nWorktree marker")
+    );
+    assert!(
+        tools[9]["text"]
+            .as_str()
+            .unwrap()
+            .contains("+Worktree marker")
+    );
+    assert!(
+        tools[11]["text"]
+            .as_str()
+            .unwrap()
+            .contains("WORKTREE_DEPENDENCY_READY")
+    );
     assert!(!worktree.join("node_modules").exists());
-    assert_eq!(fs::read_to_string(worktree.join("main.txt")).unwrap(),"Worktree marker\n");
-    assert_eq!(fs::read_to_string(source.join("main.txt")).unwrap(),"Source marker\n");
-    assert_eq!(fs::read_to_string(evidence.join("guide.txt")).unwrap(),"Evidence instructions\n");
-    assert!(!history.to_string().contains("PRIVATE_FIXTURE") && !history.to_string().contains("UNGRANTED_FIXTURE"));
-    let manager = request(router,"/api/chats",Some(json!({"project_id":id,"model":"GPT"}))).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("main.txt")).unwrap(),
+        "Worktree marker\n"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("main.txt")).unwrap(),
+        "Source marker\n"
+    );
+    assert_eq!(
+        fs::read_to_string(evidence.join("guide.txt")).unwrap(),
+        "Evidence instructions\n"
+    );
+    assert!(
+        !history.to_string().contains("PRIVATE_FIXTURE")
+            && !history.to_string().contains("UNGRANTED_FIXTURE")
+    );
+    let manager = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":id,"model":"GPT"})),
+    )
+    .await;
     let manager = manager["id"].as_str().unwrap();
-    let worker = request(router,"/api/chats",Some(json!({"project_id":id,"model":"Claude"}))).await;
+    let worker = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":id,"model":"Claude"})),
+    )
+    .await;
     let worker = worker["id"].as_str().unwrap();
-    request(router,&format!("/api/chats/{manager}"),Some(json!({"action":"role","role":"Manager"}))).await;
-    request(router,&format!("/api/chats/{worker}"),Some(json!({"action":"role","role":"Lane"}))).await;
-    request(router,&format!("/api/chats/{worker}"),Some(json!({"action":"rename","title":"Root worker"}))).await;
-    request(router,&format!("/api/chats/{manager}/messages"),Some(prompt("Delegate the granted worktree."))).await;
+    request(
+        router,
+        &format!("/api/chats/{manager}"),
+        Some(json!({"action":"role","role":"Manager"})),
+    )
+    .await;
+    request(
+        router,
+        &format!("/api/chats/{worker}"),
+        Some(json!({"action":"role","role":"Lane"})),
+    )
+    .await;
+    request(
+        router,
+        &format!("/api/chats/{worker}"),
+        Some(json!({"action":"rename","title":"Root worker"})),
+    )
+    .await;
+    request(
+        router,
+        &format!("/api/chats/{manager}/messages"),
+        Some(prompt("Delegate the granted worktree.")),
+    )
+    .await;
     let worker_session = format!("/api/v1/projects/{id}/sessions/{worker}");
     let manager_session = format!("/api/v1/projects/{id}/sessions/{manager}");
     let mut approved = std::collections::HashSet::new();
     let mut last = Value::Null;
-    let result = tokio::time::timeout(Duration::from_secs(50),async {
+    let result = tokio::time::timeout(Duration::from_secs(50), async {
         loop {
-            let worker_history = request(router,&worker_session,None).await;
+            let worker_history = request(router, &worker_session, None).await;
             for item in worker_history["approvals"].as_array().unwrap() {
                 let key = item["id"].as_str().unwrap();
                 if approved.insert(key.to_owned()) {
-                    assert_eq!(item["path"],worktree.join("main.txt").to_str().unwrap());
-                    request(router,&format!("{worker_session}/edits/{key}"),Some(json!({
-                        "approved":true,"epoch":item["epoch"]
-                    }))).await;
+                    assert_eq!(item["path"], worktree.join("main.txt").to_str().unwrap());
+                    request(
+                        router,
+                        &format!("{worker_session}/edits/{key}"),
+                        Some(json!({
+                            "approved":true,"epoch":item["epoch"]
+                        })),
+                    )
+                    .await;
                 }
             }
-            let manager_history = request(router,&manager_session,None).await;
-            if manager_history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Delegated worktree checks received.") {
+            let manager_history = request(router, &manager_session, None).await;
+            if manager_history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "Delegated worktree checks received.")
+            {
                 break worker_history;
             }
             last = json!({"manager":manager_history,"worker":worker_history});
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await;
-    let worker_history = result.unwrap_or_else(|_|panic!("The worker did not return the worktree result: {last}"));
-    assert_eq!(approved.len(),1);
-    assert_eq!(fs::read_to_string(worktree.join("main.txt")).unwrap(),"Delegated marker\n");
-    assert!(worker_history["entries"].as_array().unwrap().iter().any(|entry|
-        entry["tool"]=="bash" && entry["error"]==false && entry["text"].as_str().unwrap().contains("Delegated marker")),"{worker_history}");
-    let discovered = worker_history["entries"].as_array().unwrap().iter().find(|entry|entry["tool"]=="project_roots").unwrap();
+    })
+    .await;
+    let worker_history =
+        result.unwrap_or_else(|_| panic!("The worker did not return the worktree result: {last}"));
+    assert_eq!(approved.len(), 1);
+    assert_eq!(
+        fs::read_to_string(worktree.join("main.txt")).unwrap(),
+        "Delegated marker\n"
+    );
+    assert!(
+        worker_history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["tool"] == "bash"
+                && entry["error"] == false
+                && entry["text"].as_str().unwrap().contains("Delegated marker")),
+        "{worker_history}"
+    );
+    let discovered = worker_history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["tool"] == "project_roots")
+        .unwrap();
     let discovered: Value = serde_json::from_str(discovered["text"].as_str().unwrap()).unwrap();
-    assert_eq!(discovered["additional"].as_array().unwrap().len(),1);
-    assert_eq!(discovered["additional"][0]["path"],worktree.to_str().unwrap());
+    assert_eq!(discovered["additional"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        discovered["additional"][0]["path"],
+        worktree.to_str().unwrap()
+    );
     request(router,&grant_route,Some(json!({"action":"root_access","path":worktree,"read":false,"edit":false,"command":false}))).await;
-    fs::rename(&evidence,root.join("old-evidence")).unwrap();
+    fs::rename(&evidence, root.join("old-evidence")).unwrap();
     fs::create_dir(&evidence).unwrap();
-    fs::write(evidence.join("guide.txt"),"REPLACED_FIXTURE").unwrap();
-    request(router,&messages,Some(prompt("Check revoked project folders."))).await;
-    let history=wait_for_answer("Revocation checked.").await;
-    let tools=history["entries"].as_array().unwrap().iter().rev().filter(|e|e["role"]=="toolResult").take(2).collect::<Vec<_>>();
-    assert_eq!(tools.len(),2);
-    assert!(tools.iter().all(|row|row["error"]==true),"{history}");
+    fs::write(evidence.join("guide.txt"), "REPLACED_FIXTURE").unwrap();
+    request(
+        router,
+        &messages,
+        Some(prompt("Check revoked project folders.")),
+    )
+    .await;
+    let history = wait_for_answer("Revocation checked.").await;
+    let tools = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter(|e| e["role"] == "toolResult")
+        .take(2)
+        .collect::<Vec<_>>();
+    assert_eq!(tools.len(), 2);
+    assert!(tools.iter().all(|row| row["error"] == true), "{history}");
     assert!(!history.to_string().contains("REPLACED_FIXTURE"));
 }
 
 async fn manager_plan_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("manager-plan-project");
+    let folder = root.join("manager-plan-project");
     fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    let url=format!("/api/v1/projects/{project}/teams");
-    let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});
-    spec["jobs"]=json!(["idle"]);
-    spec["lanes"].as_array_mut().unwrap().truncate(1);
-    spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    spec["lanes"][0]["environment"]=json!("project");
-    spec["lanes"][0]["mode"]=json!("allow_all");
-    let created=request(router,&commands,Some(json!({"requestId":"plan-mode-new","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":spec}}))).await;
-    let team_id=created["teamId"].as_str().unwrap();
-    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
-        tokio::time::timeout(Duration::from_secs(60),async {
-            loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}
-                tokio::time::sleep(Duration::from_millis(100)).await;}
-        }).await.expect("manager plan fixture timed out")
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
     }
-    let team=wait_team(router,&url,|team|team["manager"]["id"].is_string()).await;
-    request(router,&format!("/api/chats/{team_id}"),Some(json!({"action":"mode","mode":"plan_first"}))).await;
-    request(router,&commands,Some(json!({"requestId":"plan-mode-build","teamId":team_id,"revision":team["revision"],
-        "command":{"kind":"message","to":"team","text":"Build a hello world page."}}))).await;
-    let proposal=wait_team(router,&url,|team|team["plan"].is_object()).await;
-    assert_eq!(proposal["state"],"awaiting_approval","{proposal}");
-    assert_eq!(proposal["plan"]["approval"],"pending");
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["environment"] = json!("project");
+    spec["lanes"][0]["mode"] = json!("allow_all");
+    let created = request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"plan-mode-new","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec}}),
+        ),
+    )
+    .await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("manager plan fixture timed out")
+    }
+    let team = wait_team(router, &url, |team| team["manager"]["id"].is_string()).await;
+    request(
+        router,
+        &format!("/api/chats/{team_id}"),
+        Some(json!({"action":"mode","mode":"plan_first"})),
+    )
+    .await;
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"plan-mode-build","teamId":team_id,"revision":team["revision"],
+        "command":{"kind":"message","to":"team","text":"Build a hello world page."}}),
+        ),
+    )
+    .await;
+    let proposal = wait_team(router, &url, |team| team["plan"].is_object()).await;
+    assert_eq!(proposal["state"], "awaiting_approval", "{proposal}");
+    assert_eq!(proposal["plan"]["approval"], "pending");
     assert!(proposal["tasks"].as_array().unwrap().is_empty());
     assert!(!folder.join("hello-world.html").exists());
-    let history=request(router,&format!("/api/v1/projects/{project}/sessions/{team_id}"),None).await;
-    for tool in ["team_action","team_pull"] {
-        assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]==tool && entry["error"]==true),"{history}");
+    let history = request(
+        router,
+        &format!("/api/v1/projects/{project}/sessions/{team_id}"),
+        None,
+    )
+    .await;
+    for tool in ["team_action", "team_pull"] {
+        assert!(
+            history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["tool"] == tool && entry["error"] == true),
+            "{history}"
+        );
     }
-    let task=proposal["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
-    fs::write(root.join("approved-task"),task).unwrap();
-    request(router,&commands,Some(json!({"requestId":"approve-plan-mode","teamId":team_id,"revision":proposal["revision"],
-        "command":{"kind":"approve_plan","planRevision":proposal["plan"]["revision"]}}))).await;
-    wait_team(router,&url,|team|team["tasks"].as_array().is_some_and(|tasks|tasks.iter().any(|task|task["state"]=="ready_for_review"))).await;
-    assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
+    let task = proposal["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
+    fs::write(root.join("approved-task"), task).unwrap();
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"approve-plan-mode","teamId":team_id,"revision":proposal["revision"],
+        "command":{"kind":"approve_plan","planRevision":proposal["plan"]["revision"]}}),
+        ),
+    )
+    .await;
+    wait_team(router, &url, |team| {
+        team["tasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.iter().any(|task| task["state"] == "ready_for_review"))
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+        PAGE
+    );
 }
 
 async fn adopt_manager_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("adopt-manager-project");
+    let folder = root.join("adopt-manager-project");
     fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    let chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":"GPT"}))).await;
-    let chat=chat["id"].as_str().unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let chat = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
+    let chat = chat["id"].as_str().unwrap();
     request(router,&format!("/api/chats/{chat}/messages"),Some(json!({
         "text":"Before joining the team", "chat_model":"GPT", "run_model":"GPT", "auto":false,"manual":false
     }))).await;
-    let history_route=format!("/api/v1/projects/{project}/sessions/{chat}");
-    tokio::time::timeout(Duration::from_secs(45),async {
+    let history_route = format!("/api/v1/projects/{project}/sessions/{chat}");
+    tokio::time::timeout(Duration::from_secs(45), async {
         loop {
-            let history=request(router,&history_route,None).await;
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact.") {
-                let state=request(router,"/api/state",None).await;
-                if state["chats"].as_array().unwrap().iter().any(|row|row["id"]==chat && row["busy"]==false) {break;}
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    let url=format!("/api/v1/projects/{project}/teams");
-    let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});
-    let (missing,_) = call(router,&commands,Some(json!({"requestId":"adopt-missing","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":spec,"managerSession":"00000000-0000-4000-8000-000000000000"}}))).await;
-    assert_eq!(missing,StatusCode::NOT_FOUND);
-    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty());
-    let manager_request=json!({"requestId":"adopt-manager","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":spec,"managerSession":chat}});
-    let created=request(router,&commands,Some(manager_request.clone())).await;
-    assert_eq!(created["teamId"],chat);
-    let ready=tokio::time::timeout(Duration::from_secs(45),async {
-        loop {
-            let team=request(router,&url,None).await["teams"][0].clone();
-            if team["manager"]["id"]==chat {break team;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    assert_eq!(request(router,&commands,Some(manager_request)).await,created);
-    let (duplicate,_) = call(router,&commands,Some(json!({"requestId":"adopt-twice","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":spec,"managerSession":chat}}))).await;
-    assert_eq!(duplicate,StatusCode::CONFLICT);
-    request(router,&commands,Some(json!({"requestId":"adopt-hello","teamId":chat,"revision":ready["revision"],
-        "command":{"kind":"message","to":"team","text":"Hello manager"}}))).await;
-    tokio::time::timeout(Duration::from_secs(45),async {
-        loop {
-            let history=request(router,&history_route,None).await;
-            if history["entries"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager.") {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    assert!(!request(router,&url,None).await["teams"][0]["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from manager."));
-    let history=request(router,&history_route,None).await;
-    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
-    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager."));
-    let lane_chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":"Claude"}))).await;
-    let lane_chat=lane_chat["id"].as_str().unwrap();
-    request(router,&format!("/api/chats/{lane_chat}/messages"),Some(json!({
-        "text":"Before joining the team", "chat_model":"Claude", "run_model":"Claude", "auto":false,"manual":false
-    }))).await;
-    let lane_history=format!("/api/v1/projects/{project}/sessions/{lane_chat}");
-    tokio::time::timeout(Duration::from_secs(45),async {
-        loop {
-            let history=request(router,&lane_history,None).await;
-            let state=request(router,"/api/state",None).await;
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact.")
-                && state["chats"].as_array().unwrap().iter().any(|row|row["id"]==lane_chat && row["busy"]==false) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    let board=request(router,&url,None).await;
-    let current=&board["teams"][0];
-    let mut lane=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"]["lanes"][0].clone();
-    lane["dailyTokens"]=json!(200_000);
-    lane["name"]=json!("Existing lane");
-    lane["environment"]=json!("project");
-    lane["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    let lane_request=json!({"requestId":"adopt-lane","teamId":chat,"revision":current["revision"],
-        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}});
-    let lane_receipt=request(router,&commands,Some(lane_request.clone())).await;
-    let (duplicate,_) = call(router,&commands,Some(json!({"requestId":"adopt-lane-twice","teamId":chat,"revision":lane_receipt["revision"],
-        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}}))).await;
-    assert_eq!(duplicate,StatusCode::CONFLICT);
-    let after=request(router,&url,None).await;
-    let added=after["teams"][0]["lanes"].as_array().unwrap().iter().find(|lane|lane["name"]=="Existing lane").unwrap();
-    assert!(added["nextSessionId"]==lane_chat || added["session"]["id"]==lane_chat,"{added}");
-    let lane_id=added["id"].as_str().unwrap().to_owned();
-    let ready=tokio::time::timeout(Duration::from_secs(45),async {
-        loop {
-            let team=request(router,&url,None).await["teams"][0].clone();
-            if team["lanes"].as_array().unwrap().iter().any(|lane|lane["id"]==lane_id && lane["session"]["id"]==lane_chat) {break team;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    assert_eq!(request(router,&commands,Some(lane_request)).await,lane_receipt);
-    request(router,&commands,Some(json!({"requestId":"adopt-lane-hello","teamId":chat,"revision":ready["revision"],
-        "command":{"kind":"message","to":lane_id,"text":"Hello lane"}}))).await;
-    tokio::time::timeout(Duration::from_secs(45),async {
-        loop {
-            let team=request(router,&url,None).await["teams"][0].clone();
-            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Hello from the existing lane.") {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.unwrap();
-    let history=request(router,&lane_history,None).await;
-    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="The original chat is intact."));
-    assert!(history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from the existing lane."));
-}
-
-async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("concurrent-project");
-    fs::create_dir(&folder).unwrap();
-    let other_folder=root.join("concurrent-other-project");
-    fs::create_dir(&other_folder).unwrap();
-    for project in [&folder,&other_folder] {
-        assert!(Command::new("git").args(["init","-q","-b","fixture-main"]).current_dir(project).status().unwrap().success());
-        assert!(Command::new("git").args(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
-            "commit","--allow-empty","-qm","fixture"]).current_dir(project).status().unwrap().success());
-    }
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    let other=request(router,"/api/projects",Some(json!({"path":other_folder}))).await;
-    let other_id=other["id"].as_str().unwrap();
-    let url=format!("/api/v1/projects/{project}/teams");
-    let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="two").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});
-    spec["jobs"]=json!(["idle"]);
-    spec["limits"]["slots"]=json!(1);
-    for (index,lane) in spec["lanes"].as_array_mut().unwrap().iter_mut().enumerate() {
-        lane["model"]=json!({"provider":if index==0 {"openai-codex"} else {"claude-code-cli"},"id":"fixture-chat"});
-        lane["mode"]=json!("allow_all");
-        lane["environment"]=json!("project");
-        if index==1 {lane["projectId"]=json!(other_id);}
-    }
-    let mut invalid=spec.clone();
-    invalid["lanes"][1]["projectId"]=json!("missing-project");
-    let (status,_) = call(router,&commands,Some(json!({"requestId":"parallel-invalid","teamId":null,"revision":null,
-        "command":{"kind":"create","spec":invalid}}))).await;
-    assert_eq!(status,StatusCode::NOT_FOUND);
-    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty());
-    let created=request(router,&commands,Some(json!({"requestId":"parallel-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-    let team_id=created["teamId"].as_str().unwrap();
-    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
-        tokio::time::timeout(Duration::from_secs(90),async {
-            loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}
-                tokio::time::sleep(Duration::from_millis(100)).await;}
-        }).await.expect("concurrent team did not reach the expected state")
-    }
-    let initial=wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
-    request(router,&commands,Some(json!({"requestId":"parallel-build","teamId":team_id,"revision":initial["revision"],
-        "command":{"kind":"message","to":"team","text":"Run both tasks."}}))).await;
-    let planned=wait_team(router,&url,|team|team["tasks"].as_array().is_some_and(|tasks|tasks.len()==2)).await;
-    for (index,task) in planned["tasks"].as_array().unwrap().iter().enumerate() {
-        fs::write(root.join(format!("concurrent-task-{index}")),task["id"].as_str().unwrap()).unwrap();
-    }
-    tokio::time::timeout(Duration::from_secs(90),async {
-        while !root.join("concurrent-start-0").exists() || !root.join("concurrent-start-1").exists() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.expect("both Pi lanes did not start concurrently");
-    let running=request(router,&url,None).await["teams"][0].clone();
-    assert_eq!(running["lanes"].as_array().unwrap().iter().filter(|lane|lane["state"]=="running").count(),2,"{running}");
-    assert!(running["capacity"]["limit"].is_null());
-    tokio::time::timeout(Duration::from_secs(30),async {
-        loop {
-            let team=request(router,&url,None).await["teams"][0].clone();
-            if team["channel"].as_array().unwrap().iter().any(|item|item["text"]=="Manager checked active lanes.") {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.expect("the manager did not check on active lanes");
-    fs::write(root.join("concurrent-release"),"go").unwrap();
-    let sessions=running["lanes"].as_array().unwrap().iter().map(|lane|(
-        lane["session"]["projectId"].as_str().unwrap().to_owned(),lane["session"]["id"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
-    tokio::time::timeout(Duration::from_secs(60),async {
-        loop {
-            let mut finished=0;
-            for (pid,session) in &sessions {
-                let history=request(router,&format!("/api/v1/projects/{pid}/sessions/{session}"),None).await;
-                if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="team_finish" && entry["error"]==false) {finished+=1;}
-            }
-            if finished==2 {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.expect("both Pi lanes did not finish");
-    let settled=wait_team(router,&url,|team|team["tasks"].as_array().unwrap().iter().all(|task|task["state"]=="ready_for_review")).await;
-    let cross_session=settled["lanes"].as_array().unwrap().iter().find(|lane|lane["projectId"]==other_id).unwrap()["session"]["id"].as_str().unwrap();
-    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-    assert!(!registry.worktree_peers(cross_session,team_id),"team messaging must not grant cross-project filesystem access");
-    tokio::time::timeout(Duration::from_secs(30),async {
-        loop {
-            let history=request(router,&format!("/api/v1/projects/{project}/sessions/{team_id}"),None).await;
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["origin"]==cross_session && entry["delivery_key"].as_str().is_some_and(|key|key.starts_with("result:peer:"))) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.expect("cross-project lane did not report its settlement to the manager");
-    assert_eq!(fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),"lane 0\n");
-    assert_eq!(fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),"lane 1\n");
-    assert!(!folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists());
-}
-
-async fn native_schedule_fixture(router:&Router,root:&std::path::Path) {
-    let folder=root.join("scheduled-project");fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let pid=project["id"].as_str().unwrap();
-    let chat=request(router,"/api/chats",Some(json!({"project_id":pid,"model":"GPT"}))).await;
-    let id=chat["id"].as_str().unwrap();
-    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Schedule the fixture once.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
-    let schedule_url=format!("/api/chats/{id}/schedules");let history_url=format!("/api/v1/projects/{pid}/sessions/{id}");
-    let schedule=tokio::time::timeout(Duration::from_secs(45),async {loop {
-        let data=request(router,&schedule_url,None).await;
-        if let Some(job)=data["jobs"].as_array().unwrap().first(){break job.clone();}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("Pi did not create its schedule");
-    tokio::time::timeout(Duration::from_secs(65),async {loop {
-        let history=request(router,&history_url,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["text"]=="Scheduled fixture completed.") {break;}
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }}).await.expect("The scheduled job did not wake its Pi session");
-    let registry=request(router,&schedule_url,None).await;
-    assert!(std::path::Path::new(registry["registry"].as_str().unwrap()).is_file());
-    assert!(schedule["id"].is_string());
-}
-
-async fn crash_recovery_fixture(router:&Router,root:&std::path::Path,pi:PiRuntime) {
-    let folder=root.join("crash-project");fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);
-    spec["lanes"].as_array_mut().unwrap().truncate(1);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});spec["lanes"][0]["mode"]=json!("allow_all");spec["lanes"][0]["environment"]=json!("project");
-    let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-    let team_id=created["teamId"].as_str().unwrap();
-    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
-        tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap()
-    }
-    let team=wait_team(router,&url,|t|t["state"]=="active" && t["manager"]["id"].is_string()).await;
-    request(router,&format!("/api/chats/{}",team["manager"]["id"].as_str().unwrap()),Some(json!({"action":"mode","mode":"allow_all"}))).await;
-    for attempt in 0..20 {
-        let current=if attempt==0 {team.clone()} else {request(router,&url,None).await["teams"][0].clone()};
-        let (status,_)=call(router,&commands,Some(json!({"requestId":"crash-task","teamId":team_id,"revision":current["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
-        if status.is_success(){break;}assert_eq!(status,StatusCode::CONFLICT);assert!(attempt<19);
-    }
-    let planned=wait_team(router,&url,|t|t["tasks"].as_array().is_some_and(|v|!v.is_empty()) && t["lanes"][0]["session"]["id"].is_string()).await;
-    fs::write(root.join("approved-task"),planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60),async {while !root.join("crash-ready").exists(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
-    let running=wait_team(router,&url,|t|t["tasks"][0]["state"]=="running" && t["tasks"][0]["claim"].is_string()).await;
-    let session=running["lanes"][0]["session"]["id"].as_str().unwrap();let claim=running["tasks"][0]["claim"].as_str().unwrap();
-    let state=root.join("tiller-state");let registry=tiller_native_sessions::Registry::at(&state);
-    let owner=registry.owner(session).unwrap().expect("fixture Pi writer must be running");let process=owner["pid"].as_u64().unwrap();
-    assert!(registry.entries(session).unwrap().iter().any(|entry|entry["customType"]=="tiller.delivery" && entry["details"]["key"]==format!("peer:{claim}")));
-    let snapshot=root.join("crash-snapshot");
-    let copy=Command::new("python3").arg("-c").arg("import shutil,sys; shutil.copytree(sys.argv[1],sys.argv[2],ignore=lambda d,n:[x for x in n if x.endswith('.sock') or x in ('runner.lock','writer.lock')])").arg(&state).arg(&snapshot).status().unwrap();assert!(copy.success());
-    let source=state.join("teams/teams-v1.sqlite3");let backup=snapshot.join("teams/recovered.sqlite3");
-    let backup_status=Command::new("python3").arg("-c").arg("import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()").arg(source).arg(&backup).status().unwrap();assert!(backup_status.success());
-    for suffix in ["teams-v1.sqlite3-wal","teams-v1.sqlite3-shm"] {let _=fs::remove_file(snapshot.join("teams").join(suffix));}
-    fs::rename(backup,snapshot.join("teams/teams-v1.sqlite3")).unwrap();
-    let history_dir=snapshot.join("native-v1").join(session);
-    let transcript=fs::read_dir(&history_dir).unwrap().flatten().find(|entry|entry.path().extension().is_some_and(|ext|ext=="jsonl")).unwrap().path();
-    use std::io::Write;
-    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(b"{\"torn\"").unwrap();
-    assert!(Command::new("/bin/kill").args(["-9",&process.to_string()]).status().unwrap().success());
-    tokio::time::timeout(Duration::from_secs(20),async {while registry.owner(session).unwrap().is_some(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
-    fs::write(root.join("crash-release"),"go").unwrap();
-    let restarted=Runner::open_with_pi(&snapshot,ORIGIN.into(),Some(pi)).unwrap();restarted.start_queued().await;let routes=restarted.router();
-    let recovered=wait_team(&routes,&url,|t|t["tasks"][0]["state"]=="ready_for_review").await;
-    assert_eq!(recovered["tasks"][0]["recoveryCount"],1);
-    assert_eq!(recovered["lanes"][0]["session"]["id"],session);
-    assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
-    let recovered_registry=tiller_native_sessions::Registry::at(&snapshot);
-    let history=recovered_registry.entries(session).unwrap();
-    assert!(history.iter().filter(|entry|entry["customType"]=="tiller.delivery").count()>=2,"{history:?}");
-    assert!(fs::read_dir(&history_dir).unwrap().flatten().any(|entry|entry.file_name().to_string_lossy().contains(".interrupted-")),"torn history tail was not preserved");
-}
-
-async fn pa_recommendation_fixture(router:&Router,root:&std::path::Path) {
-    let folder=root.join("recommended-project-folder");fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let pid=project["id"].as_str().unwrap();let url=format!("/api/v1/projects/{pid}/teams");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["name"]=json!("Fixture recommended team");spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
-    fs::write(root.join("recommended-project"),pid).unwrap();fs::write(root.join("recommended-spec.json"),serde_json::to_vec(&spec).unwrap()).unwrap();
-    let chat=request(router,"/api/pa",None).await;let id=chat["chatId"].as_str().unwrap();
-    assert_eq!(chat["sessionId"],id);assert_eq!(request(router,"/api/pa",None).await["chatId"],id);
-    request(router,&format!("/api/chats/{id}"),Some(json!({"action":"provider","provider":"GPT"}))).await;
-    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Recommend a team for this project.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
-    let proposed=tokio::time::timeout(Duration::from_secs(60),async {loop {
-        let rows=request(router,"/api/v1/personal-assistant/recommendations",None).await;
-        if let Some(row)=rows["recommendations"].as_array().unwrap().iter().find(|row|row["status"]=="pending"){break row.clone();}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("Pi did not propose a team");
-    assert_eq!(proposed["spec"],spec);
-    assert!(request(router,&url,None).await["teams"].as_array().unwrap().is_empty(),"A recommendation must not create a team");
-    let inbox=request(router,"/api/pa/inbox",None).await;
-    assert_eq!(inbox["items"][0]["kind"],"new_team");assert_eq!(inbox["items"][0]["spec"],spec);
-    let decision=format!("/api/pa/inbox/{}",proposed["id"].as_str().unwrap());
-    let approved=request(router,&decision,Some(json!({"choiceId":"approve"}))).await;
-    assert_eq!(approved["status"],"approved");assert!(approved["teamId"].is_string());
-    assert_eq!(request(router,&decision,Some(json!({"choiceId":"approve"}))).await,approved);
-    assert_eq!(call(router,&decision,Some(json!({"choiceId":"reject"}))).await.0,StatusCode::CONFLICT);
-    let teams=request(router,&url,None).await;
-    assert_eq!(teams["teams"].as_array().unwrap().len(),1);
-    assert_eq!(teams["teams"][0]["name"],"Fixture recommended team");
-    let history_url=format!("/api/v1/projects/no-project/sessions/{id}");
-    tokio::time::timeout(Duration::from_secs(60),async {loop {
-        let history=request(router,&history_url,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="PA noted the approved team.") {break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("Approved recommendation did not wake its PA session");
-}
-
-async fn manager_link_fixture(router:&Router,root:&std::path::Path) {
-    let mut teams=Vec::new();
-    for n in 0..2 {
-        let folder=root.join(format!("link-project-{n}"));fs::create_dir(&folder).unwrap();
-        let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-        let pid=project["id"].as_str().unwrap().to_owned();
-        let url=format!("/api/v1/projects/{pid}/teams");
-        let board=request(router,&url,None).await;
-        let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-        spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
-        let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":format!("link-team-{n}"),"teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-        let team=created["teamId"].as_str().unwrap().to_owned();
-        let manager=tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let state=request(router,&url,None).await;let row=&state["teams"][0];
-            if row["state"]=="active" && row["manager"]["id"].is_string(){break row["manager"]["id"].as_str().unwrap().to_owned();}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.unwrap();
-        teams.push((pid,team,manager,url));
-    }
-    fs::write(root.join("linked-project"),&teams[1].0).unwrap();fs::write(root.join("linked-team"),&teams[1].1).unwrap();
-    let source=&teams[0];let target=&teams[1];
-    async fn ask(router:&Router,source:&(String,String,String,String),key:&str) {
-        for _ in 0..30 {
-            let board=request(router,&source.3,None).await;
-            let (status,body)=call(router,&format!("{}/commands",source.3),Some(json!({"requestId":key,"teamId":source.1,"revision":board["teams"][0]["revision"],"command":{"kind":"message","to":"team","text":"Ask other manager"}}))).await;
-            if status.is_success(){return;}
-            assert_eq!(status,StatusCode::CONFLICT,"{body}");
-        }
-        panic!("Could not send the fixture manager question");
-    }
-    ask(router,source,"no-link").await;
-    let session=format!("/api/v1/projects/{}/sessions/{}",source.0,source.2);
-    tokio::time::timeout(Duration::from_secs(60),async {loop {
-        let history=request(router,&session,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|row|row["tool"]=="team_contact" && row["error"]==true){break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("Manager did not reject the ungranted link");
-    request(router,"/api/v1/team-manager-links",Some(json!({"links":[{"fromProjectId":source.0,"fromTeamId":source.1,"toProjectId":target.0,"toTeamId":target.1}]}))).await;
-    ask(router,source,"with-link").await;
-    tokio::time::timeout(Duration::from_secs(90),async {loop {
-        let history=request(router,&session,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|row|row["origin"]==target.2 && row["text"].as_str().is_some_and(|t|t.contains("Other manager replied")))
-            && history["entries"].as_array().unwrap().iter().any(|row|row["role"]=="assistant" && row["text"]=="Source received manager reply."){break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("Managers did not exchange the linked reply");
-    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-    assert!(!registry.worktree_peers(&source.2,&target.2));
-}
-
-async fn pa_message_fixture(router:&Router,root:&std::path::Path) {
-    let folder=root.join("pa-message-project");fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let pid=project["id"].as_str().unwrap();
-    let url=format!("/api/v1/projects/{pid}/teams");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!([]);
-    let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":"pa-message-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-    let team=created["teamId"].as_str().unwrap();
-    fs::write(root.join("pa-project"),pid).unwrap();fs::write(root.join("pa-team"),team).unwrap();
-    let manager=tokio::time::timeout(Duration::from_secs(45),async {loop {
-        let state=request(router,&url,None).await;
-        let row=&state["teams"][0];
-        if row["state"]=="active" && row["manager"]["id"].is_string() {break row["manager"]["id"].as_str().unwrap().to_owned();}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.unwrap();
-    let chat=request(router,"/api/chats",Some(json!({"model":"GPT"}))).await;
-    let pa=chat["id"].as_str().unwrap();
-    let config=|allow|json!({"sessionId":pa,"teams":[{"projectId":pid,"teamId":team,"canMessage":allow}]});
-    request(router,"/api/v1/personal-assistant",Some(config(false))).await;
-    let prompt=|text|json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
-    request(router,&format!("/api/chats/{pa}/messages"),Some(prompt("Ask the team without a messaging grant."))).await;
-    let route=format!("/api/v1/projects/no-project/sessions/{pa}");
-    tokio::time::timeout(Duration::from_secs(45),async {loop {
-        let state=request(router,"/api/state",None).await;
-        let history=request(router,&route,None).await;
-        if state["chats"].as_array().unwrap().iter().any(|c|c["id"]==pa && c["busy"]==false)
-            && history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="pa_message" && entry["error"]==true) {break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("PA did not reject the ungranted message");
-    request(router,"/api/v1/personal-assistant",Some(config(true))).await;
-    request(router,&format!("/api/chats/{pa}/messages"),Some(prompt("Ask the team for its status."))).await;
-    tokio::time::timeout(Duration::from_secs(90),async {loop {
-        let history=request(router,&route,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|entry|entry["origin"]==manager && entry["text"].as_str().is_some_and(|text|text.contains("Manager confirms the fixture is ready")))
-            && history["entries"].as_array().unwrap().iter().any(|entry|entry["role"]=="assistant" && entry["text"]=="PA brought the manager reply.") {break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("PA did not receive and process its manager's reply");
-    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-    assert!(!registry.worktree_peers(pa,&manager),"PA messaging must not grant filesystem access");
-}
-
-async fn team_phone_grant_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("phone-grant-project");fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;let project=project["id"].as_str().unwrap();
-    let url=format!("/api/v1/projects/{project}/teams");let commands=format!("{url}/commands");let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);spec["lanes"].as_array_mut().unwrap().truncate(1);
-    spec["lanes"][0]["dailyTokens"]=json!(200_000);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});spec["lanes"][0]["mode"]=json!("ask_edits");spec["lanes"][0]["environment"]=json!("project");spec["rules"]["routine"]=json!("ask");
-    let created=request(router,&commands,Some(json!({"requestId":"grant-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;let team_id=created["teamId"].as_str().unwrap();
-    let team=tokio::time::timeout(Duration::from_secs(60),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["state"]=="active" && team["manager"]["id"].is_string(){break team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
-    request(router,&commands,Some(json!({"requestId":"grant-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
-    let team=tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["lanes"][0]["session"]["id"].is_string() && team["tasks"][0]["claim"].is_string(){break team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
-    let lane=team["lanes"][0]["id"].as_str().unwrap();let session=team["lanes"][0]["session"]["id"].as_str().unwrap();let route=format!("/api/v1/projects/{project}/sessions/{session}");
-    let approval=tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if let Some(a)=history["approvals"].as_array().unwrap().iter().find(|a|a["tool"]=="write"){break a.clone();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("first lane edit approval did not appear");
-    assert!(!folder.join("lane-edit-0.txt").exists());
-    let grant=json!({"epoch":approval["epoch"],"team":team_id,"lane":lane,"claim":team["tasks"][0]["claim"],"mode":"ask_edits","rule":"ask"});
-    fs::write(root.join("tiller-state/native-v1").join(session).join("phone-edit-grant.json"),grant.to_string()).unwrap();
-    request(router,&format!("{route}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":true,"epoch":approval["epoch"]}))).await;
-    tokio::time::timeout(Duration::from_secs(60),async {loop {if folder.join("lane-edit-1.txt").exists(){break;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane did not apply the second authorized edit");
-    assert_eq!(fs::read_to_string(folder.join("lane-edit-0.txt")).unwrap(),"edit 0\n");assert_eq!(fs::read_to_string(folder.join("lane-edit-1.txt")).unwrap(),"edit 1\n");
-}
-
-async fn team_script_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("script-lane-project"); fs::create_dir(&folder).unwrap();
-    // HP harness (Manager item 1): the script needs the named key TILLER_SMOKE_KEY, stored through PUT /api/keys/{name}
-    // in the private test keyring; it fails unless the engine hands it exactly that value.
-    const KEY_VALUE: &str = "tiller-script-key-fixture";
-    let script=root.join("lane-script"); fs::write(&script,format!("#!/bin/sh\n[ \"${{TILLER_SMOKE_KEY-}}\" = '{KEY_VALUE}' ] || {{ printf KEY_MISSING; exit 3; }}\nprintf lane-done > lane-script-result.txt\nprintf LANE_DONE\n")).unwrap();
-    fs::set_permissions(&script,fs::Permissions::from_mode(0o700)).unwrap();
-    request(router,"/api/connectors/scripts",Some(json!({"name":"fixture","command":script,"keys":["TILLER_SMOKE_KEY"]}))).await;
-    let stored=router.clone().oneshot(Request::builder().method("PUT").uri("/api/keys/TILLER_SMOKE_KEY").header("origin",ORIGIN).header("content-type","application/json")
-        .body(Body::from(json!({"value":KEY_VALUE}).to_string())).unwrap()).await.unwrap();
-    let status=stored.status();
-    let stored:Value=serde_json::from_slice(&axum::body::to_bytes(stored.into_body(),usize::MAX).await.unwrap()).unwrap();
-    assert!(status.is_success(),"key not stored: {status} {stored}");
-    assert_eq!(stored,json!({"name":"TILLER_SMOKE_KEY","stored":true}));
-    assert_eq!(request(router,"/api/keys",None).await["keys"],json!([{"name":"TILLER_SMOKE_KEY","usedBy":["fixture"]}]));
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    let url=format!("/api/v1/projects/{project}/teams");let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});spec["jobs"]=json!(["idle"]);spec["lanes"].as_array_mut().unwrap().truncate(1);
-    spec["lanes"][0]["dailyTokens"]=json!(200_000);spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    spec["lanes"][0]["mode"]=json!("allow_all");spec["lanes"][0]["environment"]=json!("project");spec["rules"]["cmd"]=json!("ask");
-    let created=request(router,&commands,Some(json!({"requestId":"script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-    let team_id=created["teamId"].as_str().unwrap();
-    let team=tokio::time::timeout(Duration::from_secs(60),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["state"]=="active" && team["manager"]["id"].is_string(){break team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
-    request(router,&commands,Some(json!({"requestId":"script-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
-    let lane=tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,&url,None).await["teams"][0].clone();if team["lanes"][0]["session"]["id"].is_string(){break team["lanes"][0]["session"]["id"].as_str().unwrap().to_owned();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap();
-    let route=format!("/api/v1/projects/{project}/sessions/{lane}");
-    let approval=tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if let Some(a)=history["approvals"].as_array().unwrap().iter().find(|a|a["tool"]=="script_run"){break a.clone();}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script approval did not appear");
-    assert!(!folder.join("lane-script-result.txt").exists());
-    assert_eq!(approval["approval_context"]["pin"]["keys"],json!(["TILLER_SMOKE_KEY"]),"the approval must name the key the script receives: {approval}");
-    assert!(!approval.to_string().contains(KEY_VALUE),"the approval must never carry the key's value");
-    request(router,&format!("{route}/edits/{}",approval["id"].as_str().unwrap()),Some(json!({"approved":true,"epoch":approval["epoch"]}))).await;
-    tokio::time::timeout(Duration::from_secs(60),async {loop {let history=request(router,&route,None).await;if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="script_run" && entry["error"]==false && entry["text"].as_str().is_some_and(|s|s.contains("LANE_DONE"))){break;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.expect("lane script did not finish");
-    assert_eq!(fs::read_to_string(folder.join("lane-script-result.txt")).unwrap(),"lane-done");
-}
-
-async fn outside_lane_fixture(router: &Router, root: &std::path::Path) {
-    let folder=root.join("outside-project");
-    let granted=root.join("outside-granted");
-    let ungranted=root.join("outside-ungranted");
-    for path in [&folder,&granted,&ungranted] {fs::create_dir(path).unwrap();}
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    request(router,&format!("/api/projects/{project}"),Some(json!({"action":"root_access","path":granted,"read":true,"edit":true,"command":false}))).await;
-    let url=format!("/api/v1/projects/{project}/teams");
-    let commands=format!("{url}/commands");
-    let board=request(router,&url,None).await;
-    let mut spec=board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
-    spec["managerModel"]=json!({"provider":"openai-codex","id":"fixture-chat"});
-    spec["source"]=json!({"kind":"conversation"});
-    spec["jobs"]=json!(["idle"]);
-    spec["lanes"].as_array_mut().unwrap().truncate(1);
-    spec["lanes"][0]["model"]=json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    spec["lanes"][0]["mode"]=json!("allow_all");
-    spec["lanes"][0]["environment"]=json!("project");
-    let created=request(router,&commands,Some(json!({"requestId":"outside-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
-    let team_id=created["teamId"].as_str().unwrap();
-    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
-        tokio::time::timeout(Duration::from_secs(90),async {loop {let team=request(router,url,None).await["teams"][0].clone();if predicate(&team){return team;}tokio::time::sleep(Duration::from_millis(100)).await;}}).await.unwrap()
-    }
-    let team=wait_team(router,&url,|t|t["state"]=="active" && t["manager"]["id"].is_string()).await;
-    request(router,&commands,Some(json!({"requestId":"outside-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
-    let planned=wait_team(router,&url,|t|t["tasks"].as_array().is_some_and(|t|!t.is_empty()) && t["lanes"][0]["session"]["id"].is_string()).await;
-    fs::write(root.join("approved-task"),planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
-    let session=planned["lanes"][0]["session"]["id"].as_str().unwrap();
-    let route=format!("/api/v1/projects/{project}/sessions/{session}");
-    let mut answered=std::collections::HashSet::new();
-    tokio::time::timeout(Duration::from_secs(80),async {
-        loop {
-            let history=request(router,&route,None).await;
-            for approval in history["approvals"].as_array().unwrap() {
-                let id=approval["id"].as_str().unwrap();
-                if answered.insert(id.to_string()) {
-                    let path=approval["path"].as_str().unwrap();
-                    assert!(!granted.join(if answered.len()==1 {"0.txt"} else {"1.txt"}).exists());
-                    assert!(path.contains(if answered.len()==1 {"0.txt"} else {"1.txt"}),"{approval}");
-                    request(router,&format!("{route}/edits/{id}"),Some(json!({"approved":answered.len()==1,"epoch":approval["epoch"]}))).await;
+            let history = request(router, &history_route, None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "The original chat is intact.")
+            {
+                let state = request(router, "/api/state", None).await;
+                if state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == chat && row["busy"] == false)
+                {
+                    break;
                 }
             }
-            let writes=history["entries"].as_array().unwrap().iter().filter(|entry|entry["tool"]=="write").collect::<Vec<_>>();
-            if writes.len()>=3 {
-                assert_eq!(writes.iter().map(|entry|entry["error"].as_bool().unwrap()).collect::<Vec<_>>(),[false,true,true],"{history}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "two")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    let (missing,_) = call(router,&commands,Some(json!({"requestId":"adopt-missing","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":"00000000-0000-4000-8000-000000000000"}}))).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert!(
+        request(router, &url, None).await["teams"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let manager_request = json!({"requestId":"adopt-manager","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":chat}});
+    let created = request(router, &commands, Some(manager_request.clone())).await;
+    assert_eq!(created["teamId"], chat);
+    let ready = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["manager"]["id"] == chat {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        request(router, &commands, Some(manager_request)).await,
+        created
+    );
+    let (duplicate, _) = call(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"adopt-twice","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":spec,"managerSession":chat}}),
+        ),
+    )
+    .await;
+    assert_eq!(duplicate, StatusCode::CONFLICT);
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"adopt-hello","teamId":chat,"revision":ready["revision"],
+        "command":{"kind":"message","to":"team","text":"Hello manager"}}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let history = request(router, &history_route, None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["text"] == "Hello from manager.")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("Pi did not finish the outside-folder approval scenario");
-    assert_eq!(answered.len(),2);
-    assert_eq!(fs::read_to_string(granted.join("0.txt")).unwrap(),"result 0\n");
+    })
+    .await
+    .unwrap();
+    assert!(
+        !request(router, &url, None).await["teams"][0]["channel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["text"] == "Hello from manager.")
+    );
+    let history = request(router, &history_route, None).await;
+    assert!(
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["text"] == "The original chat is intact.")
+    );
+    assert!(
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["text"] == "Hello from manager.")
+    );
+    let lane_chat = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"Claude"})),
+    )
+    .await;
+    let lane_chat = lane_chat["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{lane_chat}/messages"),Some(json!({
+        "text":"Before joining the team", "chat_model":"Claude", "run_model":"Claude", "auto":false,"manual":false
+    }))).await;
+    let lane_history = format!("/api/v1/projects/{project}/sessions/{lane_chat}");
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let history = request(router, &lane_history, None).await;
+            let state = request(router, "/api/state", None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "The original chat is intact.")
+                && state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == lane_chat && row["busy"] == false)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let board = request(router, &url, None).await;
+    let current = &board["teams"][0];
+    let mut lane = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "two")
+        .unwrap()["spec"]["lanes"][0]
+        .clone();
+    lane["dailyTokens"] = json!(200_000);
+    lane["name"] = json!("Existing lane");
+    lane["environment"] = json!("project");
+    lane["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    let lane_request = json!({"requestId":"adopt-lane","teamId":chat,"revision":current["revision"],
+        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}});
+    let lane_receipt = request(router, &commands, Some(lane_request.clone())).await;
+    let (duplicate, _) = call(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"adopt-lane-twice","teamId":chat,"revision":lane_receipt["revision"],
+        "command":{"kind":"add_lane","spec":lane,"chatSession":lane_chat}}),
+        ),
+    )
+    .await;
+    assert_eq!(duplicate, StatusCode::CONFLICT);
+    let after = request(router, &url, None).await;
+    let added = after["teams"][0]["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["name"] == "Existing lane")
+        .unwrap();
+    assert!(
+        added["nextSessionId"] == lane_chat || added["session"]["id"] == lane_chat,
+        "{added}"
+    );
+    let lane_id = added["id"].as_str().unwrap().to_owned();
+    let ready = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|lane| lane["id"] == lane_id && lane["session"]["id"] == lane_chat)
+            {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        request(router, &commands, Some(lane_request)).await,
+        lane_receipt
+    );
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"adopt-lane-hello","teamId":chat,"revision":ready["revision"],
+        "command":{"kind":"message","to":lane_id,"text":"Hello lane"}}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["text"] == "Hello from the existing lane.")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let history = request(router, &lane_history, None).await;
+    assert!(
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["text"] == "The original chat is intact.")
+    );
+    assert!(
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["text"] == "Hello from the existing lane.")
+    );
+}
+
+async fn concurrent_team_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("concurrent-project");
+    fs::create_dir(&folder).unwrap();
+    let other_folder = root.join("concurrent-other-project");
+    fs::create_dir(&other_folder).unwrap();
+    for project in [&folder, &other_folder] {
+        assert!(
+            Command::new("git")
+                .args(["init", "-q", "-b", "fixture-main"])
+                .current_dir(project)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "fixture"
+                ])
+                .current_dir(project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let other = request(router, "/api/projects", Some(json!({"path":other_folder}))).await;
+    let other_id = other["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "two")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["limits"]["slots"] = json!(1);
+    for (index, lane) in spec["lanes"].as_array_mut().unwrap().iter_mut().enumerate() {
+        lane["model"] = json!({"provider":if index==0 {"openai-codex"} else {"claude-code-cli"},"id":"fixture-chat"});
+        lane["mode"] = json!("allow_all");
+        lane["environment"] = json!("project");
+        if index == 1 {
+            lane["projectId"] = json!(other_id);
+        }
+    }
+    let mut invalid = spec.clone();
+    invalid["lanes"][1]["projectId"] = json!("missing-project");
+    let (status, _) = call(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"parallel-invalid","teamId":null,"revision":null,
+        "command":{"kind":"create","spec":invalid}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        request(router, &url, None).await["teams"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let created=request(router,&commands,Some(json!({"requestId":"parallel-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("concurrent team did not reach the expected state")
+    }
+    let initial = wait_team(router, &url, |team| {
+        team["state"] == "active" && team["manager"]["id"].is_string()
+    })
+    .await;
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"parallel-build","teamId":team_id,"revision":initial["revision"],
+        "command":{"kind":"message","to":"team","text":"Run both tasks."}}),
+        ),
+    )
+    .await;
+    let planned = wait_team(router, &url, |team| {
+        team["tasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.len() == 2)
+    })
+    .await;
+    for (index, task) in planned["tasks"].as_array().unwrap().iter().enumerate() {
+        fs::write(
+            root.join(format!("concurrent-task-{index}")),
+            task["id"].as_str().unwrap(),
+        )
+        .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while !root.join("concurrent-start-0").exists() || !root.join("concurrent-start-1").exists()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both Pi lanes did not start concurrently");
+    let running = request(router, &url, None).await["teams"][0].clone();
+    assert_eq!(
+        running["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|lane| lane["state"] == "running")
+            .count(),
+        2,
+        "{running}"
+    );
+    assert!(running["capacity"]["limit"].is_null());
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["text"] == "Manager checked active lanes.")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the manager did not check on active lanes");
+    fs::write(root.join("concurrent-release"), "go").unwrap();
+    let sessions = running["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lane| {
+            (
+                lane["session"]["projectId"].as_str().unwrap().to_owned(),
+                lane["session"]["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let mut finished = 0;
+            for (pid, session) in &sessions {
+                let history = request(
+                    router,
+                    &format!("/api/v1/projects/{pid}/sessions/{session}"),
+                    None,
+                )
+                .await;
+                if history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["tool"] == "team_finish" && entry["error"] == false)
+                {
+                    finished += 1;
+                }
+            }
+            if finished == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both Pi lanes did not finish");
+    let settled = wait_team(router, &url, |team| {
+        team["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|task| task["state"] == "ready_for_review")
+    })
+    .await;
+    let cross_session = settled["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["projectId"] == other_id)
+        .unwrap()["session"]["id"]
+        .as_str()
+        .unwrap();
+    let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(
+        !registry.worktree_peers(cross_session, team_id),
+        "team messaging must not grant cross-project filesystem access"
+    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let history = request(
+                router,
+                &format!("/api/v1/projects/{project}/sessions/{team_id}"),
+                None,
+            )
+            .await;
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["origin"] == cross_session
+                    && entry["delivery_key"]
+                        .as_str()
+                        .is_some_and(|key| key.starts_with("result:peer:"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("cross-project lane did not report its settlement to the manager");
+    assert_eq!(
+        fs::read_to_string(folder.join("parallel-0.txt")).unwrap(),
+        "lane 0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(other_folder.join("parallel-1.txt")).unwrap(),
+        "lane 1\n"
+    );
+    assert!(
+        !folder.join("parallel-1.txt").exists() && !other_folder.join("parallel-0.txt").exists()
+    );
+}
+
+async fn native_schedule_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("scheduled-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let pid = project["id"].as_str().unwrap();
+    let chat = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":pid,"model":"GPT"})),
+    )
+    .await;
+    let id = chat["id"].as_str().unwrap();
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Schedule the fixture once.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
+    let schedule_url = format!("/api/chats/{id}/schedules");
+    let history_url = format!("/api/v1/projects/{pid}/sessions/{id}");
+    let schedule = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let data = request(router, &schedule_url, None).await;
+            if let Some(job) = data["jobs"].as_array().unwrap().first() {
+                break job.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Pi did not create its schedule");
+    tokio::time::timeout(Duration::from_secs(65), async {
+        loop {
+            let history = request(router, &history_url, None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["role"] == "assistant" && entry["text"] == "Scheduled fixture completed."
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("The scheduled job did not wake its Pi session");
+    let registry = request(router, &schedule_url, None).await;
+    assert!(std::path::Path::new(registry["registry"].as_str().unwrap()).is_file());
+    assert!(schedule["id"].is_string());
+}
+
+async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiRuntime) {
+    let folder = root.join("crash-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let pid = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{pid}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("allow_all");
+    spec["lanes"][0]["environment"] = json!("project");
+    let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let team = wait_team(router, &url, |t| {
+        t["state"] == "active" && t["manager"]["id"].is_string()
+    })
+    .await;
+    request(
+        router,
+        &format!("/api/chats/{}", team["manager"]["id"].as_str().unwrap()),
+        Some(json!({"action":"mode","mode":"allow_all"})),
+    )
+    .await;
+    for attempt in 0..20 {
+        let current = if attempt == 0 {
+            team.clone()
+        } else {
+            request(router, &url, None).await["teams"][0].clone()
+        };
+        let (status,_)=call(router,&commands,Some(json!({"requestId":"crash-task","teamId":team_id,"revision":current["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+        if status.is_success() {
+            break;
+        }
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(attempt < 19);
+    }
+    let planned = wait_team(router, &url, |t| {
+        t["tasks"].as_array().is_some_and(|v| !v.is_empty())
+            && t["lanes"][0]["session"]["id"].is_string()
+    })
+    .await;
+    fs::write(
+        root.join("approved-task"),
+        planned["tasks"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !root.join("crash-ready").exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let running = wait_team(router, &url, |t| {
+        t["tasks"][0]["state"] == "running" && t["tasks"][0]["claim"].is_string()
+    })
+    .await;
+    let session = running["lanes"][0]["session"]["id"].as_str().unwrap();
+    let claim = running["tasks"][0]["claim"].as_str().unwrap();
+    let state = root.join("tiller-state");
+    let registry = tiller_native_sessions::Registry::at(&state);
+    let owner = registry
+        .owner(session)
+        .unwrap()
+        .expect("fixture Pi writer must be running");
+    let process = owner["pid"].as_u64().unwrap();
+    assert!(
+        registry
+            .entries(session)
+            .unwrap()
+            .iter()
+            .any(|entry| entry["customType"] == "tiller.delivery"
+                && entry["details"]["key"] == format!("peer:{claim}"))
+    );
+    let snapshot = root.join("crash-snapshot");
+    let copy=Command::new("python3").arg("-c").arg("import shutil,sys; shutil.copytree(sys.argv[1],sys.argv[2],ignore=lambda d,n:[x for x in n if x.endswith('.sock') or x in ('runner.lock','writer.lock')])").arg(&state).arg(&snapshot).status().unwrap();
+    assert!(copy.success());
+    let source = state.join("teams/teams-v1.sqlite3");
+    let backup = snapshot.join("teams/recovered.sqlite3");
+    let backup_status=Command::new("python3").arg("-c").arg("import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()").arg(source).arg(&backup).status().unwrap();
+    assert!(backup_status.success());
+    for suffix in ["teams-v1.sqlite3-wal", "teams-v1.sqlite3-shm"] {
+        let _ = fs::remove_file(snapshot.join("teams").join(suffix));
+    }
+    fs::rename(backup, snapshot.join("teams/teams-v1.sqlite3")).unwrap();
+    let history_dir = snapshot.join("native-v1").join(session);
+    let transcript = fs::read_dir(&history_dir)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap()
+        .path();
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap()
+        .write_all(b"{\"torn\"")
+        .unwrap();
+    assert!(
+        Command::new("/bin/kill")
+            .args(["-9", &process.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while registry.owner(session).unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fs::write(root.join("crash-release"), "go").unwrap();
+    let restarted = Runner::open_with_pi(&snapshot, ORIGIN.into(), Some(pi)).unwrap();
+    restarted.start_queued().await;
+    let routes = restarted.router();
+    let recovered = wait_team(&routes, &url, |t| {
+        t["tasks"][0]["state"] == "ready_for_review"
+    })
+    .await;
+    assert_eq!(recovered["tasks"][0]["recoveryCount"], 1);
+    assert_eq!(recovered["lanes"][0]["session"]["id"], session);
+    assert_eq!(
+        fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+        PAGE
+    );
+    let recovered_registry = tiller_native_sessions::Registry::at(&snapshot);
+    let history = recovered_registry.entries(session).unwrap();
+    assert!(
+        history
+            .iter()
+            .filter(|entry| entry["customType"] == "tiller.delivery")
+            .count()
+            >= 2,
+        "{history:?}"
+    );
+    assert!(
+        fs::read_dir(&history_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .contains(".interrupted-")),
+        "torn history tail was not preserved"
+    );
+}
+
+async fn pa_recommendation_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("recommended-project-folder");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let pid = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{pid}/teams");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["name"] = json!("Fixture recommended team");
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!([]);
+    fs::write(root.join("recommended-project"), pid).unwrap();
+    fs::write(
+        root.join("recommended-spec.json"),
+        serde_json::to_vec(&spec).unwrap(),
+    )
+    .unwrap();
+    let chat = request(router, "/api/pa", None).await;
+    let id = chat["chatId"].as_str().unwrap();
+    assert_eq!(chat["sessionId"], id);
+    assert_eq!(request(router, "/api/pa", None).await["chatId"], id);
+    request(
+        router,
+        &format!("/api/chats/{id}"),
+        Some(json!({"action":"provider","provider":"GPT"})),
+    )
+    .await;
+    request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Recommend a team for this project.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
+    let proposed = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let rows = request(router, "/api/v1/personal-assistant/recommendations", None).await;
+            if let Some(row) = rows["recommendations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["status"] == "pending")
+            {
+                break row.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Pi did not propose a team");
+    assert_eq!(proposed["spec"], spec);
+    assert!(
+        request(router, &url, None).await["teams"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "A recommendation must not create a team"
+    );
+    let inbox = request(router, "/api/pa/inbox", None).await;
+    assert_eq!(inbox["items"][0]["kind"], "new_team");
+    assert_eq!(inbox["items"][0]["spec"], spec);
+    let decision = format!("/api/pa/inbox/{}", proposed["id"].as_str().unwrap());
+    let approved = request(router, &decision, Some(json!({"choiceId":"approve"}))).await;
+    assert_eq!(approved["status"], "approved");
+    assert!(approved["teamId"].is_string());
+    assert_eq!(
+        request(router, &decision, Some(json!({"choiceId":"approve"}))).await,
+        approved
+    );
+    assert_eq!(
+        call(router, &decision, Some(json!({"choiceId":"reject"})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let teams = request(router, &url, None).await;
+    assert_eq!(teams["teams"].as_array().unwrap().len(), 1);
+    assert_eq!(teams["teams"][0]["name"], "Fixture recommended team");
+    let history_url = format!("/api/v1/projects/no-project/sessions/{id}");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &history_url, None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "PA noted the approved team.")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Approved recommendation did not wake its PA session");
+}
+
+async fn manager_link_fixture(router: &Router, root: &std::path::Path) {
+    let mut teams = Vec::new();
+    for n in 0..2 {
+        let folder = root.join(format!("link-project-{n}"));
+        fs::create_dir(&folder).unwrap();
+        let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+        let pid = project["id"].as_str().unwrap().to_owned();
+        let url = format!("/api/v1/projects/{pid}/teams");
+        let board = request(router, &url, None).await;
+        let mut spec = board["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "review")
+            .unwrap()["spec"]
+            .clone();
+        spec["limits"]["dailyTokens"] = json!(1_000_000);
+        for lane in spec["lanes"].as_array_mut().unwrap() {
+            lane["dailyTokens"] = json!(200_000);
+        }
+        spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+        spec["source"] = json!({"kind":"conversation"});
+        spec["jobs"] = json!([]);
+        let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":format!("link-team-{n}"),"teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+        let team = created["teamId"].as_str().unwrap().to_owned();
+        let manager = tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let state = request(router, &url, None).await;
+                let row = &state["teams"][0];
+                if row["state"] == "active" && row["manager"]["id"].is_string() {
+                    break row["manager"]["id"].as_str().unwrap().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        teams.push((pid, team, manager, url));
+    }
+    fs::write(root.join("linked-project"), &teams[1].0).unwrap();
+    fs::write(root.join("linked-team"), &teams[1].1).unwrap();
+    let source = &teams[0];
+    let target = &teams[1];
+    async fn ask(router: &Router, source: &(String, String, String, String), key: &str) {
+        for _ in 0..30 {
+            let board = request(router, &source.3, None).await;
+            let (status,body)=call(router,&format!("{}/commands",source.3),Some(json!({"requestId":key,"teamId":source.1,"revision":board["teams"][0]["revision"],"command":{"kind":"message","to":"team","text":"Ask other manager"}}))).await;
+            if status.is_success() {
+                return;
+            }
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        }
+        panic!("Could not send the fixture manager question");
+    }
+    ask(router, source, "no-link").await;
+    let session = format!("/api/v1/projects/{}/sessions/{}", source.0, source.2);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &session, None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["tool"] == "team_contact" && row["error"] == true)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Manager did not reject the ungranted link");
+    request(router,"/api/v1/team-manager-links",Some(json!({"links":[{"fromProjectId":source.0,"fromTeamId":source.1,"toProjectId":target.0,"toTeamId":target.1}]}))).await;
+    ask(router, source, "with-link").await;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let history = request(router, &session, None).await;
+            if history["entries"].as_array().unwrap().iter().any(|row| {
+                row["origin"] == target.2
+                    && row["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Other manager replied"))
+            }) && history["entries"].as_array().unwrap().iter().any(|row| {
+                row["role"] == "assistant" && row["text"] == "Source received manager reply."
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Managers did not exchange the linked reply");
+    let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(!registry.worktree_peers(&source.2, &target.2));
+}
+
+async fn pa_message_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("pa-message-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let pid = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{pid}/teams");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!([]);
+    let created=request(router,&format!("{url}/commands"),Some(json!({"requestId":"pa-message-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team = created["teamId"].as_str().unwrap();
+    fs::write(root.join("pa-project"), pid).unwrap();
+    fs::write(root.join("pa-team"), team).unwrap();
+    let manager = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let state = request(router, &url, None).await;
+            let row = &state["teams"][0];
+            if row["state"] == "active" && row["manager"]["id"].is_string() {
+                break row["manager"]["id"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let chat = request(router, "/api/chats", Some(json!({"model":"GPT"}))).await;
+    let pa = chat["id"].as_str().unwrap();
+    let config = |allow| json!({"sessionId":pa,"teams":[{"projectId":pid,"teamId":team,"canMessage":allow}]});
+    request(router, "/api/v1/personal-assistant", Some(config(false))).await;
+    let prompt = |text| json!({"text":text,"chat_model":"GPT","run_model":"GPT","auto":false,"manual":false});
+    request(
+        router,
+        &format!("/api/chats/{pa}/messages"),
+        Some(prompt("Ask the team without a messaging grant.")),
+    )
+    .await;
+    let route = format!("/api/v1/projects/no-project/sessions/{pa}");
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let state = request(router, "/api/state", None).await;
+            let history = request(router, &route, None).await;
+            if state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == pa && c["busy"] == false)
+                && history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["tool"] == "pa_message" && entry["error"] == true)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("PA did not reject the ungranted message");
+    request(router, "/api/v1/personal-assistant", Some(config(true))).await;
+    request(
+        router,
+        &format!("/api/chats/{pa}/messages"),
+        Some(prompt("Ask the team for its status.")),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["origin"] == manager
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Manager confirms the fixture is ready"))
+            }) && history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["role"] == "assistant" && entry["text"] == "PA brought the manager reply."
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("PA did not receive and process its manager's reply");
+    let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    assert!(
+        !registry.worktree_peers(pa, &manager),
+        "PA messaging must not grant filesystem access"
+    );
+}
+
+async fn team_phone_grant_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("phone-grant-project");
+    fs::create_dir(&folder).unwrap();
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["dailyTokens"] = json!(200_000);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("ask_edits");
+    spec["lanes"][0]["environment"] = json!("project");
+    spec["rules"]["routine"] = json!("ask");
+    let created=request(router,&commands,Some(json!({"requestId":"grant-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    let team = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["state"] == "active" && team["manager"]["id"].is_string() {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    request(router,&commands,Some(json!({"requestId":"grant-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+    let team = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["lanes"][0]["session"]["id"].is_string()
+                && team["tasks"][0]["claim"].is_string()
+            {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let lane = team["lanes"][0]["id"].as_str().unwrap();
+    let session = team["lanes"][0]["session"]["id"].as_str().unwrap();
+    let route = format!("/api/v1/projects/{project}/sessions/{session}");
+    let approval = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if let Some(a) = history["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["tool"] == "write")
+            {
+                break a.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("first lane edit approval did not appear");
+    assert!(!folder.join("lane-edit-0.txt").exists());
+    let grant = json!({"epoch":approval["epoch"],"team":team_id,"lane":lane,"claim":team["tasks"][0]["claim"],"mode":"ask_edits","rule":"ask"});
+    fs::write(
+        root.join("tiller-state/native-v1")
+            .join(session)
+            .join("phone-edit-grant.json"),
+        grant.to_string(),
+    )
+    .unwrap();
+    request(
+        router,
+        &format!("{route}/edits/{}", approval["id"].as_str().unwrap()),
+        Some(json!({"approved":true,"epoch":approval["epoch"]})),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if folder.join("lane-edit-1.txt").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("lane did not apply the second authorized edit");
+    assert_eq!(
+        fs::read_to_string(folder.join("lane-edit-0.txt")).unwrap(),
+        "edit 0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("lane-edit-1.txt")).unwrap(),
+        "edit 1\n"
+    );
+}
+
+async fn team_script_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("script-lane-project");
+    fs::create_dir(&folder).unwrap();
+    // HP harness (Manager item 1): the script needs the named key TILLER_SMOKE_KEY, stored through PUT /api/keys/{name}
+    // in the private test keyring; it fails unless the engine hands it exactly that value.
+    const KEY_VALUE: &str = "tiller-script-key-fixture";
+    let script = root.join("lane-script");
+    fs::write(&script,format!("#!/bin/sh\n[ \"${{TILLER_SMOKE_KEY-}}\" = '{KEY_VALUE}' ] || {{ printf KEY_MISSING; exit 3; }}\nprintf lane-done > lane-script-result.txt\nprintf LANE_DONE\n")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    request(
+        router,
+        "/api/connectors/scripts",
+        Some(json!({"name":"fixture","command":script,"keys":["TILLER_SMOKE_KEY"]})),
+    )
+    .await;
+    let stored = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/keys/TILLER_SMOKE_KEY")
+                .header("origin", ORIGIN)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"value":KEY_VALUE}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = stored.status();
+    let stored: Value = serde_json::from_slice(
+        &axum::body::to_bytes(stored.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(status.is_success(), "key not stored: {status} {stored}");
+    assert_eq!(stored, json!({"name":"TILLER_SMOKE_KEY","stored":true}));
+    assert_eq!(
+        request(router, "/api/keys", None).await["keys"],
+        json!([{"name":"TILLER_SMOKE_KEY","usedBy":["fixture"]}])
+    );
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["dailyTokens"] = json!(200_000);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("allow_all");
+    spec["lanes"][0]["environment"] = json!("project");
+    spec["rules"]["cmd"] = json!("ask");
+    let created=request(router,&commands,Some(json!({"requestId":"script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    let team = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["state"] == "active" && team["manager"]["id"].is_string() {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    request(router,&commands,Some(json!({"requestId":"script-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+    let lane = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["lanes"][0]["session"]["id"].is_string() {
+                break team["lanes"][0]["session"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let route = format!("/api/v1/projects/{project}/sessions/{lane}");
+    let approval = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if let Some(a) = history["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["tool"] == "script_run")
+            {
+                break a.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("lane script approval did not appear");
+    assert!(!folder.join("lane-script-result.txt").exists());
+    assert_eq!(
+        approval["approval_context"]["pin"]["keys"],
+        json!(["TILLER_SMOKE_KEY"]),
+        "the approval must name the key the script receives: {approval}"
+    );
+    assert!(
+        !approval.to_string().contains(KEY_VALUE),
+        "the approval must never carry the key's value"
+    );
+    request(
+        router,
+        &format!("{route}/edits/{}", approval["id"].as_str().unwrap()),
+        Some(json!({"approved":true,"epoch":approval["epoch"]})),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["tool"] == "script_run"
+                    && entry["error"] == false
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("LANE_DONE"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("lane script did not finish");
+    assert_eq!(
+        fs::read_to_string(folder.join("lane-script-result.txt")).unwrap(),
+        "lane-done"
+    );
+}
+
+async fn outside_lane_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("outside-project");
+    let granted = root.join("outside-granted");
+    let ungranted = root.join("outside-ungranted");
+    for path in [&folder, &granted, &ungranted] {
+        fs::create_dir(path).unwrap();
+    }
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    request(
+        router,
+        &format!("/api/projects/{project}"),
+        Some(
+            json!({"action":"root_access","path":granted,"read":true,"edit":true,"command":false}),
+        ),
+    )
+    .await;
+    let url = format!("/api/v1/projects/{project}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["lanes"][0]["mode"] = json!("allow_all");
+    spec["lanes"][0]["environment"] = json!("project");
+    let created=request(router,&commands,Some(json!({"requestId":"outside-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let team = wait_team(router, &url, |t| {
+        t["state"] == "active" && t["manager"]["id"].is_string()
+    })
+    .await;
+    request(router,&commands,Some(json!({"requestId":"outside-build","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
+    let planned = wait_team(router, &url, |t| {
+        t["tasks"].as_array().is_some_and(|t| !t.is_empty())
+            && t["lanes"][0]["session"]["id"].is_string()
+    })
+    .await;
+    fs::write(
+        root.join("approved-task"),
+        planned["tasks"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    let session = planned["lanes"][0]["session"]["id"].as_str().unwrap();
+    let route = format!("/api/v1/projects/{project}/sessions/{session}");
+    let mut answered = std::collections::HashSet::new();
+    tokio::time::timeout(Duration::from_secs(80), async {
+        loop {
+            let history = request(router, &route, None).await;
+            for approval in history["approvals"].as_array().unwrap() {
+                let id = approval["id"].as_str().unwrap();
+                if answered.insert(id.to_string()) {
+                    let path = approval["path"].as_str().unwrap();
+                    assert!(
+                        !granted
+                            .join(if answered.len() == 1 {
+                                "0.txt"
+                            } else {
+                                "1.txt"
+                            })
+                            .exists()
+                    );
+                    assert!(
+                        path.contains(if answered.len() == 1 {
+                            "0.txt"
+                        } else {
+                            "1.txt"
+                        }),
+                        "{approval}"
+                    );
+                    request(
+                        router,
+                        &format!("{route}/edits/{id}"),
+                        Some(json!({"approved":answered.len()==1,"epoch":approval["epoch"]})),
+                    )
+                    .await;
+                }
+            }
+            let writes = history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["tool"] == "write")
+                .collect::<Vec<_>>();
+            if writes.len() >= 3 {
+                assert_eq!(
+                    writes
+                        .iter()
+                        .map(|entry| entry["error"].as_bool().unwrap())
+                        .collect::<Vec<_>>(),
+                    [false, true, true],
+                    "{history}"
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Pi did not finish the outside-folder approval scenario");
+    assert_eq!(answered.len(), 2);
+    assert_eq!(
+        fs::read_to_string(granted.join("0.txt")).unwrap(),
+        "result 0\n"
+    );
     assert!(!granted.join("1.txt").exists() && !ungranted.join("2.txt").exists());
 }
 
@@ -2620,9 +4804,17 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     let url = format!("/api/v1/projects/{project}/teams");
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
-    let mut spec = board["templates"].as_array().unwrap().iter().find(|item|item["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"conversation"});
     spec["jobs"] = json!(["idle"]);
@@ -2632,366 +4824,1063 @@ async fn lane_mode_fixture(router: &Router, root: &std::path::Path) {
     spec["lanes"][0]["environment"] = json!("project");
     let created = request(router, &commands, Some(json!({"requestId":"mode-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
-    async fn wait_team(router:&Router,url:&str,predicate:impl Fn(&Value)->bool)->Value {
-        tokio::time::timeout(Duration::from_secs(90),async {
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(90), async {
             loop {
-                let team=request(router,url,None).await["teams"][0].clone();
-                if predicate(&team) {return team;}
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("lane mode fixture did not reach its next state")
+        })
+        .await
+        .expect("lane mode fixture did not reach its next state")
     }
-    let team=wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
-    request(router,&commands,Some(json!({"requestId":"mode-build","teamId":team_id,"revision":team["revision"],
-        "command":{"kind":"message","to":"team","text":"Build the page."}}))).await;
-    let planned=wait_team(router,&url,|team|team["tasks"].as_array().is_some_and(|tasks|!tasks.is_empty())).await;
-    fs::write(root.join("approved-task"),planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
-    for (step,mode) in [(0,"plan_first"),(1,"allow_all")] {
+    let team = wait_team(router, &url, |team| {
+        team["state"] == "active" && team["manager"]["id"].is_string()
+    })
+    .await;
+    request(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"mode-build","teamId":team_id,"revision":team["revision"],
+        "command":{"kind":"message","to":"team","text":"Build the page."}}),
+        ),
+    )
+    .await;
+    let planned = wait_team(router, &url, |team| {
+        team["tasks"]
+            .as_array()
+            .is_some_and(|tasks| !tasks.is_empty())
+    })
+    .await;
+    fs::write(
+        root.join("approved-task"),
+        planned["tasks"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    for (step, mode) in [(0, "plan_first"), (1, "allow_all")] {
         tokio::time::timeout(Duration::from_secs(60), async {
             while !root.join(format!("lane-mode-wait-{step}")).exists() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.unwrap();
-        let current=wait_team(router,&url,|team|team["lanes"][0]["state"]=="running").await;
-        let lane=current["lanes"][0]["id"].as_str().unwrap();
+        })
+        .await
+        .unwrap();
+        let current = wait_team(router, &url, |team| team["lanes"][0]["state"] == "running").await;
+        let lane = current["lanes"][0]["id"].as_str().unwrap();
         request(router,&commands,Some(json!({"requestId":format!("mode-{step}"),"teamId":team_id,"revision":current["revision"],
             "command":{"kind":"edit_lane","laneId":lane,"changes":{"mode":mode}}}))).await;
-        let session=current["lanes"][0]["session"]["id"].as_str().unwrap();
-        let state=request(router,"/api/state",None).await;
-        let chat=state["chats"].as_array().unwrap().iter().find(|chat|chat["id"]==session).unwrap();
-        assert_eq!(chat["mode"],mode,"lane chat reported a different permission");
-        if step==1 {assert!(!folder.join("hello-world.html").exists(), "plan mode allowed a write");}
-        fs::write(root.join(format!("lane-mode-release-{step}")),"go").unwrap();
+        let session = current["lanes"][0]["session"]["id"].as_str().unwrap();
+        let state = request(router, "/api/state", None).await;
+        let chat = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == session)
+            .unwrap();
+        assert_eq!(
+            chat["mode"], mode,
+            "lane chat reported a different permission"
+        );
+        if step == 1 {
+            assert!(
+                !folder.join("hello-world.html").exists(),
+                "plan mode allowed a write"
+            );
+        }
+        fs::write(root.join(format!("lane-mode-release-{step}")), "go").unwrap();
     }
-    let current=wait_team(router,&url,|team|team["lanes"][0]["session"]["id"].is_string()).await;
-    let session=current["lanes"][0]["session"]["id"].as_str().unwrap();
-    let route=format!("/api/v1/projects/{project}/sessions/{session}");
-    tokio::time::timeout(Duration::from_secs(60),async {
+    let current = wait_team(router, &url, |team| {
+        team["lanes"][0]["session"]["id"].is_string()
+    })
+    .await;
+    let session = current["lanes"][0]["session"]["id"].as_str().unwrap();
+    let route = format!("/api/v1/projects/{project}/sessions/{session}");
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let history=request(router,&route,None).await;
-            let writes=history["entries"].as_array().unwrap().iter().filter(|entry|entry["tool"]=="write").collect::<Vec<_>>();
-            if writes.iter().any(|entry|entry["error"]==true) && writes.iter().any(|entry|entry["error"]==false) {
-                assert_eq!(fs::read_to_string(folder.join("hello-world.html")).unwrap(),PAGE);
+            let history = request(router, &route, None).await;
+            let writes = history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["tool"] == "write")
+                .collect::<Vec<_>>();
+            if writes.iter().any(|entry| entry["error"] == true)
+                && writes.iter().any(|entry| entry["error"] == false)
+            {
+                assert_eq!(
+                    fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+                    PAGE
+                );
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("Pi did not record both denied and allowed writes");
+    })
+    .await
+    .expect("Pi did not record both denied and allowed writes");
 }
 
-async fn conversational_team_fixture(router: &Router, root: &std::path::Path, failure: bool, budget: bool, git: bool, automatic: bool, human_review: bool, cross: bool, packages: bool, deny_packages: bool) {
+async fn conversational_team_fixture(
+    router: &Router,
+    root: &std::path::Path,
+    failure: bool,
+    budget: bool,
+    git: bool,
+    automatic: bool,
+    human_review: bool,
+    cross: bool,
+    packages: bool,
+    deny_packages: bool,
+) {
     let folder = root.join("conversation-project");
     fs::create_dir(&folder).unwrap();
-    let working=if cross {let path=root.join("cross-review-project");fs::create_dir(&path).unwrap();path}else{folder.clone()};
-    if packages {fs::write(working.join("package-lock.json"),r#"{"lockfileVersion":3,"packages":{}}"#).unwrap();}
+    let working = if cross {
+        let path = root.join("cross-review-project");
+        fs::create_dir(&path).unwrap();
+        path
+    } else {
+        folder.clone()
+    };
+    if packages {
+        fs::write(
+            working.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{}}"#,
+        )
+        .unwrap();
+    }
     if git {
-        for args in [vec!["init","-q"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","initial"]] {
-            assert!(Command::new("git").args(args).current_dir(&working).status().unwrap().success());
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&working)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
     }
-    let project = request(router, "/api/projects", Some(json!({"path":folder,"check":"grep -q 'Hello, World!' hello-world.html"}))).await;
-    let gate_case=fs::read_to_string(root.join("gate-case")).ok();
-    if let Some(case)=&gate_case {
-        let script=root.join("fake-gate.sh");
-        let body=if case.contains("timeout") {"sleep 10\n"} else if case.contains("failure") {"printf 'fixture gate failed\\n'; exit 1\n"} else {"test -f hello-world.html || exit 3; printf 'fixture gate passed\\n'\n"};
-        fs::write(&script,body).unwrap();
-        let path=format!("/api/projects/{}/gate",project["id"].as_str().unwrap());
-        assert!(request(router,&path,None).await["gate"].is_null());
-        let response=router.clone().oneshot(Request::builder().uri(&path).method("PUT").header("origin",ORIGIN).header("content-type","application/json").body(Body::from(json!({"command":"/bin/sh","args":[script],"timeoutSeconds":1}).to_string())).unwrap()).await.unwrap();
-        assert!(response.status().is_success(), "gate PUT: {}", response.status());
-        assert_eq!(request(router,&path,None).await["gate"]["command"],"/bin/sh");
+    let project = request(
+        router,
+        "/api/projects",
+        Some(json!({"path":folder,"check":"grep -q 'Hello, World!' hello-world.html"})),
+    )
+    .await;
+    let gate_case = fs::read_to_string(root.join("gate-case")).ok();
+    if let Some(case) = &gate_case {
+        let script = root.join("fake-gate.sh");
+        let body = if case.contains("timeout") {
+            "sleep 10\n"
+        } else if case.contains("failure") {
+            "printf 'fixture gate failed\\n'; exit 1\n"
+        } else {
+            "test -f hello-world.html || exit 3; printf 'fixture gate passed\\n'\n"
+        };
+        fs::write(&script, body).unwrap();
+        let path = format!("/api/projects/{}/gate", project["id"].as_str().unwrap());
+        assert!(request(router, &path, None).await["gate"].is_null());
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&path)
+                    .method("PUT")
+                    .header("origin", ORIGIN)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"command":"/bin/sh","args":[script],"timeoutSeconds":1}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "gate PUT: {}",
+            response.status()
+        );
+        assert_eq!(
+            request(router, &path, None).await["gate"]["command"],
+            "/bin/sh"
+        );
     }
 
-    let review_project=if cross {request(router,"/api/projects",Some(json!({"path":working,"check":"grep -q 'Hello, World!' hello-world.html"}))).await}else{project.clone()};
+    let review_project = if cross {
+        request(
+            router,
+            "/api/projects",
+            Some(json!({"path":working,"check":"grep -q 'Hello, World!' hello-world.html"})),
+        )
+        .await
+    } else {
+        project.clone()
+    };
     let url = format!("/api/v1/projects/{}/teams", project["id"].as_str().unwrap());
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
-    let mut spec = board["templates"].as_array().unwrap().iter().find(|t|t["id"]=="review").unwrap()["spec"].clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"conversation"});
     spec["jobs"] = json!(["idle"]);
-    if budget { spec["limits"]["dailyTokens"]=json!(10); spec["limits"]["exhaustion"]=json!("smaller"); }
+    if budget {
+        spec["limits"]["dailyTokens"] = json!(10);
+        spec["limits"]["exhaustion"] = json!("smaller");
+    }
     spec["lanes"].as_array_mut().unwrap().truncate(1);
     spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    spec["lanes"][0]["mode"] = json!(if git||packages {"allow_all"}else{"allow_edits"});
-    spec["lanes"][0]["environment"] = json!(if gate_case.as_ref().is_some_and(|case| !case.contains("acceptance")) {"worktree"} else {"project"});
-    if cross {spec["lanes"][0]["projectId"]=review_project["id"].clone();}
+    spec["lanes"][0]["mode"] = json!(if git || packages {
+        "allow_all"
+    } else {
+        "allow_edits"
+    });
+    spec["lanes"][0]["environment"] = json!(if gate_case
+        .as_ref()
+        .is_some_and(|case| !case.contains("acceptance"))
+    {
+        "worktree"
+    } else {
+        "project"
+    });
+    if cross {
+        spec["lanes"][0]["projectId"] = review_project["id"].clone();
+    }
     let created = request(router, &commands, Some(json!({"requestId":"new-chat-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
-    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value)->bool) -> Value {
-        let result=tokio::time::timeout(Duration::from_secs(90), async {
+    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
             loop {
-                let team = request(router,url,None).await["teams"][0].clone();
-                if predicate(&team) { return team; }
+                let team = request(router, url, None).await["teams"][0].clone();
+                if predicate(&team) {
+                    return team;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await;
-        match result {Ok(team)=>team,Err(_)=>panic!("conversational team did not reach the expected state: {}",request(router,url,None).await)}
+        })
+        .await;
+        match result {
+            Ok(team) => team,
+            Err(_) => panic!(
+                "conversational team did not reach the expected state: {}",
+                request(router, url, None).await
+            ),
+        }
     }
-    async fn say(router:&Router,url:&str,commands:&str,id:&str,key:&str,text:&str) {
+    async fn say(router: &Router, url: &str, commands: &str, id: &str, key: &str, text: &str) {
         for _ in 0..20 {
-            let team = request(router,url,None).await["teams"][0].clone();
+            let team = request(router, url, None).await["teams"][0].clone();
             let (status, body) = call(router,commands,Some(json!({"requestId":key,"teamId":id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":text}}))).await;
-            if status.is_success() { return; }
+            if status.is_success() {
+                return;
+            }
             assert_eq!(status, StatusCode::CONFLICT, "{body}");
         }
         panic!("Could not submit the channel message");
     }
-    let initial = wait_team(router,&url,|team|team["state"]=="active" && team["manager"]["id"].is_string()).await;
+    let initial = wait_team(router, &url, |team| {
+        team["state"] == "active" && team["manager"]["id"].is_string()
+    })
+    .await;
     let manager = initial["manager"]["id"].as_str().unwrap();
-    let changed = request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":"plan_first"}))).await;
+    let changed = request(
+        router,
+        &format!("/api/chats/{manager}"),
+        Some(json!({"action":"mode","mode":"plan_first"})),
+    )
+    .await;
     assert_eq!(changed["chat"]["mode"], "plan_first");
     assert!(initial["plan"].is_null());
-    say(router,&url,&commands,team_id,"hello","Hello manager").await;
+    say(router, &url, &commands, team_id, "hello", "Hello manager").await;
     if root.join("manager-live-case").exists() {
-        tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-live-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("manager did not start its turn");
-        let active=request(router,&url,None).await["teams"][0].clone();
-        assert_eq!(active["manager"]["status"],"working","manager status during its real Pi turn: {active}");
-        let history_url=format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap());
-        fs::write(root.join("manager-live-release"),"1").unwrap();
-        let history=tokio::time::timeout(Duration::from_secs(45),async {loop {
-            let history=request(router,&history_url,None).await;
-            if history["entries"].as_array().unwrap().iter().any(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.") {break history;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("manager reply did not reach Pi history");
-        let rows=history["entries"].as_array().unwrap();
-        assert_eq!(rows.iter().filter(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.").count(),1);
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while !root.join("manager-live-started").exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("manager did not start its turn");
+        let active = request(router, &url, None).await["teams"][0].clone();
+        assert_eq!(
+            active["manager"]["status"], "working",
+            "manager status during its real Pi turn: {active}"
+        );
+        let history_url = format!(
+            "/api/v1/projects/{}/sessions/{manager}",
+            project["id"].as_str().unwrap()
+        );
+        fs::write(root.join("manager-live-release"), "1").unwrap();
+        let history =
+            tokio::time::timeout(Duration::from_secs(45), async {
+                loop {
+                    let history = request(router, &history_url, None).await;
+                    if history["entries"].as_array().unwrap().iter().any(|row| {
+                        row["role"] == "assistant" && row["text"] == "Hello from manager."
+                    }) {
+                        break history;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("manager reply did not reach Pi history");
+        let rows = history["entries"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["role"] == "assistant" && row["text"] == "Hello from manager.")
+                .count(),
+            1
+        );
         tokio::time::sleep(Duration::from_millis(800)).await;
-        let after=request(router,&url,None).await["teams"][0].clone();
-        assert_eq!(after["channel"].as_array().unwrap().iter().filter(|row|row["text"]=="Hello from manager.").count(),0,"a second completed reply appeared in the channel: {after}");
+        let after = request(router, &url, None).await["teams"][0].clone();
+        assert_eq!(
+            after["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["text"] == "Hello from manager.")
+                .count(),
+            0,
+            "a second completed reply appeared in the channel: {after}"
+        );
         // Read the two sources in both orders: the result remains one persisted reply.
-        for session_first in [true,false] {
-            let (session,board)=if session_first {(request(router,&history_url,None).await,request(router,&url,None).await)} else {let board=request(router,&url,None).await;let session=request(router,&history_url,None).await;(session,board)};
-            let count=session["entries"].as_array().unwrap().iter().filter(|row|row["role"]=="assistant" && row["text"]=="Hello from manager.").count()
-                +board["teams"][0]["channel"].as_array().unwrap().iter().filter(|row|row["text"]=="Hello from manager.").count();
-            assert_eq!(count,1);
+        for session_first in [true, false] {
+            let (session, board) = if session_first {
+                (
+                    request(router, &history_url, None).await,
+                    request(router, &url, None).await,
+                )
+            } else {
+                let board = request(router, &url, None).await;
+                let session = request(router, &history_url, None).await;
+                (session, board)
+            };
+            let count = session["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["role"] == "assistant" && row["text"] == "Hello from manager.")
+                .count()
+                + board["teams"][0]["channel"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["text"] == "Hello from manager.")
+                    .count();
+            assert_eq!(count, 1);
         }
         return;
     }
     if budget {
-        let stopped=wait_team(router,&url,|team|team["state"]=="paused" && team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="budget" && item["status"]=="pending")).await;
-        assert!(stopped["budget"]["used"].as_u64().unwrap()>=10);
-        let item=stopped["inbox"].as_array().unwrap().iter().find(|item|item["kind"]=="budget").unwrap();
-        let limit=item["choices"][0]["limit"].as_u64().unwrap();
+        let stopped = wait_team(router, &url, |team| {
+            team["state"] == "paused"
+                && team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["kind"] == "budget" && item["status"] == "pending")
+        })
+        .await;
+        assert!(stopped["budget"]["used"].as_u64().unwrap() >= 10);
+        let item = stopped["inbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "budget")
+            .unwrap();
+        let limit = item["choices"][0]["limit"].as_u64().unwrap();
         request(router,&commands,Some(json!({"requestId":"allow-budget","teamId":team_id,"revision":stopped["revision"],"command":{"kind":"answer","itemId":item["id"],"choiceId":"raise_25"}}))).await;
-        let resumed=wait_team(router,&url,|team|team["state"]=="active").await;
-        assert_eq!(resumed["budget"]["limit"],limit);
+        let resumed = wait_team(router, &url, |team| team["state"] == "active").await;
+        assert_eq!(resumed["budget"]["limit"], limit);
         return;
     }
-    let history_url=format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap());
-    tokio::time::timeout(Duration::from_secs(60),async {loop {
-        let history=request(router,&history_url,None).await;
-        if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Hello from manager.") {break;}
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }}).await.expect("manager did not answer in its Pi session");
-    let chatted=request(router,&url,None).await["teams"][0].clone();
+    let history_url = format!(
+        "/api/v1/projects/{}/sessions/{manager}",
+        project["id"].as_str().unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &history_url, None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "Hello from manager.")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("manager did not answer in its Pi session");
+    let chatted = request(router, &url, None).await["teams"][0].clone();
     assert!(chatted["tasks"].as_array().unwrap().is_empty());
-    assert!(!chatted["channel"].as_array().unwrap().iter().any(|m|m["text"]=="Hello from manager."));
-    request(router, &format!("/api/chats/{manager}"), Some(json!({"action":"mode","mode":if human_review {"allow_edits"}else{"allow_all"}}))).await;
-    say(router,&url,&commands,team_id,"build","Build a simple hello world page.").await;
-    let planned = wait_team(router,&url,|team|!team["tasks"].as_array().unwrap().is_empty()).await;
-    assert_eq!(planned["state"],"active");
-    assert_eq!(planned["plan"]["approval"],"automatic");
-    fs::write(root.join("approved-task"), planned["tasks"][0]["id"].as_str().unwrap()).unwrap();
+    assert!(
+        !chatted["channel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "Hello from manager.")
+    );
+    request(
+        router,
+        &format!("/api/chats/{manager}"),
+        Some(json!({"action":"mode","mode":if human_review {"allow_edits"}else{"allow_all"}})),
+    )
+    .await;
+    say(
+        router,
+        &url,
+        &commands,
+        team_id,
+        "build",
+        "Build a simple hello world page.",
+    )
+    .await;
+    let planned = wait_team(router, &url, |team| {
+        !team["tasks"].as_array().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(planned["state"], "active");
+    assert_eq!(planned["plan"]["approval"], "automatic");
+    fs::write(
+        root.join("approved-task"),
+        planned["tasks"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
     if packages {
-        let lane=wait_team(router,&url,|team|team["lanes"][0]["session"]["id"].is_string()).await;
-        let session=lane["lanes"][0]["session"]["id"].as_str().unwrap();
-        let pid=project["id"].as_str().unwrap();
-        let history_url=format!("/api/v1/projects/{pid}/sessions/{session}");
-        let pending=tokio::time::timeout(Duration::from_secs(25),async {
+        let lane = wait_team(router, &url, |team| {
+            team["lanes"][0]["session"]["id"].is_string()
+        })
+        .await;
+        let session = lane["lanes"][0]["session"]["id"].as_str().unwrap();
+        let pid = project["id"].as_str().unwrap();
+        let history_url = format!("/api/v1/projects/{pid}/sessions/{session}");
+        let pending = tokio::time::timeout(Duration::from_secs(25), async {
             loop {
-                let history=request(router,&history_url,None).await;
-                if let Some(item)=history["approvals"].as_array().unwrap().iter().find(|item|item["tool"]=="prepare_npm_dependencies") {return item.clone();}
+                let history = request(router, &history_url, None).await;
+                if let Some(item) = history["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["tool"] == "prepare_npm_dependencies")
+                {
+                    return item.clone();
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("package approval did not appear");
-        assert!(pending["patch"].as_str().unwrap().contains("SHA-256"),"approval must show the lockfile fingerprint: {pending}");
-        request(router,&format!("{history_url}/edits/{}",pending["id"].as_str().unwrap()),Some(json!({"approved":!deny_packages,"epoch":pending["epoch"]}))).await;
-        let done=wait_team(router,&url,|team|team["tasks"][0]["state"]==if deny_packages {"stopped"} else {"ready_for_review"}).await;
-        let history=request(router,&history_url,None).await;
-        let results:Vec<_>=history["entries"].as_array().unwrap().iter().filter(|item|item["tool"]=="prepare_npm_dependencies").collect();
+        })
+        .await
+        .expect("package approval did not appear");
+        assert!(
+            pending["patch"].as_str().unwrap().contains("SHA-256"),
+            "approval must show the lockfile fingerprint: {pending}"
+        );
+        request(
+            router,
+            &format!("{history_url}/edits/{}", pending["id"].as_str().unwrap()),
+            Some(json!({"approved":!deny_packages,"epoch":pending["epoch"]})),
+        )
+        .await;
+        let done = wait_team(router, &url, |team| {
+            team["tasks"][0]["state"]
+                == if deny_packages {
+                    "stopped"
+                } else {
+                    "ready_for_review"
+                }
+        })
+        .await;
+        let history = request(router, &history_url, None).await;
+        let results: Vec<_> = history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["tool"] == "prepare_npm_dependencies")
+            .collect();
         if deny_packages {
-            assert!(results.iter().any(|item|item["error"]==true),"{done} {history}");
-            assert!(!root.join("tiller-state/native-v1").join(session).join("npm-downloads").exists());
+            assert!(
+                results.iter().any(|item| item["error"] == true),
+                "{done} {history}"
+            );
+            assert!(
+                !root
+                    .join("tiller-state/native-v1")
+                    .join(session)
+                    .join("npm-downloads")
+                    .exists()
+            );
         } else {
-            assert!(results.iter().any(|item|item["error"]==false && item["text"].as_str().is_some_and(|text|text.contains("\"archives\":0"))),"{done} {history}");
+            assert!(
+                results.iter().any(|item| item["error"] == false
+                    && item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("\"archives\":0"))),
+                "{done} {history}"
+            );
         }
         return;
     }
     if failure {
-        let failed = wait_team(router,&url,|team|team["channel"].as_array().unwrap().iter().any(|item|
-            item["from"]==team["lanes"][0]["session"]["id"] && item["kind"]=="error" && item["text"].as_str().is_some_and(|text|text.contains("Fixture provider rejected lane request")))).await;
-        assert!(failed["channel"].as_array().unwrap().iter().any(|item|item["kind"]=="error" && item["entryId"].is_string()));
+        let failed = wait_team(router, &url, |team| {
+            team["channel"].as_array().unwrap().iter().any(|item| {
+                item["from"] == team["lanes"][0]["session"]["id"]
+                    && item["kind"] == "error"
+                    && item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Fixture provider rejected lane request"))
+            })
+        })
+        .await;
+        assert!(
+            failed["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["kind"] == "error" && item["entryId"].is_string())
+        );
         return;
     }
-    if let Some(case)=gate_case.as_ref().filter(|case| !case.contains("acceptance")) {
-        let failed=case.contains("failure") || case.contains("timeout");
-        let result=wait_team(router,&url,|team| if failed {team["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="gate_failure" && i["status"]=="pending")} else {team["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="task_review" && i["status"]=="pending")}).await;
-        let cwd=result["tasks"][0]["checkpoint"]["cwd"].as_str().unwrap();
-        assert_ne!(std::path::Path::new(cwd),working);
+    if let Some(case) = gate_case
+        .as_ref()
+        .filter(|case| !case.contains("acceptance"))
+    {
+        let failed = case.contains("failure") || case.contains("timeout");
+        let result = wait_team(router, &url, |team| {
+            if failed {
+                team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["kind"] == "gate_failure" && i["status"] == "pending")
+            } else {
+                team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["kind"] == "task_review" && i["status"] == "pending")
+            }
+        })
+        .await;
+        let cwd = result["tasks"][0]["checkpoint"]["cwd"].as_str().unwrap();
+        assert_ne!(std::path::Path::new(cwd), working);
         assert!(std::path::Path::new(cwd).join("hello-world.html").exists());
-        let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
-        let gate=ledger.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok()).find(|v|v["entity"]=="project_gate").expect("gate missing from ledger");
-        assert_eq!(gate["passed"],!failed);
+        let ledger = fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
+        let gate = ledger
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["entity"] == "project_gate")
+            .expect("gate missing from ledger");
+        assert_eq!(gate["passed"], !failed);
         if failed {
-            let expected=if case.contains("timeout") {"gate failed: timed out"} else {"gate failed: fixture gate failed"};
-            assert_eq!(result["tasks"][0]["state"],"blocked");
-            assert!(result["channel"].as_array().unwrap().iter().any(|i|i["text"]==expected));
-            assert!(result["inbox"].as_array().unwrap().iter().any(|i|i["kind"]=="gate_failure" && i["title"]==expected));
-            assert_eq!(gate["timedOut"],case.contains("timeout"));
-        } else { assert_eq!(result["tasks"][0]["state"],"ready_for_review"); assert_eq!(gate["exitCode"],0); }
+            let expected = if case.contains("timeout") {
+                "gate failed: timed out"
+            } else {
+                "gate failed: fixture gate failed"
+            };
+            assert_eq!(result["tasks"][0]["state"], "blocked");
+            assert!(
+                result["channel"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["text"] == expected)
+            );
+            assert!(
+                result["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["kind"] == "gate_failure" && i["title"] == expected)
+            );
+            assert_eq!(gate["timedOut"], case.contains("timeout"));
+        } else {
+            assert_eq!(result["tasks"][0]["state"], "ready_for_review");
+            assert_eq!(gate["exitCode"], 0);
+        }
         return;
     }
-    let done = wait_team(router,&url,|team|team["tasks"][0]["state"]=="ready_for_review").await;
-    let decision=if human_review {
-        let with_decision=tokio::time::timeout(Duration::from_secs(20),wait_team(router,&url,|team|team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="task_review" && item["status"]=="pending"))).await.expect("edit auto did not create a human review decision");
-        Some(with_decision["inbox"].as_array().unwrap().iter().find(|item|item["kind"]=="task_review").unwrap()["id"].clone())
-    }else{None};
-    assert_eq!(fs::read_to_string(working.join("hello-world.html")).unwrap(), PAGE);
-    assert!(done["channel"].as_array().unwrap().iter().any(|item|item["from"]==done["lanes"][0]["session"]["id"] && item["entryId"].is_string()));
+    let done = wait_team(router, &url, |team| {
+        team["tasks"][0]["state"] == "ready_for_review"
+    })
+    .await;
+    let decision = if human_review {
+        let with_decision = tokio::time::timeout(
+            Duration::from_secs(20),
+            wait_team(router, &url, |team| {
+                team["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["kind"] == "task_review" && item["status"] == "pending")
+            }),
+        )
+        .await
+        .expect("edit auto did not create a human review decision");
+        Some(
+            with_decision["inbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["kind"] == "task_review")
+                .unwrap()["id"]
+                .clone(),
+        )
+    } else {
+        None
+    };
+    assert_eq!(
+        fs::read_to_string(working.join("hello-world.html")).unwrap(),
+        PAGE
+    );
+    assert!(
+        done["channel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["from"] == done["lanes"][0]["session"]["id"]
+                && item["entryId"].is_string())
+    );
     if git {
-        let pid=review_project["id"].as_str().unwrap();
-        let location=request(router,&format!("/api/projects/{pid}/records-location"),None).await;
-        assert_eq!(location["adjacent"],true,"Git project records should be adjacent: {location}");
-        let records=std::path::PathBuf::from(location["path"].as_str().unwrap());
-        let lane_session=done["lanes"][0]["session"]["id"].as_str().unwrap();
-        request(router,&format!("/api/chats/{lane_session}/continuity"),Some(json!({"action":"handover","body":"Fixture handover for the next turn."}))).await;
+        let pid = review_project["id"].as_str().unwrap();
+        let location = request(
+            router,
+            &format!("/api/projects/{pid}/records-location"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            location["adjacent"], true,
+            "Git project records should be adjacent: {location}"
+        );
+        let records = std::path::PathBuf::from(location["path"].as_str().unwrap());
+        let lane_session = done["lanes"][0]["session"]["id"].as_str().unwrap();
+        request(
+            router,
+            &format!("/api/chats/{lane_session}/continuity"),
+            Some(json!({"action":"handover","body":"Fixture handover for the next turn."})),
+        )
+        .await;
         assert!(records.join("handovers").is_dir());
         assert!(!records.starts_with(&working));
-        let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&working).output().unwrap();
-        let contents=Command::new("git").args(["show","HEAD:hello-world.html"]).current_dir(&working).output().unwrap();
-        assert!(head.status.success() && contents.status.success(),"Pi did not commit its page");
-        assert_eq!(contents.stdout,PAGE.as_bytes());
-        assert_eq!(done["tasks"][0]["checkpoint"]["commit"],String::from_utf8(head.stdout).unwrap().trim());
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&working)
+            .output()
+            .unwrap();
+        let contents = Command::new("git")
+            .args(["show", "HEAD:hello-world.html"])
+            .current_dir(&working)
+            .output()
+            .unwrap();
+        assert!(
+            head.status.success() && contents.status.success(),
+            "Pi did not commit its page"
+        );
+        assert_eq!(contents.stdout, PAGE.as_bytes());
+        assert_eq!(
+            done["tasks"][0]["checkpoint"]["commit"],
+            String::from_utf8(head.stdout).unwrap().trim()
+        );
         let (status,body)=call(router,&commands,Some(json!({"requestId":"accept-without-proof","teamId":team_id,"revision":done["revision"],"command":{
             "kind":"review_task","taskId":done["tasks"][0]["id"],"entryId":done["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }}))).await;
-        assert_eq!(status,StatusCode::CONFLICT,"Acceptance without independent proof must be blocked: {body}");
-        if let Some(decision)=&decision {
-            let current=request(router,&url,None).await["teams"][0].clone();
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "Acceptance without independent proof must be blocked: {body}"
+        );
+        if let Some(decision) = &decision {
+            let current = request(router, &url, None).await["teams"][0].clone();
             let (status,_) = call(router,&commands,Some(json!({"requestId":"decision-without-proof","teamId":team_id,"revision":current["revision"],"command":{"kind":"answer","itemId":decision,"choiceId":"accept"}}))).await;
-            assert_eq!(status,StatusCode::CONFLICT,"a decision cannot bypass the proof gate");
+            assert_eq!(
+                status,
+                StatusCode::CONFLICT,
+                "a decision cannot bypass the proof gate"
+            );
         }
     }
     if !git {
-        for args in [vec!["init","-q"],vec!["add","hello-world.html"],vec!["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]] {
-            assert!(Command::new("git").args(args).current_dir(&working).status().unwrap().success());
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "hello-world.html"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&working)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
     }
-    let head=Command::new("git").args(["rev-parse","HEAD"]).current_dir(&working).output().unwrap();
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&working)
+        .output()
+        .unwrap();
     assert!(head.status.success());
-    fs::write(root.join("reviewer-head"),head.stdout).unwrap();
-    let reviewer=if automatic {
-        fs::write(root.join("auto-review-task"),done["tasks"][0]["id"].as_str().unwrap()).unwrap();
-        say(router,&url,&commands,team_id,"automatic-request-review","Fixture start review").await;
-        tokio::time::timeout(Duration::from_secs(30),async {
+    fs::write(root.join("reviewer-head"), head.stdout).unwrap();
+    let reviewer = if automatic {
+        fs::write(
+            root.join("auto-review-task"),
+            done["tasks"][0]["id"].as_str().unwrap(),
+        )
+        .unwrap();
+        say(
+            router,
+            &url,
+            &commands,
+            team_id,
+            "automatic-request-review",
+            "Fixture start review",
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let state=request(router,"/api/state",None).await;
-                if let Some(chat)=state["chats"].as_array().unwrap().iter().find(|chat|chat["agent_parent"]==manager && chat["agent_kind"]=="reviewer") {
+                let state = request(router, "/api/state", None).await;
+                if let Some(chat) = state["chats"].as_array().unwrap().iter().find(|chat| {
+                    chat["agent_parent"] == manager && chat["agent_kind"] == "reviewer"
+                }) {
                     return chat["id"].as_str().unwrap().to_owned();
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("manager did not start a fresh reviewer")
+        })
+        .await
+        .expect("manager did not start a fresh reviewer")
     } else {
         request(router,&format!("/api/chats/{manager}/agents"),Some(json!({"name":"Fixture reviewer","kind":"reviewer","brief":"Fixture reviewer bootstrap","model":"GPT"}))).await["chat_id"].as_str().unwrap().to_owned()
     };
-    let allowed:Value=serde_json::from_slice(&fs::read(root.join("tiller-state/native-v1").join(&reviewer).join("allowed-tools.json")).unwrap()).unwrap();
-    assert!(allowed.as_array().unwrap().iter().any(|tool|tool=="review_record"),"team reviewer cannot record its proof: {allowed}");
+    let allowed: Value = serde_json::from_slice(
+        &fs::read(
+            root.join("tiller-state/native-v1")
+                .join(&reviewer)
+                .join("allowed-tools.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        allowed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "review_record"),
+        "team reviewer cannot record its proof: {allowed}"
+    );
     if automatic {
-        say(router,&url,&commands,team_id,"retry-automatic-review","Fixture retry review").await;
-        tokio::time::timeout(Duration::from_secs(35),async {
+        say(
+            router,
+            &url,
+            &commands,
+            team_id,
+            "retry-automatic-review",
+            "Fixture retry review",
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(35), async {
             loop {
-                let history=request(router,&format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap()),None).await;
-                let results:Vec<_>=history["entries"].as_array().unwrap().iter().filter(|item|item["tool"]=="team_request_review").collect();
-                if results.len()>=2 {
-                    assert!(results.iter().all(|item|item["error"]==false),"review retry failed: {history}");
-                    let ids:Vec<_>=results.iter().map(|item|serde_json::from_str::<Value>(item["text"].as_str().unwrap()).unwrap()["chat_id"].clone()).collect();
-                    assert!(ids.iter().all(|id|id==&reviewer),"review retry created a different chat: {ids:?}");
+                let history = request(
+                    router,
+                    &format!(
+                        "/api/v1/projects/{}/sessions/{manager}",
+                        project["id"].as_str().unwrap()
+                    ),
+                    None,
+                )
+                .await;
+                let results: Vec<_> = history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|item| item["tool"] == "team_request_review")
+                    .collect();
+                if results.len() >= 2 {
+                    assert!(
+                        results.iter().all(|item| item["error"] == false),
+                        "review retry failed: {history}"
+                    );
+                    let ids: Vec<_> = results
+                        .iter()
+                        .map(|item| {
+                            serde_json::from_str::<Value>(item["text"].as_str().unwrap())
+                                    .unwrap()["chat_id"]
+                                    .clone()
+                        })
+                        .collect();
+                    assert!(
+                        ids.iter().all(|id| id == &reviewer),
+                        "review retry created a different chat: {ids:?}"
+                    );
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("manager did not retry the review request");
+        })
+        .await
+        .expect("manager did not retry the review request");
     }
-    tokio::time::timeout(Duration::from_secs(60),async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let history=request(router,&format!("/api/v1/projects/{}/sessions/{reviewer}",review_project["id"].as_str().unwrap()),None).await;
-            assert!(!history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="review_record" && entry["error"]==true),"review evidence failed: {history}");
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["tool"]=="review_record" && entry["error"]==false && entry["text"].as_str().is_some_and(|text|text.contains("PASS"))) {break;}
+            let history = request(
+                router,
+                &format!(
+                    "/api/v1/projects/{}/sessions/{reviewer}",
+                    review_project["id"].as_str().unwrap()
+                ),
+                None,
+            )
+            .await;
+            assert!(
+                !history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["tool"] == "review_record" && entry["error"] == true),
+                "review evidence failed: {history}"
+            );
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["tool"] == "review_record"
+                    && entry["error"] == false
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("PASS"))
+            }) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("fresh Pi reviewer did not save a passing independent review");
+    })
+    .await
+    .expect("fresh Pi reviewer did not save a passing independent review");
     if cross {
-        let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-        assert!(!registry.worktree_peers(&reviewer,manager),"review messaging must not grant cross-project file access");
-        tokio::time::timeout(Duration::from_secs(35),async {
+        let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+        assert!(
+            !registry.worktree_peers(&reviewer, manager),
+            "review messaging must not grant cross-project file access"
+        );
+        tokio::time::timeout(Duration::from_secs(35), async {
             loop {
-                let history=request(router,&format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap()),None).await;
-                if history["entries"].as_array().unwrap().iter().any(|item|item["origin"]==reviewer && item["delivery_key"].as_str().is_some_and(|key|key.starts_with("reply:peer:"))) {break;}
+                let history = request(
+                    router,
+                    &format!(
+                        "/api/v1/projects/{}/sessions/{manager}",
+                        project["id"].as_str().unwrap()
+                    ),
+                    None,
+                )
+                .await;
+                if history["entries"].as_array().unwrap().iter().any(|item| {
+                    item["origin"] == reviewer
+                        && item["delivery_key"]
+                            .as_str()
+                            .is_some_and(|key| key.starts_with("reply:peer:"))
+                }) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("cross-project reviewer did not report to its manager");
+        })
+        .await
+        .expect("cross-project reviewer did not report to its manager");
     }
     if git {
-        let verdict=request(router,&format!("/api/projects/{}/verdict",review_project["id"].as_str().unwrap()),Some(json!({"ticket":"FIXTURE-1"}))).await;
-        assert_eq!(verdict["verdict"]["passed"],true,"gate did not pass: {verdict}");
-        let latest=request(router,&url,None).await["teams"][0].clone();
+        let verdict = request(
+            router,
+            &format!(
+                "/api/projects/{}/verdict",
+                review_project["id"].as_str().unwrap()
+            ),
+            Some(json!({"ticket":"FIXTURE-1"})),
+        )
+        .await;
+        assert_eq!(
+            verdict["verdict"]["passed"], true,
+            "gate did not pass: {verdict}"
+        );
+        let latest = request(router, &url, None).await["teams"][0].clone();
         let (status,body)=call(router,&commands,Some(json!({"requestId":"accept-without-visual","teamId":team_id,"revision":latest["revision"],"command":{
             "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }}))).await;
-        assert_eq!(status,StatusCode::CONFLICT,"UI work requires visual evidence: {body}");
-        let screenshot=root.join("fixture-screenshot.png");
-        fs::write(&screenshot,include_bytes!("../../../docs/screenshots/developer.png")).unwrap();
-        let visual=request(router,&format!("{url}/{team_id}/tasks/{}/visual",latest["tasks"][0]["id"].as_str().unwrap()),Some(json!({"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"path":screenshot}))).await;
-        assert!(visual["sha256"].is_string(),"visual evidence has no fingerprint: {visual}");
-        let saved=root.join("tiller-state").join("team-visual").join(team_id).join(latest["tasks"][0]["id"].as_str().unwrap()).join(format!("{}.bin",visual["id"].as_str().unwrap()));
-        fs::write(&saved,b"altered").unwrap();
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "UI work requires visual evidence: {body}"
+        );
+        let screenshot = root.join("fixture-screenshot.png");
+        fs::write(
+            &screenshot,
+            include_bytes!("../../../docs/screenshots/developer.png"),
+        )
+        .unwrap();
+        let visual = request(
+            router,
+            &format!(
+                "{url}/{team_id}/tasks/{}/visual",
+                latest["tasks"][0]["id"].as_str().unwrap()
+            ),
+            Some(json!({"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"path":screenshot})),
+        )
+        .await;
+        assert!(
+            visual["sha256"].is_string(),
+            "visual evidence has no fingerprint: {visual}"
+        );
+        let saved = root
+            .join("tiller-state")
+            .join("team-visual")
+            .join(team_id)
+            .join(latest["tasks"][0]["id"].as_str().unwrap())
+            .join(format!("{}.bin", visual["id"].as_str().unwrap()));
+        fs::write(&saved, b"altered").unwrap();
         let (status,_)=call(router,&commands,Some(json!({"requestId":"accept-corrupt-visual","teamId":team_id,"revision":latest["revision"],"command":{
             "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }}))).await;
-        assert_eq!(status,StatusCode::CONFLICT,"corrupted visual evidence must not authorize acceptance");
-        fs::write(&saved,include_bytes!("../../../docs/screenshots/developer.png")).unwrap();
-        let latest=request(router,&url,None).await["teams"][0].clone();
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "corrupted visual evidence must not authorize acceptance"
+        );
+        fs::write(
+            &saved,
+            include_bytes!("../../../docs/screenshots/developer.png"),
+        )
+        .unwrap();
+        let latest = request(router, &url, None).await["teams"][0].clone();
         if automatic {
-            fs::write(root.join("auto-review-task"),latest["tasks"][0]["id"].as_str().unwrap()).unwrap();
-            fs::write(root.join("auto-review-entry"),latest["tasks"][0]["checkpoint"]["entryId"].as_str().unwrap()).unwrap();
-            say(router,&url,&commands,team_id,"automatic-review","Fixture accept reviewed work").await;
-            let accepted=match tokio::time::timeout(Duration::from_secs(35),wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete")).await {
-                Ok(team)=>team,
-                Err(_)=>{
-                    let team=request(router,&url,None).await;
-                    let history=request(router,&format!("/api/v1/projects/{}/sessions/{manager}",project["id"].as_str().unwrap()),None).await;
+            fs::write(
+                root.join("auto-review-task"),
+                latest["tasks"][0]["id"].as_str().unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                root.join("auto-review-entry"),
+                latest["tasks"][0]["checkpoint"]["entryId"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            say(
+                router,
+                &url,
+                &commands,
+                team_id,
+                "automatic-review",
+                "Fixture accept reviewed work",
+            )
+            .await;
+            let accepted = match tokio::time::timeout(
+                Duration::from_secs(35),
+                wait_team(router, &url, |team| team["tasks"][0]["state"] == "complete"),
+            )
+            .await
+            {
+                Ok(team) => team,
+                Err(_) => {
+                    let team = request(router, &url, None).await;
+                    let history = request(
+                        router,
+                        &format!(
+                            "/api/v1/projects/{}/sessions/{manager}",
+                            project["id"].as_str().unwrap()
+                        ),
+                        None,
+                    )
+                    .await;
                     panic!("manager did not accept verified work: board={team}, manager={history}");
                 }
             };
-            let record=&accepted["tasks"][0]["reviews"][0];
-            assert_eq!(record["by"],"manager");
-            assert_eq!(record["acceptedBySessionId"],manager);
+            let record = &accepted["tasks"][0]["reviews"][0];
+            assert_eq!(record["by"], "manager");
+            assert_eq!(record["acceptedBySessionId"], manager);
             assert!(record["acceptanceEntryId"].is_string());
-            if gate_case.as_ref().is_some_and(|case|case.contains("acceptance")) {
-                let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
-                let gates:Vec<Value>=ledger.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|row|row["entity"]=="project_gate").collect();
-                assert!(gates.iter().any(|row|row["action"]=="verify" && row["passed"]==true));
-                assert!(gates.iter().any(|row|row["action"]=="acceptance verification" && row["passed"]==true));
+            if gate_case
+                .as_ref()
+                .is_some_and(|case| case.contains("acceptance"))
+            {
+                let ledger = fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap();
+                let gates: Vec<Value> = ledger
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|row| row["entity"] == "project_gate")
+                    .collect();
+                assert!(
+                    gates
+                        .iter()
+                        .any(|row| row["action"] == "verify" && row["passed"] == true)
+                );
+                assert!(
+                    gates
+                        .iter()
+                        .any(|row| row["action"] == "acceptance verification"
+                            && row["passed"] == true)
+                );
             }
             return;
         }
-        if let Some(decision)=decision {
+        if let Some(decision) = decision {
             request(router,&commands,Some(json!({"requestId":"decision-with-proof","teamId":team_id,"revision":latest["revision"],"command":{"kind":"answer","itemId":decision,"choiceId":"accept"}}))).await;
-            let accepted=wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete").await;
-            assert_eq!(accepted["inbox"].as_array().unwrap().iter().find(|item|item["id"]==decision).unwrap()["status"],"answered");
+            let accepted =
+                wait_team(router, &url, |team| team["tasks"][0]["state"] == "complete").await;
+            assert_eq!(
+                accepted["inbox"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["id"] == decision)
+                    .unwrap()["status"],
+                "answered"
+            );
             return;
         }
-        let acceptance=json!({"requestId":"accept-with-proof","teamId":team_id,"revision":latest["revision"],"command":{
+        let acceptance = json!({"requestId":"accept-with-proof","teamId":team_id,"revision":latest["revision"],"command":{
             "kind":"review_task","taskId":latest["tasks"][0]["id"],"entryId":latest["tasks"][0]["checkpoint"]["entryId"],"accepted":true
         }});
-        let receipt=request(router,&commands,Some(acceptance.clone())).await;
-        assert_eq!(request(router,&commands,Some(acceptance)).await,receipt,"acceptance retry must replay the same receipt");
-        let accepted=wait_team(router,&url,|team|team["tasks"][0]["state"]=="complete").await;
-        assert_eq!(accepted["tasks"][0]["reviews"][0]["accepted"],true);
+        let receipt = request(router, &commands, Some(acceptance.clone())).await;
+        assert_eq!(
+            request(router, &commands, Some(acceptance)).await,
+            receipt,
+            "acceptance retry must replay the same receipt"
+        );
+        let accepted =
+            wait_team(router, &url, |team| team["tasks"][0]["state"] == "complete").await;
+        assert_eq!(accepted["tasks"][0]["reviews"][0]["accepted"], true);
     }
 }
 
@@ -3009,8 +5898,10 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         .find(|t| t["id"] == "review")
         .unwrap()["spec"]
         .clone();
-    spec["limits"]["dailyTokens"]=json!(1_000_000);
-    for lane in spec["lanes"].as_array_mut().unwrap() { lane["dailyTokens"]=json!(200_000); }
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    for lane in spec["lanes"].as_array_mut().unwrap() {
+        lane["dailyTokens"] = json!(200_000);
+    }
     spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
     spec["source"] = json!({"kind":"goal","text":"Build a hello world page"});
     // The manager proposes an unassigned task. Enable pickup by the idle build lane.
@@ -3056,76 +5947,181 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             }
             assert_eq!(status, StatusCode::CONFLICT, "{body}");
             team = request(router, url, None).await["teams"][0].clone();
-            assert!(still_current(&team), "the command's target changed while it was resent: {team}");
+            assert!(
+                still_current(&team),
+                "the command's target changed while it was resent: {team}"
+            );
         }
         panic!("{request_id} was refused five times against the latest revision");
     }
     if root.join("planning-fail-case").exists() {
-        let stopped=wait_for(router,&url,|t|t["planningStopped"]==true && t["manager"]["status"]=="stopped").await;
-        assert_eq!(stopped["manager"]["status"],"stopped");
-        let failures=|t:&Value|t["channel"].as_array().unwrap().iter().filter(|row|row["from"]=="service" && row["text"].as_str().is_some_and(|text|text.contains("exited without proposing a plan"))).count();
-        assert_eq!(failures(&stopped),1);
+        let stopped = wait_for(router, &url, |t| {
+            t["planningStopped"] == true && t["manager"]["status"] == "stopped"
+        })
+        .await;
+        assert_eq!(stopped["manager"]["status"], "stopped");
+        let failures = |t: &Value| {
+            t["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    row["from"] == "service"
+                        && row["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("exited without proposing a plan"))
+                })
+                .count()
+        };
+        assert_eq!(failures(&stopped), 1);
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let again=request(router,&url,None).await["teams"][0].clone();
-        assert_eq!(failures(&again),1);
-        if root.join("manager-retry-case").exists() {fs::write(root.join("manager-retry-requested"),"1").unwrap();}
-        send_current(router,&url,&commands,again,json!({"kind":"retry_plan"}),"retry-plan",|t|t["planningStopped"]==true).await;
+        let again = request(router, &url, None).await["teams"][0].clone();
+        assert_eq!(failures(&again), 1);
         if root.join("manager-retry-case").exists() {
-            tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-retry-cli-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("retry Pi did not start");
-            let starting=request(router,&url,None).await["teams"][0].clone();
-            assert_eq!(starting["manager"]["status"],"working","manager status while the retried Pi process is running: {starting}");
-            fs::write(root.join("manager-retry-cli-release"),"1").unwrap();
-            tokio::time::timeout(Duration::from_secs(45),async {while !root.join("manager-retry-started").exists() {tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("retry plan did not start");
-            let active=request(router,&url,None).await["teams"][0].clone();
-            assert_eq!(active["manager"]["status"],"working","manager status during a retried plan: {active}");
-            fs::write(root.join("manager-retry-release"),"1").unwrap();
-            let planned=wait_for(router,&url,|team|team["state"]=="awaiting_approval" && team["plan"]["entryId"].is_string()).await;
-            assert_ne!(planned["planningStopped"],true);
+            fs::write(root.join("manager-retry-requested"), "1").unwrap();
+        }
+        send_current(
+            router,
+            &url,
+            &commands,
+            again,
+            json!({"kind":"retry_plan"}),
+            "retry-plan",
+            |t| t["planningStopped"] == true,
+        )
+        .await;
+        if root.join("manager-retry-case").exists() {
+            tokio::time::timeout(Duration::from_secs(45), async {
+                while !root.join("manager-retry-cli-started").exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("retry Pi did not start");
+            let starting = request(router, &url, None).await["teams"][0].clone();
+            assert_eq!(
+                starting["manager"]["status"], "working",
+                "manager status while the retried Pi process is running: {starting}"
+            );
+            fs::write(root.join("manager-retry-cli-release"), "1").unwrap();
+            tokio::time::timeout(Duration::from_secs(45), async {
+                while !root.join("manager-retry-started").exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("retry plan did not start");
+            let active = request(router, &url, None).await["teams"][0].clone();
+            assert_eq!(
+                active["manager"]["status"], "working",
+                "manager status during a retried plan: {active}"
+            );
+            fs::write(root.join("manager-retry-release"), "1").unwrap();
+            let planned = wait_for(router, &url, |team| {
+                team["state"] == "awaiting_approval" && team["plan"]["entryId"].is_string()
+            })
+            .await;
+            assert_ne!(planned["planningStopped"], true);
             return;
         }
 
-        let next=request(router,&url,None).await["teams"][0].clone();
-        assert_ne!(next["planningStopped"],true);
-        assert_eq!(next["planGeneration"],1);
+        let next = request(router, &url, None).await["teams"][0].clone();
+        assert_ne!(next["planningStopped"], true);
+        assert_eq!(next["planGeneration"], 1);
         return;
     }
     if root.join("planning-chat-case").exists() {
-        let mut sent=false;
+        let mut sent = false;
         for _ in 0..20 {
-            let board=request(router,&url,None).await;
-            let current=&board["teams"][0];
-            assert_eq!(current["state"],"planning","chat must arrive while the plan is pending: {current}");
+            let board = request(router, &url, None).await;
+            let current = &board["teams"][0];
+            assert_eq!(
+                current["state"], "planning",
+                "chat must arrive while the plan is pending: {current}"
+            );
             let (status,_) = call(router,&commands,Some(json!({"requestId":"early-chat","teamId":team,"revision":current["revision"],"command":{"kind":"message","to":"team","text":"Please keep me updated."}}))).await;
-            if status.is_success() {sent=true;break;}
-            assert_eq!(status,StatusCode::CONFLICT);
+            if status.is_success() {
+                sent = true;
+                break;
+            }
+            assert_eq!(status, StatusCode::CONFLICT);
         }
-        assert!(sent,"could not queue channel message during planning");
+        assert!(sent, "could not queue channel message during planning");
     }
     let plan = wait_for(router, &url, |t| t["state"] == "awaiting_approval").await;
-    assert_eq!(plan["id"], team, "the board shows the team this test created");
+    assert_eq!(
+        plan["id"], team,
+        "the board shows the team this test created"
+    );
     if root.join("planning-chat-case").exists() {
-        assert!(plan["channel"].as_array().unwrap().iter().any(|item|item["from"]=="human" && item["text"]=="Please keep me updated."));
+        assert!(
+            plan["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["from"] == "human" && item["text"] == "Please keep me updated.")
+        );
         assert!(plan["plan"]["entryId"].is_string());
-        assert!(root.join("planning-chat-release").exists(),"the test did not queue both mails before Pi started");
-        let history=request(router,&format!("/api/v1/projects/{}/sessions/{team}",project["id"].as_str().unwrap()),None).await;
-        let entries=history["entries"].as_array().unwrap();
-        let planned=entries.iter().position(|entry|entry["entry"]==plan["plan"]["entryId"]).expect("plan entry missing from Pi history");
-        if let Some(chat)=entries.iter().position(|entry|entry["delivery_key"].as_str().is_some_and(|key|key.starts_with("team-letter-"))) {
-            assert!(planned<chat,"the manager received channel chat before proposing the plan: {history}");
+        assert!(
+            root.join("planning-chat-release").exists(),
+            "the test did not queue both mails before Pi started"
+        );
+        let history = request(
+            router,
+            &format!(
+                "/api/v1/projects/{}/sessions/{team}",
+                project["id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .await;
+        let entries = history["entries"].as_array().unwrap();
+        let planned = entries
+            .iter()
+            .position(|entry| entry["entry"] == plan["plan"]["entryId"])
+            .expect("plan entry missing from Pi history");
+        if let Some(chat) = entries.iter().position(|entry| {
+            entry["delivery_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("team-letter-"))
+        }) {
+            assert!(
+                planned < chat,
+                "the manager received channel chat before proposing the plan: {history}"
+            );
         }
-
     }
-    let live = wait_for(router, &url, |t| t["channel"].as_array().unwrap().iter().any(|item|
-        item["streaming"] == true && item["text"] == "Sub" && item["from"] == t["manager"]["id"])).await;
-    assert!(live["channel"].as_array().unwrap().iter().any(|item| item["streaming"] == true && item["entryId"].is_null()));
+    let live = wait_for(router, &url, |t| {
+        t["channel"].as_array().unwrap().iter().any(|item| {
+            item["streaming"] == true && item["text"] == "Sub" && item["from"] == t["manager"]["id"]
+        })
+    })
+    .await;
+    assert!(
+        live["channel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["streaming"] == true && item["entryId"].is_null())
+    );
     fs::write(root.join("release-team-stream"), "go").unwrap();
     assert!(plan["lanes"][0]["session"].is_null());
     assert!(!folder.join("hello-world.html").exists());
     let task = plan["plan"]["proposedTasks"][0]["id"].as_str().unwrap();
     fs::write(root.join("approved-task"), task).unwrap();
     let plan_revision = plan["plan"]["revision"].clone();
-    send_current(router, &url, &commands, plan.clone(), json!({"kind":"approve_plan","planRevision":plan_revision}), "approve",
-        |latest| latest["plan"]["revision"] == plan_revision && latest["state"] == "awaiting_approval").await;
+    send_current(
+        router,
+        &url,
+        &commands,
+        plan.clone(),
+        json!({"kind":"approve_plan","planRevision":plan_revision}),
+        "approve",
+        |latest| {
+            latest["plan"]["revision"] == plan_revision && latest["state"] == "awaiting_approval"
+        },
+    )
+    .await;
     let ready = wait_for(router, &url, |t| {
         t["tasks"][0]["state"] == "ready_for_review"
     })
@@ -3145,16 +6141,31 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     );
     // An operator cannot accept the page until a committed checkpoint and proof exist.
     let entry = ready["tasks"][0]["checkpoint"]["entryId"].clone();
-    let (status,_) = call(router,&commands,Some(json!({"requestId":"review","teamId":team,"revision":ready["revision"],"command":
-        {"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}}))).await;
-    assert_eq!(status,StatusCode::CONFLICT);
+    let (status, _) = call(
+        router,
+        &commands,
+        Some(
+            json!({"requestId":"review","teamId":team,"revision":ready["revision"],"command":
+        {"kind":"review_task","taskId":task,"entryId":entry,"accepted":true}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let finished = ready;
     let manager = finished["manager"]["id"].as_str().unwrap();
     let lane = finished["lanes"][0]["session"]["id"].as_str().unwrap();
     for session in [manager, lane] {
-        assert!(finished["channel"].as_array().unwrap().iter().any(|item|
-            item["from"] == session && item["text"] == "Submitted." && item["entryId"].is_string()),
-            "the actual Pi reply from {session} must appear in the team channel: {}", finished["channel"]);
+        assert!(
+            finished["channel"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["from"] == session
+                    && item["text"] == "Submitted."
+                    && item["entryId"].is_string()),
+            "the actual Pi reply from {session} must appear in the team channel: {}",
+            finished["channel"]
+        );
     }
 }
 
@@ -3168,23 +6179,40 @@ impl hyper::body::Body for DelayedTeamReply {
     type Data = axum::body::Bytes;
     type Error = std::convert::Infallible;
 
-    fn poll_frame(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         use std::{future::Future, task::Poll};
-        let chunk = |text, reason| json!({"id":"fixture","object":"chat.completion.chunk","created":1,
-            "model":"fixture-chat","choices":[{"index":0,"delta":{"content":text},"finish_reason":reason}]});
+        let chunk = |text, reason| {
+            json!({"id":"fixture","object":"chat.completion.chunk","created":1,
+            "model":"fixture-chat","choices":[{"index":0,"delta":{"content":text},"finish_reason":reason}]})
+        };
         if self.stage == 0 {
             self.stage = 1;
-            return Poll::Ready(Some(Ok(hyper::body::Frame::data(format!("data: {}\n\n", chunk("Sub", Value::Null)).into()))));
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data(
+                format!("data: {}\n\n", chunk("Sub", Value::Null)).into(),
+            ))));
         }
         if self.stage == 1 && self.release.exists() {
             self.stage = 2;
             let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat",
                 "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
-            return Poll::Ready(Some(Ok(hyper::body::Frame::data(format!("data: {}\n\ndata: {done}\n\ndata: [DONE]\n\n", chunk("mitted.", Value::Null)).into()))));
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data(
+                format!(
+                    "data: {}\n\ndata: {done}\n\ndata: [DONE]\n\n",
+                    chunk("mitted.", Value::Null)
+                )
+                .into(),
+            ))));
         }
-        if self.stage == 2 { return Poll::Ready(None); }
+        if self.stage == 2 {
+            return Poll::Ready(None);
+        }
         if self.timer.as_mut().poll(cx).is_ready() {
-            self.timer.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(25));
+            self.timer
+                .as_mut()
+                .reset(tokio::time::Instant::now() + Duration::from_millis(25));
             cx.waker().wake_by_ref();
         }
         Poll::Pending
@@ -3192,16 +6220,30 @@ impl hyper::body::Body for DelayedTeamReply {
 }
 
 fn delayed_team_reply(release: std::path::PathBuf) -> axum::response::Response {
-    axum::http::Response::builder().header("content-type", "text/event-stream")
-        .body(Body::new(DelayedTeamReply { stage: 0, release, timer: Box::pin(tokio::time::sleep(Duration::from_millis(25))) })).unwrap()
+    axum::http::Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::new(DelayedTeamReply {
+            stage: 0,
+            release,
+            timer: Box::pin(tokio::time::sleep(Duration::from_millis(25))),
+        }))
+        .unwrap()
 }
 
-fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Value)>, &'static str) {
-    let start = messages.iter().rposition(|message| {
-        message["role"] == "user" && message["content"].to_string().contains("WF_")
-    }).expect("fixture turn marker");
+fn assignment_fixture_response(
+    messages: &[Value],
+) -> (Option<(&'static str, Value)>, &'static str) {
+    let start = messages
+        .iter()
+        .rposition(|message| {
+            message["role"] == "user" && message["content"].to_string().contains("WF_")
+        })
+        .expect("fixture turn marker");
     let input = messages[start]["content"].to_string();
-    let tools = messages[start + 1..].iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>();
+    let tools = messages[start + 1..]
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
     let action = |name, args| (Some((name, args)), "");
     let answer = |text| (None, text);
     if input.contains("WF_REVIEWER_READY") {
@@ -3216,10 +6258,16 @@ fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Val
             [roster] => {
                 assert!(roster["content"].to_string().contains("Existing worker"));
                 assert!(roster["content"].to_string().contains("Existing reviewer"));
-                action("assign_session", json!({"to":"Existing worker","sandbox_checks":true,
-                    "message":"WF_WORK Build the base feature with its required heading and check it."}))
+                action(
+                    "assign_session",
+                    json!({"to":"Existing worker","sandbox_checks":true,
+                    "message":"WF_WORK Build the base feature with its required heading and check it."}),
+                )
             }
-            [_, _] => action("bash", json!({"command":"until grep -qx go boundary.txt; do sleep 0.1; done; printf WF_MANAGER_BOUNDARY"})),
+            [_, _] => action(
+                "bash",
+                json!({"command":"until grep -qx go boundary.txt; do sleep 0.1; done; printf WF_MANAGER_BOUNDARY"}),
+            ),
             _ => answer("Assigned the existing worker."),
         };
     }
@@ -3237,32 +6285,55 @@ fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Val
         let repair = input.contains("WF_REPAIR ");
         return match tools.len() {
             0 => {
-                let content = if repair { "base\nrequired-heading\n" } else { "base\n" };
+                let content = if repair {
+                    "base\nrequired-heading\n"
+                } else {
+                    "base\n"
+                };
                 action("write", json!({"path":"feature.txt","content":content}))
             }
             1 => {
-                let command = if repair { "sh check.sh && grep -qx required-heading feature.txt" } else { "sh check.sh" };
+                let command = if repair {
+                    "sh check.sh && grep -qx required-heading feature.txt"
+                } else {
+                    "sh check.sh"
+                };
                 action("bash", json!({"command":command}))
             }
             _ => {
-                assert!(tools[1]["content"].to_string().contains("BASIC_PASS"), "{tools:?}");
-                if repair {answer("WF_WORKER_RESULT The corrected local check passed.")}
-                else {answer("WF_WORKER_RESULT The initial local check passed.")}
+                assert!(
+                    tools[1]["content"].to_string().contains("BASIC_PASS"),
+                    "{tools:?}"
+                );
+                if repair {
+                    answer("WF_WORKER_RESULT The corrected local check passed.")
+                } else {
+                    answer("WF_WORKER_RESULT The initial local check passed.")
+                }
             }
         };
     }
     if input.contains("WF_WORKER_RESULT") {
-        return match (input.contains("initial local check"),tools.len()) {
-            (true,0) => action("bash",json!({"command":"grep -qx base feature.txt && printf WF_SCOPE_PRESERVED"})),
-            (true,1) | (false,0) => action("review_assignment", json!({"to":"Existing reviewer",
-                "message":"WF_REVIEW Independently check whether feature.txt contains the required heading."})),
+        return match (input.contains("initial local check"), tools.len()) {
+            (true, 0) => action(
+                "bash",
+                json!({"command":"grep -qx base feature.txt && printf WF_SCOPE_PRESERVED"}),
+            ),
+            (true, 1) | (false, 0) => action(
+                "review_assignment",
+                json!({"to":"Existing reviewer",
+                "message":"WF_REVIEW Independently check whether feature.txt contains the required heading."}),
+            ),
             _ => answer("Waiting for independent review."),
         };
     }
     if input.contains("WF_REJECTED") && tools.is_empty() {
-        return action("return_assignment", json!({
-            "message":"WF_REPAIR Add the required heading, then run both the existing check and the heading check."
-        }));
+        return action(
+            "return_assignment",
+            json!({
+                "message":"WF_REPAIR Add the required heading, then run both the existing check and the heading check."
+            }),
+        );
     }
     if input.contains("WF_APPROVED") {
         return answer("The existing reviewer approved the corrected feature.");
@@ -3270,29 +6341,69 @@ fn assignment_fixture_response(messages: &[Value]) -> (Option<(&'static str, Val
     answer("Waiting for the next result.")
 }
 
-async fn assignment_fixture(router: &Router, root: &std::path::Path, entered: &tokio::sync::Notify, release: &tokio::sync::Notify) {
+async fn assignment_fixture(
+    router: &Router,
+    root: &std::path::Path,
+    entered: &tokio::sync::Notify,
+    release: &tokio::sync::Notify,
+) {
     let folder = root.join("assigned-project");
     fs::create_dir(&folder).unwrap();
-    fs::write(folder.join("check.sh"), "grep -qx base feature.txt && printf BASIC_PASS").unwrap();
+    fs::write(
+        folder.join("check.sh"),
+        "grep -qx base feature.txt && printf BASIC_PASS",
+    )
+    .unwrap();
     fs::write(folder.join("boundary.txt"), "wait\n").unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
     let project = project["id"].as_str().unwrap();
-    let manager = request(router, "/api/chats", Some(json!({"project_id":project,"model":"GPT"}))).await;
+    let manager = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"GPT"})),
+    )
+    .await;
     let manager = manager["id"].as_str().unwrap();
-    let worker = request(router, "/api/chats", Some(json!({"project_id":project,"model":"Claude"}))).await;
+    let worker = request(
+        router,
+        "/api/chats",
+        Some(json!({"project_id":project,"model":"Claude"})),
+    )
+    .await;
     let worker = worker["id"].as_str().unwrap();
-    for (id, role) in [(manager,"Manager"), (worker,"Lane")] {
-        request(router, &format!("/api/chats/{id}"), Some(json!({"action":"role","role":role}))).await;
+    for (id, role) in [(manager, "Manager"), (worker, "Lane")] {
+        request(
+            router,
+            &format!("/api/chats/{id}"),
+            Some(json!({"action":"role","role":role})),
+        )
+        .await;
     }
-    request(router, &format!("/api/chats/{worker}"), Some(json!({"action":"rename","title":"Existing worker"}))).await;
-    let reviewer = request(router, &format!("/api/chats/{manager}/agents"), Some(json!({
-        "name":"Existing reviewer","kind":"reviewer","brief":"WF_BOOT","model":"GPT"
-    }))).await;
+    request(
+        router,
+        &format!("/api/chats/{worker}"),
+        Some(json!({"action":"rename","title":"Existing worker"})),
+    )
+    .await;
+    let reviewer = request(
+        router,
+        &format!("/api/chats/{manager}/agents"),
+        Some(json!({
+            "name":"Existing reviewer","kind":"reviewer","brief":"WF_BOOT","model":"GPT"
+        })),
+    )
+    .await;
     let reviewer = reviewer["chat_id"].as_str().unwrap();
     let session = |id: &str| format!("/api/v1/projects/{project}/sessions/{id}");
-    let has_assistant = |history: &Value, text: &str| history["entries"].as_array().unwrap()
-        .iter().any(|row| row["role"] == "assistant" && row["text"].as_str().is_some_and(|s| s.contains(text)));
-    if tokio::time::timeout(Duration::from_secs(90), entered.notified()).await.is_err() {
+    let has_assistant = |history: &Value, text: &str| {
+        history["entries"].as_array().unwrap().iter().any(|row| {
+            row["role"] == "assistant" && row["text"].as_str().is_some_and(|s| s.contains(text))
+        })
+    };
+    if tokio::time::timeout(Duration::from_secs(90), entered.notified())
+        .await
+        .is_err()
+    {
         let manager = request(router, &session(manager), None).await;
         let reviewer = request(router, &session(reviewer), None).await;
         panic!("Reviewer setup did not reach the Manager: {manager}; {reviewer}");
@@ -3302,7 +6413,13 @@ async fn assignment_fixture(router: &Router, root: &std::path::Path, entered: &t
         "delivery":"direct","auto":true,"manual":false
     }))).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(response["error"].as_str().unwrap().contains("handling a background delivery"), "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("handling a background delivery"),
+        "{response}"
+    );
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
@@ -3312,7 +6429,9 @@ async fn assignment_fixture(router: &Router, root: &std::path::Path, entered: &t
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("reviewer setup did not settle");
+    })
+    .await
+    .expect("reviewer setup did not settle");
     request(router, &format!("/api/chats/{manager}/messages"), Some(json!({
         "text":"WF_MANAGER Assign the existing worker, have the existing reviewer inspect the result, and correct any defect.",
         "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
@@ -3322,59 +6441,101 @@ async fn assignment_fixture(router: &Router, root: &std::path::Path, entered: &t
     let shutdown_ready = root.join("worker-shutdown-ready");
     let shutdown_go = root.join("worker-shutdown-go");
     let mail = tiller_native_sessions::Registry::at(&root.join("tiller-state"))
-        .directory(manager).unwrap().join("mail");
+        .directory(manager)
+        .unwrap()
+        .join("mail");
     let mut manager_at_boundary = false;
     let mut result_arrived = false;
     let loop_result = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let manager_history = request(router, &session(manager), None).await;
-            manager_at_boundary |= manager_history["owner"]["active_tools"].as_array().is_some_and(|tools|
-                tools.iter().any(|tool| tool["name"] == "bash"));
+            manager_at_boundary |= manager_history["owner"]["active_tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"));
             let worker_history = request(router, &session(worker), None).await;
             for edit in worker_history["approvals"].as_array().unwrap() {
                 let id = edit["id"].as_str().unwrap();
                 if manager_at_boundary && approved.insert(id.to_owned()) {
                     assert_eq!(edit["path"], "feature.txt");
-                    request(router, &format!("{}/edits/{id}",session(worker)), Some(json!({
-                        "approved":true,"epoch":edit["epoch"]
-                    }))).await;
+                    request(
+                        router,
+                        &format!("{}/edits/{id}", session(worker)),
+                        Some(json!({
+                            "approved":true,"epoch":edit["epoch"]
+                        })),
+                    )
+                    .await;
                 }
             }
-            if !result_arrived && fs::read_dir(&mail).unwrap().flatten().any(|entry|
-                entry.file_name().to_string_lossy().starts_with("result:") && entry.path().extension().is_some_and(|ext|ext=="json")) {
-                assert!(manager_history["owner"]["active_tools"].as_array().is_some_and(|tools|
-                    tools.iter().any(|tool| tool["name"] == "bash")), "{manager_history}");
+            if !result_arrived
+                && fs::read_dir(&mail).unwrap().flatten().any(|entry| {
+                    entry.file_name().to_string_lossy().starts_with("result:")
+                        && entry.path().extension().is_some_and(|ext| ext == "json")
+                })
+            {
+                assert!(
+                    manager_history["owner"]["active_tools"]
+                        .as_array()
+                        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash")),
+                    "{manager_history}"
+                );
                 result_arrived = true;
                 fs::write(folder.join("boundary.txt"), "go\n").unwrap();
             }
-            if has_assistant(&manager_history,"Assigned the existing worker.") && result_arrived {
+            if has_assistant(&manager_history, "Assigned the existing worker.") && result_arrived {
                 panic!("The worker result waited for the Manager to settle: {manager_history}");
             }
-            if shutdown_ready.exists() && !shutdown_go.exists()
-                && manager_history["entries"].as_array().unwrap().iter()
+            if shutdown_ready.exists()
+                && !shutdown_go.exists()
+                && manager_history["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
                     .any(|entry| entry["tool"] == "return_assignment" && entry["error"] == false)
             {
-                fs::write(&shutdown_go,"release former writer").unwrap();
+                fs::write(&shutdown_go, "release former writer").unwrap();
             }
-            if has_assistant(&manager_history,"The existing reviewer approved the corrected feature.") {
+            if has_assistant(
+                &manager_history,
+                "The existing reviewer approved the corrected feature.",
+            ) {
                 break;
             }
             last = json!({"manager":manager_history,"worker":worker_history});
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await;
-    assert!(loop_result.is_ok(), "correction loop did not finish: {last}");
+    })
+    .await;
+    assert!(
+        loop_result.is_ok(),
+        "correction loop did not finish: {last}"
+    );
     assert!(manager_at_boundary && result_arrived);
     let manager_history = request(router, &session(manager), None).await;
-    assert!(manager_history["entries"].as_array().unwrap().iter().any(|row|
-        row["tool"] == "bash" && row["error"] == false
-            && row["text"].as_str().is_some_and(|text|text.contains("WF_SCOPE_PRESERVED"))), "{manager_history}");
-    assert!(shutdown_go.exists(),"the correction did not exercise a closing owner");
+    assert!(
+        manager_history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["tool"] == "bash"
+                && row["error"] == false
+                && row["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("WF_SCOPE_PRESERVED"))),
+        "{manager_history}"
+    );
+    assert!(
+        shutdown_go.exists(),
+        "the correction did not exercise a closing owner"
+    );
     let reviewer_history = request(router, &session(reviewer), None).await;
     assert!(has_assistant(&reviewer_history, "WF_REJECTED"));
     assert!(has_assistant(&reviewer_history, "WF_APPROVED"));
     assert_eq!(approved.len(), 2);
-    assert_eq!(fs::read_to_string(folder.join("feature.txt")).unwrap(), "base\nrequired-heading\n");
+    assert_eq!(
+        fs::read_to_string(folder.join("feature.txt")).unwrap(),
+        "base\nrequired-heading\n"
+    );
     let workbench = request(router, "/api/state", None).await;
     assert!(workbench["runs"].as_array().unwrap().is_empty());
 }
@@ -4008,28 +7169,64 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert_eq!(conversation["runId"], id);
     assert_eq!(conversation["chatId"], run["chatId"]);
     let state = request(&router, "/api/state", None).await;
-    let own: Vec<Value> = state["chats"].as_array().unwrap().iter()
-        .find(|c| c["id"] == run["chatId"]).unwrap()["messages"].as_array().unwrap().iter()
-        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]})).collect();
-    let read: Vec<Value> = conversation["messages"].as_array().unwrap().iter()
-        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]})).collect();
+    let own: Vec<Value> = state["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == run["chatId"])
+        .unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]}))
+        .collect();
+    let read: Vec<Value> = conversation["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| json!({"speaker": m["speaker"], "text": m["text"]}))
+        .collect();
     assert!(!own.is_empty());
     assert_eq!(read, own, "the conversation is exactly the run's own chat");
-    let other = request(&router, &format!("{runs}/{consultation_id}/conversation"), None).await;
+    let other = request(
+        &router,
+        &format!("{runs}/{consultation_id}/conversation"),
+        None,
+    )
+    .await;
     assert_ne!(other["chatId"], conversation["chatId"]);
     assert_ne!(other["messages"], conversation["messages"]);
     assert_eq!(conversation["patch"], ready["patch"]);
     assert!(conversation["model"].is_string());
     // Audit 4a4824d #13: the conversation names the model the run itself used, as the engine recorded it on the run.
-    let recorded = state["runs"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+    let recorded = state["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
     assert_eq!(conversation["runModel"], recorded["model"]);
-    assert_eq!(conversation["fallbackFrom"], recorded.get("fallback_from").cloned().unwrap_or(Value::Null));
+    assert_eq!(
+        conversation["fallbackFrom"],
+        recorded
+            .get("fallback_from")
+            .cloned()
+            .unwrap_or(Value::Null)
+    );
     let patch = conversation["patch"].as_str().unwrap();
     for line in PAGE.lines() {
-        assert!(patch.lines().any(|l| l == format!("+{line}")), "the applied file line {line:?} is not in the run's patch");
+        assert!(
+            patch.lines().any(|l| l == format!("+{line}")),
+            "the applied file line {line:?} is not in the run's patch"
+        );
     }
     let unknown = call(&router, &format!("{runs}/no-such-run/conversation"), None).await;
-    assert_eq!(unknown.0, StatusCode::NOT_FOUND, "an unknown run is not an empty conversation: {}", unknown.1);
+    assert_eq!(
+        unknown.0,
+        StatusCode::NOT_FOUND,
+        "an unknown run is not an empty conversation: {}",
+        unknown.1
+    );
 
     let reviewed=request(&router,&runs,Some(json!({"task":"Independent receipt fixture","model":"GPT","review_model":"GPT","delivery":"review"}))).await;
     let reviewed = wait_run(
@@ -4040,8 +7237,19 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     .await;
     let receipt = &reviewed["review_receipt"];
     // The board's solo row carries the automatic review's verdict, so the task can say whether it passed.
-    let board = request(&router, &format!("/api/v1/projects/{project_id}/teams"), None).await;
-    let row = board["soloTasks"].as_array().unwrap().iter().find(|t| t["id"] == reviewed["id"]).unwrap().clone();
+    let board = request(
+        &router,
+        &format!("/api/v1/projects/{project_id}/teams"),
+        None,
+    )
+    .await;
+    let row = board["soloTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == reviewed["id"])
+        .unwrap()
+        .clone();
     assert_eq!(row["review"], "Passed");
     assert_eq!(
         receipt["session_id"].as_str().unwrap(),
@@ -5109,7 +8317,8 @@ async fn managed_terminal_and_desktop_share_native_history() {
     .unwrap()
     .with_pi(pi);
     let mut terminal = engine
-        .terminal_session_resolved(&cwd, id, "GPT", true, None).await
+        .terminal_session_resolved(&cwd, id, "GPT", true, None)
+        .await
         .unwrap();
     let mut child = terminal
         .args(["--mode", "rpc"])
@@ -5413,7 +8622,8 @@ async fn native_task_wake_crosses_between_terminal_and_desktop_in_both_direction
         let native = format!("/api/v1/projects/{project}/sessions/{id}");
         let start_terminal = || async {
             let mut cmd = engine
-                .terminal_session_resolved(&cwd, id, "GPT", true, None).await
+                .terminal_session_resolved(&cwd, id, "GPT", true, None)
+                .await
                 .unwrap();
             cmd.args(["--mode", "rpc"])
                 .stdin(Stdio::piped())
@@ -5742,7 +8952,7 @@ fn managed_pi_lifecycle_preserves_order_across_compaction_stop_retry_and_takeove
 async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     let cwd = root.join("compaction-project");
     fs::create_dir(&cwd).unwrap();
-    fs::write(cwd.join("retry.txt"),"wait\n").unwrap();
+    fs::write(cwd.join("retry.txt"), "wait\n").unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":cwd}))).await;
     let project = project["id"].as_str().unwrap();
     let mut options = request(router, "/api/settings/pi/runtime", None).await["overrides"].clone();
@@ -5794,8 +9004,7 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
         loop {
             let entries = registry.entries(id).unwrap();
             if entries.iter().any(|e| e["type"] == "compaction") {
-                let evidence =
-                    fs::read_to_string(state.join("activity.jsonl")).unwrap();
+                let evidence = fs::read_to_string(state.join("activity.jsonl")).unwrap();
                 if evidence
                     .lines()
                     .filter(|l| l.contains("lifecycle_checkpoint") && l.contains(id))
@@ -5814,120 +9023,240 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(after["jobs"][0]["id"], original);
     let compacted = registry.entries(id).unwrap();
-    let compact_entry = compacted.iter().find(|entry| entry["type"] == "compaction").unwrap();
-    assert!(compact_entry["summary"].as_str().is_some_and(|text| text.contains("Compacted fixture")), "{compact_entry}");
-    let prior_users = compacted.iter().filter(|entry| entry["message"]["role"] == "user")
-        .map(|entry| entry["id"].clone()).collect::<Vec<_>>();
-    assert_eq!(prior_users.len(),2);
+    let compact_entry = compacted
+        .iter()
+        .find(|entry| entry["type"] == "compaction")
+        .unwrap();
+    assert!(
+        compact_entry["summary"]
+            .as_str()
+            .is_some_and(|text| text.contains("Compacted fixture")),
+        "{compact_entry}"
+    );
+    let prior_users = compacted
+        .iter()
+        .filter(|entry| entry["message"]["role"] == "user")
+        .map(|entry| entry["id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(prior_users.len(), 2);
     let live = format!("/api/v1/projects/{project}/sessions/{id}");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&live,None).await;
-            let workspace = request(router,"/api/state",None).await;
-            if history["owner"].is_null() && workspace["chats"].as_array().unwrap().iter()
-                .any(|chat| chat["id"]==id && chat["busy"]==false) {
+            let history = request(router, &live, None).await;
+            let workspace = request(router, "/api/state", None).await;
+            if history["owner"].is_null()
+                && workspace["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|chat| chat["id"] == id && chat["busy"] == false)
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("Pi did not release the compaction writer");
-    request(router,&format!("/api/chats/{id}/messages"),Some(json!({
-        "text":"Read the compacted fixture.","chat_model":"GPT","run_model":"GPT",
-        "mode":"Build","delivery":"direct","auto":true,"manual":false
-    }))).await;
+    })
+    .await
+    .expect("Pi did not release the compaction writer");
+    request(
+        router,
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({
+            "text":"Read the compacted fixture.","chat_model":"GPT","run_model":"GPT",
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        })),
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let history = request(router,&live,None).await;
-            let workspace = request(router,"/api/state",None).await;
-            if history["entries"].as_array().unwrap().iter().any(|entry|entry["text"]=="Resumed the compacted conversation.")
-                && workspace["chats"].as_array().unwrap().iter().any(|chat|chat["id"]==id && chat["busy"]==false) {
-                let users = registry.entries(id).unwrap().into_iter()
-                    .filter(|entry| entry["message"]["role"]=="user")
-                    .map(|entry| entry["id"].clone()).collect::<Vec<_>>();
-                assert_eq!(&users[..2],prior_users.as_slice());
-                assert_eq!(users.len(),3);
+            let history = request(router, &live, None).await;
+            let workspace = request(router, "/api/state", None).await;
+            if history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["text"] == "Resumed the compacted conversation.")
+                && workspace["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|chat| chat["id"] == id && chat["busy"] == false)
+            {
+                let users = registry
+                    .entries(id)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|entry| entry["message"]["role"] == "user")
+                    .map(|entry| entry["id"].clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(&users[..2], prior_users.as_slice());
+                assert_eq!(users.len(), 3);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("Pi did not resume the compacted history");
+    })
+    .await
+    .expect("Pi did not resume the compacted history");
 
     let messages = format!("/api/chats/{id}/messages");
     let prompt = "Run the stop and retry fixture.";
-    request(router,&messages,Some(json!({
-        "text":prompt,"chat_model":"GPT","run_model":"GPT",
-        "mode":"Build","delivery":"direct","auto":true,"manual":false
-    }))).await;
+    request(
+        router,
+        &messages,
+        Some(json!({
+            "text":prompt,"chat_model":"GPT","run_model":"GPT",
+            "mode":"Build","delivery":"direct","auto":true,"manual":false
+        })),
+    )
+    .await;
     let old_epoch = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&live,None).await;
-            if history["owner"]["active_tools"].as_array().is_some_and(|tools|
-                tools.iter().any(|tool|tool["name"]=="bash")) {
+            let history = request(router, &live, None).await;
+            if history["owner"]["active_tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"))
+            {
                 break history["owner"]["epoch"].clone();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("Pi did not start the command to stop");
+    })
+    .await
+    .expect("Pi did not start the command to stop");
     let stop = format!("{live}/stop");
-    assert_eq!(request(router,&stop,Some(json!({"epoch":old_epoch}))).await["requested"],true);
+    assert_eq!(
+        request(router, &stop, Some(json!({"epoch":old_epoch}))).await["requested"],
+        true
+    );
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&live,None).await;
-            let workspace = request(router,"/api/state",None).await;
-            if history["owner"].is_null() && workspace["chats"].as_array().unwrap().iter()
-                .any(|chat|chat["id"]==id && chat["busy"]==false) {
+            let history = request(router, &live, None).await;
+            let workspace = request(router, "/api/state", None).await;
+            if history["owner"].is_null()
+                && workspace["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|chat| chat["id"] == id && chat["busy"] == false)
+            {
                 let results = history["entries"].as_array().unwrap();
-                assert!(results.iter().any(|entry|entry["tool"]=="bash" && entry["error"]==true),"{history}");
-                assert!(!results.iter().any(|entry|entry["text"]=="The retried command completed."),"{history}");
+                assert!(
+                    results
+                        .iter()
+                        .any(|entry| entry["tool"] == "bash" && entry["error"] == true),
+                    "{history}"
+                );
+                assert!(
+                    !results
+                        .iter()
+                        .any(|entry| entry["text"] == "The retried command completed."),
+                    "{history}"
+                );
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("The stopped command did not release its writer");
-    request(router,&format!("/api/chats/{id}/reply"),Some(json!({"action":"retry","model":"GPT"}))).await;
+    })
+    .await
+    .expect("The stopped command did not release its writer");
+    request(
+        router,
+        &format!("/api/chats/{id}/reply"),
+        Some(json!({"action":"retry","model":"GPT"})),
+    )
+    .await;
     let retry_epoch = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&live,None).await;
-            if history["owner"]["active_tools"].as_array().is_some_and(|tools|
-                tools.iter().any(|tool|tool["name"]=="bash")) {
-                assert_ne!(history["owner"]["epoch"],old_epoch);
+            let history = request(router, &live, None).await;
+            if history["owner"]["active_tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"))
+            {
+                assert_ne!(history["owner"]["epoch"], old_epoch);
                 break history["owner"]["epoch"].as_str().unwrap().to_owned();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("Pi did not start the retried command");
-    assert_eq!(call(router,&stop,Some(json!({"epoch":old_epoch}))).await.0,StatusCode::CONFLICT);
-    registry.request_release(id,&retry_epoch,"terminal").unwrap();
-    let owner = registry.owner(id).unwrap().expect("The working desktop still owns Pi");
-    assert_eq!(owner["epoch"],retry_epoch);
-    fs::write(cwd.join("retry.txt"),"go\n").unwrap();
+    })
+    .await
+    .expect("Pi did not start the retried command");
+    assert_eq!(
+        call(router, &stop, Some(json!({"epoch":old_epoch})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    registry
+        .request_release(id, &retry_epoch, "terminal")
+        .unwrap();
+    let owner = registry
+        .owner(id)
+        .unwrap()
+        .expect("The working desktop still owns Pi");
+    assert_eq!(owner["epoch"], retry_epoch);
+    fs::write(cwd.join("retry.txt"), "go\n").unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let history = request(router,&live,None).await;
+            let history = request(router, &live, None).await;
             let entries = history["entries"].as_array().unwrap();
-            if history["owner"].is_null() && entries.iter().any(|entry|entry["text"]=="The retried command completed.") {
-                let commands = entries.iter().filter(|entry|entry["tool"]=="bash")
-                    .map(|entry|entry["error"].clone()).collect::<Vec<_>>();
-                assert_eq!(commands,[json!(true),json!(false)],"{history}");
-                assert_eq!(entries.iter().filter(|entry|entry["text"].as_str()
-                    .is_some_and(|text|text.contains("FIXTURE_BASH_COMPLETED"))).count(),1);
+            if history["owner"].is_null()
+                && entries
+                    .iter()
+                    .any(|entry| entry["text"] == "The retried command completed.")
+            {
+                let commands = entries
+                    .iter()
+                    .filter(|entry| entry["tool"] == "bash")
+                    .map(|entry| entry["error"].clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(commands, [json!(true), json!(false)], "{history}");
+                assert_eq!(
+                    entries
+                        .iter()
+                        .filter(|entry| entry["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("FIXTURE_BASH_COMPLETED")))
+                        .count(),
+                    1
+                );
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("The retried command did not finish");
+    })
+    .await
+    .expect("The retried command did not finish");
     let before_takeover = registry.entries(id).unwrap();
     let mut installed = tiller_desktop::install_pi(&state).unwrap();
     installed.claude_bridge = root.join("fixture-provider.mjs");
     let engine = tiller_providers::Engine::new(
-        state,tiller_server::claude_executable(),installed.claude_bridge.clone()
-    ).unwrap().with_pi(installed);
-    let terminal = engine.terminal_session_resolved(&cwd,id,"GPT",true,None).await.unwrap();
-    assert_terminal_takeover(terminal,router,&live,&retry_epoch).await;
+        state,
+        tiller_server::claude_executable(),
+        installed.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(installed);
+    let terminal = engine
+        .terminal_session_resolved(&cwd, id, "GPT", true, None)
+        .await
+        .unwrap();
+    assert_terminal_takeover(terminal, router, &live, &retry_epoch).await;
     let after_takeover = registry.entries(id).unwrap();
-    assert_eq!(&after_takeover[..before_takeover.len()],before_takeover.as_slice());
-    assert_eq!(after_takeover.iter().filter(|entry|entry["message"]["role"]=="user"
-        && entry["message"]["content"].to_string().contains("Continue after taking ownership")).count(),1);
+    assert_eq!(
+        &after_takeover[..before_takeover.len()],
+        before_takeover.as_slice()
+    );
+    assert_eq!(
+        after_takeover
+            .iter()
+            .filter(|entry| entry["message"]["role"] == "user"
+                && entry["message"]["content"]
+                    .to_string()
+                    .contains("Continue after taking ownership"))
+            .count(),
+        1
+    );
 }
 
 async fn terminal_live_fixture(root: &std::path::Path, router: &Router, pi: &PiRuntime) {
@@ -5937,181 +9266,488 @@ async fn terminal_live_fixture(root: &std::path::Path, router: &Router, pi: &PiR
     }
 }
 
-async fn terminal_live_case(root: &std::path::Path, router: &Router, pi: &PiRuntime, model: &str, interactive: bool) {
+async fn terminal_live_case(
+    root: &std::path::Path,
+    router: &Router,
+    pi: &PiRuntime,
+    model: &str,
+    interactive: bool,
+) {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
-    let folder=root.join(format!("terminal-live-project-{model}-{interactive}"));
+    let folder = root.join(format!("terminal-live-project-{model}-{interactive}"));
     fs::create_dir(&folder).unwrap();
-    let project=request(router,"/api/projects",Some(json!({"path":folder}))).await;
-    let project=project["id"].as_str().unwrap();
-    let (chat_id,run_id)=if model=="GPT" && !interactive {
-        let started=request(router,&format!("/api/projects/{project}/runs"),Some(json!({"task":"Seed the terminal fixture","model":model,"permission":"allow_all"}))).await;
-        let run=started["runId"].as_str().unwrap().to_owned();
-        let chat=started["chatId"].as_str().unwrap().to_owned();
-        tokio::time::timeout(Duration::from_secs(60),async {loop {
-            let workbench=request(router,"/api/state",None).await;
-            let row=workbench["runs"].as_array().unwrap().iter().find(|row|row["id"]==run).unwrap();
-            if !matches!(row["status"].as_str(),Some("Queued"|"Running"|"Checking")) {break;}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }}).await.expect("the initial project run did not settle");
-        (chat,Some(run))
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project = project["id"].as_str().unwrap();
+    let (chat_id, run_id) = if model == "GPT" && !interactive {
+        let started = request(
+            router,
+            &format!("/api/projects/{project}/runs"),
+            Some(
+                json!({"task":"Seed the terminal fixture","model":model,"permission":"allow_all"}),
+            ),
+        )
+        .await;
+        let run = started["runId"].as_str().unwrap().to_owned();
+        let chat = started["chatId"].as_str().unwrap().to_owned();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let workbench = request(router, "/api/state", None).await;
+                let row = workbench["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == run)
+                    .unwrap();
+                if !matches!(
+                    row["status"].as_str(),
+                    Some("Queued" | "Running" | "Checking")
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the initial project run did not settle");
+        (chat, Some(run))
     } else {
-        let chat=request(router,"/api/chats",Some(json!({"project_id":project,"model":model}))).await;
-        (chat["id"].as_str().unwrap().to_owned(),None)
+        let chat = request(
+            router,
+            "/api/chats",
+            Some(json!({"project_id":project,"model":model})),
+        )
+        .await;
+        (chat["id"].as_str().unwrap().to_owned(), None)
     };
-    let id=chat_id.as_str();
-    let engine=tiller_providers::Engine::new(root.join("tiller-state"),tiller_server::claude_executable(),pi.claude_bridge.clone()).unwrap()
-        .with_pi(PiRuntime{node:pi.node.clone(),cli:pi.cli.clone(),sdk:pi.sdk.clone(),claude_bridge:pi.claude_bridge.clone()});
+    let id = chat_id.as_str();
+    let engine = tiller_providers::Engine::new(
+        root.join("tiller-state"),
+        tiller_server::claude_executable(),
+        pi.claude_bridge.clone(),
+    )
+    .unwrap()
+    .with_pi(PiRuntime {
+        node: pi.node.clone(),
+        cli: pi.cli.clone(),
+        sdk: pi.sdk.clone(),
+        claude_bridge: pi.claude_bridge.clone(),
+    });
     fs::write(root.join("tiller-state/provider-assets/connect.mjs"),"if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
-    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-    if let Some(owner)=registry.owner(id).unwrap() {
-        if let Some(epoch)=owner["epoch"].as_str() {registry.request_release(id,epoch,"terminal").unwrap();}
-        tokio::time::timeout(Duration::from_secs(20),async {while registry.owner(id).unwrap().is_some(){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.expect("desktop Pi did not release the session");
+    let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    if let Some(owner) = registry.owner(id).unwrap() {
+        if let Some(epoch) = owner["epoch"].as_str() {
+            registry.request_release(id, epoch, "terminal").unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while registry.owner(id).unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("desktop Pi did not release the session");
     }
-    let mut cmd=engine.terminal_session_resolved(&folder,id,model,true,None).await.unwrap();
-    let mut child=if interactive {
+    let mut cmd = engine
+        .terminal_session_resolved(&folder, id, model, true, None)
+        .await
+        .unwrap();
+    let mut child = if interactive {
         // A private PTY exercises Pi's actual interactive mode without touching the user's mouse or display.
         fn shell_quote(value: &std::ffi::OsStr) -> String {
-            format!("'{}'",value.to_string_lossy().replace('\'',"'\\''"))
+            format!("'{}'", value.to_string_lossy().replace('\'', "'\\''"))
         }
-        let spec=cmd.as_std();
-        let mut words=std::iter::once(spec.get_program()).chain(spec.get_args()).map(shell_quote).collect::<Vec<_>>();
-        words.push(shell_quote(std::ffi::OsStr::new("Run the terminal live fixture")));
-        let line=format!("stty rows 30 cols 100; exec {}",words.join(" "));
-        let mut terminal=tokio::process::Command::new("/usr/bin/script");
-        terminal.args(["-q","-e","-c",&line,"/dev/null"]).current_dir(&folder).env("TERM","xterm-256color");
-        for (key,value) in spec.get_envs() {if let Some(value)=value {terminal.env(key,value);} else {terminal.env_remove(key);}}
+        let spec = cmd.as_std();
+        let mut words = std::iter::once(spec.get_program())
+            .chain(spec.get_args())
+            .map(shell_quote)
+            .collect::<Vec<_>>();
+        words.push(shell_quote(std::ffi::OsStr::new(
+            "Run the terminal live fixture",
+        )));
+        let line = format!("stty rows 30 cols 100; exec {}", words.join(" "));
+        let mut terminal = tokio::process::Command::new("/usr/bin/script");
+        terminal
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .current_dir(&folder)
+            .env("TERM", "xterm-256color");
+        for (key, value) in spec.get_envs() {
+            if let Some(value) = value {
+                terminal.env(key, value);
+            } else {
+                terminal.env_remove(key);
+            }
+        }
         // Interactive Pi downloads ripgrep into its fresh agent folder before it runs its first message, and the fixture
         // waits 30 s for that message's step. A slow download failed the test (9 Dec, captured screen: "ripgrep not found.
         // Downloading..." with the message never sent). The fixture runs offline; it needs no network.
-        terminal.env("PI_OFFLINE","1");
-        terminal.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
+        terminal.env("PI_OFFLINE", "1");
+        terminal
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
     } else {
-        cmd.args(["--mode","rpc"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().unwrap()
+        cmd.args(["--mode", "rpc"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
     };
-    if !interactive {child.stdin.as_mut().unwrap().write_all(b"{\"type\":\"prompt\",\"message\":\"Run the terminal live fixture\"}\n").await.unwrap();}
-    let live=format!("/api/chats/{id}/live");
-    let running=tokio::time::timeout(Duration::from_secs(30),async {loop {
-        let view=request(router,&live,None).await;
-        if view["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["tool"]=="bash" && s["status"]=="running" && s["summary"].as_str().is_some_and(|x|x.contains("TERMINAL_STARTED")))) {break view;}
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }}).await.expect("terminal-owned Pi did not stream its running tool to Tiller");
+    if !interactive {
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"{\"type\":\"prompt\",\"message\":\"Run the terminal live fixture\"}\n")
+            .await
+            .unwrap();
+    }
+    let live = format!("/api/chats/{id}/live");
+    let running = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let view = request(router, &live, None).await;
+            if view["steps"].as_array().is_some_and(|steps| {
+                steps.iter().any(|s| {
+                    s["tool"] == "bash"
+                        && s["status"] == "running"
+                        && s["summary"]
+                            .as_str()
+                            .is_some_and(|x| x.contains("TERMINAL_STARTED"))
+                })
+            }) {
+                break view;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("terminal-owned Pi did not stream its running tool to Tiller");
     assert!(running["steps"].is_array());
-    let owner = request(router,&format!("/api/v1/projects/{project}/sessions/{id}"),None).await["owner"].clone();
-    let mut forged = tokio::net::UnixStream::connect(root.join("tiller-state/native-v1/live.sock")).await.unwrap();
+    let owner = request(
+        router,
+        &format!("/api/v1/projects/{project}/sessions/{id}"),
+        None,
+    )
+    .await["owner"]
+        .clone();
+    let mut forged = tokio::net::UnixStream::connect(root.join("tiller-state/native-v1/live.sock"))
+        .await
+        .unwrap();
     forged.write_all(format!("{}\n{}\n",json!({"v":1,"session":id,"epoch":owner["epoch"]}),json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"FORGED_EVENT"}})).as_bytes()).await.unwrap();
-    let mut byte = [0u8;1];
+    let mut byte = [0u8; 1];
     use tokio::io::AsyncReadExt;
-    let denied = tokio::time::timeout(Duration::from_secs(5),forged.read(&mut byte)).await.expect("forged connection was not rejected");
-    assert!(matches!(denied,Ok(0)|Err(_)), "a different process must not write another Pi session's stream");
-    let after_forgery=request(router,&live,None).await;
+    let denied = tokio::time::timeout(Duration::from_secs(5), forged.read(&mut byte))
+        .await
+        .expect("forged connection was not rejected");
+    assert!(
+        matches!(denied, Ok(0) | Err(_)),
+        "a different process must not write another Pi session's stream"
+    );
+    let after_forgery = request(router, &live, None).await;
     assert!(!after_forgery.to_string().contains("FORGED_EVENT"));
-    let registry=tiller_native_sessions::Registry::at(&root.join("tiller-state"));
-    let entries=registry.entries(id).unwrap();
-    let marker=entries.iter().find(|entry|entry["type"]=="custom" && entry["customType"]=="tiller.terminal-turn").expect("Pi did not mark the terminal-owned turn");
-    assert_eq!(marker["data"],json!({"version":1}));
-    let workspace=request(router,"/api/state",None).await;
-    let active_chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
-    assert_eq!(active_chat["busy"],true);
-    assert!(active_chat["messages"].as_array().unwrap().iter().any(|m|m["speaker"]=="You" && m["text"]=="Run the terminal live fixture"),"{active_chat}");
-    if let Some(run)=&run_id {
-        let solo=request(router,&format!("/api/projects/{project}/runs/{run}/conversation"),None).await;
-        assert_eq!(solo["chatBusy"],true,"{solo}");
-        assert!(solo["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Run the terminal live fixture"),"{solo}");
+    let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+    let entries = registry.entries(id).unwrap();
+    let marker = entries
+        .iter()
+        .find(|entry| entry["type"] == "custom" && entry["customType"] == "tiller.terminal-turn")
+        .expect("Pi did not mark the terminal-owned turn");
+    assert_eq!(marker["data"], json!({"version":1}));
+    let workspace = request(router, "/api/state", None).await;
+    let active_chat = workspace["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap();
+    assert_eq!(active_chat["busy"], true);
+    assert!(
+        active_chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["speaker"] == "You" && m["text"] == "Run the terminal live fixture"),
+        "{active_chat}"
+    );
+    if let Some(run) = &run_id {
+        let solo = request(
+            router,
+            &format!("/api/projects/{project}/runs/{run}/conversation"),
+            None,
+        )
+        .await;
+        assert_eq!(solo["chatBusy"], true, "{solo}");
+        assert!(
+            solo["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["text"] == "Run the terminal live fixture"),
+            "{solo}"
+        );
     }
     let (status, refusal)=call(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Do not start a second writer","chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
-    assert_eq!(status,StatusCode::CONFLICT);
-    assert!(refusal["error"].as_str().is_some_and(|message|message.contains("terminal")),"{refusal}");
-    let completed=tokio::time::timeout(Duration::from_secs(30),async {loop {
-        let view=request(router,&live,None).await;
-        if let Some(step)=view["steps"].as_array().and_then(|steps|steps.iter().find(|s|s["tool"]=="bash" && s["status"]=="ok" && s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED")))) {
-            assert_eq!(step["truncated"],true,"{step}");
-            assert!(step["output"].as_str().unwrap().len() <= 8192);
-            break;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        refusal["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("terminal")),
+        "{refusal}"
+    );
+    let completed = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let view = request(router, &live, None).await;
+            if let Some(step) = view["steps"].as_array().and_then(|steps| {
+                steps.iter().find(|s| {
+                    s["tool"] == "bash"
+                        && s["status"] == "ok"
+                        && s["output"]
+                            .as_str()
+                            .is_some_and(|x| x.contains("TERMINAL_FINISHED"))
+                })
+            }) {
+                assert_eq!(step["truncated"], true, "{step}");
+                assert!(step["output"].as_str().unwrap().len() <= 8192);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }}).await;
+    })
+    .await;
     if completed.is_err() {
-        let view=request(router,&live,None).await;
+        let view = request(router, &live, None).await;
         let summary=view["steps"].as_array().into_iter().flatten().map(|step|json!({"tool":step["tool"],"status":step["status"],"outputBytes":step["output"].as_str().map(str::len),"truncated":step["truncated"]})).collect::<Vec<_>>();
-        panic!("{model}: terminal tool output did not reach Tiller; steps={summary:?}; problem={}; provider_waiting={}",view["streamProblem"],root.join("terminal-tool-finished").exists());
+        panic!(
+            "{model}: terminal tool output did not reach Tiller; steps={summary:?}; problem={}; provider_waiting={}",
+            view["streamProblem"],
+            root.join("terminal-tool-finished").exists()
+        );
     }
-    let ledger=fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
+    let ledger = fs::read_to_string(root.join("tiller-state/activity.jsonl")).unwrap_or_default();
     assert!(!ledger.contains("TERMINAL_FINISHED"));
-    fs::write(root.join("terminal-answer-release"),"go").unwrap();
-    let history=format!("/api/v1/projects/{project}/sessions/{id}");
-    tokio::time::timeout(Duration::from_secs(30),async {loop {
-        let state=request(router,&history,None).await;
-        if state["entries"].as_array().is_some_and(|items|items.iter().any(|e|e["text"]=="Terminal work complete." && e["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED")))))) {break;}
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }}).await.expect("terminal history did not retain its completed work");
-    if interactive {child.stdin.as_mut().unwrap().write_all(b"/quit\r").await.unwrap();}
-    drop(child.stdin.take());
-    assert!(pi_exits_within_10s(&mut child,"the terminal Pi after its input ended").await.success());
-    let ended=request(router,&live,None).await;
-    assert!(ended["steps"].as_array().is_some_and(Vec::is_empty),"the ended terminal writer must not leave a live stream: {ended}");
-    let workspace=request(router,"/api/state",None).await;
-    let chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
-    assert_eq!(chat["busy"],false);
-    assert!(chat["messages"].as_array().unwrap().iter().any(|m|m["speaker"]=="You" && m["text"]=="Run the terminal live fixture"));
-    assert!(chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Terminal work complete." && m["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED"))))),"{chat}");
-    if let Some(run)=&run_id {
-        let solo=request(router,&format!("/api/projects/{project}/runs/{run}/conversation"),None).await;
-        assert_eq!(solo["chatBusy"],false,"{solo}");
-        assert!(solo["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Terminal work complete." && m["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|s["output"].as_str().is_some_and(|x|x.contains("TERMINAL_FINISHED"))))),"{solo}");
+    fs::write(root.join("terminal-answer-release"), "go").unwrap();
+    let history = format!("/api/v1/projects/{project}/sessions/{id}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let state = request(router, &history, None).await;
+            if state["entries"].as_array().is_some_and(|items| {
+                items.iter().any(|e| {
+                    e["text"] == "Terminal work complete."
+                        && e["steps"].as_array().is_some_and(|steps| {
+                            steps.iter().any(|s| {
+                                s["output"]
+                                    .as_str()
+                                    .is_some_and(|x| x.contains("TERMINAL_FINISHED"))
+                            })
+                        })
+                })
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("terminal history did not retain its completed work");
+    if interactive {
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"/quit\r")
+            .await
+            .unwrap();
     }
-    let stored=fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
+    drop(child.stdin.take());
+    assert!(
+        pi_exits_within_10s(&mut child, "the terminal Pi after its input ended")
+            .await
+            .success()
+    );
+    let ended = request(router, &live, None).await;
+    assert!(
+        ended["steps"].as_array().is_some_and(Vec::is_empty),
+        "the ended terminal writer must not leave a live stream: {ended}"
+    );
+    let workspace = request(router, "/api/state", None).await;
+    let chat = workspace["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap();
+    assert_eq!(chat["busy"], false);
+    assert!(
+        chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["speaker"] == "You" && m["text"] == "Run the terminal live fixture")
+    );
+    assert!(
+        chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "Terminal work complete."
+                && m["steps"]
+                    .as_array()
+                    .is_some_and(|steps| steps.iter().any(|s| s["output"]
+                        .as_str()
+                        .is_some_and(|x| x.contains("TERMINAL_FINISHED"))))),
+        "{chat}"
+    );
+    if let Some(run) = &run_id {
+        let solo = request(
+            router,
+            &format!("/api/projects/{project}/runs/{run}/conversation"),
+            None,
+        )
+        .await;
+        assert_eq!(solo["chatBusy"], false, "{solo}");
+        assert!(
+            solo["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["text"] == "Terminal work complete."
+                    && m["steps"]
+                        .as_array()
+                        .is_some_and(|steps| steps.iter().any(|s| s["output"]
+                            .as_str()
+                            .is_some_and(|x| x.contains("TERMINAL_FINISHED"))))),
+            "{solo}"
+        );
+    }
+    let stored = fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
     assert!(!stored.contains("TERMINAL_FINISHED"));
     request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Continue from Tiller","chat_model":model,"run_model":model,"mode":"Build","delivery":"direct","auto":true,"manual":false}))).await;
-    tokio::time::timeout(Duration::from_secs(30),async {loop {
-        let workspace=request(router,"/api/state",None).await;
-        let chat=workspace["chats"].as_array().unwrap().iter().find(|c|c["id"]==id).unwrap();
-        if chat["busy"]==false && chat["messages"].as_array().unwrap().iter().any(|m|m["text"]=="Continued in Tiller.") {
-            let messages=chat["messages"].as_array().unwrap();
-            assert_eq!(messages.iter().filter(|m|m["text"]=="Run the terminal live fixture").count(),1,"{chat}");
-            let terminal_prompt=messages.iter().position(|m|m["text"]=="Run the terminal live fixture").unwrap();
-            let terminal_reply=messages.iter().position(|m|m["text"]=="Terminal work complete." && m["steps"].is_array()).unwrap();
-            let desktop_prompt=messages.iter().position(|m|m["text"]=="Continue from Tiller").unwrap();
-            assert!(terminal_prompt < terminal_reply && terminal_reply < desktop_prompt,"Pi's terminal history must precede the Tiller continuation: {chat}");
-            break;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let workspace = request(router, "/api/state", None).await;
+            let chat = workspace["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .unwrap();
+            if chat["busy"] == false
+                && chat["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["text"] == "Continued in Tiller.")
+            {
+                let messages = chat["messages"].as_array().unwrap();
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|m| m["text"] == "Run the terminal live fixture")
+                        .count(),
+                    1,
+                    "{chat}"
+                );
+                let terminal_prompt = messages
+                    .iter()
+                    .position(|m| m["text"] == "Run the terminal live fixture")
+                    .unwrap();
+                let terminal_reply = messages
+                    .iter()
+                    .position(|m| m["text"] == "Terminal work complete." && m["steps"].is_array())
+                    .unwrap();
+                let desktop_prompt = messages
+                    .iter()
+                    .position(|m| m["text"] == "Continue from Tiller")
+                    .unwrap();
+                assert!(
+                    terminal_prompt < terminal_reply && terminal_reply < desktop_prompt,
+                    "Pi's terminal history must precede the Tiller continuation: {chat}"
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }}).await.expect("Tiller did not continue the terminal's Pi conversation");
-    let stored=fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
-    assert!(!stored.contains("Run the terminal live fixture"),"terminal prompts must remain in Pi history, not Tiller state");
-    assert!(!stored.contains("TERMINAL_FINISHED"),"terminal tool output must not be copied to Tiller state");
+    })
+    .await
+    .expect("Tiller did not continue the terminal's Pi conversation");
+    let stored = fs::read_to_string(root.join("tiller-state/state.json")).unwrap();
+    assert!(
+        !stored.contains("Run the terminal live fixture"),
+        "terminal prompts must remain in Pi history, not Tiller state"
+    );
+    assert!(
+        !stored.contains("TERMINAL_FINISHED"),
+        "terminal tool output must not be copied to Tiller state"
+    );
 }
 
 async fn assert_terminal_takeover(
-    mut terminal: tokio::process::Command, router: &Router, session: &str, previous_epoch: &str,
+    mut terminal: tokio::process::Command,
+    router: &Router,
+    session: &str,
+    previous_epoch: &str,
 ) {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut child = terminal
-        .args(["--mode","rpc"])
+        .args(["--mode", "rpc"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-    let frame = json!({"id":"takeover","type":"prompt","message":"Continue after taking ownership."});
-    input.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20),async {
+    let frame =
+        json!({"id":"takeover","type":"prompt","message":"Continue after taking ownership."});
+    input
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let line = output.next_line().await.unwrap().expect("The terminal exited before settling");
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {continue};
-            assert!(event["type"]!="response" || event["success"]!=false,"{event}");
-            if event["type"]=="agent_settled" {break;}
+            let line = output
+                .next_line()
+                .await
+                .unwrap()
+                .expect("The terminal exited before settling");
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            assert!(
+                event["type"] != "response" || event["success"] != false,
+                "{event}"
+            );
+            if event["type"] == "agent_settled" {
+                break;
+            }
         }
-    }).await.expect("The terminal did not settle after takeover");
-    let history = request(router,session,None).await;
-    assert_eq!(history["owner"]["surface"],"terminal");
-    assert_ne!(history["owner"]["epoch"],previous_epoch);
-    assert!(history["entries"].as_array().unwrap().iter().any(|entry|
-        entry["text"]=="The terminal continued the same native history."),"{history}");
+    })
+    .await
+    .expect("The terminal did not settle after takeover");
+    let history = request(router, session, None).await;
+    assert_eq!(history["owner"]["surface"], "terminal");
+    assert_ne!(history["owner"]["epoch"], previous_epoch);
+    assert!(
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["text"] == "The terminal continued the same native history."),
+        "{history}"
+    );
     drop(input);
-    assert!(pi_exits_within_10s(&mut child,"the taken-over terminal Pi after its input ended").await.success());
+    assert!(
+        pi_exits_within_10s(
+            &mut child,
+            "the taken-over terminal Pi after its input ended"
+        )
+        .await
+        .success()
+    );
 }
 
 #[tokio::test]
@@ -6245,7 +9881,8 @@ async fn managed_terminal_loop_registers_once_in_the_desktop_calendar() {
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
+        .terminal_session_resolved(&cwd, id, "GPT", false, None)
+        .await
         .unwrap();
     let mut child = cmd
         .args(["--mode", "rpc"])
@@ -6437,7 +10074,8 @@ signal.pidfd_send_signal(fd,signal.SIGKILL)
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
+        .terminal_session_resolved(&cwd, id, "GPT", false, None)
+        .await
         .unwrap();
     let reply=tokio::time::timeout(Duration::from_secs(100),cmd.kill_on_drop(true).args(["--print","What two words did I want in the file? Reply with those words only. Do not write any files."]).output()).await.unwrap().unwrap();
     assert!(
@@ -6480,7 +10118,8 @@ async fn managed_terminal_denial_is_visible_on_desktop() {
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session_resolved(&cwd, id, "GPT", false, None).await
+        .terminal_session_resolved(&cwd, id, "GPT", false, None)
+        .await
         .unwrap();
     let mut child = cmd
         .args(["--mode", "rpc"])
@@ -6782,26 +10421,49 @@ async fn developer_ticket_to_draft() {
         serde_json::from_slice(&fs::read(fixture.join("pull.json")).unwrap()).unwrap();
     assert_eq!(pull["head"]["sha"], head);
     assert_eq!(pull["draft"], true);
-    for (channel,id,title) in [("runs","17","Verify ticket"),("jobs/17","42","Check release")] {
-        let result=request(&router,"/api/integrations/github",Some(json!({"action":"list","project_id":project,"channel":channel}))).await;
-        assert_eq!(result["entries"][0]["id"],id);
-        assert_eq!(result["entries"][0]["title"],title);
+    for (channel, id, title) in [
+        ("runs", "17", "Verify ticket"),
+        ("jobs/17", "42", "Check release"),
+    ] {
+        let result = request(
+            &router,
+            "/api/integrations/github",
+            Some(json!({"action":"list","project_id":project,"channel":channel})),
+        )
+        .await;
+        assert_eq!(result["entries"][0]["id"], id);
+        assert_eq!(result["entries"][0]["title"], title);
     }
 }
 
 #[tokio::test]
 async fn external_worker_roster_tracks_assignment_checkpoint_and_release_in_the_gui_service() {
     let (_profile, _cwd, router, project) = subscription_project().await;
-    let manager=request(&router,"/api/chats",Some(json!({"project_id":project}))).await;
-    let id=manager["id"].as_str().unwrap();
-    request(&router,&format!("/api/chats/{id}"),Some(json!({"action":"role","role":"Manager"}))).await;
-    let route=format!("/api/chats/{id}/external-mail");
-    for (held,deadline,checkpoint) in [("SD-1","18:00Z","Claimed"),("SD-1","18:00Z","Ready for review"),("","","Complete")]{
+    let manager = request(&router, "/api/chats", Some(json!({"project_id":project}))).await;
+    let id = manager["id"].as_str().unwrap();
+    request(
+        &router,
+        &format!("/api/chats/{id}"),
+        Some(json!({"action":"role","role":"Manager"})),
+    )
+    .await;
+    let route = format!("/api/chats/{id}/external-mail");
+    for (held, deadline, checkpoint) in [
+        ("SD-1", "18:00Z", "Claimed"),
+        ("SD-1", "18:00Z", "Ready for review"),
+        ("", "", "Complete"),
+    ] {
         let board=request(&router,&route,Some(json!({"action":"worker","worker":{"name":"W1","assignment":held,"deadline":deadline,"checkpoint":checkpoint}}))).await;
-        assert_eq!(board["workers"]["W1"]["assignment"],held);
-        let center=request(&router,"/api/v1/command-center",None).await;
-        assert!(center["workers"].as_array().unwrap().iter().any(|w|w["project"]==project && w["worker"]["checkpoint"]==checkpoint));
+        assert_eq!(board["workers"]["W1"]["assignment"], held);
+        let center = request(&router, "/api/v1/command-center", None).await;
+        assert!(
+            center["workers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["project"] == project && w["worker"]["checkpoint"] == checkpoint)
+        );
     }
-    let ledger=request(&router,"/api/activity?entity=external%20worker",None).await;
-    assert_eq!(ledger["entries"].as_array().unwrap().len(),3);
+    let ledger = request(&router, "/api/activity?entity=external%20worker", None).await;
+    assert_eq!(ledger["entries"].as_array().unwrap().len(), 3);
 }

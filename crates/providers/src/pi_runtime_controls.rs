@@ -340,7 +340,13 @@ impl Engine {
             .arg(self.assets.join("pi-runtime.mjs"))
             .arg(pi.sdk.with_file_name("cli.js"))
             .env("WORKBENCH_PI_SDK", &pi.sdk)
-            .env("TILLER_PI_SKILL_OVERRIDES", self.assets.parent().expect("profile").join("pi-skill-overrides.json"))
+            .env(
+                "TILLER_PI_SKILL_OVERRIDES",
+                self.assets
+                    .parent()
+                    .expect("profile")
+                    .join("pi-skill-overrides.json"),
+            )
             .env(
                 "TILLER_PI_OVERRIDES",
                 serde_json::to_string(options).expect("runtime options serialize"),
@@ -376,7 +382,8 @@ impl Engine {
         }
         snapshots.insert(directory, inventory);
         drop(snapshots);
-        self.pi_cache_updates.send_modify(|count| *count = count.wrapping_add(1));
+        self.pi_cache_updates
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     pub(super) fn persist_pi_inventories(&self) -> io::Result<()> {
@@ -508,12 +515,17 @@ impl Engine {
         session: &str,
         operation: Value,
     ) -> Result<Value, String> {
-        self.session_history_for_worktree(directory,session,operation,None).await
+        self.session_history_for_worktree(directory, session, operation, None)
+            .await
     }
 
     pub async fn session_history_for_worktree(
-        &self, directory: &Path, session: &str, operation: Value, worktree: Option<&Path>,
-    ) -> Result<Value,String> {
+        &self,
+        directory: &Path,
+        session: &str,
+        operation: Value,
+        worktree: Option<&Path>,
+    ) -> Result<Value, String> {
         let pi = self
             .pi
             .as_ref()
@@ -535,9 +547,11 @@ impl Engine {
             self.discard_parked_pi(lease);
         }
         let mut cmd = self.command(&pi.node);
-        if let Some(target)=worktree {
-            if operation["action"]!="fork" || managed.is_none() {return Err("An isolated fork requires a managed Pi session.".into());}
-            cmd.env("TILLER_FORK_WORKTREE",target);
+        if let Some(target) = worktree {
+            if operation["action"] != "fork" || managed.is_none() {
+                return Err("An isolated fork requires a managed Pi session.".into());
+            }
+            cmd.env("TILLER_FORK_WORKTREE", target);
         }
         if let Some(dir) = managed {
             cmd.current_dir(directory)
@@ -622,7 +636,9 @@ impl Engine {
         if let Some(dir) = managed.as_ref() {
             self.bind_managed(&mut command, dir, "desktop");
         }
-        let model = self.resolve_subscription_model(provider, name.as_deref(), None).await?;
+        let model = self
+            .resolve_subscription_model(provider, name.as_deref(), None)
+            .await?;
         command
             .current_dir(&directory)
             .args([
@@ -746,7 +762,8 @@ impl PiInventoryLease {
         {
             snapshot.note_cache_event(event);
             drop(inventories);
-            self.updates.send_modify(|count| *count = count.wrapping_add(1));
+            self.updates
+                .send_modify(|count| *count = count.wrapping_add(1));
         }
     }
 }
@@ -779,7 +796,8 @@ impl Drop for PiInventoryLease {
                     .note_cache_event(r#"{"state":"inactive","reason":"The Pi worker ended."}"#);
             }
             drop(inventories);
-            self.updates.send_modify(|count| *count = count.wrapping_add(1));
+            self.updates
+                .send_modify(|count| *count = count.wrapping_add(1));
         }
     }
 }
@@ -1079,7 +1097,11 @@ fn check_managed_package_paths(root: &Path) -> Result<(), String> {
 pub enum LivePiInput {
     Steer(String),
     FollowUp(String),
-    Tracked { request_id: String, text: String, follow_up: bool },
+    Tracked {
+        request_id: String,
+        text: String,
+        follow_up: bool,
+    },
     AbortRetry,
 }
 
@@ -1088,7 +1110,11 @@ impl LivePiInput {
         match self {
             Self::Steer(text) => json!({"id":id,"type":"steer","message":text}),
             Self::FollowUp(text) => json!({"id":id,"type":"follow_up","message":text}),
-            Self::Tracked { request_id, text, follow_up } => json!({
+            Self::Tracked {
+                request_id,
+                text,
+                follow_up,
+            } => json!({
                 "id":id,
                 "type":if *follow_up {"follow_up"} else {"steer"},
                 "message":format!("\0tiller:live:{request_id}:{text}"),
@@ -1230,7 +1256,9 @@ impl Engine {
         let ready = Arc::new(AtomicBool::new(false));
         let retry = Arc::new(std::sync::Mutex::new(None));
         let pending = Arc::new(std::sync::Mutex::new(PiPendingInput::default()));
-        let steps = Arc::new(std::sync::Mutex::new(crate::live_steps::TurnSteps::default()));
+        let steps = Arc::new(std::sync::Mutex::new(
+            crate::live_steps::TurnSteps::default(),
+        ));
         self.live_pi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1259,9 +1287,20 @@ impl Engine {
     }
 
     pub fn pi_live_steps(&self, session: &str) -> Vec<serde_json::Value> {
-        let steps = self.live_pi.lock().unwrap_or_else(|error| error.into_inner())
-            .get(session).map(|slot| Arc::clone(&slot.steps));
-        steps.map(|steps| steps.lock().unwrap_or_else(|error| error.into_inner()).snapshot()).unwrap_or_default()
+        let steps = self
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .map(|slot| Arc::clone(&slot.steps));
+        steps
+            .map(|steps| {
+                steps
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .snapshot()
+            })
+            .unwrap_or_default()
     }
 
     pub fn pi_accepts_live_input(&self, session: &str) -> bool {
@@ -1293,8 +1332,17 @@ impl Engine {
     }
 
     pub fn pi_pending_input(&self, session: &str) -> Option<PiPendingInput> {
-        let live = self.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        Some(*live.get(session)?.pending.lock().unwrap_or_else(|error| error.into_inner()))
+        let live = self
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Some(
+            *live
+                .get(session)?
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
 
     pub async fn cancel_pi_retry(
@@ -1414,7 +1462,10 @@ mod tests {
         let directory = PathBuf::from("/example-project");
         let inventories = Arc::new(std::sync::Mutex::new(std::collections::HashMap::from([(
             directory.clone(),
-            PiInventory { cache_owner: Some(4), ..PiInventory::default() },
+            PiInventory {
+                cache_owner: Some(4),
+                ..PiInventory::default()
+            },
         )])));
         let updates = Arc::new(tokio::sync::watch::channel(0).0);
         let mut seen = updates.subscribe();
@@ -1427,15 +1478,31 @@ mod tests {
         };
         let completed = r#"{"refresh":"completed","usage":{"input":1,"output":1,"cacheRead":5,"cacheWrite":0}}"#;
         lease(3).record(completed);
-        assert!(!seen.has_changed().unwrap(), "a stale owner's event changed nothing and must wake nobody");
+        assert!(
+            !seen.has_changed().unwrap(),
+            "a stale owner's event changed nothing and must wake nobody"
+        );
         let live = lease(4);
         live.record(completed);
-        assert!(seen.has_changed().unwrap(), "the live owner's refresh must wake a waiter");
+        assert!(
+            seen.has_changed().unwrap(),
+            "the live owner's refresh must wake a waiter"
+        );
         seen.mark_unchanged();
         let mut ended = live;
         ended.worker_ended = true;
         drop(ended);
-        assert!(seen.has_changed().unwrap(), "the worker ending must wake a waiter");
-        assert_eq!(inventories.lock().unwrap()[&directory].cache_activity.as_ref().unwrap().completed, 1);
+        assert!(
+            seen.has_changed().unwrap(),
+            "the worker ending must wake a waiter"
+        );
+        assert_eq!(
+            inventories.lock().unwrap()[&directory]
+                .cache_activity
+                .as_ref()
+                .unwrap()
+                .completed,
+            1
+        );
     }
 }

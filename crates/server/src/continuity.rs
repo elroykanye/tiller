@@ -12,7 +12,7 @@ struct Note {
 }
 #[derive(Deserialize, Serialize, Clone)]
 struct Handover {
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     entry: Option<String>,
     id: Uuid,
     source: String,
@@ -42,7 +42,7 @@ pub(super) enum Action {
     },
 }
 fn folder(app: &App, project: &str) -> io::Result<PathBuf> {
-    record_paths::resolve(&app.runtime,project)
+    record_paths::resolve(&app.runtime, project)
 }
 pub(super) fn atomic(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap();
@@ -182,18 +182,27 @@ pub(super) fn native_handover(
         taken_by: None,
         taken_at: None,
     };
-    save_handover(&folder(app, project).map_err(|e|e.to_string())?, &item).map_err(|e| e.to_string())?;
+    save_handover(&folder(app, project).map_err(|e| e.to_string())?, &item)
+        .map_err(|e| e.to_string())?;
     Ok(json!({"handover":item.id,"session":session}))
 }
 pub(super) fn snapshot(app: &App, chat: &Chat, reason: &str) -> io::Result<()> {
     let Some(project) = &chat.project_id else {
         return Ok(());
     };
-    if let Ok(history)=app.engine.native_registry().entries(&chat.id)
-        && let Some(leaf)=history.iter().rev().find(|r|r["type"]!="session").and_then(|r|r["id"].as_str()) {
-        let entries=history.iter().filter_map(|r|Some((r["id"].as_str()?,r))).collect();
-        let body=super::native_protocol::checkpoint_summary(&chat.id,leaf,&entries);
-        native_handover(app,project,&chat.id,leaf,reason,&body).map_err(io::Error::other)?;
+    if let Ok(history) = app.engine.native_registry().entries(&chat.id)
+        && let Some(leaf) = history
+            .iter()
+            .rev()
+            .find(|r| r["type"] != "session")
+            .and_then(|r| r["id"].as_str())
+    {
+        let entries = history
+            .iter()
+            .filter_map(|r| Some((r["id"].as_str()?, r)))
+            .collect();
+        let body = super::native_protocol::checkpoint_summary(&chat.id, leaf, &entries);
+        native_handover(app, project, &chat.id, leaf, reason, &body).map_err(io::Error::other)?;
         return Ok(());
     }
     let safe = |s: &str, limit: usize| {
@@ -274,7 +283,9 @@ pub(super) fn snapshot(app: &App, chat: &Chat, reason: &str) -> io::Result<()> {
     )
 }
 pub(super) fn context(app: &App, project: &str, chat: &str) -> String {
-    let Ok(dir) = folder(app, project) else{return String::new()};
+    let Ok(dir) = folder(app, project) else {
+        return String::new();
+    };
     let all = notes(&dir).unwrap_or_default();
     let latest = handovers(&dir)
         .unwrap_or_default()
@@ -320,7 +331,7 @@ pub(super) async fn handle(
         .and_then(|c| Some((c.project_id.clone()?, c.model.clone())))
         .ok_or_else(|| error(StatusCode::CONFLICT, "Open a project chat."))?;
     super::pi_runtime::project_root(&app, &project).await?;
-    let dir = folder(&app, &project).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?;
+    let dir = folder(&app, &project).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     let event = match &action {
         Action::Save { name, .. } => Some(("memory", "saved", name.clone())),
         Action::Handover { .. } => Some(("handover", "created", id.clone())),
@@ -377,7 +388,8 @@ pub(super) async fn read_note(app: &App, chat: &str, name: &str) -> Result<Value
     super::pi_runtime::project_root(app, &project)
         .await
         .map_err(|_| "The project is unavailable.")?;
-    let entries = notes(&folder(app, &project).map_err(|e|e.to_string())?).map_err(|e| e.to_string())?;
+    let entries =
+        notes(&folder(app, &project).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let n = entries
         .iter()
         .find(|n| n.name == name)

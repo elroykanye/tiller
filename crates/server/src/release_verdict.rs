@@ -13,8 +13,11 @@ pub(super) struct Ticket {
     source: Option<Source>,
 }
 
-#[derive(Serialize,Deserialize)]
-struct Source { session:String, entry:String }
+#[derive(Serialize, Deserialize)]
+struct Source {
+    session: String,
+    entry: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Attempt {
@@ -25,8 +28,8 @@ pub(super) struct Attempt {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Verdict {
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    source:Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     pub ticket: String,
     pub head: String,
     pub passed: bool,
@@ -103,8 +106,11 @@ pub(super) async fn show(
             plan.as_ref()
                 .is_some_and(|p| matches(v, &id, &root, ticket, &head, p))
         });
-    let reviews=super::reviewer_receipts::list(&app,&id,ticket,&head).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"head":head,"verdict":verdict,"reviews":reviews})))
+    let reviews = super::reviewer_receipts::list(&app, &id, ticket, &head)
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"head":head,"verdict":verdict,"reviews":reviews}),
+    ))
 }
 
 pub(super) async fn run(
@@ -118,11 +124,25 @@ pub(super) async fn run(
     let ticket = ticket_name(&input.ticket)?;
     let _lock = app.release_push.lock().await;
     let root = active_working_folder(&app, &id, "").await?;
-    if let Some(source)=&input.source {
-        let registry=app.engine.native_registry();
-        let session=registry.get(&source.session).map_err(|_|error(StatusCode::CONFLICT,"The verdict source session is unavailable."))?;
-        if session.cwd!=root || !registry.entries(&source.session).map_err(|e|error(StatusCode::CONFLICT,e.to_string()))?.iter().any(|e|e["type"]!="session" && e["id"]==source.entry){
-            return Err(error(StatusCode::CONFLICT,"The verdict source entry does not belong to the project session."));
+    if let Some(source) = &input.source {
+        let registry = app.engine.native_registry();
+        let session = registry.get(&source.session).map_err(|_| {
+            error(
+                StatusCode::CONFLICT,
+                "The verdict source session is unavailable.",
+            )
+        })?;
+        if session.cwd != root
+            || !registry
+                .entries(&source.session)
+                .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                .iter()
+                .any(|e| e["type"] != "session" && e["id"] == source.entry)
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The verdict source entry does not belong to the project session.",
+            ));
         }
     }
     let head = project::revision(&root, "HEAD")
@@ -179,7 +199,7 @@ pub(super) async fn run(
         });
     }
     let verdict = Verdict {
-        source:input.source,
+        source: input.source,
         passed: attempts.iter().all(|a| a.passed),
         ticket: ticket.into(),
         project_id: id.clone(),
@@ -222,11 +242,16 @@ pub(super) async fn open_pull(
     headers: HeaderMap,
     Json(input): Json<DraftPull>,
 ) -> ResultJson {
-    open_pull_checked(app,id,headers,input, |_| Ok(())).await
+    open_pull_checked(app, id, headers, input, |_| Ok(())).await
 }
 
-pub(super) async fn open_pull_checked(app:Arc<App>,id:String,headers:HeaderMap,input:DraftPull,
-    authorize:impl FnOnce(&App) -> Result<(), (StatusCode,Json<serde_json::Value>)>) -> ResultJson {
+pub(super) async fn open_pull_checked(
+    app: Arc<App>,
+    id: String,
+    headers: HeaderMap,
+    input: DraftPull,
+    authorize: impl FnOnce(&App) -> Result<(), (StatusCode, Json<serde_json::Value>)>,
+) -> ResultJson {
     origin(&app, &headers)?;
     super::operations::gate(&app)?;
     let ticket = ticket_name(&input.ticket)?;

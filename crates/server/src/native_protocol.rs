@@ -19,40 +19,109 @@ struct Call {
     args: Value,
 }
 
-fn approved_exact(directory:&FsPath,call:&Call,context:&Value,tool:&str)->Result<(),String> {
-    let folder=directory.join("approvals");
-    let files=fs::read_dir(&folder).map_err(|_|"Dependency approval is unavailable")?;
+fn approved_exact(
+    directory: &FsPath,
+    call: &Call,
+    context: &Value,
+    tool: &str,
+) -> Result<(), String> {
+    let folder = directory.join("approvals");
+    let files = fs::read_dir(&folder).map_err(|_| "Dependency approval is unavailable")?;
     for file in files.flatten() {
-        let name=file.file_name().to_string_lossy().into_owned();
-        let Some(id)=name.strip_suffix(".closed.json").filter(|id|Uuid::parse_str(id).is_ok()) else {continue};
-        if !file.file_type().is_ok_and(|kind|kind.is_file()) {continue;}
-        let Ok(request)=fs::read(file.path()).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
-        if request["id"]!=id || request["session"]!=call.session || request["epoch"]!=call.epoch
-            || request["entry"]!=call.entry || request["tool"]!=tool
-            || request["call"]!=call.request || request["input"]!=call.args || request["approval_context"]!=*context {continue;}
-        let Ok(answer)=fs::read(folder.join(format!("{id}.answer.json"))).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other)) else {continue};
-        if answer["approved"]==true && answer["session"]==call.session && answer["entry"]==call.entry
-            && answer["epoch"]==call.epoch && (answer["id"].is_null() || answer["id"]==id) {return Ok(());}
+        let name = file.file_name().to_string_lossy().into_owned();
+        let Some(id) = name
+            .strip_suffix(".closed.json")
+            .filter(|id| Uuid::parse_str(id).is_ok())
+        else {
+            continue;
+        };
+        if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(request) = fs::read(file.path())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other))
+        else {
+            continue;
+        };
+        if request["id"] != id
+            || request["session"] != call.session
+            || request["epoch"] != call.epoch
+            || request["entry"] != call.entry
+            || request["tool"] != tool
+            || request["call"] != call.request
+            || request["input"] != call.args
+            || request["approval_context"] != *context
+        {
+            continue;
+        }
+        let Ok(answer) = fs::read(folder.join(format!("{id}.answer.json")))
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(io::Error::other))
+        else {
+            continue;
+        };
+        if answer["approved"] == true
+            && answer["session"] == call.session
+            && answer["entry"] == call.entry
+            && answer["epoch"] == call.epoch
+            && (answer["id"].is_null() || answer["id"] == id)
+        {
+            return Ok(());
+        }
     }
     Err("Approve this exact request before proceeding.".into())
 }
 
 #[test]
 fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
-    let dir=tempfile::tempdir().unwrap();
-    let approvals=dir.path().join("approvals"); fs::create_dir(&approvals).unwrap();
-    let id=Uuid::new_v4().to_string();
-    let call=Call{v:1,session:"session".into(),epoch:"epoch".into(),entry:"entry".into(),operation:"prepare_npm_dependencies".into(),request:"tool-call".into(),args:json!({})};
-    let context=json!({"sha256":"hash","archives":0,"packages":[],"morePackages":false});
+    let dir = tempfile::tempdir().unwrap();
+    let approvals = dir.path().join("approvals");
+    fs::create_dir(&approvals).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let call = Call {
+        v: 1,
+        session: "session".into(),
+        epoch: "epoch".into(),
+        entry: "entry".into(),
+        operation: "prepare_npm_dependencies".into(),
+        request: "tool-call".into(),
+        args: json!({}),
+    };
+    let context = json!({"sha256":"hash","archives":0,"packages":[],"morePackages":false});
     fs::write(approvals.join(format!("{id}.closed.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","tool":"prepare_npm_dependencies","call":"tool-call","input":{},"approval_context":context}).to_string()).unwrap();
-    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
-    assert!(approved_exact(dir.path(),&call,&context,"prepare_npm_dependencies").is_ok());
-    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":false}).to_string()).unwrap();
-    assert!(approved_exact(dir.path(),&call,&context,"prepare_npm_dependencies").is_err());
-    fs::write(approvals.join(format!("{id}.answer.json")),json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true}).to_string()).unwrap();
-    assert!(approved_exact(dir.path(),&call,&json!({"sha256":"changed"}),"prepare_npm_dependencies").is_err());
-    let wrong=Call{request:"other-call".into(),..call};
-    assert!(approved_exact(dir.path(),&wrong,&context,"prepare_npm_dependencies").is_err());
+    fs::write(
+        approvals.join(format!("{id}.answer.json")),
+        json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(approved_exact(dir.path(), &call, &context, "prepare_npm_dependencies").is_ok());
+    fs::write(
+        approvals.join(format!("{id}.answer.json")),
+        json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":false})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(approved_exact(dir.path(), &call, &context, "prepare_npm_dependencies").is_err());
+    fs::write(
+        approvals.join(format!("{id}.answer.json")),
+        json!({"id":id,"session":"session","epoch":"epoch","entry":"entry","approved":true})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(
+        approved_exact(
+            dir.path(),
+            &call,
+            &json!({"sha256":"changed"}),
+            "prepare_npm_dependencies"
+        )
+        .is_err()
+    );
+    let wrong = Call {
+        request: "other-call".into(),
+        ..call
+    };
+    assert!(approved_exact(dir.path(), &wrong, &context, "prepare_npm_dependencies").is_err());
 }
 
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
@@ -111,19 +180,31 @@ async fn serve(mut stream: UnixStream, app: Arc<App>) -> io::Result<()> {
     stream.write_all(&bytes).await
 }
 
-fn allows_reviewed_assignment(mail: &Value, entry: &Value, session: &str, cwd: &FsPath, now: u64) -> bool {
+fn allows_reviewed_assignment(
+    mail: &Value,
+    entry: &Value,
+    session: &str,
+    cwd: &FsPath,
+    now: u64,
+) -> bool {
     let delivery = &mail["delivery"];
     let bound = delivery.get("authority").is_some_and(|authority| {
-        authority["root"].as_str().is_some_and(|root| FsPath::new(root) == cwd)
+        authority["root"]
+            .as_str()
+            .is_some_and(|root| FsPath::new(root) == cwd)
             && authority["scope"] == "reviewed_edits"
-            && authority["origin"].as_str().is_some_and(|entry| !entry.is_empty())
+            && authority["origin"]
+                .as_str()
+                .is_some_and(|entry| !entry.is_empty())
             && entry["details"]["origin_entry"] == mail["origin_entry"]
             && (authority["origin"] == mail["origin_entry"]
                 || (mail["origin_entry"].is_null() && authority["origin"] == mail["key"]))
     });
-    bound && mail["target"] == session
+    bound
+        && mail["target"] == session
         && mail["source"] == entry["details"]["source"]
-        && delivery["assignment"] == true && delivery["allow_review_edits"] == true
+        && delivery["assignment"] == true
+        && delivery["allow_review_edits"] == true
         && delivery["expires_at"].as_u64().is_some_and(|v| v > now)
 }
 
@@ -207,11 +288,14 @@ fn assignment_result(
     result_key: &str,
     now: u64,
 ) -> Result<AssignmentResult, String> {
-    let prior_key = reply_request(result_key)
-        .ok_or("This turn is not a result from an existing assignment")?;
+    let prior_key =
+        reply_request(result_key).ok_or("This turn is not a result from an existing assignment")?;
     let result = read_delivery(registry, manager, result_key)?;
-    let author = result["source"].as_str().ok_or("The assignment result has no author")?;
-    if result["key"] != result_key || result["target"] != manager
+    let author = result["source"]
+        .as_str()
+        .ok_or("The assignment result has no author")?;
+    if result["key"] != result_key
+        || result["target"] != manager
         || result["delivery"]["assignment_result"] != prior_key
     {
         return Err("The current message is not a bound assignment result".into());
@@ -222,9 +306,11 @@ fn assignment_result(
         || !assignment_is_current(registry, &original, &origin, author, cwd, now)
         || !original["delivery"]["task"].as_str().is_some_and(peer_key)
         || original["delivery"]["task"] != result["delivery"]["task"]
-        || registry.get(author).map_err(|e|e.to_string())?.cwd != cwd
+        || registry.get(author).map_err(|e| e.to_string())?.cwd != cwd
     {
-        return Err("The original assignment is expired or no longer matches the author and project".into());
+        return Err(
+            "The original assignment is expired or no longer matches the author and project".into(),
+        );
     }
     Ok(AssignmentResult {
         author: author.to_owned(),
@@ -243,12 +329,17 @@ fn assignment_review_result(
     mail: &Value,
     now: u64,
 ) -> Result<AssignmentResult, String> {
-    let key = mail["delivery"]["review_of"].as_str().ok_or("No assignment review request")?;
+    let key = mail["delivery"]["review_of"]
+        .as_str()
+        .ok_or("No assignment review request")?;
     let result = assignment_result(registry, manager, cwd, key, now)?;
-    if mail["key"] != request || mail["source"] != manager || mail["target"] != reviewer
+    if mail["key"] != request
+        || mail["source"] != manager
+        || mail["target"] != reviewer
         || mail["delivery"]["task"] != result.assignment["delivery"]["task"]
         || mail["delivery"]["expires_at"] != result.assignment["delivery"]["expires_at"]
-        || reviewer == result.author || registry.get(reviewer).map_err(|e| e.to_string())?.cwd != cwd
+        || reviewer == result.author
+        || registry.get(reviewer).map_err(|e| e.to_string())?.cwd != cwd
     {
         return Err("This review does not match the current assignment".into());
     }
@@ -262,7 +353,9 @@ fn bound_result(
     key: &str,
     now: u64,
 ) -> Result<(Value, Value), String> {
-    let request = key.strip_prefix("result:").filter(|key| peer_key(key))
+    let request = key
+        .strip_prefix("result:")
+        .filter(|key| peer_key(key))
         .ok_or("This delivery is not an assignment or review result")?;
     let mail = read_delivery(registry, manager, key)?;
     if mail["key"] != key || mail["target"] != manager {
@@ -286,12 +379,18 @@ fn queued_assignment_delivery(
     recipient: &str,
     key: &str,
 ) -> Result<Option<Value>, String> {
-    let mail = registry.directory(recipient).map_err(|e| e.to_string())?.join("mail");
+    let mail = registry
+        .directory(recipient)
+        .map_err(|e| e.to_string())?
+        .join("mail");
     for dir in [mail.clone(), mail.join("held")] {
         for extension in ["json", "closed", "expired"] {
             match fs::File::open(dir.join(format!("{key}.{extension}"))) {
-                Ok(file) => return serde_json::from_reader(file).map(Some)
-                    .map_err(|_| "Could not read the existing assignment delivery".into()),
+                Ok(file) => {
+                    return serde_json::from_reader(file)
+                        .map(Some)
+                        .map_err(|_| "Could not read the existing assignment delivery".into());
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error.to_string()),
             }
@@ -309,9 +408,21 @@ fn worker_authority_requires_a_current_bound_assignment() {
     let root = FsPath::new("/fixture");
     assert!(allows_reviewed_assignment(&mail, &entry, "lane", root, 10));
     assert!(!allows_reviewed_assignment(&mail, &entry, "lane", root, 11));
-    assert!(!allows_reviewed_assignment(&mail, &entry, "other", root, 10));
-    assert!(!allows_reviewed_assignment(&mail, &entry, "lane", FsPath::new("/other"), 10));
-    let scope = mail["delivery"].as_object_mut().unwrap().remove("authority").unwrap();
+    assert!(!allows_reviewed_assignment(
+        &mail, &entry, "other", root, 10
+    ));
+    assert!(!allows_reviewed_assignment(
+        &mail,
+        &entry,
+        "lane",
+        FsPath::new("/other"),
+        10
+    ));
+    let scope = mail["delivery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("authority")
+        .unwrap();
     assert!(!allows_reviewed_assignment(&mail, &entry, "lane", root, 10));
     mail["delivery"]["authority"] = scope;
     mail["delivery"]["assignment"] = json!(false);
@@ -323,7 +434,11 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let fixture = tempfile::tempdir().unwrap();
     let project_root = fixture.path().join("project");
     fs::create_dir(&project_root).unwrap();
-    let runner = Runner::open(&fixture.path().join("state"), "http://127.0.0.1:8790".into()).unwrap();
+    let runner = Runner::open(
+        &fixture.path().join("state"),
+        "http://127.0.0.1:8790".into(),
+    )
+    .unwrap();
     let app = &runner.app;
     let registry = app.engine.native_registry();
     let manager = registry.create(&project_root).unwrap();
@@ -331,11 +446,19 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let reviewer = registry.create(&project_root).unwrap();
     {
         let mut workbench = app.data.lock().await;
-        let project = serde_json::from_value(json!({"id":"project","name":"Fixture","root":project_root})).unwrap();
+        let project =
+            serde_json::from_value(json!({"id":"project","name":"Fixture","root":project_root}))
+                .unwrap();
         workbench.projects.push(project);
-        for (session, title, role) in [(&manager, "Manager", tiller_core::SessionRole::Manager),
+        for (session, title, role) in [
+            (&manager, "Manager", tiller_core::SessionRole::Manager),
             (&lane, "Existing worker", tiller_core::SessionRole::Lane),
-            (&reviewer, "Existing reviewer", tiller_core::SessionRole::Lane)] {
+            (
+                &reviewer,
+                "Existing reviewer",
+                tiller_core::SessionRole::Lane,
+            ),
+        ] {
             let mut chat = new_chat(session.id.clone(), Some("project".into()));
             chat.title = title.into();
             chat.role = role;
@@ -349,48 +472,145 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let writer = fs::File::create(dir.join("writer.lock")).unwrap();
     writer.lock().unwrap();
     let pid = std::process::id() as i32;
-    fs::write(dir.join("owner.json"), json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"direct"}).to_string()).unwrap();
-    let history = [json!({"type":"session","id":manager.id,"cwd":manager.cwd}),
+    fs::write(
+        dir.join("owner.json"),
+        json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"direct"})
+            .to_string(),
+    )
+    .unwrap();
+    let history = [
+        json!({"type":"session","id":manager.id,"cwd":manager.cwd}),
         json!({"type":"message","id":"human","message":{"role":"user","content":"Ask Existing worker to propose the fixture edit and run its local read-only check."}}),
-        json!({"type":"custom_message","id":"peer","parentId":"human","customType":"tiller.delivery","details":{"key":"background:note"}})];
-    fs::write(dir.join(format!("fixture_{}.jsonl", manager.id)),
-        history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
-    let call = |entry: &str| Call {v:1,session:manager.id.clone(),epoch:"fixture".into(),
-        entry:entry.into(),operation:"assign_session".into(),request:entry.into(),
-        args:json!({"to":"Existing worker","message":"Propose the fixture edit to index.html and run its check.","sandbox_checks":true})};
-    assert!(handle(app, pid, call("peer")).await.unwrap_err().contains("human turn"));
-    let git_effect = |entry: &str, tool: &str| Call {v:1,session:manager.id.clone(),epoch:"fixture".into(),
-        entry:entry.into(),operation:"check_effect".into(),request:format!("{tool}-{entry}"),
-        args:json!({"tool":tool,"command":"true"})};
-    for tool in ["git_stage","git_commit"] {
-        assert!(handle(app,pid,git_effect("peer",tool)).await.is_err());
-        assert_eq!(handle(app,pid,git_effect("human",tool)).await.unwrap()["allowed"],true);
+        json!({"type":"custom_message","id":"peer","parentId":"human","customType":"tiller.delivery","details":{"key":"background:note"}}),
+    ];
+    fs::write(
+        dir.join(format!("fixture_{}.jsonl", manager.id)),
+        history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let call = |entry: &str| Call {
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "assign_session".into(),
+        request: entry.into(),
+        args: json!({"to":"Existing worker","message":"Propose the fixture edit to index.html and run its check.","sandbox_checks":true}),
+    };
+    assert!(
+        handle(app, pid, call("peer"))
+            .await
+            .unwrap_err()
+            .contains("human turn")
+    );
+    let git_effect = |entry: &str, tool: &str| Call {
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "check_effect".into(),
+        request: format!("{tool}-{entry}"),
+        args: json!({"tool":tool,"command":"true"}),
+    };
+    for tool in ["git_stage", "git_commit"] {
+        assert!(handle(app, pid, git_effect("peer", tool)).await.is_err());
+        assert_eq!(
+            handle(app, pid, git_effect("human", tool)).await.unwrap()["allowed"],
+            true
+        );
     }
-    fs::write(dir.join("owner.json"), json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"review"}).to_string()).unwrap();
-    assert!(handle(app,pid,git_effect("human","git_commit")).await.unwrap_err().contains("direct edit permissions"));
-    fs::write(dir.join("owner.json"), json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"direct"}).to_string()).unwrap();
-    fs::write(project_root.join("package-lock.json"), r#"{"lockfileVersion":3,"packages":{}}"#).unwrap();
-    let prepare = |entry: &str| Call {v:1,session:manager.id.clone(),epoch:"fixture".into(),
-        entry:entry.into(),operation:"prepare_npm_dependencies".into(),request:format!("npm-{entry}"),args:json!({})};
-    assert!(handle(app,pid,prepare("peer")).await.is_err());
-    assert_eq!(handle(app,pid,prepare("human")).await.unwrap()["archives"],0);
+    fs::write(
+        dir.join("owner.json"),
+        json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"review"})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(
+        handle(app, pid, git_effect("human", "git_commit"))
+            .await
+            .unwrap_err()
+            .contains("direct edit permissions")
+    );
+    fs::write(
+        dir.join("owner.json"),
+        json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"direct"})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        project_root.join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{}}"#,
+    )
+    .unwrap();
+    let prepare = |entry: &str| Call {
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "prepare_npm_dependencies".into(),
+        request: format!("npm-{entry}"),
+        args: json!({}),
+    };
+    assert!(handle(app, pid, prepare("peer")).await.is_err());
+    assert_eq!(
+        handle(app, pid, prepare("human")).await.unwrap()["archives"],
+        0
+    );
     fs::write(dir.join("allowed-tools.json"), "[\"assign_session\"]").unwrap();
-    assert!(handle(app,pid,git_effect("human","git_stage")).await.is_err());
-    assert!(handle(app,pid,prepare("human")).await.unwrap_err().contains("Bash access"));
+    assert!(
+        handle(app, pid, git_effect("human", "git_stage"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle(app, pid, prepare("human"))
+            .await
+            .unwrap_err()
+            .contains("Bash access")
+    );
     let mut restricted = call("human");
     restricted.request = "restricted".into();
-    assert!(handle(app, pid, restricted).await.unwrap_err().contains("session profile"));
-    fs::write(dir.join("allowed-tools.json"), "[\"assign_session\",\"bash\"]").unwrap();
+    assert!(
+        handle(app, pid, restricted)
+            .await
+            .unwrap_err()
+            .contains("session profile")
+    );
+    fs::write(
+        dir.join("allowed-tools.json"),
+        "[\"assign_session\",\"bash\"]",
+    )
+    .unwrap();
     let receipt = handle(app, pid, call("human")).await.unwrap();
     assert_eq!(receipt["to"], lane.id);
     let key = receipt["delivery"].as_str().unwrap();
-    let mail: Value = serde_json::from_slice(&fs::read(registry.directory(&lane.id).unwrap()
-        .join("mail").join(format!("{key}.json"))).unwrap()).unwrap();
-    assert_eq!(mail["delivery"]["authority"], json!({"origin":"human","root":project_root,"scope":"reviewed_edits","checks":"read_only_local"}));
+    let mail: Value = serde_json::from_slice(
+        &fs::read(
+            registry
+                .directory(&lane.id)
+                .unwrap()
+                .join("mail")
+                .join(format!("{key}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        mail["delivery"]["authority"],
+        json!({"origin":"human","root":project_root,"scope":"reviewed_edits","checks":"read_only_local"})
+    );
     let lane_dir = registry.directory(&lane.id).unwrap();
     let lane_lock = fs::File::create(lane_dir.join("writer.lock")).unwrap();
     lane_lock.lock().unwrap();
-    fs::write(lane_dir.join("owner.json"), json!({"epoch":"lane-epoch","pid":pid,"permission":"project","edit_mode":"direct"}).to_string()).unwrap();
+    fs::write(
+        lane_dir.join("owner.json"),
+        json!({"epoch":"lane-epoch","pid":pid,"permission":"project","edit_mode":"direct"})
+            .to_string(),
+    )
+    .unwrap();
     let lane_history = [
         json!({"type":"session","id":lane.id,"cwd":lane.cwd}),
         json!({"type":"custom_message","id":"assigned","customType":"tiller.delivery",
@@ -401,91 +621,221 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
             "message":{"role":"assistant","stopReason":"stop","content":[
                 {"type":"text","text":"The fixture still lacks its expected heading."}]}}),
     ];
-    fs::write(lane_dir.join(format!("fixture_{}.jsonl", lane.id)),
-        lane_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
-    let effect = |entry: &str, tool: &str| Call {v:1,session:lane.id.clone(),epoch:"lane-epoch".into(),
-        entry:entry.into(),operation:"check_effect".into(),request:format!("{entry}-{tool}"),
-        args:json!({"tool":tool,"command":"true"})};
-    assert_eq!(handle(app,pid,effect("assigned","bash")).await.unwrap()["allowed"],true);
-    assert_eq!(handle(app,pid,effect("assigned","write")).await.unwrap()["review_required"],true);
-    assert!(handle(app,pid,effect("assigned","background_start")).await.is_err());
-    assert!(handle(app,pid,effect("ordinary","bash")).await.is_err());
-    let settled = handle(app, pid, Call {
-        v:1,session:lane.id.clone(),epoch:"lane-epoch".into(),entry:"worker-answer".into(),
-        operation:"delivery_settled".into(),request:"fixture-result".into(),
-        args:json!({"key":key,"reply":"The fixture still lacks its expected heading.",
+    fs::write(
+        lane_dir.join(format!("fixture_{}.jsonl", lane.id)),
+        lane_history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let effect = |entry: &str, tool: &str| Call {
+        v: 1,
+        session: lane.id.clone(),
+        epoch: "lane-epoch".into(),
+        entry: entry.into(),
+        operation: "check_effect".into(),
+        request: format!("{entry}-{tool}"),
+        args: json!({"tool":tool,"command":"true"}),
+    };
+    assert_eq!(
+        handle(app, pid, effect("assigned", "bash")).await.unwrap()["allowed"],
+        true
+    );
+    assert_eq!(
+        handle(app, pid, effect("assigned", "write")).await.unwrap()["review_required"],
+        true
+    );
+    assert!(
+        handle(app, pid, effect("assigned", "background_start"))
+            .await
+            .is_err()
+    );
+    assert!(handle(app, pid, effect("ordinary", "bash")).await.is_err());
+    let settled = handle(
+        app,
+        pid,
+        Call {
+            v: 1,
+            session: lane.id.clone(),
+            epoch: "lane-epoch".into(),
+            entry: "worker-answer".into(),
+            operation: "delivery_settled".into(),
+            request: "fixture-result".into(),
+            args: json!({"key":key,"reply":"The fixture still lacks its expected heading.",
             "delivery_entry":"assigned","aborted":false}),
-    }).await.unwrap();
+        },
+    )
+    .await
+    .unwrap();
     let result_key = settled["delivery"].as_str().unwrap();
     let mut manager_history = history.to_vec();
     manager_history.push(json!({"type":"custom_message","id":"result","parentId":"human",
         "customType":"tiller.delivery","details":{"key":result_key,"source":lane.id,"origin_entry":"worker-answer"}}));
-    manager_history.push(json!({"type":"custom_message","id":"result-in-turn","parentId":"human",
+    manager_history.push(
+        json!({"type":"custom_message","id":"result-in-turn","parentId":"human",
         "customType":"tiller.delivery","details":{"key":result_key,"source":lane.id,
-            "origin_entry":"worker-answer","in_turn":"human"}}));
-    manager_history.push(json!({"type":"custom_message","id":"forged-in-turn","parentId":"human",
+            "origin_entry":"worker-answer","in_turn":"human"}}),
+    );
+    manager_history.push(
+        json!({"type":"custom_message","id":"forged-in-turn","parentId":"human",
         "customType":"tiller.delivery","details":{"key":result_key,"source":lane.id,
-            "origin_entry":"other-entry","in_turn":"human"}}));
-    manager_history.push(json!({"type":"custom_message","id":"ordinary-in-turn","parentId":"human",
+            "origin_entry":"other-entry","in_turn":"human"}}),
+    );
+    manager_history.push(
+        json!({"type":"custom_message","id":"ordinary-in-turn","parentId":"human",
         "customType":"tiller.delivery","details":{"key":"background:note","source":lane.id,
-            "origin_entry":"worker-answer","in_turn":"human"}}));
-    manager_history.push(json!({"type":"message","id":"other-human","parentId":"human",
-        "message":{"role":"user","content":"Unrelated task."}}));
-    manager_history.push(json!({"type":"custom_message","id":"late-in-turn","parentId":"other-human",
+            "origin_entry":"worker-answer","in_turn":"human"}}),
+    );
+    manager_history.push(
+        json!({"type":"message","id":"other-human","parentId":"human",
+        "message":{"role":"user","content":"Unrelated task."}}),
+    );
+    manager_history.push(
+        json!({"type":"custom_message","id":"late-in-turn","parentId":"other-human",
         "customType":"tiller.delivery","details":{"key":result_key,"source":lane.id,
-            "origin_entry":"worker-answer","in_turn":"human"}}));
+            "origin_entry":"worker-answer","in_turn":"human"}}),
+    );
     manager_history.push(json!({"type":"custom_message","id":"spoofed","parentId":"human",
         "customType":"tiller.delivery","details":{"key":result_key,"source":lane.id,"origin_entry":"other-entry"}}));
     manager_history.push(json!({"type":"custom","id":"denied","parentId":"result",
         "customType":"tiller.permission-denied","data":{"tool":"write"}}));
-    fs::write(dir.join(format!("fixture_{}.jsonl", manager.id)),
-        manager_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    fs::write(
+        dir.join(format!("fixture_{}.jsonl", manager.id)),
+        manager_history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
     let return_task = |entry: &str, request: &str| Call {
-        v:1,session:manager.id.clone(),epoch:"fixture".into(),entry:entry.into(),
-        operation:"return_assignment".into(),request:request.into(),
-        args:json!({"message":"Add the missing fixture heading and rerun the authorized check."}),
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "return_assignment".into(),
+        request: request.into(),
+        args: json!({"message":"Add the missing fixture heading and rerun the authorized check."}),
     };
-    assert!(handle(app,pid,return_task("peer","ordinary-return")).await.is_err());
-    assert!(handle(app,pid,return_task("spoofed","spoofed-return")).await.is_err());
-    assert!(handle(app,pid,return_task("denied","denied-return")).await.is_err());
+    assert!(
+        handle(app, pid, return_task("peer", "ordinary-return"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle(app, pid, return_task("spoofed", "spoofed-return"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle(app, pid, return_task("denied", "denied-return"))
+            .await
+            .is_err()
+    );
     // Receiving a result must not restore arbitrary project effects.
-    let mut unrelated = return_task("result","unrelated");
+    let mut unrelated = return_task("result", "unrelated");
     unrelated.operation = "check_effect".into();
     unrelated.args = json!({"tool":"bash"});
-    assert!(handle(app,pid,unrelated).await.is_err());
+    assert!(handle(app, pid, unrelated).await.is_err());
     let receive = |entry: &str, key: &str| Call {
-        v:1,session:manager.id.clone(),epoch:"fixture".into(),entry:entry.into(),
-        operation:"delivery_gate".into(),request:format!("receive-{entry}-{key}"),
-        args:json!({"key":key,"at_tool_boundary":true}),
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "delivery_gate".into(),
+        request: format!("receive-{entry}-{key}"),
+        args: json!({"key":key,"at_tool_boundary":true}),
     };
-    assert_eq!(handle(app,pid,receive("human",result_key)).await.unwrap()["in_turn"],"human");
-    assert!(handle(app,pid,receive("other-human",result_key)).await.unwrap()["in_turn"].is_null());
-    assert!(handle(app,pid,receive("human","background:note")).await.unwrap()["in_turn"].is_null());
+    assert_eq!(
+        handle(app, pid, receive("human", result_key))
+            .await
+            .unwrap()["in_turn"],
+        "human"
+    );
+    assert!(
+        handle(app, pid, receive("other-human", result_key))
+            .await
+            .unwrap()["in_turn"]
+            .is_null()
+    );
+    assert!(
+        handle(app, pid, receive("human", "background:note"))
+            .await
+            .unwrap()["in_turn"]
+            .is_null()
+    );
     let bash = |entry: &str| Call {
-        v:1,session:manager.id.clone(),epoch:"fixture".into(),entry:entry.into(),
-        operation:"check_effect".into(),request:format!("bash-{entry}"),args:json!({"tool":"bash","command":"true"}),
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: entry.into(),
+        operation: "check_effect".into(),
+        request: format!("bash-{entry}"),
+        args: json!({"tool":"bash","command":"true"}),
     };
-    assert_eq!(handle(app,pid,bash("result-in-turn")).await.unwrap()["allowed"],true);
-    assert_eq!(handle(app,pid,bash("late-in-turn")).await.unwrap()["allowed"],true);
-    assert!(handle(app,pid,return_task("late-in-turn","late-return")).await.is_err());
-    assert!(handle(app,pid,bash("forged-in-turn")).await.is_err());
-    assert!(handle(app,pid,bash("ordinary-in-turn")).await.is_err());
+    assert_eq!(
+        handle(app, pid, bash("result-in-turn")).await.unwrap()["allowed"],
+        true
+    );
+    assert_eq!(
+        handle(app, pid, bash("late-in-turn")).await.unwrap()["allowed"],
+        true
+    );
+    assert!(
+        handle(app, pid, return_task("late-in-turn", "late-return"))
+            .await
+            .is_err()
+    );
+    assert!(handle(app, pid, bash("forged-in-turn")).await.is_err());
+    assert!(handle(app, pid, bash("ordinary-in-turn")).await.is_err());
     let review_dir = registry.directory(&reviewer.id).unwrap();
     let review_lock = fs::File::create(review_dir.join("writer.lock")).unwrap();
     review_lock.lock().unwrap();
-    fs::write(review_dir.join("owner.json"), json!({"epoch":"reviewer-epoch","pid":pid,
-        "permission":"review","edit_mode":"review"}).to_string()).unwrap();
+    fs::write(
+        review_dir.join("owner.json"),
+        json!({"epoch":"reviewer-epoch","pid":pid,
+        "permission":"review","edit_mode":"review"})
+        .to_string(),
+    )
+    .unwrap();
     let request_review = |to: &str, request: &str| Call {
-        v:1,session:manager.id.clone(),epoch:"fixture".into(),entry:"result".into(),
-        operation:"review_assignment".into(),request:request.into(),
-        args:json!({"to":to,"message":"Inspect the missing heading and assess the worker result."}),
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: "result".into(),
+        operation: "review_assignment".into(),
+        request: request.into(),
+        args: json!({"to":to,"message":"Inspect the missing heading and assess the worker result."}),
     };
-    assert!(handle(app,pid,request_review("Existing worker","wrong-reviewer")).await.is_err());
-    let review = handle(app,pid,request_review("Existing reviewer","fixture-review")).await.unwrap();
-    assert_eq!(review["to"],reviewer.id);
-    assert_eq!(review["task"],key);
+    assert!(
+        handle(
+            app,
+            pid,
+            request_review("Existing worker", "wrong-reviewer")
+        )
+        .await
+        .is_err()
+    );
+    let review = handle(
+        app,
+        pid,
+        request_review("Existing reviewer", "fixture-review"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(review["to"], reviewer.id);
+    assert_eq!(review["task"], key);
     let review_key = review["delivery"].as_str().unwrap();
-    assert_eq!(handle(app,pid,request_review("Existing reviewer","review-retry")).await.unwrap()["delivery"],review_key);
+    assert_eq!(
+        handle(
+            app,
+            pid,
+            request_review("Existing reviewer", "review-retry")
+        )
+        .await
+        .unwrap()["delivery"],
+        review_key
+    );
     let review_history = [
         json!({"type":"session","id":reviewer.id,"cwd":reviewer.cwd}),
         json!({"type":"custom_message","id":"reviewed","customType":"tiller.delivery",
@@ -494,70 +844,165 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
             "message":{"role":"assistant","stopReason":"stop","content":[
                 {"type":"text","text":"The required heading is missing. Return this to the author."}]}}),
     ];
-    fs::write(review_dir.join(format!("fixture_{}.jsonl", reviewer.id)),
-        review_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    fs::write(
+        review_dir.join(format!("fixture_{}.jsonl", reviewer.id)),
+        review_history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
     let review_reply = handle(app,pid,Call {
         v:1,session:reviewer.id.clone(),epoch:"reviewer-epoch".into(),entry:"review-answer".into(),
         operation:"delivery_settled".into(),request:"fixture-review-result".into(),
         args:json!({"key":review_key,"reply":"The required heading is missing. Return this to the author.",
             "delivery_entry":"reviewed","aborted":false}),
     }).await.unwrap();
-    manager_history.push(json!({"type":"custom_message","id":"review-result","parentId":"result",
+    manager_history.push(
+        json!({"type":"custom_message","id":"review-result","parentId":"result",
         "customType":"tiller.delivery","details":{"key":review_reply["delivery"],
-            "source":reviewer.id,"origin_entry":"review-answer"}}));
-    fs::write(dir.join(format!("fixture_{}.jsonl", manager.id)),
-        manager_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+            "source":reviewer.id,"origin_entry":"review-answer"}}),
+    );
+    fs::write(
+        dir.join(format!("fixture_{}.jsonl", manager.id)),
+        manager_history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
     // A reviewer result points to the original worker, never to the reviewer.
-    let correction = handle(app,pid,return_task("review-result","return-reviewed")).await.unwrap();
-    assert_eq!(correction["to"],lane.id);
-    assert_eq!(correction["task"],key);
+    let correction = handle(app, pid, return_task("review-result", "return-reviewed"))
+        .await
+        .unwrap();
+    assert_eq!(correction["to"], lane.id);
+    assert_eq!(correction["task"], key);
     let correction_key = correction["delivery"].as_str().unwrap();
-    let corrected: Value = serde_json::from_slice(&fs::read(lane_dir.join("mail")
-        .join(format!("{correction_key}.json"))).unwrap()).unwrap();
-    assert_eq!(corrected["delivery"]["authority"],mail["delivery"]["authority"]);
-    assert_eq!(corrected["delivery"]["expires_at"],mail["delivery"]["expires_at"]);
-    assert_eq!(handle(app,pid,return_task("result","return-2")).await.unwrap()["delivery"],correction_key);
-    let mut conflicting = return_task("result","conflicting-return");
+    let corrected: Value = serde_json::from_slice(
+        &fs::read(lane_dir.join("mail").join(format!("{correction_key}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        corrected["delivery"]["authority"],
+        mail["delivery"]["authority"]
+    );
+    assert_eq!(
+        corrected["delivery"]["expires_at"],
+        mail["delivery"]["expires_at"]
+    );
+    assert_eq!(
+        handle(app, pid, return_task("result", "return-2"))
+            .await
+            .unwrap()["delivery"],
+        correction_key
+    );
+    let mut conflicting = return_task("result", "conflicting-return");
     conflicting.args = json!({"message":"A different correction."});
-    assert!(handle(app,pid,conflicting).await.unwrap_err().contains("different feedback"));
+    assert!(
+        handle(app, pid, conflicting)
+            .await
+            .unwrap_err()
+            .contains("different feedback")
+    );
     let mut corrected_history = lane_history.to_vec();
     corrected_history.push(json!({"type":"custom_message","id":"correction","parentId":"assigned",
         "customType":"tiller.delivery","details":{"key":correction_key,"source":manager.id,"origin_entry":"human"}}));
-    corrected_history.push(json!({"type":"message","id":"provider-error","parentId":"correction",
-        "message":{"role":"assistant","stopReason":"error","content":[]}}));
+    corrected_history.push(
+        json!({"type":"message","id":"provider-error","parentId":"correction",
+        "message":{"role":"assistant","stopReason":"error","content":[]}}),
+    );
     corrected_history.push(json!({"type":"message","id":"retried-answer","parentId":"correction",
         "message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Corrected and verified."}]}}));
-    fs::write(lane_dir.join(format!("fixture_{}.jsonl", lane.id)),
-        corrected_history.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
-    assert_eq!(handle(app,pid,effect("correction","bash")).await.unwrap()["allowed"],true);
-    assert_eq!(handle(app,pid,effect("correction","write")).await.unwrap()["review_required"],true);
+    fs::write(
+        lane_dir.join(format!("fixture_{}.jsonl", lane.id)),
+        corrected_history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    assert_eq!(
+        handle(app, pid, effect("correction", "bash"))
+            .await
+            .unwrap()["allowed"],
+        true
+    );
+    assert_eq!(
+        handle(app, pid, effect("correction", "write"))
+            .await
+            .unwrap()["review_required"],
+        true
+    );
     let failure = handle(app, pid, Call {
         v:1,session:lane.id.clone(),epoch:"lane-epoch".into(),entry:"provider-error".into(),
         operation:"delivery_settled".into(),request:"failed-correction".into(),
         args:json!({"key":correction_key,"reply":"The receiving session ended with a provider error.",
             "delivery_entry":"correction","aborted":false}),
     }).await.unwrap();
-    let failed_mail = read_delivery(&registry, &manager.id, failure["delivery"].as_str().unwrap()).unwrap();
+    let failed_mail = read_delivery(
+        &registry,
+        &manager.id,
+        failure["delivery"].as_str().unwrap(),
+    )
+    .unwrap();
     assert!(failed_mail["delivery"]["assignment_result"].is_null());
-    let retried = handle(app, pid, Call {
-        v:1,session:lane.id.clone(),epoch:"lane-epoch".into(),entry:"retried-answer".into(),
-        operation:"delivery_settled".into(),request:"retried-correction".into(),
-        args:json!({"key":correction_key,"reply":"Corrected and verified.",
+    let retried = handle(
+        app,
+        pid,
+        Call {
+            v: 1,
+            session: lane.id.clone(),
+            epoch: "lane-epoch".into(),
+            entry: "retried-answer".into(),
+            operation: "delivery_settled".into(),
+            request: "retried-correction".into(),
+            args: json!({"key":correction_key,"reply":"Corrected and verified.",
             "delivery_entry":"correction","aborted":false}),
-    }).await.unwrap();
-    assert_ne!(retried["delivery"],failure["delivery"]);
-    let retried_mail = read_delivery(&registry,&manager.id,retried["delivery"].as_str().unwrap()).unwrap();
-    assert_eq!(retried_mail["delivery"]["assignment_result"],correction_key);
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(retried["delivery"], failure["delivery"]);
+    let retried_mail = read_delivery(
+        &registry,
+        &manager.id,
+        retried["delivery"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        retried_mail["delivery"]["assignment_result"],
+        correction_key
+    );
     fs::write(dir.join("allowed-tools.json"), "[\"assign_session\"]").unwrap();
-    assert!(handle(app,pid,effect("assigned","bash")).await.is_err());
-    fs::write(dir.join("allowed-tools.json"), "[\"assign_session\",\"bash\"]").unwrap();
+    assert!(handle(app, pid, effect("assigned", "bash")).await.is_err());
+    fs::write(
+        dir.join("allowed-tools.json"),
+        "[\"assign_session\",\"bash\"]",
+    )
+    .unwrap();
     let mut expired = mail;
     expired["delivery"]["expires_at"] = json!(0);
-    fs::write(lane_dir.join("mail").join(format!("{key}.json")), expired.to_string()).unwrap();
-    assert!(handle(app,pid,effect("assigned","bash")).await.is_err());
-    assert!(handle(app,pid,return_task("result","expired-return")).await.is_err());
-    assert!(handle(app,pid,effect("correction","bash")).await.is_err());
-    assert!(handle(app,pid,effect("correction","write")).await.is_err());
+    fs::write(
+        lane_dir.join("mail").join(format!("{key}.json")),
+        expired.to_string(),
+    )
+    .unwrap();
+    assert!(handle(app, pid, effect("assigned", "bash")).await.is_err());
+    assert!(
+        handle(app, pid, return_task("result", "expired-return"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle(app, pid, effect("correction", "bash"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle(app, pid, effect("correction", "write"))
+            .await
+            .is_err()
+    );
     assert_eq!(app.data.lock().await.chats.len(), 3);
 }
 
@@ -613,9 +1058,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                     // Result provenance is separate from the effect grant. Match the
                     // stored result and original assignment even after their expiry.
                     if let Some(key) = entry["details"]["key"].as_str()
-                        && let Ok((mail, assignment)) = bound_result(
-                            &registry, &call.session, &session.cwd, key, 0,
-                        )
+                        && let Ok((mail, assignment)) =
+                            bound_result(&registry, &call.session, &session.cwd, key, 0)
                         && mail["source"] == entry["details"]["source"]
                         && mail["origin_entry"] == entry["details"]["origin_entry"]
                         && assignment["delivery"]["authority"]["origin"] == origin
@@ -643,15 +1087,24 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && let Ok(mail) = serde_json::from_reader::<_, Value>(file)
             {
                 reviewed_assignment = assignment_is_current(
-                    &registry, &mail, entry, &call.session, &session.cwd, evidence_now(),
+                    &registry,
+                    &mail,
+                    entry,
+                    &call.session,
+                    &session.cwd,
+                    evidence_now(),
                 );
                 if reviewed_assignment {
-                    assigned_roots = serde_json::from_value(mail["delivery"]["authority"]["extra_roots"].clone())
-                        .unwrap_or_default();
+                    assigned_roots = serde_json::from_value(
+                        mail["delivery"]["authority"]["extra_roots"].clone(),
+                    )
+                    .unwrap_or_default();
                 }
                 assignment_checks = reviewed_assignment
                     && mail["delivery"]["authority"]["checks"] == "read_only_local"
-                    && mail["source"].as_str().and_then(|sender| registry.directory(sender).ok())
+                    && mail["source"]
+                        .as_str()
+                        .and_then(|sender| registry.directory(sender).ok())
                         .is_some_and(|directory| session_profile_allows_bash(&directory));
             }
             break;
@@ -667,33 +1120,78 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     let mut human_turn = human_entry.is_some();
     let source = &call.session;
-    if call.operation=="pa_status" || (call.operation=="check_effect" && call.args["tool"]=="pa_status") {
-        let status=personal_assistant::status(app,source).await?;
-        return if call.operation=="pa_status" {Ok(status)} else {Ok(json!({"allowed":true}))};
+    if call.operation == "pa_status"
+        || (call.operation == "check_effect" && call.args["tool"] == "pa_status")
+    {
+        let status = personal_assistant::status(app, source).await?;
+        return if call.operation == "pa_status" {
+            Ok(status)
+        } else {
+            Ok(json!({"allowed":true}))
+        };
     }
-    if call.operation=="pa_team_details" || (call.operation=="check_effect" && call.args["tool"]=="pa_team_details") {
-        personal_assistant::status(app,source).await?;
-        return if call.operation=="pa_team_details" {personal_assistant::team_details(app,source,&call.args).await} else {Ok(json!({"allowed":true}))};
+    if call.operation == "pa_team_details"
+        || (call.operation == "check_effect" && call.args["tool"] == "pa_team_details")
+    {
+        personal_assistant::status(app, source).await?;
+        return if call.operation == "pa_team_details" {
+            personal_assistant::team_details(app, source, &call.args).await
+        } else {
+            Ok(json!({"allowed":true}))
+        };
     }
-    if call.operation=="pa_message" || (call.operation=="check_effect" && call.args["tool"]=="pa_message") {
-        personal_assistant::status(app,source).await?;
-        if !human_turn || turn_denied {return Err("PA delegation requires a current human request with no denied tool calls".into());}
-        return if call.operation=="pa_message" {personal_assistant::send(app,source,&call.entry,&call.request,&call.args).await} else {Ok(json!({"allowed":true}))};
+    if call.operation == "pa_message"
+        || (call.operation == "check_effect" && call.args["tool"] == "pa_message")
+    {
+        personal_assistant::status(app, source).await?;
+        if !human_turn || turn_denied {
+            return Err(
+                "PA delegation requires a current human request with no denied tool calls".into(),
+            );
+        }
+        return if call.operation == "pa_message" {
+            personal_assistant::send(app, source, &call.entry, &call.request, &call.args).await
+        } else {
+            Ok(json!({"allowed":true}))
+        };
     }
-    if call.operation=="pa_team_templates" || (call.operation=="check_effect" && call.args["tool"]=="pa_team_templates") {
-        personal_assistant::status(app,source).await?;
-        return if call.operation=="pa_team_templates" {pa_recommendations::templates(app,source,&call.args).await} else {Ok(json!({"allowed":true}))};
+    if call.operation == "pa_team_templates"
+        || (call.operation == "check_effect" && call.args["tool"] == "pa_team_templates")
+    {
+        personal_assistant::status(app, source).await?;
+        return if call.operation == "pa_team_templates" {
+            pa_recommendations::templates(app, source, &call.args).await
+        } else {
+            Ok(json!({"allowed":true}))
+        };
     }
-    if call.operation=="pa_recommend_team" || (call.operation=="check_effect" && call.args["tool"]=="pa_recommend_team") {
-        personal_assistant::status(app,source).await?;
-        if !human_turn || turn_denied {return Err("A team recommendation needs a current human request with no denied tool calls".into());}
-        return if call.operation=="pa_recommend_team" {pa_recommendations::propose(app,source,&call.entry,&call.request,&call.args).await} else {Ok(json!({"allowed":true}))};
+    if call.operation == "pa_recommend_team"
+        || (call.operation == "check_effect" && call.args["tool"] == "pa_recommend_team")
+    {
+        personal_assistant::status(app, source).await?;
+        if !human_turn || turn_denied {
+            return Err(
+                "A team recommendation needs a current human request with no denied tool calls"
+                    .into(),
+            );
+        }
+        return if call.operation == "pa_recommend_team" {
+            pa_recommendations::propose(app, source, &call.entry, &call.request, &call.args).await
+        } else {
+            Ok(json!({"allowed":true}))
+        };
     }
-    if call.operation=="delivery_gate" && session.cwd==app.runtime.join("no-project") {
-        personal_assistant::status(app,source).await?;
-        if let Some(reason)=operations::held(app) {return Ok(json!({"allowed":false,"reason":reason}));}
-        let key=call.args["key"].as_str().ok_or("Missing delivery ID")?;
-        if !personal_assistant::reply_allowed(app,source,key) && !pa_recommendations::decision_allowed(app,source,key) {return Err("This message has no current PA grant".into());}
+    if call.operation == "delivery_gate" && session.cwd == app.runtime.join("no-project") {
+        personal_assistant::status(app, source).await?;
+        if let Some(reason) = operations::held(app) {
+            return Ok(json!({"allowed":false,"reason":reason}));
+        }
+        let key = call.args["key"].as_str().ok_or("Missing delivery ID")?;
+        if !personal_assistant::reply_allowed(app, source, key)
+            && !pa_recommendations::decision_allowed(app, source, key)
+        {
+            return Err("This message has no current PA grant".into());
+        }
         return Ok(json!({"allowed":true}));
     }
     let project = {
@@ -725,54 +1223,155 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     };
     let op = call.operation.as_str();
     let args = &call.args;
-    if op=="chat_slot_settled" {
-        let key=args["key"].as_str().filter(|s|s.starts_with("chat-")&&s.len()<=140).ok_or("Missing lane turn slot")?;
-        return super::teams::board_settled(app,source,key,&call.epoch);
+    if op == "chat_slot_settled" {
+        let key = args["key"]
+            .as_str()
+            .filter(|s| s.starts_with("chat-") && s.len() <= 140)
+            .ok_or("Missing lane turn slot")?;
+        return super::teams::board_settled(app, source, key, &call.epoch);
     }
-    if op=="board_settled"{
-        let key=active_delivery.and_then(|d|d["details"]["key"].as_str()).filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")).ok_or("Missing addressed team delivery")?;
-        return super::teams::board_settled(app,source,key,&call.epoch);
+    if op == "board_settled" {
+        let key = active_delivery
+            .and_then(|d| d["details"]["key"].as_str())
+            .filter(|k| k.starts_with("team-letter-") || k.starts_with("team-decision-"))
+            .ok_or("Missing addressed team delivery")?;
+        return super::teams::board_settled(app, source, key, &call.epoch);
     }
-    if op.starts_with("team_"){
-        if op=="team_contact" && turn_denied {return Err("A denied tool call requires a new human decision before contacting another manager".into());}
-        if owner["permission"]!="project" && !matches!(op,"team_status"|"team_usage"|"team_request"|"team_boundary"|"team_reply"|"team_stream"|"team_plan_settled"){return Err("This writer has read-only access".into());}
-        return super::teams::native(app,source,&call.entry,op,args,&call.request,&call.epoch,active_delivery).await;
+    if op.starts_with("team_") {
+        if op == "team_contact" && turn_denied {
+            return Err("A denied tool call requires a new human decision before contacting another manager".into());
+        }
+        if owner["permission"] != "project"
+            && !matches!(
+                op,
+                "team_status"
+                    | "team_usage"
+                    | "team_request"
+                    | "team_boundary"
+                    | "team_reply"
+                    | "team_stream"
+                    | "team_plan_settled"
+            )
+        {
+            return Err("This writer has read-only access".into());
+        }
+        return super::teams::native(
+            app,
+            source,
+            &call.entry,
+            op,
+            args,
+            &call.request,
+            &call.epoch,
+            active_delivery,
+        )
+        .await;
     }
-    let session_mode = app.data.lock().await.chats.iter().find(|chat| &chat.id == source)
-        .map(|chat| chat.mode).unwrap_or_default();
+    let session_mode = app
+        .data
+        .lock()
+        .await
+        .chats
+        .iter()
+        .find(|chat| &chat.id == source)
+        .map(|chat| chat.mode)
+        .unwrap_or_default();
     // A team lane's live policy is read by teams::effect below. Its saved chat
     // metadata can lag a concurrent lane-mode edit, so it must not override it.
-    let team_lane = registry.directory(source).ok().and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|binding| binding["lane"].is_string());
-    let team_npm_hash=if op=="prepare_npm_dependencies" && team_lane {
-        let policy=super::teams::effect(app,source,"prepare_npm_dependencies",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd).await?
-            .ok_or("The team dependency policy is unavailable")?;
-        let context=&policy["approval_context"];
-        let hash=context["sha256"].as_str().ok_or("The lockfile fingerprint is unavailable")?;
-        let directory=registry.directory(source).map_err(|e|e.to_string())?;
-        approved_exact(&directory,&call,context,"prepare_npm_dependencies")?;
+    let team_lane = registry
+        .directory(source)
+        .ok()
+        .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|binding| binding["lane"].is_string());
+    let team_npm_hash = if op == "prepare_npm_dependencies" && team_lane {
+        let policy = super::teams::effect(
+            app,
+            source,
+            "prepare_npm_dependencies",
+            active_delivery,
+            None,
+            &json!({"tool_input":args}),
+            &call.entry,
+            &call.request,
+            &session.cwd,
+        )
+        .await?
+        .ok_or("The team dependency policy is unavailable")?;
+        let context = &policy["approval_context"];
+        let hash = context["sha256"]
+            .as_str()
+            .ok_or("The lockfile fingerprint is unavailable")?;
+        let directory = registry.directory(source).map_err(|e| e.to_string())?;
+        approved_exact(&directory, &call, context, "prepare_npm_dependencies")?;
         Some(hash.to_owned())
-    }else{None};
-    let team_script_approved = if op=="script_run" && team_lane {
-        let policy=super::teams::effect(app,source,"script_run",active_delivery,None,&json!({"tool_input":args}),&call.entry,&call.request,&session.cwd).await?.ok_or("The team script policy is unavailable")?;
-        let context=&policy["approval_context"];
-        let directory=registry.directory(source).map_err(|e|e.to_string())?;
-        approved_exact(&directory,&call,context,"script_run")?;
+    } else {
+        None
+    };
+    let team_script_approved = if op == "script_run" && team_lane {
+        let policy = super::teams::effect(
+            app,
+            source,
+            "script_run",
+            active_delivery,
+            None,
+            &json!({"tool_input":args}),
+            &call.entry,
+            &call.request,
+            &session.cwd,
+        )
+        .await?
+        .ok_or("The team script policy is unavailable")?;
+        let context = &policy["approval_context"];
+        let directory = registry.directory(source).map_err(|e| e.to_string())?;
+        approved_exact(&directory, &call, context, "script_run")?;
         true
-    } else {false};
-    if op == "check_effect" && session_mode == tiller_core::ChatMode::Plan
+    } else {
+        false
+    };
+    if op == "check_effect"
+        && session_mode == tiller_core::ChatMode::Plan
         && !team_lane
-        && matches!(args["tool"].as_str(), Some("write" | "edit" | "bash" | "git_stage" | "git_commit" | "prepare_npm_dependencies" | "script_run"))
+        && matches!(
+            args["tool"].as_str(),
+            Some(
+                "write"
+                    | "edit"
+                    | "bash"
+                    | "git_stage"
+                    | "git_commit"
+                    | "prepare_npm_dependencies"
+                    | "script_run"
+            )
+        )
     {
         return Err("Plan mode does not allow edits or command execution. Change this chat's mode to work on the project.".into());
     }
-    if op == "check_effect" && args["tool"] == "bash"
-        && args["command"].as_str().is_none_or(|command| command.trim().is_empty() || command.len() > 8000 || tiller_channel::private(command))
+    if op == "check_effect"
+        && args["tool"] == "bash"
+        && args["command"].as_str().is_none_or(|command| {
+            command.trim().is_empty() || command.len() > 8000 || tiller_channel::private(command)
+        })
     {
         return Err("Enter a command without protected content.".into());
     }
-    if op=="check_effect" && let Some(result)=super::teams::effect(app,source,args["tool"].as_str().unwrap_or(""),active_delivery,args["path"].as_str(),args,&call.entry,&call.request,&session.cwd).await? {
-        if owner["permission"]!="project" && args["tool"]!="team_status" {return Err("This writer has read-only access".into());}
+    if op == "check_effect"
+        && let Some(result) = super::teams::effect(
+            app,
+            source,
+            args["tool"].as_str().unwrap_or(""),
+            active_delivery,
+            args["path"].as_str(),
+            args,
+            &call.entry,
+            &call.request,
+            &session.cwd,
+        )
+        .await?
+    {
+        if owner["permission"] != "project" && args["tool"] != "team_status" {
+            return Err("This writer has read-only access".into());
+        }
         return Ok(result);
     }
     let text = |key: &str| -> Result<&str, String> {
@@ -781,40 +1380,70 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .filter(|s| !s.is_empty() && s.len() <= 8000 && !tiller_channel::private(s))
             .ok_or_else(|| format!("Invalid {key}"))
     };
-    let current_project = |p: &&Project| p.id == project && !p.archived
-        && p.backup_folder.is_none() && FsPath::new(&p.root) == session.cwd;
+    let current_project = |p: &&Project| {
+        p.id == project
+            && !p.archived
+            && p.backup_folder.is_none()
+            && FsPath::new(&p.root) == session.cwd
+    };
     if op == "review_record" {
-        if let Some(reason)=operations::held(app){return Err(reason)}
-        return reviewer_receipts::record(app,source,&call.entry,args).await;
+        if let Some(reason) = operations::held(app) {
+            return Err(reason);
+        }
+        return reviewer_receipts::record(app, source, &call.entry, args).await;
     }
-    if matches!(op,"project_roots"|"read_path_root") {
-        if !matches!(owner["permission"].as_str(),Some("project"|"review")) {
+    if matches!(op, "project_roots" | "read_path_root") {
+        if !matches!(owner["permission"].as_str(), Some("project" | "review")) {
             return Err("This session has no project file access".into());
         }
         let data = app.data.lock().await;
-        let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
+        let selected = data
+            .projects
+            .iter()
+            .find(current_project)
+            .ok_or("Project closed")?;
         let mut visible_roots = assigned_roots.clone();
-        if !human_turn && !reviewed_assignment
-            && data.chats.iter().any(|chat| chat.id == *source && chat.agent_kind.as_deref() == Some("reviewer"))
+        if !human_turn
+            && !reviewed_assignment
+            && data
+                .chats
+                .iter()
+                .any(|chat| chat.id == *source && chat.agent_kind.as_deref() == Some("reviewer"))
             && let Some(event) = active_delivery
-            && let Some(key) = event["details"]["key"].as_str().filter(|key|peer_key(key))
-            && let Ok(mail) = read_delivery(&registry,source,key)
-            && mail["source"] == event["details"]["source"] && mail["origin_entry"] == event["details"]["origin_entry"]
+            && let Some(key) = event["details"]["key"].as_str().filter(|key| peer_key(key))
+            && let Ok(mail) = read_delivery(&registry, source, key)
+            && mail["source"] == event["details"]["source"]
+            && mail["origin_entry"] == event["details"]["origin_entry"]
             && let Some(manager) = mail["source"].as_str()
-            && let Ok(result) = assignment_review_result(&registry,manager,source,&session.cwd,key,&mail,evidence_now())
+            && let Ok(result) = assignment_review_result(
+                &registry,
+                manager,
+                source,
+                &session.cwd,
+                key,
+                &mail,
+                evidence_now(),
+            )
         {
-            visible_roots = serde_json::from_value(result.assignment["delivery"]["authority"]["extra_roots"].clone())
-                .unwrap_or_default();
+            visible_roots = serde_json::from_value(
+                result.assignment["delivery"]["authority"]["extra_roots"].clone(),
+            )
+            .unwrap_or_default();
             for grant in &mut visible_roots {
                 grant.edit = false;
                 grant.command = false;
             }
         }
-        let visible = |grant: &tiller_core::ProjectRoot|
-            human_turn || visible_roots.iter().any(|saved| saved.read && project_roots::same_grant(grant,saved));
+        let visible = |grant: &tiller_core::ProjectRoot| {
+            human_turn
+                || visible_roots
+                    .iter()
+                    .any(|saved| saved.read && project_roots::same_grant(grant, saved))
+        };
         if op == "read_path_root" {
             let path = FsPath::new(text("path")?);
-            let grant = project_roots::find(app,selected,path,false).filter(|grant|visible(grant))
+            let grant = project_roots::find(app, selected, path, false)
+                .filter(|grant| visible(grant))
                 .ok_or("This path is outside the folders granted to the project")?;
             return Ok(json!({"root":grant}));
         }
@@ -851,8 +1480,11 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             | "pace_loop"
     );
     if op == "command_schedule" {
-        let entry=entries[call.entry.as_str()];
-        if entry["type"]!="custom" || entry["customType"]!="tiller.loop-command" || entry["data"]!=*args {
+        let entry = entries[call.entry.as_str()];
+        if entry["type"] != "custom"
+            || entry["customType"] != "tiller.loop-command"
+            || entry["data"] != *args
+        {
             return Err("The loop requires a matching human command in Pi history".into());
         }
         human_turn = true;
@@ -864,116 +1496,229 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     // Bash is the managed Pi tool backed by the local read-only project mount.
     // This grant does not authorize other command routes or relax edit approval.
     let delegated_check = op == "check_effect"
-        && matches!(args["tool"].as_str(), Some("bash" | "git_inspect")) && assignment_checks;
-    let requested_effect = if op == "check_effect" {args["tool"].as_str().unwrap_or("")} else {op};
+        && matches!(args["tool"].as_str(), Some("bash" | "git_inspect"))
+        && assignment_checks;
+    let requested_effect = if op == "check_effect" {
+        args["tool"].as_str().unwrap_or("")
+    } else {
+        op
+    };
     let continuation = if matches!(requested_effect, "return_assignment" | "review_assignment") {
-        if turn_denied || !app.engine.harness_settings().cross_chat || app.engine.harness_settings().pause_assignments {
-            return Err("Returning work is paused or this turn already contains a permission denial".into());
+        if turn_denied
+            || !app.engine.harness_settings().cross_chat
+            || app.engine.harness_settings().pause_assignments
+        {
+            return Err(
+                "Returning work is paused or this turn already contains a permission denial".into(),
+            );
         }
         let entry = active_delivery.ok_or("Only a current assignment result can be returned")?;
-        let receipt = entry["details"]["key"].as_str().ok_or("No assignment result in this turn")?;
+        let receipt = entry["details"]["key"]
+            .as_str()
+            .ok_or("No assignment result in this turn")?;
         let request = reply_request(receipt)
             .ok_or("This turn is not a result from an existing assignment")?;
-        let result = read_delivery(&registry,source,receipt)?;
-        if result["key"] != receipt || result["target"] != *source
+        let result = read_delivery(&registry, source, receipt)?;
+        if result["key"] != receipt
+            || result["target"] != *source
             || result["source"] != entry["details"]["source"]
             || result["origin_entry"] != entry["details"]["origin_entry"]
         {
             return Err("The current message is not a bound assignment result".into());
         }
         let data = app.data.lock().await;
-        let project_chat = |id: &str| data.chats.iter().find(|chat|
-            chat.id == id && !chat.archived && chat.project_id.as_ref() == Some(&project));
-        let assignment = if requested_effect == "return_assignment" && result["delivery"]["review_result"] == request {
-            let reviewer = result["source"].as_str().filter(|id| project_chat(id).is_some_and(|chat|
-                chat.role == tiller_core::SessionRole::Lane && chat.agent_kind.as_deref() == Some("reviewer")))
+        let project_chat = |id: &str| {
+            data.chats.iter().find(|chat| {
+                chat.id == id && !chat.archived && chat.project_id.as_ref() == Some(&project)
+            })
+        };
+        let assignment = if requested_effect == "return_assignment"
+            && result["delivery"]["review_result"] == request
+        {
+            let reviewer = result["source"]
+                .as_str()
+                .filter(|id| {
+                    project_chat(id).is_some_and(|chat| {
+                        chat.role == tiller_core::SessionRole::Lane
+                            && chat.agent_kind.as_deref() == Some("reviewer")
+                    })
+                })
                 .ok_or("The original reviewer is no longer available in this project")?;
-            let review = read_delivery(&registry,reviewer,request)?;
-            let assignment = assignment_review_result(&registry,source,reviewer,&session.cwd,request,&review,evidence_now())?;
+            let review = read_delivery(&registry, reviewer, request)?;
+            let assignment = assignment_review_result(
+                &registry,
+                source,
+                reviewer,
+                &session.cwd,
+                request,
+                &review,
+                evidence_now(),
+            )?;
             if result["delivery"]["task"] != assignment.assignment["delivery"]["task"] {
                 return Err("The review reply does not match the original task".into());
             }
             assignment
         } else {
-            assignment_result(&registry,source,&session.cwd,receipt,evidence_now())?
+            assignment_result(&registry, source, &session.cwd, receipt, evidence_now())?
         };
         if project_chat(source).is_none_or(|chat| chat.role != tiller_core::SessionRole::Manager)
-            || project_chat(&assignment.author).is_none_or(|chat| chat.role != tiller_core::SessionRole::Lane)
+            || project_chat(&assignment.author)
+                .is_none_or(|chat| chat.role != tiller_core::SessionRole::Lane)
         {
-            return Err("The original Manager and lane must still belong to the open project".into());
+            return Err(
+                "The original Manager and lane must still belong to the open project".into(),
+            );
         }
         Some(assignment)
-    } else { None };
-    if !read_only && (owner["permission"] != "project" || (!human_turn && !mediated_edit && !delegated_check && team_npm_hash.is_none() && !team_script_approved && continuation.is_none())) {
+    } else {
+        None
+    };
+    if !read_only
+        && (owner["permission"] != "project"
+            || (!human_turn
+                && !mediated_edit
+                && !delegated_check
+                && team_npm_hash.is_none()
+                && !team_script_approved
+                && continuation.is_none()))
+    {
         return Err("This action requires a human turn with project permissions".into());
     }
     if !read_only && let Some(reason) = operations::held(app) {
         return Err(reason);
     }
-    if op == "script_list" { return super::script_connectors::list_for_pi(app); }
+    if op == "script_list" {
+        return super::script_connectors::list_for_pi(app);
+    }
     if op == "script_run" {
         let (script, context) = super::script_connectors::prepare(app, args)?;
         let directory = registry.directory(source).map_err(|e| e.to_string())?;
         approved_exact(&directory, &call, &context, "script_run")?;
-        let pin: tiller_connectors::scripts::Pin = serde_json::from_value(context["pin"].clone()).map_err(|_| "Invalid script fingerprint.")?;
-        let arguments: Vec<String> = serde_json::from_value(context["arguments"].clone()).map_err(|_| "Invalid arguments.")?;
+        let pin: tiller_connectors::scripts::Pin = serde_json::from_value(context["pin"].clone())
+            .map_err(|_| "Invalid script fingerprint.")?;
+        let arguments: Vec<String> = serde_json::from_value(context["arguments"].clone())
+            .map_err(|_| "Invalid arguments.")?;
         let store = tiller_integrations::named_keys::NamedKeys::new(&app.runtime);
         let mut values = Vec::new();
-        for name in &script.keys { values.push((name.clone(), store.load(name).await?)); }
-        let output = tiller_connectors::scripts::execute(&script, &pin, &arguments, &values, &session.cwd, Duration::from_secs(60)).await?;
+        for name in &script.keys {
+            values.push((name.clone(), store.load(name).await?));
+        }
+        let output = tiller_connectors::scripts::execute(
+            &script,
+            &pin,
+            &arguments,
+            &values,
+            &session.cwd,
+            Duration::from_secs(60),
+        )
+        .await?;
         return serde_json::to_value(output).map_err(|_| "Could not encode script result.".into());
     }
     if op == "check_effect" {
         if requested_effect == "script_run" {
             let (_, context) = super::script_connectors::prepare(app, &args["tool_input"])?;
-            return Ok(json!({"allowed":true,"command_review_required":true,"approval_context":context}));
+            return Ok(
+                json!({"allowed":true,"command_review_required":true,"approval_context":context}),
+            );
         }
         if matches!(requested_effect, "git_stage" | "git_commit") {
             let directory = registry.directory(source).map_err(|e| e.to_string())?;
-            if !human_turn || owner["edit_mode"] != "direct"
+            if !human_turn
+                || owner["edit_mode"] != "direct"
                 || !session_profile_allows(&directory, requested_effect)
             {
                 return Err("Git writes require a human task with direct edit permissions.".into());
             }
             let data = app.data.lock().await;
-            let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
-            let roots = project_roots::current(app,selected).filter(|grant|grant.command).collect::<Vec<_>>();
-            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots,"chat_mode":session_mode}));
+            let selected = data
+                .projects
+                .iter()
+                .find(current_project)
+                .ok_or("Project closed")?;
+            let roots = project_roots::current(app, selected)
+                .filter(|grant| grant.command)
+                .collect::<Vec<_>>();
+            return Ok(
+                json!({"allowed":true,"review_required":false,"command_roots":roots,"chat_mode":session_mode}),
+            );
         }
-        if matches!(requested_effect,"write"|"edit") && let Some(path) = args["path"].as_str()
+        if matches!(requested_effect, "write" | "edit")
+            && let Some(path) = args["path"].as_str()
             && !FsPath::new(path).starts_with(&session.cwd)
         {
             let data = app.data.lock().await;
-            let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
-            let grant = project_roots::find(app,selected,FsPath::new(path),true).filter(|grant| human_turn
-                || assigned_roots.iter().any(|saved|saved.edit&&project_roots::same_grant(grant,saved)))
+            let selected = data
+                .projects
+                .iter()
+                .find(current_project)
+                .ok_or("Project closed")?;
+            let grant = project_roots::find(app, selected, FsPath::new(path), true)
+                .filter(|grant| {
+                    human_turn
+                        || assigned_roots
+                            .iter()
+                            .any(|saved| saved.edit && project_roots::same_grant(grant, saved))
+                })
                 .ok_or("The additional folder has no edit grant for this path")?;
-            return Ok(json!({"allowed":true,"review_required":true,"root":grant,"chat_mode":session_mode}));
+            return Ok(
+                json!({"allowed":true,"review_required":true,"root":grant,"chat_mode":session_mode}),
+            );
         }
-        if matches!(requested_effect,"bash"|"git_inspect") && (human_turn || assignment_checks) {
+        if matches!(requested_effect, "bash" | "git_inspect") && (human_turn || assignment_checks) {
             let data = app.data.lock().await;
-            let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
-            let roots = project_roots::current(app,selected).filter(|grant|grant.command&&(human_turn
-                || assigned_roots.iter().any(|saved|saved.command&&project_roots::same_grant(grant,saved)))).collect::<Vec<_>>();
-            return Ok(json!({"allowed":true,"review_required":false,"command_roots":roots,
-                "command_review_required":requested_effect=="bash" && matches!(session_mode,tiller_core::ChatMode::EditAuto|tiller_core::ChatMode::AskEdits),"chat_mode":session_mode}));
+            let selected = data
+                .projects
+                .iter()
+                .find(current_project)
+                .ok_or("Project closed")?;
+            let roots = project_roots::current(app, selected)
+                .filter(|grant| {
+                    grant.command
+                        && (human_turn
+                            || assigned_roots.iter().any(|saved| {
+                                saved.command && project_roots::same_grant(grant, saved)
+                            }))
+                })
+                .collect::<Vec<_>>();
+            return Ok(
+                json!({"allowed":true,"review_required":false,"command_roots":roots,
+                "command_review_required":requested_effect=="bash" && matches!(session_mode,tiller_core::ChatMode::EditAuto|tiller_core::ChatMode::AskEdits),"chat_mode":session_mode}),
+            );
         }
-        return Ok(json!({"allowed":true,"review_required":mediated_edit || (session_mode==tiller_core::ChatMode::AskEdits && matches!(requested_effect,"write"|"edit")),"chat_mode":session_mode,
-            "command_review_required":requested_effect=="prepare_npm_dependencies"}));
+        return Ok(
+            json!({"allowed":true,"review_required":mediated_edit || (session_mode==tiller_core::ChatMode::AskEdits && matches!(requested_effect,"write"|"edit")),"chat_mode":session_mode,
+            "command_review_required":requested_effect=="prepare_npm_dependencies"}),
+        );
     }
     if op == "delivery_gate" {
         if let Some(reason) = operations::held(app) {
             return Ok(json!({"allowed":false,"reason":reason}));
         }
-        if let Some(key)=args["key"].as_str().filter(|k|*k=="team-plan" || k.strip_prefix("team-plan-").is_some_and(|n|!n.is_empty() && n.bytes().all(|b|b.is_ascii_digit()))) {
-            return super::teams::planning_gate(app,source,key);
+        if let Some(key) = args["key"].as_str().filter(|k| {
+            *k == "team-plan"
+                || k.strip_prefix("team-plan-")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        }) {
+            return super::teams::planning_gate(app, source, key);
         }
-        if let Some(key)=args["key"].as_str().filter(|k|k.starts_with("team-letter-")||k.starts_with("team-decision-")){
-            let id=key.strip_prefix("team-letter-").or_else(||key.strip_prefix("team-decision-")).unwrap();
-            if Uuid::parse_str(id).is_err(){return Err("Invalid team delivery ID".into());}
-            return super::teams::board_gate(app,source,key,&call.epoch);
+        if let Some(key) = args["key"]
+            .as_str()
+            .filter(|k| k.starts_with("team-letter-") || k.starts_with("team-decision-"))
+        {
+            let id = key
+                .strip_prefix("team-letter-")
+                .or_else(|| key.strip_prefix("team-decision-"))
+                .unwrap();
+            if Uuid::parse_str(id).is_err() {
+                return Err("Invalid team delivery ID".into());
+            }
+            return super::teams::board_gate(app, source, key, &call.epoch);
         }
-        if let Some(key)=args["key"].as_str().filter(|key|key.starts_with("reply:peer:")) && team_links::reply_valid(app,source,key)==Some(false) {
+        if let Some(key) = args["key"]
+            .as_str()
+            .filter(|key| key.starts_with("reply:peer:"))
+            && team_links::reply_valid(app, source, key) == Some(false)
+        {
             return Err("This manager reply no longer has a valid link".into());
         }
         if let Some(key) = args["key"].as_str().filter(|key| key.starts_with("peer:")) {
@@ -989,17 +1734,38 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            if mail["delivery"]["paScope"].is_object() && !personal_assistant::valid_mail(app,source,mail["source"].as_str().unwrap_or(""),key,&mail) {
+            if mail["delivery"]["paScope"].is_object()
+                && !personal_assistant::valid_mail(
+                    app,
+                    source,
+                    mail["source"].as_str().unwrap_or(""),
+                    key,
+                    &mail,
+                )
+            {
                 return Err("This PA message no longer has a valid team grant".into());
             }
-            if mail["delivery"]["managerLink"].is_object() && !team_links::valid_mail(app,source,mail["source"].as_str().unwrap_or(""),key,&mail) {
+            if mail["delivery"]["managerLink"].is_object()
+                && !team_links::valid_mail(
+                    app,
+                    source,
+                    mail["source"].as_str().unwrap_or(""),
+                    key,
+                    &mail,
+                )
+            {
                 return Err("This manager message no longer has a valid link".into());
             }
             if mail["delivery"]["teamId"].is_string() {
-                let gate=super::teams::assignment_gate(app,source,key)?;
-                if gate["allowed"]!=true{return Ok(gate);}
+                let gate = super::teams::assignment_gate(app, source, key)?;
+                if gate["allowed"] != true {
+                    return Ok(gate);
+                }
             }
-            if mail["delivery"]["expires_at"].as_u64().is_some_and(|until| until <= evidence_now()) {
+            if mail["delivery"]["expires_at"]
+                .as_u64()
+                .is_some_and(|until| until <= evidence_now())
+            {
                 return Ok(json!({"allowed":false,"expired":true}));
             }
             let rank = |access: &Value, mode: &Value| {
@@ -1041,36 +1807,54 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         }
         let in_turn = human_entry.filter(|origin| {
             args["at_tool_boundary"] == true
-                && args["key"].as_str().is_some_and(|key|
-                    bound_result(&registry, source, &session.cwd, key, evidence_now())
-                        .is_ok_and(|(_, assignment)| assignment["delivery"]["authority"]["origin"] == *origin))
+                && args["key"].as_str().is_some_and(|key| {
+                    bound_result(&registry, source, &session.cwd, key, evidence_now()).is_ok_and(
+                        |(_, assignment)| assignment["delivery"]["authority"]["origin"] == *origin,
+                    )
+                })
         });
         return Ok(json!({"allowed":true,"in_turn":in_turn}));
     }
     if op == "prepare_npm_dependencies" {
         let directory = registry.directory(source).map_err(|e| e.to_string())?;
-        if (!human_turn && team_npm_hash.is_none()) || !session_profile_allows_bash(&directory)
+        if (!human_turn && team_npm_hash.is_none())
+            || !session_profile_allows_bash(&directory)
             || !session_profile_allows(&directory, op)
         {
-            return Err("Preparing npm dependencies requires a human task with Bash access.".into());
+            return Err(
+                "Preparing npm dependencies requires a human task with Bash access.".into(),
+            );
         }
-        let folder = if args["root_id"].is_null() { None } else {
-            let id = args["root_id"].as_str()
-                .filter(|id| id.len()==32 && id.bytes().all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch)))
+        let folder = if args["root_id"].is_null() {
+            None
+        } else {
+            let id = args["root_id"]
+                .as_str()
+                .filter(|id| {
+                    id.len() == 32
+                        && id
+                            .bytes()
+                            .all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
+                })
                 .ok_or("Choose a project folder by its grant ID.")?;
             Some(id)
         };
         let root = if let Some(id) = folder {
             let data = app.data.lock().await;
-            let selected = data.projects.iter().find(current_project).ok_or("Project closed")?;
+            let selected = data
+                .projects
+                .iter()
+                .find(current_project)
+                .ok_or("Project closed")?;
             project_roots::current(app, selected)
                 .find(|grant| grant.id == id && grant.command)
                 .and_then(project_roots::grant_folder)
                 .ok_or("That project folder has no active command grant.")?
         } else {
-            project::open_project_root(&session.cwd).map_err(|_|"The project folder could not be opened.")?
+            project::open_project_root(&session.cwd)
+                .map_err(|_| "The project folder could not be opened.")?
         };
-        return npm_dependencies::prepare(root,&directory,folder,team_npm_hash.as_deref()).await;
+        return npm_dependencies::prepare(root, &directory, folder, team_npm_hash.as_deref()).await;
     }
     let mut headers = HeaderMap::new();
     headers.insert(

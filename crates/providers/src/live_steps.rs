@@ -1,6 +1,9 @@
 //! Local, per-turn Pi work details. Never put these in the activity ledger or sync.
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Default)]
 pub struct TurnSteps {
@@ -9,21 +12,39 @@ pub struct TurnSteps {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u64::MAX as u128) as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 fn output_text(result: &Value) -> String {
     let content = &result["content"];
-    if let Some(text) = content.as_str() { return text.to_owned(); }
-    content.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+    if let Some(text) = content.as_str() {
+        return text.to_owned();
+    }
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn output_tail(text: &str) -> (&str, bool) {
-    let mut starts: Vec<usize> = text.match_indices('\n').map(|(i,_)| i + 1).filter(|i| *i < text.len()).collect();
+    let mut starts: Vec<usize> = text
+        .match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .filter(|i| *i < text.len())
+        .collect();
     starts.insert(0, 0);
     let lines_start = starts.len().saturating_sub(40);
     let mut start = starts[lines_start].max(text.len().saturating_sub(8192));
-    while !text.is_char_boundary(start) { start += 1; }
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
     (&text[start..], start != 0)
 }
 
@@ -35,12 +56,18 @@ impl TurnSteps {
         }
     }
     pub fn record(&mut self, event: &Value) {
-        let at = event.get("timestamp").filter(|v| v.is_null() || v.is_string() || v.is_number()).cloned().unwrap_or_else(||json!(now()));
+        let at = event
+            .get("timestamp")
+            .filter(|v| v.is_null() || v.is_string() || v.is_number())
+            .cloned()
+            .unwrap_or_else(|| json!(now()));
         let kind = event["type"].as_str().unwrap_or("");
         let update = &event["assistantMessageEvent"];
         match (kind, update["type"].as_str()) {
             ("message_update", Some("thinking_delta")) => {
-                let Some(delta) = update["delta"].as_str() else { return };
+                let Some(delta) = update["delta"].as_str() else {
+                    return;
+                };
                 let index = match self.thinking {
                     Some(index) => index,
                     None => {
@@ -54,19 +81,39 @@ impl TurnSteps {
                 text.push_str(delta);
                 self.rows[index]["text"] = json!(text);
             }
-            ("message_update", Some("thinking_end" | "text_start" | "text_delta")) | ("message_end", _) => self.end_thinking(&at),
+            ("message_update", Some("thinking_end" | "text_start" | "text_delta"))
+            | ("message_end", _) => self.end_thinking(&at),
             ("tool_execution_start", _) => {
                 self.end_thinking(&at);
-                let Some(id) = event["toolCallId"].as_str() else { return };
+                let Some(id) = event["toolCallId"].as_str() else {
+                    return;
+                };
                 let tool = event["toolName"].as_str().unwrap_or("tool");
                 let args = &event["args"];
-                let summary = if tool == "bash" { args["command"].as_str() } else { args["path"].as_str() };
+                let summary = if tool == "bash" {
+                    args["command"].as_str()
+                } else {
+                    args["path"].as_str()
+                };
                 self.rows.push(json!({"id":id,"kind":"tool","text":null,"tool":tool,"summary":summary,"arguments":args,"status":"running","output":null,"truncated":false,"startedAt":at,"endedAt":null}));
             }
             ("tool_execution_update" | "tool_execution_end", _) => {
-                let Some(id) = event["toolCallId"].as_str() else { return };
-                let Some(row) = self.rows.iter_mut().rev().find(|row| row["kind"] == "tool" && row["id"] == id) else { return };
-                let result = if kind == "tool_execution_end" { &event["result"] } else { &event["partialResult"] };
+                let Some(id) = event["toolCallId"].as_str() else {
+                    return;
+                };
+                let Some(row) = self
+                    .rows
+                    .iter_mut()
+                    .rev()
+                    .find(|row| row["kind"] == "tool" && row["id"] == id)
+                else {
+                    return;
+                };
+                let result = if kind == "tool_execution_end" {
+                    &event["result"]
+                } else {
+                    &event["partialResult"]
+                };
                 if !result.is_null() {
                     let output = output_text(result);
                     let (tail, truncated) = output_tail(&output);
@@ -74,7 +121,11 @@ impl TurnSteps {
                     row["truncated"] = json!(truncated || event["tillerTruncated"] == true);
                 }
                 if kind == "tool_execution_end" {
-                    row["status"] = json!(if event["isError"] == true { "error" } else { "ok" });
+                    row["status"] = json!(if event["isError"] == true {
+                        "error"
+                    } else {
+                        "ok"
+                    });
                     row["endedAt"] = at;
                 }
             }
@@ -82,7 +133,9 @@ impl TurnSteps {
             _ => {}
         }
     }
-    pub fn snapshot(&self) -> Vec<Value> { self.rows.clone() }
+    pub fn snapshot(&self) -> Vec<Value> {
+        self.rows.clone()
+    }
 }
 
 /// Rebuild turn work from Pi's own session entries. No copy is persisted by Tiller.
@@ -90,7 +143,9 @@ pub fn saved_turn_steps(entries: &[Value]) -> HashMap<String, Vec<Value>> {
     let mut result = HashMap::new();
     let mut steps = TurnSteps::default();
     for entry in entries {
-        if entry["type"] != "message" { continue; }
+        if entry["type"] != "message" {
+            continue;
+        }
         let message = &entry["message"];
         let timestamp = entry.get("timestamp").cloned().unwrap_or(Value::Null);
         match message["role"].as_str() {
@@ -161,14 +216,19 @@ mod tests {
     fn output_tail_obeys_line_and_byte_limits() {
         let mut steps = TurnSteps::default();
         steps.record(&json!({"type":"tool_execution_start","toolCallId":"long","toolName":"bash","args":{"command":"test"}}));
-        let text = (0..50).map(|n| format!("line-{n}")).collect::<Vec<_>>().join("\n");
+        let text = (0..50)
+            .map(|n| format!("line-{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         steps.record(&json!({"type":"tool_execution_end","toolCallId":"long","isError":false,"result":{"content":[{"type":"text","text":text}]}}));
         let step = &steps.snapshot()[0];
         assert_eq!(step["truncated"], true);
         assert_eq!(step["output"].as_str().unwrap().lines().count(), 40);
         assert!(step["output"].as_str().unwrap().starts_with("line-10"));
         let mut steps = TurnSteps::default();
-        steps.record(&json!({"type":"tool_execution_start","toolCallId":"wide","toolName":"bash","args":{}}));
+        steps.record(
+            &json!({"type":"tool_execution_start","toolCallId":"wide","toolName":"bash","args":{}}),
+        );
         steps.record(&json!({"type":"tool_execution_end","toolCallId":"wide","isError":false,"result":{"content":[{"type":"text","text":"é".repeat(5000)}]}}));
         let step = &steps.snapshot()[0];
         assert_eq!(step["truncated"], true);
@@ -185,8 +245,14 @@ mod tests {
         ];
         let saved = saved_turn_steps(&entries);
         assert_eq!(saved["final"][0]["output"], "hi");
-        assert!(saved["final"][0]["startedAt"].is_null(), "missing Pi timestamps must remain unknown");
-        assert!(saved["final"][0]["endedAt"].is_null(), "missing Pi timestamps must remain unknown");
+        assert!(
+            saved["final"][0]["startedAt"].is_null(),
+            "missing Pi timestamps must remain unknown"
+        );
+        assert!(
+            saved["final"][0]["endedAt"].is_null(),
+            "missing Pi timestamps must remain unknown"
+        );
     }
 
     #[test]
@@ -205,5 +271,4 @@ mod tests {
         assert_eq!(steps[1]["status"], "ok");
         assert_eq!(steps[1]["output"], "contents");
     }
-
 }

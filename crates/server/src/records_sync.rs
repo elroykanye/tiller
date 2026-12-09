@@ -159,7 +159,11 @@ async fn run(root: &FsPath, args: &[&str]) -> Result<String, String> {
 }
 
 /// Build project-scoped snapshots without copying Pi conversations or other projects.
-pub(super) async fn snapshot_records(app: &App, project: &str, root: &FsPath) -> Result<(), String> {
+pub(super) async fn snapshot_records(
+    app: &App,
+    project: &str,
+    root: &FsPath,
+) -> Result<(), String> {
     match fs::symlink_metadata(root) {
         Ok(meta) if meta.is_dir() && root.canonicalize().ok().as_deref() == Some(root) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}

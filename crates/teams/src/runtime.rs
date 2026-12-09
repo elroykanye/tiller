@@ -55,10 +55,10 @@ pub enum RuntimeEvent {
         received_entry: Option<String>,
     },
     CrashRecovery {
-        lane_id:String,
-        task_id:String,
-        claim:String,
-        received_entry:String,
+        lane_id: String,
+        task_id: String,
+        claim: String,
+        received_entry: String,
     },
     Report {
         lane_id: String,
@@ -125,7 +125,11 @@ pub enum RuntimeEvent {
         confirmed: bool,
         result: Value,
     },
-    PlanningFailed { generation: u64, session_id: String, key: String },
+    PlanningFailed {
+        generation: u64,
+        session_id: String,
+        key: String,
+    },
     ManagerAction {
         session_id: String,
         entry_id: String,
@@ -192,7 +196,14 @@ pub enum RuntimeEvent {
         #[serde(default)]
         gate_failure: Option<String>,
     },
-    GateFailed { lane_id: String, task_id: String, session_id: String, entry_id: String, claim: String, reason: String },
+    GateFailed {
+        lane_id: String,
+        task_id: String,
+        session_id: String,
+        entry_id: String,
+        claim: String,
+        reason: String,
+    },
     Problem {
         lane_id: Option<String>,
         reason: String,
@@ -268,7 +279,8 @@ pub fn occupied_slots(team: &Value) -> usize {
         .count()
 }
 pub fn ready_for_dispatch(team: &Value) -> bool {
-    team["state"] == "active" && (team["source"]["kind"] == "conversation" || team["plan"]["approved"] == true)
+    team["state"] == "active"
+        && (team["source"]["kind"] == "conversation" || team["plan"]["approved"] == true)
 }
 pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
     ready_for_dispatch(team)
@@ -282,10 +294,14 @@ fn consumed(b: &Value) -> bool {
     b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
 }
 fn budget_decision(budget: &Value, lane: Option<&str>, at: &str) -> Value {
-    let used=budget["used"].as_u64().unwrap_or(0);
-    let limit=budget["limit"].as_u64().unwrap_or(0);
-    let raise_25=limit.saturating_add(limit.saturating_add(3)/4).max(used.saturating_add(1));
-    let raise_50=limit.saturating_add(limit.saturating_add(1)/2).max(used.saturating_add(1));
+    let used = budget["used"].as_u64().unwrap_or(0);
+    let limit = budget["limit"].as_u64().unwrap_or(0);
+    let raise_25 = limit
+        .saturating_add(limit.saturating_add(3) / 4)
+        .max(used.saturating_add(1));
+    let raise_50 = limit
+        .saturating_add(limit.saturating_add(1) / 2)
+        .max(used.saturating_add(1));
     json!({"id":id(),"kind":"budget","status":"pending","at":at,"sessionId":null,"entryId":null,"taskId":null,"laneId":lane,
         "title":if lane.is_some(){"Lane token budget reached"}else{"Team token budget reached"},
         "proposed":format!("Used {used} of {limit} tokens. Choose a new limit or keep work paused."),
@@ -297,14 +313,16 @@ fn budget_decision(budget: &Value, lane: Option<&str>, at: &str) -> Value {
 }
 pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
     let pause_team = team["state"] == "active" && consumed(&team["budget"]);
-    let mut lane_decisions=Vec::new();
+    let mut lane_decisions = Vec::new();
     for lane in team["lanes"].as_array_mut().unwrap() {
         if !matches!(lane["state"].as_str(), Some("idle" | "queued" | "running")) {
             continue;
         }
         if pause_team || consumed(&lane["budget"]) {
-            if consumed(&lane["budget"]) && let Some(id)=lane["id"].as_str() {
-                lane_decisions.push(budget_decision(&lane["budget"],Some(id),at));
+            if consumed(&lane["budget"])
+                && let Some(id) = lane["id"].as_str()
+            {
+                lane_decisions.push(budget_decision(&lane["budget"], Some(id), at));
             }
             if pause_team {
                 lane["teamPause"] = json!(true);
@@ -313,11 +331,13 @@ pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
             lane["state"] = json!(if busy { "pausing" } else { "paused" });
         }
     }
-    if let Some(inbox)=team["inbox"].as_array_mut() { inbox.extend(lane_decisions); }
+    if let Some(inbox) = team["inbox"].as_array_mut() {
+        inbox.extend(lane_decisions);
+    }
     if pause_team {
         team["beforePause"] = json!("active");
         team["state"] = json!("paused");
-        let decision=budget_decision(&team["budget"],None,at);
+        let decision = budget_decision(&team["budget"], None, at);
         if let Some(inbox) = team["inbox"].as_array_mut() {
             inbox.push(decision);
         }
@@ -343,12 +363,21 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     refresh_days(team, ms)?;
     match event {
-        RuntimeEvent::TurnMessage { session_id, entry_id, text: body, failed } => {
+        RuntimeEvent::TurnMessage {
+            session_id,
+            entry_id,
+            text: body,
+            failed,
+        } => {
             if !text(&body, 8000) || !text(&entry_id, 128) {
                 return Err(Error::Invalid("Invalid Pi turn message".into()));
             }
             if team["manager"]["id"] != session_id
-                && !team["lanes"].as_array().unwrap().iter().any(|lane| lane["session"]["id"] == session_id)
+                && !team["lanes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|lane| lane["session"]["id"] == session_id)
             {
                 return Err(forbidden("Sender is no longer active on this team"));
             }
@@ -432,29 +461,55 @@ pub(crate) fn apply(
             task["fallbackRequest"] = json!({"claim":claim,"target":target});
             Ok(("task", task_id))
         }
-        RuntimeEvent::CrashRecovery {lane_id,task_id,claim,received_entry} => {
-            if team["state"]!="active" || !text(&received_entry,128) {return Err(conflict("This team cannot recover the assignment"));}
-            let lane=find(team,"lanes",&lane_id)?;
-            if lane["state"]!="running" || lane["taskId"]!=task_id || lane["stopRequested"].is_string() || lane["mailSlot"].is_object() {
-                return Err(conflict("The lane is stopped or no longer owns this assignment"));
+        RuntimeEvent::CrashRecovery {
+            lane_id,
+            task_id,
+            claim,
+            received_entry,
+        } => {
+            if team["state"] != "active" || !text(&received_entry, 128) {
+                return Err(conflict("This team cannot recover the assignment"));
             }
-            let task=find(team,"tasks",&task_id)?;
-            if task["state"]!="running" || task["claim"]!=claim || task["handoverRequested"]==true || task["recoveryCount"].as_u64().unwrap_or(0)>=2 {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["state"] != "running"
+                || lane["taskId"] != task_id
+                || lane["stopRequested"].is_string()
+                || lane["mailSlot"].is_object()
+            {
+                return Err(conflict(
+                    "The lane is stopped or no longer owns this assignment",
+                ));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["state"] != "running"
+                || task["claim"] != claim
+                || task["handoverRequested"] == true
+                || task["recoveryCount"].as_u64().unwrap_or(0) >= 2
+            {
                 return Err(conflict("The assignment cannot be automatically recovered"));
             }
-            let attempts=task["recoveryCount"].as_u64().unwrap_or(0)+1;
-            task["recoveryCount"]=json!(attempts);
-            task["lastReceivedEntryId"]=json!(received_entry);
-            task["recoveryReport"]=task["report"].take();
-            task["claim"]=Value::Null;
-            task["state"]=json!("queued");
-            task["progress"]=json!("Resuming after an unexpected shutdown; inspect the prior Pi history and existing effects before continuing.");
-            let lane=find(team,"lanes",&lane_id)?;
-            lane["taskId"]=Value::Null;
-            lane["state"]=json!("idle");
-            lane["session"]["status"]=json!("recovering");
-            note(team,"service",&lane_id,"Requeued the interrupted assignment in its existing Pi session.",at,Some(&task_id));
-            Ok(("task",task_id))
+            let attempts = task["recoveryCount"].as_u64().unwrap_or(0) + 1;
+            task["recoveryCount"] = json!(attempts);
+            task["lastReceivedEntryId"] = json!(received_entry);
+            task["recoveryReport"] = task["report"].take();
+            task["claim"] = Value::Null;
+            task["state"] = json!("queued");
+            task["progress"] = json!(
+                "Resuming after an unexpected shutdown; inspect the prior Pi history and existing effects before continuing."
+            );
+            let lane = find(team, "lanes", &lane_id)?;
+            lane["taskId"] = Value::Null;
+            lane["state"] = json!("idle");
+            lane["session"]["status"] = json!("recovering");
+            note(
+                team,
+                "service",
+                &lane_id,
+                "Requeued the interrupted assignment in its existing Pi session.",
+                at,
+                Some(&task_id),
+            );
+            Ok(("task", task_id))
         }
         RuntimeEvent::ClaimInterrupted {
             lane_id,
@@ -498,7 +553,12 @@ pub(crate) fn apply(
                 });
             }
             note(team, "service", &lane_id, &detail, at, Some(&task_id));
-            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!(if stopping || paused { "status" } else { "error" });
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] =
+                json!(if stopping || paused {
+                    "status"
+                } else {
+                    "error"
+                });
             Ok(("task", task_id))
         }
         RuntimeEvent::Report {
@@ -665,19 +725,36 @@ pub(crate) fn apply(
             *slot = json!({"id":session_id,"model":model,"cwd":cwd,"status":"idle","entryId":entry,"lastError":null});
             Ok(("session", session_id))
         }
-        RuntimeEvent::PlanningFailed {generation,session_id,key} => {
-            if team["state"] != "planning" || team["manager"]["id"] != session_id || team["planGeneration"].as_u64().unwrap_or(0)!=generation { return Err(conflict("Planning request changed")); }
-            if team["planningStopped"] == true { return Ok(("team",session_id)); }
-            let reason=format!("Manager received {key} and exited without proposing a plan. Open the manager conversation or request a fresh plan.");
+        RuntimeEvent::PlanningFailed {
+            generation,
+            session_id,
+            key,
+        } => {
+            if team["state"] != "planning"
+                || team["manager"]["id"] != session_id
+                || team["planGeneration"].as_u64().unwrap_or(0) != generation
+            {
+                return Err(conflict("Planning request changed"));
+            }
+            if team["planningStopped"] == true {
+                return Ok(("team", session_id));
+            }
+            let reason = format!(
+                "Manager received {key} and exited without proposing a plan. Open the manager conversation or request a fresh plan."
+            );
             // A parked plan is a state, not a start failure (TILLER-SPEC-0.1.0, 8 Dec): planningStopped records it, and the
             // Manager stays wakeable, so a message to it starts its Pi session and gets an answer.
             team["planningStopped"] = json!(true);
             // A team parked before planningStopped existed already carries this line; posting it again at app start is noise.
-            if !team["channel"].as_array().is_some_and(|c| c.iter().any(|l| l["from"] == "service" && l["text"] == reason.as_str())) {
-                note(team,"service","team",&reason,at,None);
-                team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            if !team["channel"].as_array().is_some_and(|c| {
+                c.iter()
+                    .any(|l| l["from"] == "service" && l["text"] == reason.as_str())
+            }) {
+                note(team, "service", "team", &reason, at, None);
+                team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] =
+                    json!("error");
             }
-            Ok(("team",session_id))
+            Ok(("team", session_id))
         }
         RuntimeEvent::Plan {
             generation,
@@ -695,7 +772,11 @@ pub(crate) fn apply(
             let conversational = team["source"]["kind"] == "conversation"
                 && matches!(team["state"].as_str(), Some("active" | "awaiting_approval"));
             if team["manager"]["id"] != session_id
-                || !(conversational || matches!(team["state"].as_str(), Some("planning" | "awaiting_approval")))
+                || !(conversational
+                    || matches!(
+                        team["state"].as_str(),
+                        Some("planning" | "awaiting_approval")
+                    ))
             {
                 return Err(forbidden(
                     "Plan must come from this team's manager before dispatch",
@@ -714,9 +795,15 @@ pub(crate) fn apply(
             let mut sources = HashSet::new();
             for t in tasks {
                 if !text(&t.title, 8000)
-                    || t.acceptance_criteria.len() > 32 || t.definition_of_done.len() > 32
-                    || t.acceptance_criteria.iter().chain(&t.definition_of_done).any(|item| !text(item, 2000))
-                    || t.deadline.as_deref().is_some_and(|deadline| chrono::DateTime::parse_from_rfc3339(deadline).is_err())
+                    || t.acceptance_criteria.len() > 32
+                    || t.definition_of_done.len() > 32
+                    || t.acceptance_criteria
+                        .iter()
+                        .chain(&t.definition_of_done)
+                        .any(|item| !text(item, 2000))
+                    || t.deadline.as_deref().is_some_and(|deadline| {
+                        chrono::DateTime::parse_from_rfc3339(deadline).is_err()
+                    })
                     || t.lane_id
                         .as_ref()
                         .is_some_and(|v| !lanes.contains(v.as_str()))
@@ -728,23 +815,41 @@ pub(crate) fn apply(
                         "Plan contains an invalid assignment or duplicate source".into(),
                     ));
                 }
-                if conversational && t.source_ref.as_ref().is_some_and(|source| team["tasks"].as_array().unwrap().iter().any(|task| task["sourceRef"] == *source)) {
+                if conversational
+                    && t.source_ref.as_ref().is_some_and(|source| {
+                        team["tasks"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|task| task["sourceRef"] == *source)
+                    })
+                {
                     return Err(conflict("A plan task is already in the backlog"));
                 }
                 let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,
                     "acceptanceCriteria":t.acceptance_criteria,"definitionOfDone":t.definition_of_done,"deadline":t.deadline,"visualEvidenceRequired":t.visual_evidence_required,
                     "state":"backlog","checkpoint":null});
-                if conversational { task["planEntryId"] = json!(entry_id); }
+                if conversational {
+                    task["planEntryId"] = json!(entry_id);
+                }
                 proposed.push(task);
             }
             let revision = team["plan"]["revision"].as_u64().unwrap_or(0) + 1;
             let automatic = conversational && !approval_required;
-            if automatic { team["tasks"].as_array_mut().unwrap().extend(proposed.clone()); }
+            if automatic {
+                team["tasks"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(proposed.clone());
+            }
             team["planningStopped"] = json!(false);
             team["plan"] = json!({"revision":revision,"text":body,"approved":automatic,"approval":if automatic {"automatic"}else{"pending"},"entryId":entry_id,"proposedTasks":proposed});
-            if !automatic && (!conversational || team["tasks"].as_array().is_none_or(Vec::is_empty)) {
+            if !automatic && (!conversational || team["tasks"].as_array().is_none_or(Vec::is_empty))
+            {
                 team["state"] = json!("awaiting_approval");
-            } else if automatic { team["state"] = json!("active"); }
+            } else if automatic {
+                team["state"] = json!("active");
+            }
             team["manager"]["entryId"] = json!(entry_id);
             note(team, &session_id, "team", &body, at, None);
             Ok(("plan", session_id))
@@ -774,7 +879,11 @@ pub(crate) fn apply(
             {
                 return Err(conflict("Lane cannot dispatch"));
             }
-            if full { return Err(conflict("Team budget exhausted; raise the budget before starting more work")); }
+            if full {
+                return Err(conflict(
+                    "Team budget exhausted; raise the budget before starting more work",
+                ));
+            }
             l["taskId"] = json!(task_id);
             l["state"] = json!("running");
             l["session"]["status"] = json!("starting");
@@ -872,10 +981,18 @@ pub(crate) fn apply(
                     "This pull action cannot be sent under the current policy",
                 ));
             }
-            if action["rule"] == "merge" && !team["inbox"].as_array().into_iter().flatten().any(|item|
-                item["id"] == action["decisionId"] && item["pullActionId"] == id
-                    && item["pullInput"] == action["input"] && item["status"] == "answered" && item["answer"] == "allow") {
-                return Err(conflict("Merging requires an explicit human approval for this exact operation"));
+            if action["rule"] == "merge"
+                && !team["inbox"].as_array().into_iter().flatten().any(|item| {
+                    item["id"] == action["decisionId"]
+                        && item["pullActionId"] == id
+                        && item["pullInput"] == action["input"]
+                        && item["status"] == "answered"
+                        && item["answer"] == "allow"
+                })
+            {
+                return Err(conflict(
+                    "Merging requires an explicit human approval for this exact operation",
+                ));
             }
             let task = find(team, "tasks", action["taskId"].as_str().unwrap())?;
             if task["checkpoint"]["entryId"] != action["input"]["entryId"]
@@ -908,16 +1025,29 @@ pub(crate) fn apply(
             action["result"] = result;
             Ok(("task", action["taskId"].as_str().unwrap().into()))
         }
-        RuntimeEvent::NeedsReview { manager_id, task_id, checkpoint_entry } => {
-            if team["manager"]["id"] != manager_id {return Err(conflict("The team manager changed"));}
-            let task=find(team,"tasks",&task_id)?.clone();
-            if task["state"]!="ready_for_review" || task["checkpoint"]["entryId"]!=checkpoint_entry {
+        RuntimeEvent::NeedsReview {
+            manager_id,
+            task_id,
+            checkpoint_entry,
+        } => {
+            if team["manager"]["id"] != manager_id {
+                return Err(conflict("The team manager changed"));
+            }
+            let task = find(team, "tasks", &task_id)?.clone();
+            if task["state"] != "ready_for_review"
+                || task["checkpoint"]["entryId"] != checkpoint_entry
+            {
                 return Err(conflict("The task checkpoint changed"));
             }
-            if team["inbox"].as_array().unwrap().iter().any(|item|item["kind"]=="task_review" && item["taskId"]==task_id && item["checkpointEntryId"]==checkpoint_entry && item["status"]=="pending") {
-                return Ok(("task",task_id));
+            if team["inbox"].as_array().unwrap().iter().any(|item| {
+                item["kind"] == "task_review"
+                    && item["taskId"] == task_id
+                    && item["checkpointEntryId"] == checkpoint_entry
+                    && item["status"] == "pending"
+            }) {
+                return Ok(("task", task_id));
             }
-            let decision=id();
+            let decision = id();
             team["inbox"].as_array_mut().unwrap().push(json!({"id":decision,"kind":"task_review","status":"pending","at":at,
                 "sessionId":manager_id,"entryId":null,"taskId":task_id,"laneId":task["laneId"],
                 "checkpointEntryId":checkpoint_entry,"checkpointSessionId":task["checkpoint"]["sessionId"],
@@ -925,22 +1055,51 @@ pub(crate) fn apply(
                 "proposed":"Accept the verified task or return it for more work.",
                 "tried":"The lane finished and recorded its checkpoint.","recommendation":"Inspect the gate and independent review before accepting.",
                 "choices":[{"id":"accept","label":"Accept verified work"},{"id":"return","label":"Return for changes"}]}));
-            Ok(("inbox",decision))
+            Ok(("inbox", decision))
         }
-        RuntimeEvent::ManagerReview { session_id, entry_id, task_id, checkpoint_entry, note: review_note } => {
-            if team["state"] != "active" || team["manager"]["id"] != session_id
-                || !text(&entry_id,128) || !text(&review_note,4000)
-            {return Err(forbidden("Only the active manager may accept a reviewed task"));}
-            crate::commands::apply(team,&json!({"kind":"review_task","taskId":task_id,"entryId":checkpoint_entry,"accepted":true,"note":review_note}),ms,at)?;
-            let task=find(team,"tasks",&task_id)?;
-            let review=task["reviews"].as_array_mut().and_then(|rows|rows.last_mut()).ok_or_else(||conflict("Missing review record"))?;
-            review["by"]=json!("manager");
-            review["acceptedBySessionId"]=json!(session_id);
-            review["acceptanceEntryId"]=json!(entry_id);
-            task["progress"]=json!("Accepted by the manager after independent review and gate verification");
-            note(team,&session_id,"team",&format!("Accepted verified task {task_id}."),at,Some(&task_id));
-            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"]=json!(entry_id);
-            Ok(("task",task_id))
+        RuntimeEvent::ManagerReview {
+            session_id,
+            entry_id,
+            task_id,
+            checkpoint_entry,
+            note: review_note,
+        } => {
+            if team["state"] != "active"
+                || team["manager"]["id"] != session_id
+                || !text(&entry_id, 128)
+                || !text(&review_note, 4000)
+            {
+                return Err(forbidden(
+                    "Only the active manager may accept a reviewed task",
+                ));
+            }
+            crate::commands::apply(
+                team,
+                &json!({"kind":"review_task","taskId":task_id,"entryId":checkpoint_entry,"accepted":true,"note":review_note}),
+                ms,
+                at,
+            )?;
+            let task = find(team, "tasks", &task_id)?;
+            let review = task["reviews"]
+                .as_array_mut()
+                .and_then(|rows| rows.last_mut())
+                .ok_or_else(|| conflict("Missing review record"))?;
+            review["by"] = json!("manager");
+            review["acceptedBySessionId"] = json!(session_id);
+            review["acceptanceEntryId"] = json!(entry_id);
+            task["progress"] =
+                json!("Accepted by the manager after independent review and gate verification");
+            note(
+                team,
+                &session_id,
+                "team",
+                &format!("Accepted verified task {task_id}."),
+                at,
+                Some(&task_id),
+            );
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["entryId"] =
+                json!(entry_id);
+            Ok(("task", task_id))
         }
         RuntimeEvent::ManagerAction {
             session_id,
@@ -1040,7 +1199,9 @@ pub(crate) fn apply(
                 return Err(conflict("Evidence belongs to another claim"));
             }
             task["changes"] = json!(changes);
-            if visual_required {task["visualEvidenceRequired"]=json!(true);}
+            if visual_required {
+                task["visualEvidenceRequired"] = json!(true);
+            }
             task["branch"] = json!(branch);
             task["evidenceEntryId"] = json!(entry_id);
             Ok(("task", task_id))
@@ -1223,7 +1384,19 @@ pub(crate) fn apply(
             }
             note(team, &session_id, "team", &summary, at, Some(&task_id));
             if let Some(reason) = gate_failure {
-                return apply(team, RuntimeEvent::GateFailed {lane_id, task_id, session_id, entry_id, claim, reason}, 0, at);
+                return apply(
+                    team,
+                    RuntimeEvent::GateFailed {
+                        lane_id,
+                        task_id,
+                        session_id,
+                        entry_id,
+                        claim,
+                        reason,
+                    },
+                    0,
+                    at,
+                );
             }
             Ok(("task", task_id))
         }
@@ -1246,7 +1419,12 @@ pub(crate) fn apply(
             t["progress"] = json!(reason);
             t["state"] = json!("blocked");
             for item in team["inbox"].as_array_mut().unwrap() {
-                if item["kind"] == "task_review" && item["taskId"] == task_id && item["status"] == "pending" { item["status"] = json!("superseded"); }
+                if item["kind"] == "task_review"
+                    && item["taskId"] == task_id
+                    && item["status"] == "pending"
+                {
+                    item["status"] = json!("superseded");
+                }
             }
             let l = find(team, "lanes", &lane_id)?;
             if l["session"]["id"] != session_id || !l["taskId"].is_null() {
@@ -1277,91 +1455,138 @@ mod fallback_tests {
 
     #[test]
     fn crash_recovery_preserves_session_and_has_a_bounded_claim() {
-        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"channel":[],"inbox":[],
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"channel":[],"inbox":[],
             "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{}}],
             "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"claim","report":null}]});
-        let event=||RuntimeEvent::CrashRecovery {lane_id:"lane".into(),task_id:"task".into(),claim:"claim".into(),received_entry:"receipt".into()};
-        let mut stopped=team.clone();stopped["lanes"][0]["stopRequested"]=json!("immediate");
-        assert!(apply(&mut stopped,event(),0,"now").is_err());
-        let mut capped=team.clone();capped["tasks"][0]["recoveryCount"]=json!(2);
-        assert!(apply(&mut capped,event(),0,"now").is_err());
-        apply(&mut team,event(),0,"now").unwrap();
-        assert_eq!(team["tasks"][0]["state"],"queued");
-        assert_eq!(team["tasks"][0]["recoveryCount"],1);
-        assert_eq!(team["tasks"][0]["lastReceivedEntryId"],"receipt");
-        assert_eq!(team["lanes"][0]["session"]["id"],"pi");
+        let event = || RuntimeEvent::CrashRecovery {
+            lane_id: "lane".into(),
+            task_id: "task".into(),
+            claim: "claim".into(),
+            received_entry: "receipt".into(),
+        };
+        let mut stopped = team.clone();
+        stopped["lanes"][0]["stopRequested"] = json!("immediate");
+        assert!(apply(&mut stopped, event(), 0, "now").is_err());
+        let mut capped = team.clone();
+        capped["tasks"][0]["recoveryCount"] = json!(2);
+        assert!(apply(&mut capped, event(), 0, "now").is_err());
+        apply(&mut team, event(), 0, "now").unwrap();
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        assert_eq!(team["tasks"][0]["recoveryCount"], 1);
+        assert_eq!(team["tasks"][0]["lastReceivedEntryId"], "receipt");
+        assert_eq!(team["lanes"][0]["session"]["id"], "pi");
         assert!(team["tasks"][0]["claim"].is_null());
-        assert!(apply(&mut team,event(),0,"now").is_err());
+        assert!(apply(&mut team, event(), 0, "now").is_err());
     }
 
     #[test]
     fn human_review_decision_is_unique_and_can_return_the_exact_checkpoint() {
-        let mut team=json!({"id":"team","state":"active","manager":{"id":"mgr"},"limits":{"timezone":"UTC"},"budget":{},"inbox":[],"channel":[],
+        let mut team = json!({"id":"team","state":"active","manager":{"id":"mgr"},"limits":{"timezone":"UTC"},"budget":{},"inbox":[],"channel":[],
             "lanes":[{"id":"lane","budget":{}}],"tasks":[{"id":"task","title":"Page","state":"ready_for_review","laneId":"lane","checkpoint":{"entryId":"leaf","sessionId":"worker","claim":"claim","commit":"head"}}]});
-        let event=||RuntimeEvent::NeedsReview{manager_id:"mgr".into(),task_id:"task".into(),checkpoint_entry:"leaf".into()};
-        apply(&mut team,event(),0,"now").unwrap();
-        apply(&mut team,event(),0,"now").unwrap();
-        assert_eq!(team["inbox"].as_array().unwrap().len(),1);
-        let decision=team["inbox"][0]["id"].clone();
+        let event = || RuntimeEvent::NeedsReview {
+            manager_id: "mgr".into(),
+            task_id: "task".into(),
+            checkpoint_entry: "leaf".into(),
+        };
+        apply(&mut team, event(), 0, "now").unwrap();
+        apply(&mut team, event(), 0, "now").unwrap();
+        assert_eq!(team["inbox"].as_array().unwrap().len(), 1);
+        let decision = team["inbox"][0]["id"].clone();
         crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"return","note":"Fix the heading"}),0,"now").unwrap();
-        assert_eq!(team["tasks"][0]["state"],"queued");
-        assert_eq!(team["tasks"][0]["reviews"][0]["entryId"],"leaf");
-        assert_eq!(team["inbox"][0]["status"],"answered");
-        assert!(apply(&mut team,event(),0,"now").is_err());
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        assert_eq!(team["tasks"][0]["reviews"][0]["entryId"], "leaf");
+        assert_eq!(team["inbox"][0]["status"], "answered");
+        assert!(apply(&mut team, event(), 0, "now").is_err());
     }
 
     #[test]
     fn switching_to_a_smaller_model_cannot_bypass_the_team_budget() {
-        let small=json!({"provider":"test","id":"small"});
-        let mut team=json!({"id":"team","state":"active","source":{"kind":"conversation"},"limits":{"exhaustion":"smaller","smallerModels":{"test":small}},
+        let small = json!({"provider":"test","id":"small"});
+        let mut team = json!({"id":"team","state":"active","source":{"kind":"conversation"},"limits":{"exhaustion":"smaller","smallerModels":{"test":small}},
             "budget":{"used":100,"limit":100},"channel":[],"lanes":[{"id":"lane","state":"idle","taskId":null,"mailSlot":null,
             "budget":{"used":0,"limit":100},"session":{"id":"pi","model":small}}]});
-        assert!(!mail_slot_available(&team,&team["lanes"][0]));
-        enforce_limits(&mut team,"now");
-        assert_eq!(team["state"],"paused");
-        assert_eq!(team["lanes"][0]["state"],"paused");
-        assert!(crate::commands::apply(&mut team,&json!({"kind":"resume_team"}),0,"now").is_err());
+        assert!(!mail_slot_available(&team, &team["lanes"][0]));
+        enforce_limits(&mut team, "now");
+        assert_eq!(team["state"], "paused");
+        assert_eq!(team["lanes"][0]["state"], "paused");
+        assert!(
+            crate::commands::apply(&mut team, &json!({"kind":"resume_team"}), 0, "now").is_err()
+        );
     }
 
     #[test]
     fn budget_limit_creates_an_exact_one_time_operator_decision() {
-        let mut team=json!({"id":"team","state":"active","limits":{"dailyTokens":100},"budget":{"day":"1970-01-01","used":100,"limit":100},
+        let mut team = json!({"id":"team","state":"active","limits":{"dailyTokens":100},"budget":{"day":"1970-01-01","used":100,"limit":100},
             "channel":[],"inbox":[],"lanes":[{"id":"lane","state":"idle","taskId":null,"mailSlot":null,"budget":{"used":0,"limit":100}}]});
-        enforce_limits(&mut team,"now");
-        assert_eq!(team["inbox"][0]["kind"],"budget");
-        let decision=team["inbox"][0]["id"].clone();
-        assert_eq!(team["inbox"][0]["choices"][0]["limit"],125);
-        let mut stale=team.clone();
-        stale["budget"]["limit"]=json!(110);
-        assert!(crate::commands::apply(&mut stale,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").is_err());
-        assert_eq!(stale["inbox"][0]["status"],"pending");
-        let mut denied=team.clone();
-        crate::commands::apply(&mut denied,&json!({"kind":"answer","itemId":decision,"choiceId":"keep_paused"}),0,"now").unwrap();
-        assert_eq!(denied["budget"]["limit"],100);
-        assert_eq!(denied["state"],"paused");
-        crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").unwrap();
-        assert_eq!(team["budget"]["limit"],125);
-        assert_eq!(team["limits"]["dailyTokens"],125);
-        assert_eq!(team["state"],"active");
-        assert!(crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").is_err());
+        enforce_limits(&mut team, "now");
+        assert_eq!(team["inbox"][0]["kind"], "budget");
+        let decision = team["inbox"][0]["id"].clone();
+        assert_eq!(team["inbox"][0]["choices"][0]["limit"], 125);
+        let mut stale = team.clone();
+        stale["budget"]["limit"] = json!(110);
+        assert!(
+            crate::commands::apply(
+                &mut stale,
+                &json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        assert_eq!(stale["inbox"][0]["status"], "pending");
+        let mut denied = team.clone();
+        crate::commands::apply(
+            &mut denied,
+            &json!({"kind":"answer","itemId":decision,"choiceId":"keep_paused"}),
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(denied["budget"]["limit"], 100);
+        assert_eq!(denied["state"], "paused");
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["budget"]["limit"], 125);
+        assert_eq!(team["limits"]["dailyTokens"], 125);
+        assert_eq!(team["state"], "active");
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn lane_budget_decision_raises_only_the_lane_limit() {
-        let mut team=json!({"id":"team","state":"active","limits":{"dailyTokens":1000},"budget":{"day":"1970-01-01","used":100,"limit":1000},
+        let mut team = json!({"id":"team","state":"active","limits":{"dailyTokens":1000},"budget":{"day":"1970-01-01","used":100,"limit":1000},
             "channel":[],"inbox":[],"lanes":[{"id":"lane","name":"Research","state":"idle","taskId":null,"mailSlot":null,"dailyTokens":100,"budget":{"day":"1970-01-01","used":100,"limit":100}}]});
-        enforce_limits(&mut team,"now");
-        assert_eq!(team["state"],"active");
-        assert_eq!(team["lanes"][0]["state"],"paused");
-        let item=&team["inbox"][0];
-        assert_eq!(item["kind"],"budget");
-        assert_eq!(item["laneId"],"lane");
-        let decision=item["id"].clone();
-        crate::commands::apply(&mut team,&json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),0,"now").unwrap();
-        assert_eq!(team["lanes"][0]["budget"]["limit"],125);
-        assert_eq!(team["lanes"][0]["dailyTokens"],125);
-        assert_eq!(team["budget"]["limit"],1000);
-        assert_eq!(team["lanes"][0]["state"],"idle");
+        enforce_limits(&mut team, "now");
+        assert_eq!(team["state"], "active");
+        assert_eq!(team["lanes"][0]["state"], "paused");
+        let item = &team["inbox"][0];
+        assert_eq!(item["kind"], "budget");
+        assert_eq!(item["laneId"], "lane");
+        let decision = item["id"].clone();
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","itemId":decision,"choiceId":"raise_25"}),
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["lanes"][0]["budget"]["limit"], 125);
+        assert_eq!(team["lanes"][0]["dailyTokens"], 125);
+        assert_eq!(team["budget"]["limit"], 1000);
+        assert_eq!(team["lanes"][0]["state"], "idle");
     }
 
     #[test]
@@ -1390,22 +1615,51 @@ mod fallback_tests {
 
     #[test]
     fn failed_acceptance_gate_supersedes_review_and_blocks_checkpoint() {
-        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"channel":[],"inbox":[{"id":"review","kind":"task_review","taskId":"task","status":"pending"}],"lanes":[{"id":"lane","state":"idle","taskId":null,"session":{"id":"pi"}}],"tasks":[{"id":"task","state":"ready_for_review","laneId":"lane","checkpoint":{"entryId":"entry","sessionId":"pi","claim":"claim"}}]});
-        apply(&mut team,RuntimeEvent::GateFailed{lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),claim:"claim".into(),entry_id:"entry".into(),reason:"gate failed: changed".into()},0,"now").unwrap();
-        assert_eq!(team["tasks"][0]["state"],"blocked");
-        assert_eq!(team["inbox"][0]["status"],"superseded");
-        assert_eq!(team["inbox"][1]["kind"],"gate_failure");
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"channel":[],"inbox":[{"id":"review","kind":"task_review","taskId":"task","status":"pending"}],"lanes":[{"id":"lane","state":"idle","taskId":null,"session":{"id":"pi"}}],"tasks":[{"id":"task","state":"ready_for_review","laneId":"lane","checkpoint":{"entryId":"entry","sessionId":"pi","claim":"claim"}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::GateFailed {
+                lane_id: "lane".into(),
+                task_id: "task".into(),
+                session_id: "pi".into(),
+                claim: "claim".into(),
+                entry_id: "entry".into(),
+                reason: "gate failed: changed".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "blocked");
+        assert_eq!(team["inbox"][0]["status"], "superseded");
+        assert_eq!(team["inbox"][1]["kind"], "gate_failure");
     }
 
     #[test]
     fn lane_cannot_declare_its_own_work_complete_without_review() {
-        let mut team=json!({"id":"team","state":"active","limits":{"timezone":"UTC","exhaustion":"pause"},
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC","exhaustion":"pause"},
             "budget":{},"channel":[],"inbox":[],"lanes":[{"id":"lane","state":"running","taskId":"task",
             "session":{"id":"pi","cwd":"/project","model":{"provider":"test","id":"model"}}}],
             "tasks":[{"id":"task","state":"running","claim":"claim","laneId":"lane"}]});
-        apply(&mut team,RuntimeEvent::Settled {lane_id:"lane".into(),task_id:"task".into(),session_id:"pi".into(),entry_id:"entry".into(),claim:"claim".into(),outcome:Outcome::Complete,summary:"Implemented".into(),commit:Some("abc".into()),gate_failure:None},0,"now").unwrap();
-        assert_eq!(team["tasks"][0]["state"],"ready_for_review");
-        assert_eq!(team["tasks"][0]["checkpoint"]["entryId"],"entry");
+        apply(
+            &mut team,
+            RuntimeEvent::Settled {
+                lane_id: "lane".into(),
+                task_id: "task".into(),
+                session_id: "pi".into(),
+                entry_id: "entry".into(),
+                claim: "claim".into(),
+                outcome: Outcome::Complete,
+                summary: "Implemented".into(),
+                commit: Some("abc".into()),
+                gate_failure: None,
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "ready_for_review");
+        assert_eq!(team["tasks"][0]["checkpoint"]["entryId"], "entry");
     }
 
     #[test]
@@ -1413,23 +1667,61 @@ mod fallback_tests {
         let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"lanes":[],
             "manager":{"id":"mgr"},"rules":{"merge":"manager"},"inbox":[],"tasks":[{"id":"t","state":"complete","checkpoint":{"entryId":"leaf","commit":"a"}}]});
         let input = json!({"action":"merge","branch":{"head":"a","target":"dev"},"entryId":"leaf","number":42});
-        apply(&mut team, RuntimeEvent::PullProposal {id:"merge-key".into(),session_id:"mgr".into(),entry_id:"manager-leaf".into(),task_id:"t".into(),input:input.clone(),tried:"Checked the branch.".into(),recommendation:"Merge the pull request.".into()}, 0, "now").unwrap();
+        apply(
+            &mut team,
+            RuntimeEvent::PullProposal {
+                id: "merge-key".into(),
+                session_id: "mgr".into(),
+                entry_id: "manager-leaf".into(),
+                task_id: "t".into(),
+                input: input.clone(),
+                tried: "Checked the branch.".into(),
+                recommendation: "Merge the pull request.".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
         assert_eq!(team["pullActions"][0]["status"], "awaiting_approval");
         assert_eq!(team["inbox"][0]["pullInput"], input);
-        let claim = || RuntimeEvent::PullClaim{id:"merge-key".into(),session_id:"mgr".into()};
-        assert!(apply(&mut team,claim(),0,"now").is_err());
-        let decision=team["inbox"][0]["id"].clone();
-        crate::commands::apply(&mut team,&json!({"kind":"answer","choiceId":"deny","itemId":decision}),0,"now").unwrap();
-        crate::commands::apply(&mut team,&json!({"kind":"reopen_pull","actionId":"merge-key"}),0,"now").unwrap();
+        let claim = || RuntimeEvent::PullClaim {
+            id: "merge-key".into(),
+            session_id: "mgr".into(),
+        };
+        assert!(apply(&mut team, claim(), 0, "now").is_err());
+        let decision = team["inbox"][0]["id"].clone();
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","choiceId":"deny","itemId":decision}),
+            0,
+            "now",
+        )
+        .unwrap();
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"reopen_pull","actionId":"merge-key"}),
+            0,
+            "now",
+        )
+        .unwrap();
         assert_eq!(team["pullActions"][0]["status"], "awaiting_approval");
-        let fresh=team["inbox"][1]["id"].clone();
-        assert_ne!(decision,fresh);
-        crate::commands::apply(&mut team,&json!({"kind":"answer","choiceId":"allow","itemId":fresh}),0,"now").unwrap();
-        apply(&mut team,claim(),0,"now").unwrap();
-        assert!(apply(&mut team,claim(),0,"now").is_err());
+        let fresh = team["inbox"][1]["id"].clone();
+        assert_ne!(decision, fresh);
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"answer","choiceId":"allow","itemId":fresh}),
+            0,
+            "now",
+        )
+        .unwrap();
+        apply(&mut team, claim(), 0, "now").unwrap();
+        assert!(apply(&mut team, claim(), 0, "now").is_err());
         team["pullActions"][0]["status"] = json!("ready");
         team["pullActions"][0]["decisionId"] = Value::Null;
-        assert!(apply(&mut team,claim(),0,"now").is_err(), "legacy ready actions must not bypass approval");
+        assert!(
+            apply(&mut team, claim(), 0, "now").is_err(),
+            "legacy ready actions must not bypass approval"
+        );
     }
 
     #[test]
@@ -1557,27 +1849,41 @@ mod manager_defect_tests {
     use super::*;
     #[test]
     fn failed_planning_parks_once_and_retry_clears_it() {
-        let mut team=json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"channel":[],"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null}});
-        let event=||RuntimeEvent::PlanningFailed {generation:7,session_id:"team".into(),key:"team-plan-7".into()};
-        apply(&mut team,event(),0,"now").unwrap();
-        assert_eq!(team["planningStopped"],true);
-        assert_eq!(team["channel"].as_array().unwrap().len(),1);
-        apply(&mut team,event(),0,"now").unwrap();
-        assert_eq!(team["channel"].as_array().unwrap().len(),1);
-        crate::commands::apply(&mut team,&json!({"kind":"retry_plan"}),0,"later").unwrap();
-        assert_ne!(team["planningStopped"],true);
-        assert_eq!(team["planGeneration"],8);
+        let mut team = json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"channel":[],"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null}});
+        let event = || RuntimeEvent::PlanningFailed {
+            generation: 7,
+            session_id: "team".into(),
+            key: "team-plan-7".into(),
+        };
+        apply(&mut team, event(), 0, "now").unwrap();
+        assert_eq!(team["planningStopped"], true);
+        assert_eq!(team["channel"].as_array().unwrap().len(), 1);
+        apply(&mut team, event(), 0, "now").unwrap();
+        assert_eq!(team["channel"].as_array().unwrap().len(), 1);
+        crate::commands::apply(&mut team, &json!({"kind":"retry_plan"}), 0, "later").unwrap();
+        assert_ne!(team["planningStopped"], true);
+        assert_eq!(team["planGeneration"], 8);
     }
     // The preview, 8 Dec 09:54: a team parked under an older build (its line posted, planningStopped never set) got the
     // same failure line again at app start. Parking records the state once, posts no repeat, and is not a start failure.
     #[test]
     fn parking_an_already_announced_plan_posts_no_second_line_and_no_start_failure() {
-        let reason="Manager received team-plan-7 and exited without proposing a plan. Open the manager conversation or request a fresh plan.";
-        let mut team=json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null},
+        let reason = "Manager received team-plan-7 and exited without proposing a plan. Open the manager conversation or request a fresh plan.";
+        let mut team = json!({"id":"team","state":"planning","source":{"kind":"goal"},"planGeneration":7,"limits":{"timezone":"UTC"},"inbox":[],"lanes":[],"tasks":[],"manager":{"id":"team","lastError":null},
             "channel":[{"id":"old","from":"service","to":"team","at":"then","text":reason,"taskId":null,"entryId":null}]});
-        apply(&mut team,RuntimeEvent::PlanningFailed {generation:7,session_id:"team".into(),key:"team-plan-7".into()},0,"now").unwrap();
-        assert_eq!(team["planningStopped"],true);
-        assert_eq!(team["channel"].as_array().unwrap().len(),1);
+        apply(
+            &mut team,
+            RuntimeEvent::PlanningFailed {
+                generation: 7,
+                session_id: "team".into(),
+                key: "team-plan-7".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["planningStopped"], true);
+        assert_eq!(team["channel"].as_array().unwrap().len(), 1);
         assert!(team["manager"]["lastError"].is_null());
     }
 }

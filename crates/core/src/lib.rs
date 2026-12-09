@@ -257,9 +257,9 @@ pub enum ChatMode {
 pub struct Chat {
     #[serde(default)]
     pub mode: ChatMode,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_parent: Option<String>,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
     #[serde(default)]
     pub role: SessionRole,

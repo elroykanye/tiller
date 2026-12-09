@@ -81,7 +81,11 @@ pub(crate) fn decision_target(team: &mut Value, command: &Value) -> Result<Value
 fn reset_plan(team: &mut Value) {
     team["planningStopped"] = json!(false);
     team["planGeneration"] = json!(team["planGeneration"].as_u64().unwrap_or(0) + 1);
-    let state = if team["source"]["kind"] == "conversation" { "active" } else { "planning" };
+    let state = if team["source"]["kind"] == "conversation" {
+        "active"
+    } else {
+        "planning"
+    };
     if team["state"] == "paused" {
         team["beforePause"] = json!(state);
     } else {
@@ -245,8 +249,7 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     let tid = field(team, "id", 128)?.to_owned();
     let kind = field(c, "kind", 64)?;
-    if kind == "resume_team"
-        && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
+    if kind == "resume_team" && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
     {
         return Err(conflict("Raise the daily budget before resuming the team"));
     }
@@ -319,7 +322,9 @@ pub(crate) fn apply(
         }
         "approve_plan" => {
             if !(team["state"] == "awaiting_approval"
-                || (team["source"]["kind"] == "conversation" && team["state"] == "active" && team["plan"]["approved"] == false))
+                || (team["source"]["kind"] == "conversation"
+                    && team["state"] == "active"
+                    && team["plan"]["approved"] == false))
                 || !c["planRevision"].is_u64()
                 || team["plan"]["revision"] != c["planRevision"]
             {
@@ -347,10 +352,14 @@ pub(crate) fn apply(
             s.validate().map_err(Error::Invalid)?;
             let mut l = lane(&s, ms, team["limits"]["timezone"].as_str().unwrap())?;
             if let Some(session) = c.get("chatSession") {
-                let session = session.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+                let session = session
+                    .as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
                     .ok_or_else(|| invalid("Choose a valid Pi chat"))?;
                 if s.environment != crate::Environment::Project {
-                    return Err(invalid("An existing project chat joins a lane in its current folder"));
+                    return Err(invalid(
+                        "An existing project chat joins a lane in its current folder",
+                    ));
                 }
                 l["nextSessionId"] = json!(session.to_string());
             }
@@ -384,9 +393,11 @@ pub(crate) fn apply(
                     let command_context_changed = ["environment", "dockerImage", "projectId"]
                         .iter()
                         .any(|k| c["changes"].get(*k).is_some_and(|v| v != &l[*k]));
-                    if ["environment", "projectId"].iter().any(|key|
-                        c["changes"].get(*key).is_some_and(|value| value != &l[*key]))
-                    {
+                    if ["environment", "projectId"].iter().any(|key| {
+                        c["changes"]
+                            .get(*key)
+                            .is_some_and(|value| value != &l[*key])
+                    }) {
                         if !l["session"].is_null() {
                             let previous = l["session"].take();
                             l.as_object_mut()
@@ -506,7 +517,9 @@ pub(crate) fn apply(
         }
         "add_task" => {
             let title = field(c, "title", 8000)?;
-            if !c["visualEvidenceRequired"].is_null() && !c["visualEvidenceRequired"].is_boolean() {return Err(invalid("Visual evidence setting must be true or false"));}
+            if !c["visualEvidenceRequired"].is_null() && !c["visualEvidenceRequired"].is_boolean() {
+                return Err(invalid("Visual evidence setting must be true or false"));
+            }
             let key = id();
             if !c["sourceRef"].is_null()
                 && team["tasks"]
@@ -582,10 +595,19 @@ pub(crate) fn apply(
             } else {
                 "Returned by operator for further work"
             });
-            let reviewed_entry=task["checkpoint"]["entryId"].clone();
-            for item in team["inbox"].as_array_mut().into_iter().flatten().filter(|item|
-                item["kind"]=="task_review" && item["taskId"]==key && item["checkpointEntryId"]==reviewed_entry && item["status"]=="pending") {
-                item["status"]=json!("expired");
+            let reviewed_entry = task["checkpoint"]["entryId"].clone();
+            for item in team["inbox"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .filter(|item| {
+                    item["kind"] == "task_review"
+                        && item["taskId"] == key
+                        && item["checkpointEntryId"] == reviewed_entry
+                        && item["status"] == "pending"
+                })
+            {
+                item["status"] = json!("expired");
             }
             Ok(("task", key.to_owned()))
         }
@@ -705,28 +727,53 @@ pub(crate) fn apply(
             let key = field(c, "itemId", 128)?;
             let choice = field(c, "choiceId", 128)?;
             let budget_change = {
-                let item = team["inbox"].as_array().into_iter().flatten().find(|item|item["id"]==key)
+                let item = team["inbox"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|item| item["id"] == key)
                     .ok_or_else(|| conflict("Decision is unavailable"))?;
                 if item["kind"] == "budget" && choice != "keep_paused" {
-                    let new_limit = item["choices"].as_array().into_iter().flatten()
-                        .find(|row|row["id"]==choice).and_then(|row|row["limit"].as_u64())
+                    let new_limit = item["choices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row["id"] == choice)
+                        .and_then(|row| row["limit"].as_u64())
                         .ok_or_else(|| conflict("Choose a proposed budget"))?;
-                    let lane_id=item["laneId"].as_str().map(str::to_owned);
-                    let budget=if let Some(lane_id)=lane_id.as_deref() {
-                        let lane=team["lanes"].as_array().into_iter().flatten().find(|lane|lane["id"]==lane_id)
-                            .filter(|lane|matches!(lane["state"].as_str(),Some("paused"|"pausing")))
+                    let lane_id = item["laneId"].as_str().map(str::to_owned);
+                    let budget = if let Some(lane_id) = lane_id.as_deref() {
+                        let lane = team["lanes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|lane| lane["id"] == lane_id)
+                            .filter(|lane| {
+                                matches!(lane["state"].as_str(), Some("paused" | "pausing"))
+                            })
                             .ok_or_else(|| conflict("The lane is no longer paused"))?;
                         &lane["budget"]
                     } else {
-                        if team["state"] != "paused" {return Err(conflict("The team is no longer paused"));}
+                        if team["state"] != "paused" {
+                            return Err(conflict("The team is no longer paused"));
+                        }
                         &team["budget"]
                     };
-                    if budget["day"] != item["budgetDay"] || budget["limit"] != item["previousLimit"]
+                    if budget["day"] != item["budgetDay"]
+                        || budget["limit"] != item["previousLimit"]
                         || budget["used"].as_u64().is_none_or(|used| used >= new_limit)
-                        || budget["limit"].as_u64().is_none_or(|limit| limit >= new_limit)
-                    { return Err(conflict("The budget changed; review the current limit before continuing")); }
-                    Some((lane_id,new_limit))
-                } else { None }
+                        || budget["limit"]
+                            .as_u64()
+                            .is_none_or(|limit| limit >= new_limit)
+                    {
+                        return Err(conflict(
+                            "The budget changed; review the current limit before continuing",
+                        ));
+                    }
+                    Some((lane_id, new_limit))
+                } else {
+                    None
+                }
             };
             let item = find(team, "inbox", key)?;
             if item["status"] != "pending"
@@ -745,13 +792,15 @@ pub(crate) fn apply(
             }
             item["answerNote"] = c["note"].clone();
             let is_budget = item["kind"] == "budget";
-            if let Some((lane_id,limit)) = budget_change {
-                if let Some(lane_id)=lane_id {
-                    let active=team["state"] == "active";
-                    let lane=find(team,"lanes",&lane_id)?;
+            if let Some((lane_id, limit)) = budget_change {
+                if let Some(lane_id) = lane_id {
+                    let active = team["state"] == "active";
+                    let lane = find(team, "lanes", &lane_id)?;
                     lane["budget"]["limit"] = json!(limit);
                     lane["dailyTokens"] = json!(limit);
-                    if active { resume(lane)?; }
+                    if active {
+                        resume(lane)?;
+                    }
                 } else {
                     team["budget"]["limit"] = json!(limit);
                     team["limits"]["dailyTokens"] = json!(limit);
@@ -759,12 +808,14 @@ pub(crate) fn apply(
                 }
                 return Ok(("inbox", key.into()));
             }
-            if is_budget { return Ok(("inbox", key.into())); }
+            if is_budget {
+                return Ok(("inbox", key.into()));
+            }
             if item["kind"] == "task_review" {
-                let review=json!({"kind":"review_task","taskId":item["taskId"],"entryId":item["checkpointEntryId"],
+                let review = json!({"kind":"review_task","taskId":item["taskId"],"entryId":item["checkpointEntryId"],
                     "accepted":choice=="accept","note":c["note"]});
-                apply(team,&review,ms,at)?;
-                return Ok(("inbox",key.into()));
+                apply(team, &review, ms, at)?;
+                return Ok(("inbox", key.into()));
             }
             if let Some(pull_id) = item["pullActionId"].as_str().map(str::to_owned) {
                 let action = find(team, "pullActions", &pull_id)?;

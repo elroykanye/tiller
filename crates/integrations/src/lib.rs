@@ -637,20 +637,35 @@ impl Integrations {
             .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or("Pull request head unavailable.")?;
         let first = read(format!("{base}/commits/{head}/check-runs?per_page=100")).await?;
-        let total = first["total_count"].as_u64().ok_or("Missing check count from GitHub.")?;
+        let total = first["total_count"]
+            .as_u64()
+            .ok_or("Missing check count from GitHub.")?;
         let mut by_id = std::collections::BTreeMap::new();
         let mut batch = first;
         for page in 1..=10 {
-            for check in batch["check_runs"].as_array().ok_or("Invalid check history from GitHub.")? {
-                let id=check["id"].as_u64().ok_or("Missing GitHub check ID.")?;
+            for check in batch["check_runs"]
+                .as_array()
+                .ok_or("Invalid check history from GitHub.")?
+            {
+                let id = check["id"].as_u64().ok_or("Missing GitHub check ID.")?;
                 by_id.insert(id,serde_json::json!({"name":text(&check["name"],"Check"),
                     "state":check["conclusion"].as_str().or(check["status"].as_str()).unwrap_or("unknown")}));
             }
-            if by_id.len() as u64>=total || page==10 || rows(&batch,"check_runs").len()<100 {break;}
-            batch=read(format!("{base}/commits/{head}/check-runs?per_page=100&page={}",page+1)).await?;
-            if batch["total_count"].as_u64()!=Some(total) {return Err("GitHub checks changed during pagination. Refresh the pull request.".into());}
+            if by_id.len() as u64 >= total || page == 10 || rows(&batch, "check_runs").len() < 100 {
+                break;
+            }
+            batch = read(format!(
+                "{base}/commits/{head}/check-runs?per_page=100&page={}",
+                page + 1
+            ))
+            .await?;
+            if batch["total_count"].as_u64() != Some(total) {
+                return Err(
+                    "GitHub checks changed during pagination. Refresh the pull request.".into(),
+                );
+            }
         }
-        let checks=by_id.into_values().collect::<Vec<_>>();
+        let checks = by_id.into_values().collect::<Vec<_>>();
         let mut reviews = Vec::new();
         let mut reviews_truncated = false;
         for page in 1..=10 {
@@ -684,17 +699,34 @@ impl Integrations {
         )
     }
     /// GitHub verifies the expected head again inside the merge operation.
-    pub async fn merge_pull(&self, repo:&GitHubRepository, number:u64, head:&str) -> Result<Value,String> {
-        if number==0 || head.len()!=40 || !head.bytes().all(|b|b.is_ascii_hexdigit()) {
+    pub async fn merge_pull(
+        &self,
+        repo: &GitHubRepository,
+        number: u64,
+        head: &str,
+    ) -> Result<Value, String> {
+        if number == 0 || head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Choose a pull request and its full reviewed commit.".into());
         }
-        let credential=self.github_push_credential().await?;
-        let url=format!("https://api.github.com/repos/{}/pulls/{number}/merge",repo.slug());
-        let response=json(self.client.put(url).bearer_auth(credential)
-            .json(&serde_json::json!({"sha":head}))).await?;
-        let sha=response["sha"].as_str().filter(|s|s.len()==40 && s.bytes().all(|b|b.is_ascii_hexdigit()));
-        if response["merged"]!=true || sha.is_none() {
-            return Err("GitHub did not confirm a merge. Refresh the pull request before retrying.".into());
+        let credential = self.github_push_credential().await?;
+        let url = format!(
+            "https://api.github.com/repos/{}/pulls/{number}/merge",
+            repo.slug()
+        );
+        let response = json(
+            self.client
+                .put(url)
+                .bearer_auth(credential)
+                .json(&serde_json::json!({"sha":head})),
+        )
+        .await?;
+        let sha = response["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if response["merged"] != true || sha.is_none() {
+            return Err(
+                "GitHub did not confirm a merge. Refresh the pull request before retrying.".into(),
+            );
         }
         Ok(serde_json::json!({"number":number,"merged":true,"head":head,"mergeCommit":sha}))
     }

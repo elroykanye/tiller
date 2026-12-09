@@ -342,7 +342,9 @@ impl Engine {
         if pool.generation != lease.epoch.generation {
             return;
         }
-        let managed=key.env.contains_key(OsStr::new("TILLER_NATIVE_SESSION_DIR"));
+        let managed = key
+            .env
+            .contains_key(OsStr::new("TILLER_NATIVE_SESSION_DIR"));
         let (claim, mut request) = oneshot::channel::<oneshot::Sender<ClaimedWorker>>();
         let task = tokio::spawn(async move {
             let deadline = tokio::time::sleep(Duration::from_secs(30 * 60));

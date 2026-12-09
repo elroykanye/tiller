@@ -165,13 +165,21 @@ impl Store {
     /// Read a desktop command receipt without repeating its side effects.
     pub fn replay(&self, project: &str, input: &Request) -> Result<Option<Value>> {
         let key = format!("desktop:{}", input.request_id);
-        let result: Option<(String,String)> = self.connection()?.query_row(
-            "SELECT payload,result FROM receipts WHERE project=?1 AND request=?2",
-            params![project,key], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional()?;
+        let result: Option<(String, String)> = self
+            .connection()?
+            .query_row(
+                "SELECT payload,result FROM receipts WHERE project=?1 AND request=?2",
+                params![project, key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
         match result {
-            Some((payload, receipt)) if payload == serde_json::to_string(input)? => Ok(Some(serde_json::from_str(&receipt)?)),
-            Some(_) => Err(Error::Conflict("Request ID was already used for another command".into())),
+            Some((payload, receipt)) if payload == serde_json::to_string(input)? => {
+                Ok(Some(serde_json::from_str(&receipt)?))
+            }
+            Some(_) => Err(Error::Conflict(
+                "Request ID was already used for another command".into(),
+            )),
             None => Ok(None),
         }
     }
@@ -209,8 +217,12 @@ impl Store {
             project,
         )
     }
-    pub fn archived_teams(&self,project:&str)->Result<Vec<Value>> {
-        rows(&self.connection()?,"SELECT data FROM archived_teams WHERE project=? ORDER BY rowid",project)
+    pub fn archived_teams(&self, project: &str) -> Result<Vec<Value>> {
+        rows(
+            &self.connection()?,
+            "SELECT data FROM archived_teams WHERE project=? ORDER BY rowid",
+            project,
+        )
     }
     pub fn snapshot(&self, project: &str) -> Result<Value> {
         let mut c = self.connection()?;
@@ -347,7 +359,9 @@ impl Store {
             }
             let mut team = create(serde_json::from_value(cmd["spec"].clone())?, project, ms)?;
             if let Some(session) = cmd.get("managerSession") {
-                let session = session.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+                let session = session
+                    .as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
                     .ok_or_else(|| Error::Invalid("Choose a valid Pi manager session".into()))?;
                 team["id"] = json!(session.to_string());
             }

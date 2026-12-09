@@ -1,5 +1,5 @@
-pub mod live_steps;
 mod harness_settings;
+pub mod live_steps;
 pub use harness_settings::{HarnessSettings, RoutingMode};
 
 mod pi_runtime_controls;
@@ -79,16 +79,37 @@ pub struct SubscriptionModels {
 
 impl SubscriptionModels {
     /// Pick only from Pi-reported IDs: requested, recommended, then Pi's provider default.
-    pub fn resolve(&self, provider: &str, requested: Option<&str>, recommended: Option<&str>) -> Option<String> {
+    pub fn resolve(
+        &self,
+        provider: &str,
+        requested: Option<&str>,
+        recommended: Option<&str>,
+    ) -> Option<String> {
         let (choices, default) = match provider {
             "GPT" | "openai-codex" => (&self.gpt, &self.default_gpt),
             "Claude" | "claude-code-cli" => (&self.claude, &self.default_claude),
             other => {
-                return [requested, recommended].into_iter().flatten().find(|id| self.available.iter().any(|m| m["provider"] == other && m["id"] == *id)).map(str::to_owned)
-                    .or_else(|| self.available.iter().find(|m|m["provider"]==other).and_then(|m|m["id"].as_str()).map(str::to_owned));
+                return [requested, recommended]
+                    .into_iter()
+                    .flatten()
+                    .find(|id| {
+                        self.available
+                            .iter()
+                            .any(|m| m["provider"] == other && m["id"] == *id)
+                    })
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        self.available
+                            .iter()
+                            .find(|m| m["provider"] == other)
+                            .and_then(|m| m["id"].as_str())
+                            .map(str::to_owned)
+                    });
             }
         };
-        [requested, recommended, Some(default.as_str())].into_iter().flatten()
+        [requested, recommended, Some(default.as_str())]
+            .into_iter()
+            .flatten()
             .find(|id| !id.is_empty() && choices.iter().any(|choice| choice == id))
             .map(str::to_owned)
     }
@@ -435,24 +456,44 @@ fn display_path(root: &Path, raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn agent_model(directory:&Path,provider:&str)->Result<Option<String>,String>{
-    let bytes=match std::fs::read(directory.join("agent-model.json")){
-        Ok(bytes)=>bytes,
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
-        Err(e)=>return Err(e.to_string()),
+fn agent_model(directory: &Path, provider: &str) -> Result<Option<String>, String> {
+    let bytes = match std::fs::read(directory.join("agent-model.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
     };
-    let (saved_provider,model):(String,String)=serde_json::from_slice(&bytes).map_err(|_|"Invalid saved agent model")?;
-    if saved_provider!=provider{return Ok(None)}
-    if model.is_empty() || model.len()>160 || !model.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-/:".contains(&b)){
-        return Err("Invalid saved agent model".into())
+    let (saved_provider, model): (String, String) =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid saved agent model")?;
+    if saved_provider != provider {
+        return Ok(None);
+    }
+    if model.is_empty()
+        || model.len() > 160
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
+    {
+        return Err("Invalid saved agent model".into());
     }
     Ok(Some(model))
 }
 
 const SESSION_READ_TOOLS: &[&str] = &[
     "script_list",
-    "pa_status", "pa_team_details", "pa_message", "pa_team_templates", "pa_recommend_team",
-    "team_status", "team_contact", "team_handover", "team_plan", "team_action", "team_review", "team_finish", "team_message", "team_decide",
+    "pa_status",
+    "pa_team_details",
+    "pa_message",
+    "pa_team_templates",
+    "pa_recommend_team",
+    "team_status",
+    "team_contact",
+    "team_handover",
+    "team_plan",
+    "team_action",
+    "team_review",
+    "team_finish",
+    "team_message",
+    "team_decide",
     "review_record",
     "public_page",
     "inspect_project",
@@ -543,9 +584,12 @@ impl Engine {
                 include_str!("../assets/native-owner.mjs"),
             ),
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
-            ("native-shell.mjs", include_str!("../assets/native-shell.mjs")),
+            (
+                "native-shell.mjs",
+                include_str!("../assets/native-shell.mjs"),
+            ),
             ("project_mounts.py", PROJECT_MOUNTS),
-            ("docker_lane.py",include_str!("../assets/docker_lane.py")),
+            ("docker_lane.py", include_str!("../assets/docker_lane.py")),
             ("local_git.py", include_str!("../assets/local_git.py")),
             ("connect.mjs", include_str!("../assets/connect.mjs")),
             (
@@ -698,18 +742,23 @@ impl Engine {
     /// Ask Pi for configured models, including provider extensions, without starting a session.
     pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
         let mut command = self.pi_command();
-        command.current_dir(&self.assets).args([
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--no-approve",
-        ]);
+        command
+            .current_dir(&self.assets)
+            .args(["--mode", "rpc", "--no-session", "--no-approve"]);
         if self.claude_bridge.is_file() {
             command.arg("--extension").arg(&self.claude_bridge);
         }
         let mut rpc = PiRpc::spawn(command)?;
-        let response = rpc.request("get_available_models", serde_json::json!({}), Duration::from_secs(15)).await?;
-        let rows = response["models"].as_array().ok_or("Pi returned an invalid model catalog.")?;
+        let response = rpc
+            .request(
+                "get_available_models",
+                serde_json::json!({}),
+                Duration::from_secs(15),
+            )
+            .await?;
+        let rows = response["models"]
+            .as_array()
+            .ok_or("Pi returned an invalid model catalog.")?;
         let mut models = SubscriptionModels {
             gpt: Vec::new(),
             claude: Vec::new(),
@@ -719,7 +768,9 @@ impl Engine {
             available: Vec::new(),
         };
         fn valid(value: &Value) -> Option<&str> {
-            value.as_str().filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            value
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
         }
         for row in rows {
             let (Some(namespace), Some(id)) = (valid(&row["provider"]), valid(&row["id"])) else {
@@ -731,12 +782,24 @@ impl Engine {
                 _ => (),
             }
             if let Some(context) = row["contextWindow"].as_u64().filter(|n| *n > 0) {
-                models.context_labels.insert(format!("{namespace}/{id}"), context.to_string());
+                models
+                    .context_labels
+                    .insert(format!("{namespace}/{id}"), context.to_string());
             }
             // Provider configuration may contain secret headers: expose model metadata only.
-            let name = row["name"].as_str().filter(|name| name.len() <= 512 && !name.chars().any(char::is_control));
-            let input = row["input"].as_array().map(|values| values.iter().filter_map(Value::as_str).filter(|value| *value == "text" || *value == "image").collect::<Vec<_>>());
-            models.available.push(serde_json::json!({"provider":namespace,"id":id,"name":name,
+            let name = row["name"]
+                .as_str()
+                .filter(|name| name.len() <= 512 && !name.chars().any(char::is_control));
+            let input = row["input"].as_array().map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|value| *value == "text" || *value == "image")
+                    .collect::<Vec<_>>()
+            });
+            models
+                .available
+                .push(serde_json::json!({"provider":namespace,"id":id,"name":name,
                 "contextWindow":row["contextWindow"].as_u64(),"maxTokens":row["maxTokens"].as_u64(),
                 "reasoning":row["reasoning"].as_bool(),"input":input}));
         }
@@ -748,17 +811,36 @@ impl Engine {
             return Err("Pi did not report any available models.".into());
         }
         let settings = self.settings();
-        let default = |configured: Option<String>, choices: &[String]| configured.filter(|id| choices.contains(id)).or_else(|| choices.first().cloned()).unwrap_or_default();
+        let default = |configured: Option<String>, choices: &[String]| {
+            configured
+                .filter(|id| choices.contains(id))
+                .or_else(|| choices.first().cloned())
+                .unwrap_or_default()
+        };
         models.default_gpt = default(settings.gpt_model, &models.gpt);
         models.default_claude = default(settings.claude_model, &models.claude);
-        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), models.clone()));
+        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), models.clone()));
         Ok(models)
     }
 
-    pub async fn resolve_subscription_model(&self, provider: &str, requested: Option<&str>, recommended: Option<&str>) -> Result<String, String> {
-        let cached = self.model_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(30)).map(|(_, models)| models.clone());
-        let models = match cached { Some(models) => models, None => self.subscription_models().await? };
+    pub async fn resolve_subscription_model(
+        &self,
+        provider: &str,
+        requested: Option<&str>,
+        recommended: Option<&str>,
+    ) -> Result<String, String> {
+        let cached = self
+            .model_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(30))
+            .map(|(_, models)| models.clone());
+        let models = match cached {
+            Some(models) => models,
+            None => self.subscription_models().await?,
+        };
         models.resolve(provider, requested, recommended).ok_or_else(|| format!("Pi has no available {provider} model. Connect the provider or choose another model."))
     }
 
@@ -766,26 +848,70 @@ impl Engine {
     pub async fn default_pi_model(&self) -> Result<(String, String), String> {
         let models = self.subscription_models().await?;
         let mut command = self.pi_command();
-        command.current_dir(&self.assets).args(["--mode", "rpc", "--no-session", "--no-approve"]);
-        if self.claude_bridge.is_file() { command.arg("--extension").arg(&self.claude_bridge); }
+        command
+            .current_dir(&self.assets)
+            .args(["--mode", "rpc", "--no-session", "--no-approve"]);
+        if self.claude_bridge.is_file() {
+            command.arg("--extension").arg(&self.claude_bridge);
+        }
         let state = match PiRpc::spawn(command) {
-            Ok(mut rpc) => rpc.request("get_state", serde_json::json!({}), Duration::from_secs(5)).await.ok(),
+            Ok(mut rpc) => rpc
+                .request("get_state", serde_json::json!({}), Duration::from_secs(5))
+                .await
+                .ok(),
             Err(_) => None,
         };
         if let Some(state) = state {
             let selected = &state["model"];
-            if let (Some(provider), Some(id)) = (selected["provider"].as_str(), selected["id"].as_str())
-                && models.available.iter().any(|model| model["provider"] == provider && model["id"] == id)
-            { return Ok((provider.to_owned(), id.to_owned())); }
-        }
-        let settings = self.settings();
-        for (provider, id) in [("openai-codex",settings.profiles.chat.gpt_model.as_deref().or(settings.gpt_model.as_deref())),
-            ("claude-code-cli",settings.profiles.chat.claude_model.as_deref().or(settings.claude_model.as_deref()))] {
-            if let Some(id)=id && models.available.iter().any(|model| model["provider"]==provider && model["id"]==id) {
-                return Ok((provider.into(),id.into()));
+            if let (Some(provider), Some(id)) =
+                (selected["provider"].as_str(), selected["id"].as_str())
+                && models
+                    .available
+                    .iter()
+                    .any(|model| model["provider"] == provider && model["id"] == id)
+            {
+                return Ok((provider.to_owned(), id.to_owned()));
             }
         }
-        models.available.iter().find_map(|model| Some((model["provider"].as_str()?.to_owned(),model["id"].as_str()?.to_owned())))
+        let settings = self.settings();
+        for (provider, id) in [
+            (
+                "openai-codex",
+                settings
+                    .profiles
+                    .chat
+                    .gpt_model
+                    .as_deref()
+                    .or(settings.gpt_model.as_deref()),
+            ),
+            (
+                "claude-code-cli",
+                settings
+                    .profiles
+                    .chat
+                    .claude_model
+                    .as_deref()
+                    .or(settings.claude_model.as_deref()),
+            ),
+        ] {
+            if let Some(id) = id
+                && models
+                    .available
+                    .iter()
+                    .any(|model| model["provider"] == provider && model["id"] == id)
+            {
+                return Ok((provider.into(), id.into()));
+            }
+        }
+        models
+            .available
+            .iter()
+            .find_map(|model| {
+                Some((
+                    model["provider"].as_str()?.to_owned(),
+                    model["id"].as_str()?.to_owned(),
+                ))
+            })
             .ok_or_else(|| "Pi has no available model. Connect a provider and try again.".into())
     }
 
@@ -912,21 +1038,42 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
-        let directory = self.managed_directory(id, cwd)?.ok_or("Unknown managed session")?;
+        let directory = self
+            .managed_directory(id, cwd)?
+            .ok_or("Unknown managed session")?;
         let settings = self.settings();
         let (profile, general) = if provider == "Claude" {
-            (settings.profiles.chat.claude_model.as_deref(), settings.claude_model.as_deref())
+            (
+                settings.profiles.chat.claude_model.as_deref(),
+                settings.claude_model.as_deref(),
+            )
         } else if provider == "GPT" || provider == "openai-codex" {
-            (settings.profiles.chat.gpt_model.as_deref(), settings.gpt_model.as_deref())
-        } else { (None, None) };
+            (
+                settings.profiles.chat.gpt_model.as_deref(),
+                settings.gpt_model.as_deref(),
+            )
+        } else {
+            (None, None)
+        };
         let exact = agent_model(&directory, provider)?;
-        let model = self.resolve_subscription_model(provider, exact.as_deref().or(profile).or(general), profile.or(general)).await?;
+        let model = self
+            .resolve_subscription_model(
+                provider,
+                exact.as_deref().or(profile).or(general),
+                profile.or(general),
+            )
+            .await?;
         self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, Some(&model))
     }
 
     fn terminal_session_with_model(
-        &self, cwd: &Path, id: &str, provider: &str, allow_edits: bool,
-        connectors: Option<McpSession<'_>>, resolved: Option<&str>,
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+        resolved: Option<&str>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
@@ -961,7 +1108,15 @@ impl Engine {
                     .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
                 "claude-code-cli"
             }
-            other if !other.is_empty() && other.len() <= 128 && other.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)) => other,
+            other
+                if !other.is_empty()
+                    && other.len() <= 128
+                    && other
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+            {
+                other
+            }
             _ => return Err("Choose a valid Pi provider".into()),
         };
         command
@@ -982,9 +1137,14 @@ impl Engine {
         }
         .cloned();
         let exact = agent_model(&directory, provider)?;
-        let model = resolved.map(str::to_owned).or(exact).or(configured)
+        let model = resolved
+            .map(str::to_owned)
+            .or(exact)
+            .or(configured)
             .ok_or("Resolve this session's model from Pi before starting the terminal.")?;
-        command.env("TILLER_SELECTED_MODEL",&model).env("TILLER_SELECTED_PROVIDER",namespace);
+        command
+            .env("TILLER_SELECTED_MODEL", &model)
+            .env("TILLER_SELECTED_PROVIDER", namespace);
         if let Some(thinking) = profile.thinking.flag().or_else(|| settings.thinking.flag()) {
             command.args(["--thinking", thinking]);
         }
@@ -992,14 +1152,18 @@ impl Engine {
         if !harness.system_prompt.is_empty() {
             command.args(["--append-system-prompt", &harness.system_prompt]);
         }
-        let projectless_pa=directory.join("pa-enabled").exists() && cwd==self.assets.parent().expect("profile").join("no-project");
+        let projectless_pa = directory.join("pa-enabled").exists()
+            && cwd == self.assets.parent().expect("profile").join("no-project");
         let mut tools = ["read", "write", "edit", "ls"]
             .into_iter()
             .chain(SESSION_READ_TOOLS.iter().copied())
             .chain(SESSION_PROJECT_TOOLS.iter().copied())
             .collect::<Vec<_>>()
             .join(",");
-        if projectless_pa {tools="pa_status,pa_team_details,pa_message,pa_team_templates,pa_recommend_team".into();}
+        if projectless_pa {
+            tools =
+                "pa_status,pa_team_details,pa_message,pa_team_templates,pa_recommend_team".into();
+        }
         if let Some(mcp) = connectors {
             self.mcp_environment(&mut command, mcp);
             command
@@ -1022,7 +1186,14 @@ impl Engine {
                 "--extension",
             ])
             .arg(self.assets.join("guard.ts"))
-            .env("TILLER_TOOL_ACCESS", if projectless_pa {"unscoped"} else {"project"})
+            .env(
+                "TILLER_TOOL_ACCESS",
+                if projectless_pa {
+                    "unscoped"
+                } else {
+                    "project"
+                },
+            )
             .env(
                 "TILLER_NATIVE_EDIT_MODE",
                 if allow_edits { "direct" } else { "review" },
@@ -1295,8 +1466,18 @@ impl Engine {
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
-        if matches!(provider, "GPT" | "Claude" | "openai-codex" | "claude-code-cli") {
-            self.check_subscription(if provider == "openai-codex" {"GPT"} else if provider == "claude-code-cli" {"Claude"} else {provider}).await?;
+        if matches!(
+            provider,
+            "GPT" | "Claude" | "openai-codex" | "claude-code-cli"
+        ) {
+            self.check_subscription(if provider == "openai-codex" {
+                "GPT"
+            } else if provider == "claude-code-cli" {
+                "Claude"
+            } else {
+                provider
+            })
+            .await?;
         }
         let settings = self.settings();
         let inventory = matches!(
@@ -1341,31 +1522,47 @@ impl Engine {
                 profile.claude_model.as_deref()
             } else if provider == "GPT" || provider == "openai-codex" {
                 profile.gpt_model.as_deref()
-            } else { None }
+            } else {
+                None
+            }
         });
         let (namespace, general_model) = if provider == "Claude" || provider == "claude-code-cli" {
-            command.arg("--extension").arg(self.assets.join("claude-warm.mjs"));
+            command
+                .arg("--extension")
+                .arg(self.assets.join("claude-warm.mjs"));
             command.arg("--extension").arg(&self.claude_bridge);
             command
                 .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
                 .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
-            (
-                "claude-code-cli",
-                settings.claude_model.as_deref(),
-            )
+            ("claude-code-cli", settings.claude_model.as_deref())
         } else if provider == "GPT" || provider == "openai-codex" {
             ("openai-codex", settings.gpt_model.as_deref())
-        } else { (provider, None) };
+        } else {
+            (provider, None)
+        };
         let model_override = chat_tools.as_ref().and_then(|tools| tools.model);
-        let exact=managed.as_ref().map(|directory|agent_model(directory,provider)).transpose()?.flatten();
-        let requested = model_override.or(exact.as_deref()).or(profile_model).or(general_model);
-        let selected_model = self.resolve_subscription_model(provider, requested, profile_model.or(general_model)).await?;
+        let exact = managed
+            .as_ref()
+            .map(|directory| agent_model(directory, provider))
+            .transpose()?
+            .flatten();
+        let requested = model_override
+            .or(exact.as_deref())
+            .or(profile_model)
+            .or(general_model);
+        let selected_model = self
+            .resolve_subscription_model(provider, requested, profile_model.or(general_model))
+            .await?;
         if let Some(requested) = requested.filter(|requested| *requested != selected_model) {
-            let note = format!("Pi could not use {requested}; using {selected_model} from its available models.");
+            let note = format!(
+                "Pi could not use {requested}; using {selected_model} from its available models."
+            );
             observe(Some(&note), None);
         }
         let selected_model = selected_model.as_str();
-        command.env("TILLER_SELECTED_MODEL", selected_model).env("TILLER_SELECTED_PROVIDER", namespace);
+        command
+            .env("TILLER_SELECTED_MODEL", selected_model)
+            .env("TILLER_SELECTED_PROVIDER", namespace);
         command
             .args([
                 "--provider",
@@ -1482,8 +1679,18 @@ impl Engine {
                 tools.extend_from_slice(SESSION_PROJECT_TOOLS);
             }
         }
-        if matches!(access,ToolAccess::None) && managed.as_ref().is_some_and(|dir|dir.join("pa-enabled").exists()) {
-            tools.extend(["pa_status","pa_team_details","pa_message","pa_team_templates","pa_recommend_team"]);
+        if matches!(access, ToolAccess::None)
+            && managed
+                .as_ref()
+                .is_some_and(|dir| dir.join("pa-enabled").exists())
+        {
+            tools.extend([
+                "pa_status",
+                "pa_team_details",
+                "pa_message",
+                "pa_team_templates",
+                "pa_recommend_team",
+            ]);
         }
         if has_mcp || native_mcp {
             tools.push("mcp__*");
@@ -1587,7 +1794,12 @@ impl Engine {
         }
         if tools.is_empty() {
             command.arg("--no-tools");
-            if managed.is_some(){command.env("TILLER_TOOL_ACCESS",scope).arg("--extension").arg(self.assets.join("guard.ts"));}
+            if managed.is_some() {
+                command
+                    .env("TILLER_TOOL_ACCESS", scope)
+                    .arg("--extension")
+                    .arg(self.assets.join("guard.ts"));
+            }
         } else {
             command
                 .env("TILLER_TOOL_ACCESS", scope)
@@ -1711,7 +1923,9 @@ impl Engine {
         let live_pending = live_registration
             .as_ref()
             .map(|registration| registration.pending.clone());
-        let live_steps = live_registration.as_ref().map(|registration| registration.steps.clone());
+        let live_steps = live_registration
+            .as_ref()
+            .map(|registration| registration.steps.clone());
         let _live_registration = live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
@@ -1724,7 +1938,9 @@ impl Engine {
                 if let Some(input) = &mut stdin {
                     if use_rpc {
                         use serde_json::json;
-                        let line = json!({"type":"prompt","id":prompt_id,"message":prompt}).to_string() + "\n";
+                        let line = json!({"type":"prompt","id":prompt_id,"message":prompt})
+                            .to_string()
+                            + "\n";
                         input.write_all(line.as_bytes()).await?;
                         if let Some(inputs) = &mut live_inputs {
                             let mut request_id = 0u64;
@@ -1736,24 +1952,51 @@ impl Engine {
                                 };
                                 let Some(update) = update else { break };
                                 if let Some(id) = &update.retry_id {
-                                    let valid = live_retry.as_ref().is_some_and(|retry|
-                                        retry.lock().unwrap_or_else(|error| error.into_inner()).as_ref()
-                                            .is_some_and(|retry| &retry.id == id && retry.waiting()));
+                                    let valid = live_retry.as_ref().is_some_and(|retry| {
+                                        retry
+                                            .lock()
+                                            .unwrap_or_else(|error| error.into_inner())
+                                            .as_ref()
+                                            .is_some_and(|retry| &retry.id == id && retry.waiting())
+                                    });
                                     if !valid {
-                                        let _ = update.result.send(Err("Pi is not waiting to retry this request."));
+                                        let _ = update
+                                            .result
+                                            .send(Err("Pi is not waiting to retry this request."));
                                         continue;
                                     }
-                                    if pending_input.lock().unwrap_or_else(|error| error.into_inner()).values().any(|(_, require_queue)| !require_queue) {
-                                        let _ = update.result.send(Err("A retry cancellation is already pending."));
+                                    if pending_input
+                                        .lock()
+                                        .unwrap_or_else(|error| error.into_inner())
+                                        .values()
+                                        .any(|(_, require_queue)| !require_queue)
+                                    {
+                                        let _ = update
+                                            .result
+                                            .send(Err("A retry cancellation is already pending."));
                                         continue;
                                     }
                                 }
                                 request_id += 1;
                                 let id = format!("{input_prefix}{request_id}");
-                                let line = update.input.rpc_message(&id, update.retry_id.as_deref()).to_string() + "\n";
-                                pending_input.lock().unwrap_or_else(|error| error.into_inner())
-                                    .insert(request_id, (update.result, !matches!(update.input,LivePiInput::AbortRetry)));
-                                if input.write_all(line.as_bytes()).await.is_err() { break; }
+                                let line = update
+                                    .input
+                                    .rpc_message(&id, update.retry_id.as_deref())
+                                    .to_string()
+                                    + "\n";
+                                pending_input
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner())
+                                    .insert(
+                                        request_id,
+                                        (
+                                            update.result,
+                                            !matches!(update.input, LivePiInput::AbortRetry),
+                                        ),
+                                    );
+                                if input.write_all(line.as_bytes()).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     } else {
@@ -1774,7 +2017,12 @@ impl Engine {
                     .map_err(|_| "Could not read Pi output.")?
                 {
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                        if let Some(steps) = &live_steps { steps.lock().unwrap_or_else(|error| error.into_inner()).record(&value); }
+                        if let Some(steps) = &live_steps {
+                            steps
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .record(&value);
+                        }
                         if let Some(text) = assistant_delta(&value) {
                             delta(Some(text));
                         } else if value["type"] == "agent_end" && value["willRetry"] == true {
@@ -1782,9 +2030,11 @@ impl Engine {
                         }
                         match value["type"].as_str() {
                             Some("queue_update") => {
-                                if let (Some(pending), Some(steering), Some(follow_up)) =
-                                    (&live_pending, value["steering"].as_array(), value["followUp"].as_array())
-                                {
+                                if let (Some(pending), Some(steering), Some(follow_up)) = (
+                                    &live_pending,
+                                    value["steering"].as_array(),
+                                    value["followUp"].as_array(),
+                                ) {
                                     *pending.lock().unwrap_or_else(|error| error.into_inner()) =
                                         PiPendingInput {
                                             steering: steering.len(),
@@ -1794,18 +2044,31 @@ impl Engine {
                             }
                             Some("auto_retry_start") => {
                                 if let Some(retry) = &live_retry {
-                                    *retry.lock().unwrap_or_else(|error| error.into_inner()) = PiRetryStatus::scheduled(&value);
+                                    *retry.lock().unwrap_or_else(|error| error.into_inner()) =
+                                        PiRetryStatus::scheduled(&value);
                                 }
                             }
                             Some("turn_start" | "auto_retry_end" | "agent_settled") => {
                                 if let Some(retry) = &live_retry {
                                     *retry.lock().unwrap_or_else(|error| error.into_inner()) = None;
                                 }
-                                let cancelled = value["type"] == "auto_retry_end" && value["finalError"] == "Retry cancelled";
-                                let mut pending = pending_input.lock().unwrap_or_else(|error| error.into_inner());
-                                let cancel = pending.iter().find_map(|(number, (_, require_queue))| (!require_queue).then_some(*number));
-                                if let Some((ack, _)) = cancel.and_then(|number| pending.remove(&number)) {
-                                    let _ = ack.send(if cancelled { Ok(()) } else { Err("Pi is no longer waiting to retry this request.") });
+                                let cancelled = value["type"] == "auto_retry_end"
+                                    && value["finalError"] == "Retry cancelled";
+                                let mut pending = pending_input
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
+                                let cancel =
+                                    pending.iter().find_map(|(number, (_, require_queue))| {
+                                        (!require_queue).then_some(*number)
+                                    });
+                                if let Some((ack, _)) =
+                                    cancel.and_then(|number| pending.remove(&number))
+                                {
+                                    let _ = ack.send(if cancelled {
+                                        Ok(())
+                                    } else {
+                                        Err("Pi is no longer waiting to retry this request.")
+                                    });
                                 }
                             }
                             _ => {}
@@ -1821,66 +2084,100 @@ impl Engine {
                             && value["success"] == false
                         {
                             let _ = finished.send(true);
-                            return Err(TurnError::from("Pi could not start the prompt in RPC mode."));
+                            return Err(TurnError::from(
+                                "Pi could not start the prompt in RPC mode.",
+                            ));
                         }
-                        if value["type"] == "response" && value["id"] == prompt_id
-                            && value["success"] == true && value["data"]["disposition"] == "started"
-                            && let Some(ready)=&live_ready {
-                            ready.store(true,std::sync::atomic::Ordering::Release);
+                        if value["type"] == "response"
+                            && value["id"] == prompt_id
+                            && value["success"] == true
+                            && value["data"]["disposition"] == "started"
+                            && let Some(ready) = &live_ready
+                        {
+                            ready.store(true, std::sync::atomic::Ordering::Release);
                         }
-                        if use_rpc && value["type"] == "response"
-                            && value["id"] == prompt_id && value["success"] == true
+                        if use_rpc
+                            && value["type"] == "response"
+                            && value["id"] == prompt_id
+                            && value["success"] == true
                             && value["data"]["disposition"] == "handled"
                         {
                             handled_command = true;
                             result.final_text = Some("Pi handled this as a command.".into());
                             result.settled = true;
                         }
-                        if use_rpc && value["type"] == "response"
-                            && let Some(number) = value["id"].as_str()
+                        if use_rpc
+                            && value["type"] == "response"
+                            && let Some(number) = value["id"]
+                                .as_str()
                                 .and_then(|id| id.strip_prefix(&input_prefix))
                                 .and_then(|id| id.parse::<u64>().ok())
                         {
-                            let mut pending = pending_input.lock().unwrap_or_else(|error| error.into_inner());
+                            let mut pending = pending_input
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
                             // The adapter's RPC acknowledgement only confirms it received the
                             // command. Wait for Pi's retry event to confirm the cancellation.
-                            if value["success"] == true && pending.get(&number).is_some_and(|(_, require_queue)| !require_queue) {
+                            if value["success"] == true
+                                && pending
+                                    .get(&number)
+                                    .is_some_and(|(_, require_queue)| !require_queue)
+                            {
                                 continue;
                             }
-                            let Some((ack, requires_queue)) = pending.remove(&number) else { continue };
+                            let Some((ack, requires_queue)) = pending.remove(&number) else {
+                                continue;
+                            };
                             drop(pending);
-                            let success = value["success"] == true && (!requires_queue || value["data"]["disposition"] == "queued");
-                            let note = match (success,requires_queue) {
-                                (true,true) => "Pi queued the live instruction.",
-                                (_,false) => "Pi rejected the retry cancellation request.",
-                                (false,_) if value["data"]["disposition"] == "handled" => "A Pi extension consumed the instruction before it could be queued.",
-                                (false,_) => "Pi did not queue the live instruction.",
+                            let success = value["success"] == true
+                                && (!requires_queue || value["data"]["disposition"] == "queued");
+                            let note = match (success, requires_queue) {
+                                (true, true) => "Pi queued the live instruction.",
+                                (_, false) => "Pi rejected the retry cancellation request.",
+                                (false, _) if value["data"]["disposition"] == "handled" => {
+                                    "A Pi extension consumed the instruction before it could be queued."
+                                }
+                                (false, _) => "Pi did not queue the live instruction.",
                             };
                             let _ = ack.send(if success { Ok(()) } else { Err(note) });
                             result.events.push(note.into());
-                            observe(Some(note),None);
+                            observe(Some(note), None);
                         }
                         if let Some(ready) = &live_ready {
                             match value["type"].as_str() {
-                                Some("agent_start") => ready.store(true, std::sync::atomic::Ordering::Release),
-                                Some("agent_settled") => ready.store(false, std::sync::atomic::Ordering::Release),
+                                Some("agent_start") => {
+                                    ready.store(true, std::sync::atomic::Ordering::Release)
+                                }
+                                Some("agent_settled") => {
+                                    ready.store(false, std::sync::atomic::Ordering::Release)
+                                }
                                 _ => {}
                             }
                         }
                         if use_rpc && value["type"] == "tiller_prompt_complete" {
-                            if let Some(ready)=&live_ready {ready.store(false,std::sync::atomic::Ordering::Release);}
+                            if let Some(ready) = &live_ready {
+                                ready.store(false, std::sync::atomic::Ordering::Release);
+                            }
                             let _ = finished.send(true);
                             let can_reuse = !handled_command
                                 && value["session"] == transcript
                                 && value["provider"] == namespace
                                 && value["model"] == selected_model
                                 && value["queued"] == 0;
-                            return Ok((result, value["success"] == true, can_reuse.then_some(lines)));
+                            return Ok((
+                                result,
+                                value["success"] == true,
+                                can_reuse.then_some(lines),
+                            ));
                         }
                     }
                 }
                 let _ = finished.send(true);
-                let success = child.wait().await.map_err(|_| "Pi process did not exit cleanly.")?.success();
+                let success = child
+                    .wait()
+                    .await
+                    .map_err(|_| "Pi process did not exit cleanly.")?
+                    .success();
                 Ok::<_, TurnError>((result, success && !use_rpc, None))
             };
             let read_context = async {
@@ -1895,7 +2192,11 @@ impl Engine {
                 let mut drain_until = None;
                 loop {
                     let next = if let Some(deadline) = drain_until {
-                        tokio::time::timeout_at(deadline, lines.next_line()).await.ok().and_then(Result::ok).flatten()
+                        tokio::time::timeout_at(deadline, lines.next_line())
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten()
                     } else if use_rpc {
                         tokio::select! {
                             line = lines.next_line() => line.ok().flatten(),
@@ -1920,32 +2221,56 @@ impl Engine {
                     } else if let Some(record) = line.strip_prefix("TILLER_PI_SOURCES ")
                         && record.len() <= 512 * 1024
                     {
-                        loaded_sources = serde_json::from_str::<pi_worker::LoadedSources>(record).ok()
-                            .filter(|sources| sources.len() <= 800 && sources.keys().all(|path| path.is_absolute()));
+                        loaded_sources = serde_json::from_str::<pi_worker::LoadedSources>(record)
+                            .ok()
+                            .filter(|sources| {
+                                sources.len() <= 800
+                                    && sources.keys().all(|path| path.is_absolute())
+                            });
                     } else if let Some(record) = line.strip_prefix("TILLER_PI_INVENTORY ")
                         && record.len() <= 512 * 1024
                         && let Ok(mut snapshot) = serde_json::from_str::<PiInventory>(record)
                     {
-                        if snapshot.truncated { loaded_sources = None; }
-                        snapshot.cache_activity = inventory.as_ref().and_then(|previous| previous.cache_activity.clone());
-                        if let Some(previous_status) = inventory.as_ref().and_then(|snapshot| snapshot.effective.as_ref())
+                        if snapshot.truncated {
+                            loaded_sources = None;
+                        }
+                        snapshot.cache_activity = inventory
+                            .as_ref()
+                            .and_then(|previous| previous.cache_activity.clone());
+                        if let Some(previous_status) = inventory
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.effective.as_ref())
                             .and_then(|effective| effective.get("cache_status"))
-                            && let Some(current) = snapshot.effective.as_mut().and_then(Value::as_object_mut)
+                            && let Some(current) =
+                                snapshot.effective.as_mut().and_then(Value::as_object_mut)
                         {
                             current.insert("cache_status".into(), previous_status.clone());
                         }
-                        if let (Some(previous), Some(current)) = (&inventory, snapshot.effective.as_ref())
+                        if let (Some(previous), Some(current)) =
+                            (&inventory, snapshot.effective.as_ref())
                             && let Some(_) = previous.effective.as_ref()
                             && previous.model.is_some()
                             && let Some(mut effective) = current.as_object().cloned()
                         {
-                            if let Some(model_options) = previous.effective.as_ref().and_then(|value| value.get("model_compaction")) {
+                            if let Some(model_options) = previous
+                                .effective
+                                .as_ref()
+                                .and_then(|value| value.get("model_compaction"))
+                            {
                                 effective.insert("model_compaction".into(), model_options.clone());
                             }
                             let mut snapshot = snapshot;
                             snapshot.effective = Some(Value::Object(effective));
                             snapshot.active_tools.clone_from(&previous.active_tools);
-                            snapshot.resources.extend(previous.resources.iter().filter(|item| item.kind == "MCP" || item.kind == "MCP connection").cloned());
+                            snapshot.resources.extend(
+                                previous
+                                    .resources
+                                    .iter()
+                                    .filter(|item| {
+                                        item.kind == "MCP" || item.kind == "MCP connection"
+                                    })
+                                    .cloned(),
+                            );
                             snapshot.model.clone_from(&previous.model);
                             snapshot.provider.clone_from(&previous.provider);
                             inventory = Some(snapshot);
@@ -1955,11 +2280,15 @@ impl Engine {
                         inventory_changed = true;
                     } else if let Some(record) = line.strip_prefix("TILLER_PI_MCP ")
                         && record.len() <= 8192
-                        && let Ok(connection) = serde_json::from_str::<pi_runtime_controls::PiResource>(record)
+                        && let Ok(connection) =
+                            serde_json::from_str::<pi_runtime_controls::PiResource>(record)
                         && let Some(snapshot) = &mut inventory
                     {
-                        if let Some(previous) = snapshot.resources.iter_mut().find(|item|
-                            item.kind == connection.kind && item.name == connection.name && item.path == connection.path) {
+                        if let Some(previous) = snapshot.resources.iter_mut().find(|item| {
+                            item.kind == connection.kind
+                                && item.name == connection.name
+                                && item.path == connection.path
+                        }) {
                             if connection.status != "closed" {
                                 *previous = connection;
                             }
@@ -1971,7 +2300,9 @@ impl Engine {
                         && let Some(snapshot) = &mut inventory
                     {
                         snapshot.note_cache_event(record);
-                        if record.len() <= 2048 && let Ok(event) = serde_json::from_str::<Value>(record) {
+                        if record.len() <= 2048
+                            && let Ok(event) = serde_json::from_str::<Value>(record)
+                        {
                             warm_meter.record(&event);
                         }
                         inventory_changed = true;
@@ -1985,8 +2316,12 @@ impl Engine {
                         snapshot.resources.extend(active.resources);
                         snapshot.provider = active.provider;
                         snapshot.model = active.model;
-                        if let (Some(target), Some(details)) = (snapshot.effective.as_mut().and_then(Value::as_object_mut),
-                            active.effective.and_then(|value| value.as_object().cloned())) {
+                        if let (Some(target), Some(details)) = (
+                            snapshot.effective.as_mut().and_then(Value::as_object_mut),
+                            active
+                                .effective
+                                .and_then(|value| value.as_object().cloned()),
+                        ) {
                             target.extend(details);
                         }
                         inventory_changed = true;
@@ -2026,17 +2361,42 @@ impl Engine {
                         self.store_pi_inventory(path.clone(), snapshot.clone());
                     }
                 }
-                (context, assembly, attached, unavailable_model, inventory, loaded_sources, warm_meter.usage, lines)
+                (
+                    context,
+                    assembly,
+                    attached,
+                    unavailable_model,
+                    inventory,
+                    loaded_sources,
+                    warm_meter.usage,
+                    lines,
+                )
             };
-            let (turn, (mut context, assembly, attached, unavailable_model, mut inventory, loaded_sources, warming_usage, stderr), sent) =
-                tokio::join!(read_turn, read_context, send_prompt);
-            if let Some(context)=&mut context {context.worker_reused=reused;}
+            let (
+                turn,
+                (
+                    mut context,
+                    assembly,
+                    attached,
+                    unavailable_model,
+                    mut inventory,
+                    loaded_sources,
+                    warming_usage,
+                    stderr,
+                ),
+                sent,
+            ) = tokio::join!(read_turn, read_context, send_prompt);
+            if let Some(context) = &mut context {
+                context.worker_reused = reused;
+            }
             if let Some(snapshot) = &mut inventory
                 && let Some(path) = activity_root
             {
-                snapshot.cache_owner=Some(lease.epoch.number);
+                snapshot.cache_owner = Some(lease.epoch.number);
                 self.store_pi_inventory(path, snapshot.clone());
-                if let Err(error)=self.persist_pi_inventories(){eprintln!("Could not save Pi resource inventory: {error}");}
+                if let Err(error) = self.persist_pi_inventories() {
+                    eprintln!("Could not save Pi resource inventory: {error}");
+                }
             }
             let (mut turn, success, stdout) = turn?;
             turn.cache_warm_usage = warming_usage;
@@ -2053,12 +2413,34 @@ impl Engine {
             let stdin = sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
             // An input hook can outlive the primary prompt. Retire this worker if
             // any steering frame was sent and has yet to be consumed or rejected.
-            let no_pending_input = pending_input.lock().unwrap_or_else(|error| error.into_inner()).is_empty();
-            if let (Some(input),Some(output),Some(key),Some(initial_sources),Some(loaded_sources))=(stdin,stdout,worker_key,initial_sources,loaded_sources)
+            let no_pending_input = pending_input
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty();
+            if let (
+                Some(input),
+                Some(output),
+                Some(key),
+                Some(initial_sources),
+                Some(loaded_sources),
+            ) = (stdin, stdout, worker_key, initial_sources, loaded_sources)
                 && no_pending_input
-                && pi_worker::WorkerSources::capture(dir,None).as_ref()==Some(&initial_sources)
+                && pi_worker::WorkerSources::capture(dir, None).as_ref() == Some(&initial_sources)
             {
-                self.park_pi(&lease,key,PiWorker{child,input,output,diagnostics:stderr,inventory,loaded_sources,binding},inventory_lease);
+                self.park_pi(
+                    &lease,
+                    key,
+                    PiWorker {
+                        child,
+                        input,
+                        output,
+                        diagnostics: stderr,
+                        inventory,
+                        loaded_sources,
+                        binding,
+                    },
+                    inventory_lease,
+                );
             }
             response.assembly = assembly;
             Ok(response)
@@ -2372,23 +2754,69 @@ read -r request
 case "$request" in *get_available_models*) ;; *) exit 3;; esac
 printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai-codex","id":"fresh-gpt","contextWindow":200000,"headers":{"Authorization":"fixture-secret"}},{"provider":"openai-codex","id":"recommended-gpt","contextWindow":16000},{"provider":"claude-code-cli","id":"fresh-claude","contextWindow":100000},{"provider":"custom","id":"custom-model","contextWindow":32000}]}}'
 "#).unwrap();
-        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
+        let pi = super::PiRuntime {
+            node: "/bin/sh".into(),
+            cli: script.clone(),
+            sdk: script.clone(),
+            claude_bridge: state.path().join("absent"),
+        };
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(pi);
         let catalog = engine.subscription_models().await.unwrap();
         assert_eq!(catalog.gpt, vec!["fresh-gpt", "recommended-gpt"]);
         assert_eq!(catalog.claude, vec!["fresh-claude"]);
         assert_eq!(catalog.context_labels["openai-codex/fresh-gpt"], "200000");
-        assert_eq!(catalog.resolve("GPT", Some("stale-gpt"), None).unwrap(), "fresh-gpt");
-        assert_eq!(catalog.resolve("GPT", Some("stale-gpt"), Some("recommended-gpt")).unwrap(), "recommended-gpt");
-        assert_eq!(catalog.resolve("GPT", Some("fresh-gpt"), Some("recommended-gpt")).unwrap(), "fresh-gpt");
+        assert_eq!(
+            catalog.resolve("GPT", Some("stale-gpt"), None).unwrap(),
+            "fresh-gpt"
+        );
+        assert_eq!(
+            catalog
+                .resolve("GPT", Some("stale-gpt"), Some("recommended-gpt"))
+                .unwrap(),
+            "recommended-gpt"
+        );
+        assert_eq!(
+            catalog
+                .resolve("GPT", Some("fresh-gpt"), Some("recommended-gpt"))
+                .unwrap(),
+            "fresh-gpt"
+        );
         assert!(catalog.resolve("unknown", None, None).is_none());
-        assert_eq!(engine.resolve_subscription_model("GPT", Some("stale-gpt"), Some("recommended-gpt")).await.unwrap(), "recommended-gpt");
+        assert_eq!(
+            engine
+                .resolve_subscription_model("GPT", Some("stale-gpt"), Some("recommended-gpt"))
+                .await
+                .unwrap(),
+            "recommended-gpt"
+        );
         let session = engine.native_registry().create(state.path()).unwrap();
-        let command = engine.terminal_session_resolved(state.path(), &session.id, "GPT", false, None).await.unwrap();
-        let args: Vec<_> = command.as_std().get_args().map(|value| value.to_string_lossy().into_owned()).collect();
-        assert!(args.windows(2).any(|pair| pair == ["--model", "fresh-gpt"]), "{args:?}");
+        let command = engine
+            .terminal_session_resolved(state.path(), &session.id, "GPT", false, None)
+            .await
+            .unwrap();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|pair| pair == ["--model", "fresh-gpt"]),
+            "{args:?}"
+        );
         let json = serde_json::to_value(catalog).unwrap();
-        assert!(json["available"].as_array().unwrap().iter().any(|model| model["provider"] == "custom" && model["id"] == "custom-model"));
+        assert!(
+            json["available"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["provider"] == "custom" && model["id"] == "custom-model")
+        );
         assert!(!json.to_string().contains("fixture-secret"));
     }
 

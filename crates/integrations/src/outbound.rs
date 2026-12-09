@@ -94,8 +94,7 @@ impl Outbound {
                     && super::jira_site(&self.target).is_some()
                     && !self.subject.trim().is_empty()
                     && self.subject.chars().count() <= 255
-                    && self.thread.is_empty() =>
-            {}
+                    && self.thread.is_empty() => {}
             "slack_post" | "slack_react"
                 if safe_id(&self.target)
                     && self.thread.len() < 32
@@ -115,16 +114,13 @@ impl Outbound {
                         .target
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b".-_+@".contains(&b))
-                    && !self.subject.trim().is_empty() =>
-            {}
+                    && !self.subject.trim().is_empty() => {}
             "bitbucket_pipeline"
                 if !self.subject.is_empty()
                     && self.text.len() <= 150
-                    && !self.text.chars().any(char::is_control) =>
-            {}
+                    && !self.text.chars().any(char::is_control) => {}
             "confluence_create" | "confluence_update"
-                if self.target.starts_with("https://") && !self.subject.trim().is_empty() =>
-            {}
+                if self.target.starts_with("https://") && !self.subject.trim().is_empty() => {}
             "jira_comment" | "jira_attach" if self.target.starts_with("https://") => (),
             _ => return Err("Unsupported action or invalid destination.".into()),
         }

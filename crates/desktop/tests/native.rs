@@ -7,10 +7,10 @@ use tiller_desktop::{ORIGIN, install_pi, webview};
 use tiller_server::Runner;
 use tokio::runtime::Runtime;
 use wry::{WebContext, WebViewBuilderExtUnix};
-#[path = "common/xinput.rs"]
-mod xinput;
 #[path = "common/fixture_pi.rs"]
 mod fixture_pi;
+#[path = "common/xinput.rs"]
+mod xinput;
 use xinput::{real_click, real_drag, real_key, real_move, real_type};
 
 fn main() {
@@ -25,20 +25,50 @@ fn main() {
 }
 
 fn git(args: &[&str], dir: &std::path::Path) {
-    assert!(Command::new("git").args(args).current_dir(dir).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 fn smoke(folder: &std::path::Path) {
     let project = folder.join("repo");
     let second_project = folder.join("terminal-fixture");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("README.md"), "# Desktop Markdown\n\n**Important** and `inline`.\n").unwrap();
-    fs::write(project.join("course.md"), "Lavender grows best in direct sunlight.\n").unwrap();
+    fs::write(
+        project.join("README.md"),
+        "# Desktop Markdown\n\n**Important** and `inline`.\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("course.md"),
+        "Lavender grows best in direct sunlight.\n",
+    )
+    .unwrap();
     fs::create_dir(project.join("src")).unwrap();
-    fs::write(project.join("src/math.mjs"), "export const double = value => value * 2;\n").unwrap();
+    fs::write(
+        project.join("src/math.mjs"),
+        "export const double = value => value * 2;\n",
+    )
+    .unwrap();
     git(&["init", "-q"], &project);
     git(&["add", "."], &project);
-    git(&["-c", "user.name=Tiller test", "-c", "user.email=tiller@example.invalid", "commit", "-qm", "fixture"], &project);
+    git(
+        &[
+            "-c",
+            "user.name=Tiller test",
+            "-c",
+            "user.email=tiller@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        &project,
+    );
     assert!(
         Command::new("git")
             .args(["clone", "--quiet", "--no-hardlinks"])
@@ -57,16 +87,34 @@ fn smoke(folder: &std::path::Path) {
     // run's disposable repo, so no folder of his is opened; Pi stays the fixture, so no real model is called.
     let pa_copy_project = std::env::var_os("TILLER_PA_RUNTIME_COPY").map(|copy| {
         let copy = std::path::PathBuf::from(copy);
-        assert!(!copy.starts_with("/home/elroy/Dev/tiller-preview-0.1.0-calm"), "TILLER_PA_RUNTIME_COPY must be a copy, never Elroy's runtime");
+        assert!(
+            !copy.starts_with("/home/elroy/Dev/tiller-preview-0.1.0-calm"),
+            "TILLER_PA_RUNTIME_COPY must be a copy, never Elroy's runtime"
+        );
         fs::create_dir_all(&state_dir).unwrap();
-        assert!(Command::new("cp").arg("-a").arg(copy.join(".")).arg(&state_dir).status().unwrap().success());
+        assert!(
+            Command::new("cp")
+                .arg("-a")
+                .arg(copy.join("."))
+                .arg(&state_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut id = String::new();
         for name in ["state.json", "state.previous.json"] {
             let path = state_dir.join(name);
             let Ok(bytes) = fs::read(&path) else { continue };
             let mut state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            for p in state["projects"].as_array_mut().into_iter().flatten() { p["root"] = serde_json::json!(project.to_str().unwrap()); }
-            if id.is_empty() { id = state["projects"][0]["id"].as_str().unwrap_or_default().to_owned(); }
+            for p in state["projects"].as_array_mut().into_iter().flatten() {
+                p["root"] = serde_json::json!(project.to_str().unwrap());
+            }
+            if id.is_empty() {
+                id = state["projects"][0]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
             fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         }
         id
@@ -90,8 +138,14 @@ fn smoke(folder: &std::path::Path) {
         // through the fixture bridge to the fixture model, so no real Claude is called.
         let claude = folder.join("fixture-claude-auth");
         fs::write(&claude, "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
-        fs::set_permissions(&claude, <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700)).unwrap();
-        unsafe { std::env::set_var("WORKBENCH_CLAUDE", &claude); }
+        fs::set_permissions(
+            &claude,
+            <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("WORKBENCH_CLAUDE", &claude);
+        }
     }
     let release_plan = state_dir.join("parked-release-plan");
     if parked || steps || pa {
@@ -110,8 +164,15 @@ fn smoke(folder: &std::path::Path) {
     models: real(['sonnet','opus','fable','haiku'],
       ['Claude Code Sonnet alias','Claude Code Opus alias','Claude Code Fable alias','Claude Code Haiku alias'])});
 "#.replace("PORT", &port.to_string())
-        } else { String::new() };
-        fixture_pi::write_provider(&provider, port, "['openai-codex','claude-code-cli','fixture-provider']", &real_models);
+        } else {
+            String::new()
+        };
+        fixture_pi::write_provider(
+            &provider,
+            port,
+            "['openai-codex','claude-code-cli','fixture-provider']",
+            &real_models,
+        );
         fixture_pi::wrap_cli(&mut pi, &provider, "");
         fixture_pi::write_launch(&state_dir, false);
     }
@@ -121,12 +182,27 @@ fn smoke(folder: &std::path::Path) {
         let directory = registry.directory(&session.id).unwrap();
         let header = serde_json::json!({"type":"session","version":3,"id":session.id,"timestamp":"2026-01-01T00:00:00.000Z","cwd":session.cwd});
         let entry = serde_json::json!({"type":"message","id":"abc123","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"History fixture"}],"timestamp":1767225601000u64}});
-        fs::write(directory.join(format!("fixture_{}.jsonl", session.id)), format!("{header}\n{entry}\n")).unwrap();
+        fs::write(
+            directory.join(format!("fixture_{}.jsonl", session.id)),
+            format!("{header}\n{entry}\n"),
+        )
+        .unwrap();
         Some(session.id)
-    } else { None };
+    } else {
+        None
+    };
     // The bundled Pi runs with a cleared environment: no PATH, no system Node.
-    let version = Command::new(&pi.node).env_clear().arg(&pi.cli).arg("--version").output().unwrap();
-    assert!(version.status.success(), "{}", String::from_utf8_lossy(&version.stderr));
+    let version = Command::new(&pi.node)
+        .env_clear()
+        .arg(&pi.cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(
+        version.status.success(),
+        "{}",
+        String::from_utf8_lossy(&version.stderr)
+    );
     assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
     if steps || pa {
@@ -140,7 +216,10 @@ fn smoke(folder: &std::path::Path) {
     if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked || steps || pa_service {
         runtime.block_on(runner.start_queued());
     }
-    assert!(Runner::open(&state_dir, ORIGIN.into()).is_err(), "a second runner opened the same state");
+    assert!(
+        Runner::open(&state_dir, ORIGIN.into()).is_err(),
+        "a second runner opened the same state"
+    );
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_default_size(1360, 860);
@@ -296,9 +375,16 @@ fn smoke(folder: &std::path::Path) {
         gtk::main_iteration_do(false);
     }
     assert_eq!(result.take().as_deref(), Some("PASS"));
-    assert!(tooltips_seen.borrow().is_empty(), "a native tooltip window showed over the page after: {:?}", tooltips_seen.borrow());
+    assert!(
+        tooltips_seen.borrow().is_empty(),
+        "a native tooltip window showed over the page after: {:?}",
+        tooltips_seen.borrow()
+    );
     if verify_code {
-        assert_eq!(fs::read_to_string(project.join("README.md")).unwrap(), "# Native GUI proof\n");
+        assert_eq!(
+            fs::read_to_string(project.join("README.md")).unwrap(),
+            "# Native GUI proof\n"
+        );
         return;
     }
     if verify_teams {
@@ -308,18 +394,37 @@ fn smoke(folder: &std::path::Path) {
             for root in [&project, &state_dir] {
                 files_named(root, &["hello.txt", "notes.txt", "todo.txt"], 6, &mut found);
             }
-            eprintln!("TRACE C11 live: walk files on disk: {}", if found.is_empty() { "none".into() } else { found.join(" | ") });
+            eprintln!(
+                "TRACE C11 live: walk files on disk: {}",
+                if found.is_empty() {
+                    "none".into()
+                } else {
+                    found.join(" | ")
+                }
+            );
         }
         return;
     }
     // Both folders added through the Add project sheet are registered with the engine.
-    let state: serde_json::Value = serde_json::from_slice(&fs::read(state_dir.join("state.json")).unwrap()).unwrap();
-    let roots: Vec<_> = state["projects"].as_array().unwrap().iter().map(|p| p["root"].as_str().unwrap().to_owned()).collect();
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(state_dir.join("state.json")).unwrap()).unwrap();
+    let roots: Vec<_> = state["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["root"].as_str().unwrap().to_owned())
+        .collect();
     for folder in [&project, &second_project] {
         let root = folder.canonicalize().unwrap();
-        assert!(roots.iter().any(|r| std::path::Path::new(r) == root), "{} was not registered: {roots:?}", root.display());
+        assert!(
+            roots.iter().any(|r| std::path::Path::new(r) == root),
+            "{} was not registered: {roots:?}",
+            root.display()
+        );
     }
-    println!("The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings with the bundled Pi, project switch and dark theme passed.");
+    println!(
+        "The app at /: Add project with the native folder chooser, Files, Search, Terminal, Changes, Connectors, Settings with the bundled Pi, project switch and dark theme passed."
+    );
 }
 
 /// The parked and steps walks' fixture model on a local port: the first planning request gets the planning-fail answer;
@@ -328,67 +433,107 @@ fn smoke(folder: &std::path::Path) {
 /// one-line Manager reply.
 async fn parked_model(release: std::path::PathBuf) -> u16 {
     use axum::{Json, response::IntoResponse, routing::post};
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     let plans = Arc::new(AtomicUsize::new(0));
-    let endpoint = axum::Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
-        let (plans, release) = (Arc::clone(&plans), release.clone());
-        async move {
-            let messages = body["messages"].as_array().cloned().unwrap_or_default();
-            let latest = messages.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default();
-            if fixture_pi::asks_for_plan(&latest) {
-                // The first plan fails (the parked case); the requested new plan waits for RELEASEPLAN and is then the
-                // Team fixture's own plan.
-                if plans.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return fixture_pi::fixture_completion(messages.len(), None, fixture_pi::PLAN_FAIL_ANSWER).into_response();
+    let endpoint = axum::Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let (plans, release) = (Arc::clone(&plans), release.clone());
+            async move {
+                let messages = body["messages"].as_array().cloned().unwrap_or_default();
+                let latest = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "user")
+                    .map(|m| m["content"].to_string())
+                    .unwrap_or_default();
+                if fixture_pi::asks_for_plan(&latest) {
+                    // The first plan fails (the parked case); the requested new plan waits for RELEASEPLAN and is then the
+                    // Team fixture's own plan.
+                    if plans.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return fixture_pi::fixture_completion(
+                            messages.len(),
+                            None,
+                            fixture_pi::PLAN_FAIL_ANSWER,
+                        )
+                        .into_response();
+                    }
+                    for _ in 0..1200 {
+                        if release.exists() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    let turn = messages
+                        .iter()
+                        .rposition(|m| m["role"] == "user")
+                        .unwrap_or(0);
+                    let planned = messages[turn..]
+                        .iter()
+                        .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+                        .any(|c| c["function"]["name"] == "team_plan");
+                    let tool =
+                        (!planned).then(|| fixture_pi::team_plan_call(serde_json::Value::Null));
+                    return fixture_pi::fixture_completion(messages.len(), tool, "Submitted.")
+                        .into_response();
                 }
-                for _ in 0..1200 {
-                    if release.exists() { break; }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                if latest.contains(STEPS_PROMPT) {
+                    let turn = messages
+                        .iter()
+                        .rposition(|m| m["role"] == "user")
+                        .unwrap_or(0);
+                    if messages[turn..].iter().any(|m| m["role"] == "tool") {
+                        return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY)
+                            .into_response();
+                    }
+                    return steps_completion(messages.len(), STEPS_COMMAND).into_response();
                 }
-                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
-                let planned = messages[turn..].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
-                    .any(|c| c["function"]["name"] == "team_plan");
-                let tool = (!planned).then(|| fixture_pi::team_plan_call(serde_json::Value::Null));
-                return fixture_pi::fixture_completion(messages.len(), tool, "Submitted.").into_response();
-            }
-            if latest.contains(STEPS_PROMPT) {
-                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
-                if messages[turn..].iter().any(|m| m["role"] == "tool") {
-                    return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY).into_response();
+                // PA's states for the sweep at 254 px (Manager, 8 Dec): a tool step, a failed reply, a long reply, a code block.
+                if latest.contains(PA_TOOL_MARK) {
+                    let turn = messages
+                        .iter()
+                        .rposition(|m| m["role"] == "user")
+                        .unwrap_or(0);
+                    if messages[turn..].iter().any(|m| m["role"] == "tool") {
+                        // PA's own status tool answers at once; the answer then takes 30 s, so the live step stays on screen
+                        // while the walk measures it.
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY)
+                            .into_response();
+                    }
+                    // PA has no Bash: it calls its own tool, pa_status (native-mail.mjs), as a real PA turn would.
+                    return tool_completion(messages.len(), "pa_status", serde_json::json!({}))
+                        .into_response();
                 }
-                return steps_completion(messages.len(), STEPS_COMMAND).into_response();
-            }
-            // PA's states for the sweep at 254 px (Manager, 8 Dec): a tool step, a failed reply, a long reply, a code block.
-            if latest.contains(PA_TOOL_MARK) {
-                let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
-                if messages[turn..].iter().any(|m| m["role"] == "tool") {
-                    // PA's own status tool answers at once; the answer then takes 30 s, so the live step stays on screen
-                    // while the walk measures it.
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    return fixture_pi::fixture_completion(messages.len(), None, STEPS_REPLY).into_response();
+                if latest.contains(PA_ERROR_MARK) {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "fixture: the model failed",
+                    )
+                        .into_response();
                 }
-                // PA has no Bash: it calls its own tool, pa_status (native-mail.mjs), as a real PA turn would.
-                return tool_completion(messages.len(), "pa_status", serde_json::json!({})).into_response();
+                if latest.contains(PA_LONG_MARK) {
+                    return fixture_pi::fixture_completion(messages.len(), None, PA_LONG_REPLY)
+                        .into_response();
+                }
+                if latest.contains(PA_CODE_MARK) {
+                    return fixture_pi::fixture_completion(messages.len(), None, PA_CODE_REPLY)
+                        .into_response();
+                }
+                if latest.contains(PA_STREAM_MARK) {
+                    return streamed_reply(PA_LONG_REPLY).into_response();
+                }
+                if latest.contains(PA_THINK_MARK) {
+                    // PA mid-reply for the measure (Manager, 8 Dec): the model takes 25 s, so "Thinking" stays on screen.
+                    tokio::time::sleep(Duration::from_secs(25)).await;
+                }
+                fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
             }
-            if latest.contains(PA_ERROR_MARK) {
-                return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "fixture: the model failed").into_response();
-            }
-            if latest.contains(PA_LONG_MARK) {
-                return fixture_pi::fixture_completion(messages.len(), None, PA_LONG_REPLY).into_response();
-            }
-            if latest.contains(PA_CODE_MARK) {
-                return fixture_pi::fixture_completion(messages.len(), None, PA_CODE_REPLY).into_response();
-            }
-            if latest.contains(PA_STREAM_MARK) {
-                return streamed_reply(PA_LONG_REPLY).into_response();
-            }
-            if latest.contains(PA_THINK_MARK) {
-                // PA mid-reply for the measure (Manager, 8 Dec): the model takes 25 s, so "Thinking" stays on screen.
-                tokio::time::sleep(Duration::from_secs(25)).await;
-            }
-            fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
-        }
-    }));
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
@@ -399,7 +544,8 @@ const PARKED_REPLY: &str = "Manager fixture reply: noted.";
 const PA_THINK_MARK: &str = "fixture: think for a while";
 /// The steps walk's message, its fixture thinking, its slow Bash call and its reply (teams-walk.js teamsSteps).
 const STEPS_PROMPT: &str = "Check the three readme links.";
-const STEPS_THINKING: &str = "Fixture thinking: the readme has three links, so I will check each one with a short script.";
+const STEPS_THINKING: &str =
+    "Fixture thinking: the readme has three links, so I will check each one with a short script.";
 const STEPS_COMMAND: &str = "echo checking 3 links; sleep 8; echo all 3 links answer";
 const STEPS_REPLY: &str = "Fixture reply: all 3 links answer.";
 /// PA's state sweep (teams-walk.js teamsPa): each marker gets one kind of reply.
@@ -414,21 +560,46 @@ const PA_STREAM_MARK: &str = "fixture: stream the reply";
 /// A completion whose text arrives a word every 250 ms, so the walk can measure PA while the reply is half written.
 fn streamed_reply(text: &'static str) -> ([(&'static str, &'static str); 1], axum::body::Body) {
     let words: Vec<String> = text.split_inclusive(' ').map(String::from).collect();
-    let chunk = |delta: serde_json::Value, reason: serde_json::Value| serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
-        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
-    let pieces: Vec<String> = words.iter().enumerate()
-        .map(|(i, word)| chunk(if i == 0 { serde_json::json!({"role":"assistant","content":word}) } else { serde_json::json!({"content":word}) }, serde_json::Value::Null).to_string())
-        .chain([chunk(serde_json::json!({}), serde_json::json!("stop")).to_string(), "[DONE]".to_string()])
+    let chunk = |delta: serde_json::Value, reason: serde_json::Value| {
+        serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
+        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
+    };
+    let pieces: Vec<String> = words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            chunk(
+                if i == 0 {
+                    serde_json::json!({"role":"assistant","content":word})
+                } else {
+                    serde_json::json!({"content":word})
+                },
+                serde_json::Value::Null,
+            )
+            .to_string()
+        })
+        .chain([
+            chunk(serde_json::json!({}), serde_json::json!("stop")).to_string(),
+            "[DONE]".to_string(),
+        ])
         .collect();
     let body = futures_util::stream::unfold(0usize, move |i| {
         let next = pieces.get(i).cloned();
         async move {
             let piece = next?;
-            if i > 0 { tokio::time::sleep(Duration::from_millis(250)).await; }
-            Some((Ok::<_, std::convert::Infallible>(format!("data: {piece}\n\n")), i + 1))
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Some((
+                Ok::<_, std::convert::Infallible>(format!("data: {piece}\n\n")),
+                i + 1,
+            ))
         }
     });
-    ([("content-type", "text/event-stream")], axum::body::Body::from_stream(body))
+    (
+        [("content-type", "text/event-stream")],
+        axum::body::Body::from_stream(body),
+    )
 }
 const PA_CODE_REPLY: &str = "Run this in the project to see the lanes' branches:\n\n```bash\ngit for-each-ref --format='%(refname:short) %(committerdate:relative) %(subject)' refs/heads/tiller/lanes/ | sort -k2\n```\n\nEach line is one lane's branch, its last commit time and subject.";
 
@@ -438,26 +609,56 @@ fn steps_completion(turn: usize, command: &str) -> ([(&'static str, &'static str
 }
 
 /// A turn that thinks and then calls `tool` with `args`, as Pi's model would.
-fn tool_completion(turn: usize, tool: &str, args: serde_json::Value) -> ([(&'static str, &'static str); 1], String) {
-    let chunk = |delta: serde_json::Value, reason: serde_json::Value| serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
-        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
-    let thinking = chunk(serde_json::json!({"role":"assistant","reasoning_content":STEPS_THINKING}), serde_json::Value::Null);
-    let call = chunk(serde_json::json!({"tool_calls":[{"index":0,"id":format!("fixture_steps_{turn}"),"type":"function",
-        "function":{"name":tool,"arguments":args.to_string()}}]}), serde_json::Value::Null);
+fn tool_completion(
+    turn: usize,
+    tool: &str,
+    args: serde_json::Value,
+) -> ([(&'static str, &'static str); 1], String) {
+    let chunk = |delta: serde_json::Value, reason: serde_json::Value| {
+        serde_json::json!({"id":"fixture","object":"chat.completion.chunk",
+        "created":1,"model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
+    };
+    let thinking = chunk(
+        serde_json::json!({"role":"assistant","reasoning_content":STEPS_THINKING}),
+        serde_json::Value::Null,
+    );
+    let call = chunk(
+        serde_json::json!({"tool_calls":[{"index":0,"id":format!("fixture_steps_{turn}"),"type":"function",
+        "function":{"name":tool,"arguments":args.to_string()}}]}),
+        serde_json::Value::Null,
+    );
     let done = chunk(serde_json::json!({}), serde_json::json!("tool_calls"));
-    ([("content-type","text/event-stream")], format!("data: {thinking}\n\ndata: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+    (
+        [("content-type", "text/event-stream")],
+        format!("data: {thinking}\n\ndata: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+    )
 }
 
 /// Files with one of `names` under `dir` (to `depth` levels), as "path: first line".
 fn files_named(dir: &std::path::Path, names: &[&str], depth: usize, found: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() && depth > 0 && entry.file_name() != ".git" && entry.file_name() != "node_modules" {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir()
+            && depth > 0
+            && entry.file_name() != ".git"
+            && entry.file_name() != "node_modules"
+        {
             files_named(&path, names, depth - 1, found);
         } else if kind.is_file() && names.iter().any(|n| entry.file_name() == *n) {
-            let first = fs::read_to_string(&path).unwrap_or_default().lines().next().unwrap_or("").chars().take(60).collect::<String>();
+            let first = fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect::<String>();
             found.push(format!("{}: {first}", path.display()));
         }
     }

@@ -65,7 +65,12 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
     let socket = profile.join(SOCKET);
     let stream = match UnixStream::connect(&socket).await {
         Ok(stream) => stream,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             let mut child = Command::new(env::current_exe()?)
                 .arg("--local-service")
                 .env("WORKBENCH_RUNTIME", profile)
@@ -106,10 +111,9 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
                 if !same_binary(&stream)? {
                     return Err(io::Error::other("Desktop service changed identity"));
                 }
-                let (mut sender, connection) =
-                    conn::http1::handshake(TokioIo::new(stream))
-                        .await
-                        .map_err(io::Error::other)?;
+                let (mut sender, connection) = conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(io::Error::other)?;
                 tokio::spawn(connection);
                 let uri = request
                     .uri()
@@ -145,12 +149,20 @@ const STARTUP: Duration = Duration::from_secs(60);
 
 /// Waits for the service started as `child` to open `socket`: as long as the child runs, up to `cap`. A child that
 /// exits fails at once with its exit status; one still silent at the cap is stopped, so no orphan keeps the profile.
-async fn wait_for_service(socket: &Path, child: &mut std::process::Child, cap: Duration) -> io::Result<UnixStream> {
+async fn wait_for_service(
+    socket: &Path,
+    child: &mut std::process::Child,
+    cap: Duration,
+) -> io::Result<UnixStream> {
     let deadline = tokio::time::Instant::now() + cap;
     loop {
         match UnixStream::connect(socket).await {
             Ok(stream) => return Ok(stream),
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
             Err(e) => return Err(e),
         }
         if let Some(status) = child.try_wait()? {
@@ -176,7 +188,11 @@ mod tests {
     use std::time::Instant;
 
     fn run<F: std::future::Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(future)
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
     }
 
     fn alive() -> std::process::Child {
@@ -202,7 +218,11 @@ mod tests {
         });
         let _ = child.kill();
         let _ = child.wait();
-        assert!(result.is_ok(), "gave up on a service that was still starting: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "gave up on a service that was still starting: {:?}",
+            result.err()
+        );
     }
 
     #[test]
@@ -210,9 +230,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
         let started = Instant::now();
-        let error = run(wait_for_service(&dir.path().join(SOCKET), &mut child, STARTUP)).unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(2), "waited {:?} for a service that had exited", started.elapsed());
-        assert!(error.to_string().contains("stopped while starting") && error.to_string().contains("3"), "{error}");
+        let error = run(wait_for_service(
+            &dir.path().join(SOCKET),
+            &mut child,
+            STARTUP,
+        ))
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited {:?} for a service that had exited",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("stopped while starting") && error.to_string().contains("3"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -220,9 +252,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut child = alive();
         let started = Instant::now();
-        let error = run(wait_for_service(&dir.path().join(SOCKET), &mut child, Duration::from_secs(1))).unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-        assert!(error.to_string().contains("did not start within 1 s"), "{error}");
-        assert!(child.try_wait().unwrap().is_some(), "the timed-out service was left running");
+        let error = run(wait_for_service(
+            &dir.path().join(SOCKET),
+            &mut child,
+            Duration::from_secs(1),
+        ))
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("did not start within 1 s"),
+            "{error}"
+        );
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "the timed-out service was left running"
+        );
     }
 }

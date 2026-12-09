@@ -129,9 +129,11 @@ mod tests {
         assert_eq!(saved["scripts"][0]["keys"], json!(["JIRA_TOKEN"]));
         let mut bad = script;
         bad.keys = vec!["PATH".into()];
-        assert!(save_script(State(app.clone()), headers.clone(), Json(bad))
-            .await
-            .is_err());
+        assert!(
+            save_script(State(app.clone()), headers.clone(), Json(bad))
+                .await
+                .is_err()
+        );
         let _ = delete_script(State(app.clone()), Path("fixture".into()), headers)
             .await
             .unwrap();

@@ -39,48 +39,95 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(super) struct PendingWorktree { pub path: PathBuf, root:PathBuf, published:bool }
+pub(super) struct PendingWorktree {
+    pub path: PathBuf,
+    root: PathBuf,
+    published: bool,
+}
 
 impl PendingWorktree {
-    pub fn publish(&mut self){self.published=true;}
+    pub fn publish(&mut self) {
+        self.published = true;
+    }
 }
 impl Drop for PendingWorktree {
-    fn drop(&mut self){
+    fn drop(&mut self) {
         if !self.published {
             // Git refuses a dirty worktree. Never force removal after a failed launch.
-            let result=std::process::Command::new("git").env_clear().env("PATH",env::var_os("PATH").unwrap_or_default())
-                .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
-                .args(["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","worktree","remove"])
-                .arg(&self.path).current_dir(&self.root).output();
-            if !result.is_ok_and(|out|out.status.success()) {eprintln!("Retained an unpublished agent worktree at {}",self.path.display());}
+            let result = std::process::Command::new("git")
+                .env_clear()
+                .env("PATH", env::var_os("PATH").unwrap_or_default())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "worktree",
+                    "remove",
+                ])
+                .arg(&self.path)
+                .current_dir(&self.root)
+                .output();
+            if !result.is_ok_and(|out| out.status.success()) {
+                eprintln!(
+                    "Retained an unpublished agent worktree at {}",
+                    self.path.display()
+                );
+            }
         }
     }
 }
 
 /// Create a private detached checkout of the committed tree. Never modify the source worktree.
-pub(super) async fn agent_worktree(root: &Path, runtime: &Path) -> Result<PendingWorktree,String> {
-    create_worktree(root,runtime,None).await
+pub(super) async fn agent_worktree(root: &Path, runtime: &Path) -> Result<PendingWorktree, String> {
+    create_worktree(root, runtime, None).await
 }
 
 /// A stable, collision-resistant branch for the lane. Git refuses to overwrite
 /// a branch that was created by another session or retained after an interruption.
-pub(super) async fn lane_worktree(root:&Path,runtime:&Path,lane:uuid::Uuid)->Result<PendingWorktree,String>{
-    let branch=format!("tiller/lane-{lane}");
-    create_worktree(root,runtime,Some(&branch)).await
+pub(super) async fn lane_worktree(
+    root: &Path,
+    runtime: &Path,
+    lane: uuid::Uuid,
+) -> Result<PendingWorktree, String> {
+    let branch = format!("tiller/lane-{lane}");
+    create_worktree(root, runtime, Some(&branch)).await
 }
-async fn create_worktree(root:&Path,runtime:&Path,branch:Option<&str>)->Result<PendingWorktree,String>{
+async fn create_worktree(
+    root: &Path,
+    runtime: &Path,
+    branch: Option<&str>,
+) -> Result<PendingWorktree, String> {
     // The private profile is deliberately inaccessible to project tools. Keep the
     // checkout beside the profile, outside both it and the user's working tree.
-    let parent=runtime.parent().filter(|path|!path.starts_with(root)).or_else(||root.parent())
+    let parent = runtime
+        .parent()
+        .filter(|path| !path.starts_with(root))
+        .or_else(|| root.parent())
         .ok_or("No directory is available for an independent worktree.")?;
-    let staging=tempfile::Builder::new().prefix("tiller-worktree-").tempdir_in(parent)
-        .map_err(|e|format!("Cannot create the isolated worktree: {e}"))?;
-    let destination=staging.path().to_str().ok_or("The worktree path must be UTF-8.")?;
-    let mut args=vec!["-c","core.fsmonitor=false","worktree","add"];
-    if let Some(branch)=branch{args.extend(["-b",branch]);}else{args.push("--detach");}
-    args.extend([destination,"HEAD"]);
-    git(root,&args).await?;
-    Ok(PendingWorktree{path:staging.keep(),root:root.into(),published:false})
+    let staging = tempfile::Builder::new()
+        .prefix("tiller-worktree-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("Cannot create the isolated worktree: {e}"))?;
+    let destination = staging
+        .path()
+        .to_str()
+        .ok_or("The worktree path must be UTF-8.")?;
+    let mut args = vec!["-c", "core.fsmonitor=false", "worktree", "add"];
+    if let Some(branch) = branch {
+        args.extend(["-b", branch]);
+    } else {
+        args.push("--detach");
+    }
+    args.extend([destination, "HEAD"]);
+    git(root, &args).await?;
+    Ok(PendingWorktree {
+        path: staging.keep(),
+        root: root.into(),
+        published: false,
+    })
 }
 
 pub fn open_folder(path: &str) -> Result<PathBuf, String> {
@@ -108,7 +155,17 @@ pub async fn register(path: &str) -> Result<PathBuf, String> {
 }
 
 pub async fn clean_checkout(dir: &Path) -> Result<bool, String> {
-    Ok(git(dir, &["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"]).await?.is_empty())
+    Ok(git(
+        dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?
+    .is_empty())
 }
 
 pub async fn revision(dir: &Path, reference: &str) -> Result<String, String> {
@@ -406,11 +463,20 @@ async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String
             while let Some(folder) = folders.pop() {
                 let entries = match fs::read_dir(dir.join(&folder)) {
                     Ok(entries) => entries,
-                    Err(_) if !folder.as_os_str().is_empty() => { incomplete = true; continue; },
+                    Err(_) if !folder.as_os_str().is_empty() => {
+                        incomplete = true;
+                        continue;
+                    }
                     Err(_) => return Err("The project folder could not be read.".into()),
                 };
                 for entry in entries {
-                    let entry = match entry { Ok(entry) => entry, Err(_) => { incomplete = true; continue; } };
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(_) => {
+                            incomplete = true;
+                            continue;
+                        }
+                    };
                     if seen >= 20_000 || files.len() >= 4_000 {
                         files.sort_unstable();
                         return Ok((files, true));
@@ -426,7 +492,7 @@ async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String
                             Some(path) => files.push(path.to_owned()),
                             None => incomplete = true,
                         },
-                        Ok(_) => {},
+                        Ok(_) => {}
                         Err(_) => incomplete = true,
                     }
                 }
@@ -578,7 +644,10 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
             _ => continue,
         };
         if let Some(path) = path.to_str() {
-            entries.push(TreeEntry { path: path.to_owned(), kind });
+            entries.push(TreeEntry {
+                path: path.to_owned(),
+                kind,
+            });
         }
     }
     entries.sort_by(|left, right| {
@@ -591,21 +660,44 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
 
 /// Returns Git working-tree status for display; this is not a per-agent attribution.
 pub async fn tree_status(dir: &Path) -> Result<serde_json::Value, String> {
-    let output = git(dir, &["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    let output = git(
+        dir,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )
+    .await?;
     let mut records = output.split('\0');
     let mut entries = BTreeMap::new();
     while let Some(record) = records.next() {
         let bytes = record.as_bytes();
-        if bytes.len() < 4 || bytes[2] != b' ' { continue; }
+        if bytes.len() < 4 || bytes[2] != b' ' {
+            continue;
+        }
         let status = &record[..2];
         let path = &record[3..];
-        if status.contains('R') || status.contains('C') { records.next(); }
-        if !safe_name(Path::new(path)) { continue; }
-        let label = if status == "??" { "untracked" }
-            else if status.contains('U') || status == "AA" || status == "DD" { "conflict" }
-            else if status.contains('D') { "deleted" }
-            else if status.contains('A') { "added" }
-            else { "modified" };
+        if status.contains('R') || status.contains('C') {
+            records.next();
+        }
+        if !safe_name(Path::new(path)) {
+            continue;
+        }
+        let label = if status == "??" {
+            "untracked"
+        } else if status.contains('U') || status == "AA" || status == "DD" {
+            "conflict"
+        } else if status.contains('D') {
+            "deleted"
+        } else if status.contains('A') {
+            "added"
+        } else {
+            "modified"
+        };
         entries.insert(path.to_owned(), label);
     }
     Ok(serde_json::json!({"entries": entries}))
@@ -623,18 +715,30 @@ pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> 
         let entries = match tree(dir, &folder) {
             Ok(entries) => entries,
             Err(error) if folder.is_empty() => return Err(error),
-            Err(_) => { incomplete = true; continue; }
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
         };
         for entry in entries {
             visited += 1;
-            if visited > 100_000 { limited = true; break; }
-            if entry.kind == "directory" { folders.push_back(entry.path); }
-            else if entry.path.to_lowercase().contains(&needle) {
-                if paths.len() == 200 { limited = true; break; }
+            if visited > 100_000 {
+                limited = true;
+                break;
+            }
+            if entry.kind == "directory" {
+                folders.push_back(entry.path);
+            } else if entry.path.to_lowercase().contains(&needle) {
+                if paths.len() == 200 {
+                    limited = true;
+                    break;
+                }
                 paths.push(entry.path);
             }
         }
-        if limited { break; }
+        if limited {
+            break;
+        }
     }
     paths.sort();
     Ok(serde_json::json!({"paths": paths, "limited": limited, "incomplete": incomplete}))
@@ -710,36 +814,77 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
 
 /// Delete a project item without following symlinks. Errors may leave a partial deletion.
 pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
-    use rustix::fs::{AtFlags, Dir, FileType, OFlags, Mode, ResolveFlags, fsync, openat2, statat, unlinkat};
-    fn remove(parent: &rustix::fd::OwnedFd, name: &std::ffi::OsStr, depth: usize, count: &mut usize) -> Result<(), String> {
+    use rustix::fs::{
+        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fsync, openat2, statat, unlinkat,
+    };
+    fn remove(
+        parent: &rustix::fd::OwnedFd,
+        name: &std::ffi::OsStr,
+        depth: usize,
+        count: &mut usize,
+    ) -> Result<(), String> {
         *count += 1;
-        if depth > 128 || *count > 100_000 { return Err("Deletion stopped at the safety limit; some items may already have been removed.".into()); }
-        let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The item could not be read; some items may already have been removed.")?;
+        if depth > 128 || *count > 100_000 {
+            return Err(
+                "Deletion stopped at the safety limit; some items may already have been removed."
+                    .into(),
+            );
+        }
+        let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| "The item could not be read; some items may already have been removed.")?;
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            let folder = openat2(parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)
-                .map_err(|_| "The folder could not be opened; some items may already have been removed.")?;
-            let iterator = Dir::read_from(&folder).map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+            let folder = openat2(
+                parent,
+                name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+            )
+            .map_err(
+                |_| "The folder could not be opened; some items may already have been removed.",
+            )?;
+            let iterator = Dir::read_from(&folder).map_err(
+                |_| "The folder could not be read; some items may already have been removed.",
+            )?;
             for entry in iterator {
-                let entry = entry.map_err(|_| "The folder could not be read; some items may already have been removed.")?;
+                let entry = entry.map_err(
+                    |_| "The folder could not be read; some items may already have been removed.",
+                )?;
                 let bytes = entry.file_name().to_bytes();
-                if bytes == b"." || bytes == b".." { continue; }
+                if bytes == b"." || bytes == b".." {
+                    continue;
+                }
                 use std::os::unix::ffi::OsStrExt;
-                remove(&folder, std::ffi::OsStr::from_bytes(bytes), depth + 1, count)?;
+                remove(
+                    &folder,
+                    std::ffi::OsStr::from_bytes(bytes),
+                    depth + 1,
+                    count,
+                )?;
             }
-            unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|_| "The folder could not be removed; some items may already have been removed.")?;
+            unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(
+                |_| "The folder could not be removed; some items may already have been removed.",
+            )?;
         } else {
-            unlinkat(parent, name, AtFlags::empty()).map_err(|_| "The item could not be removed; some items may already have been removed.")?;
+            unlinkat(parent, name, AtFlags::empty()).map_err(
+                |_| "The item could not be removed; some items may already have been removed.",
+            )?;
         }
         Ok(())
     }
     let (parent, name) = tree_parent(dir, path)?;
     // Only regular files and folders can be chosen in the tree.
-    let kind = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| "The selected item is unavailable.")?;
-    if !matches!(FileType::from_raw_mode(kind.st_mode), FileType::RegularFile | FileType::Directory) {
+    let kind = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|_| "The selected item is unavailable.")?;
+    if !matches!(
+        FileType::from_raw_mode(kind.st_mode),
+        FileType::RegularFile | FileType::Directory
+    ) {
         return Err("Choose a regular file or folder.".into());
     }
     remove(&parent, name, 0, &mut 0)?;
-    fsync(&parent).map_err(|_| "The item was deleted, but the folder could not be synced.".to_owned())
+    fsync(&parent)
+        .map_err(|_| "The item was deleted, but the folder could not be synced.".to_owned())
 }
 
 pub fn preview(dir: &Path, requested: &str) -> Result<String, String> {
@@ -1035,7 +1180,11 @@ pub(super) fn read_file(
     limit: u64,
     description: &str,
 ) -> Result<Vec<u8>, String> {
-    read_limited(open_readable_file(dir, requested, limit, description)?, limit, description)
+    read_limited(
+        open_readable_file(dir, requested, limit, description)?,
+        limit,
+        description,
+    )
 }
 
 pub(super) fn read_file_on_mount(
@@ -1044,7 +1193,13 @@ pub(super) fn read_file_on_mount(
     limit: u64,
     description: &str,
 ) -> Result<Vec<u8>, String> {
-    let file = open_readable_at(root, requested, limit, description, rustix::fs::ResolveFlags::NO_XDEV)?;
+    let file = open_readable_at(
+        root,
+        requested,
+        limit,
+        description,
+        rustix::fs::ResolveFlags::NO_XDEV,
+    )?;
     read_limited(file, limit, description)
 }
 
@@ -1066,7 +1221,13 @@ fn open_readable_file(
     description: &str,
 ) -> Result<fs::File, String> {
     let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
-    open_readable_at(root, requested, limit, description, rustix::fs::ResolveFlags::empty())
+    open_readable_at(
+        root,
+        requested,
+        limit,
+        description,
+        rustix::fs::ResolveFlags::empty(),
+    )
 }
 
 fn open_readable_at(
@@ -1520,12 +1681,7 @@ pub(super) fn project_sandbox(dir: &Path, bundled_node: Option<&Path>) -> Comman
         .and_then(|p| p.canonicalize().ok());
     let mut sandbox = Command::new("/usr/bin/python3");
     sandbox
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            tiller_providers::PROJECT_MOUNTS,
-        ])
+        .args(["-I", "-S", "-c", tiller_providers::PROJECT_MOUNTS])
         .arg(dir);
     sandbox.env_clear().kill_on_drop(true).args([
         "--die-with-parent",
@@ -1702,8 +1858,16 @@ mod tests {
     #[tokio::test]
     async fn content_search_reports_an_incomplete_non_git_scan() {
         let root = tempfile::tempdir().unwrap();
-        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "nothing relevant").unwrap(); }
-        let result = super::search(root.path(), "needle".into(), String::new()).await.unwrap();
+        for index in 0..4107 {
+            fs::write(
+                root.path().join(format!("file-{index:04}.txt")),
+                "nothing relevant",
+            )
+            .unwrap();
+        }
+        let result = super::search(root.path(), "needle".into(), String::new())
+            .await
+            .unwrap();
         assert_eq!(result["hits"], serde_json::json!([]));
         assert_eq!(result["limited"], false);
         assert_eq!(result["incomplete"], true);
@@ -1714,15 +1878,35 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         super::git(root.path(), &["init", "-q"]).await.unwrap();
         fs::write(root.path().join("tracked.txt"), "original").unwrap();
-        super::git(root.path(), &["add", "tracked.txt"]).await.unwrap();
-        super::git(root.path(), &["-c", "user.name=Tiller", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]).await.unwrap();
+        super::git(root.path(), &["add", "tracked.txt"])
+            .await
+            .unwrap();
+        super::git(
+            root.path(),
+            &[
+                "-c",
+                "user.name=Tiller",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        )
+        .await
+        .unwrap();
         fs::write(root.path().join("tracked.txt"), "changed").unwrap();
         fs::write(root.path().join("new.txt"), "new").unwrap();
         let monitor = root.path().join("monitor.sh");
         use std::os::unix::fs::PermissionsExt;
         fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
         fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
-        super::git(root.path(), &["config", "core.fsmonitor", monitor.to_str().unwrap()]).await.unwrap();
+        super::git(
+            root.path(),
+            &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
         let status = super::tree_status(root.path()).await.unwrap();
         assert!(!root.path().join("monitor-ran").exists());
         assert_eq!(status["entries"]["tracked.txt"], "modified");
@@ -1740,7 +1924,10 @@ mod tests {
         symlink(other.path(), root.path().join("folder/link")).unwrap();
         super::tree_delete(root.path(), "folder").unwrap();
         assert!(!root.path().join("folder").exists());
-        assert_eq!(fs::read_to_string(other.path().join("keep")).unwrap(), "safe");
+        assert_eq!(
+            fs::read_to_string(other.path().join("keep")).unwrap(),
+            "safe"
+        );
         assert!(super::tree_delete(root.path(), "../keep").is_err());
     }
 
@@ -1783,19 +1970,41 @@ mod tests {
         fs::write(root.path().join("nested/inside.txt"), "ok").unwrap();
         fs::write(root.path().join(".env"), "private").unwrap();
         symlink(external.path(), root.path().join("outside")).unwrap();
-        for index in 0..4107 { fs::write(root.path().join(format!("file-{index:04}.txt")), "x").unwrap(); }
+        for index in 0..4107 {
+            fs::write(root.path().join(format!("file-{index:04}.txt")), "x").unwrap();
+        }
         let entries = super::tree(root.path(), "").unwrap();
-        assert_eq!(entries.iter().filter(|entry| entry.kind == "file").count(), 4107);
-        assert!(entries.iter().any(|entry| entry.path == "nested" && entry.kind == "directory"));
-        assert!(!entries.iter().any(|entry| entry.path == ".env" || entry.path == "outside"));
-        assert_eq!(super::tree(root.path(), "nested").unwrap()[0].path, "nested/inside.txt");
+        assert_eq!(
+            entries.iter().filter(|entry| entry.kind == "file").count(),
+            4107
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.path == "nested" && entry.kind == "directory")
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.path == ".env" || entry.path == "outside")
+        );
+        assert_eq!(
+            super::tree(root.path(), "nested").unwrap()[0].path,
+            "nested/inside.txt"
+        );
         let result = super::find_files(root.path(), "file-4106").unwrap();
         assert_eq!(result["paths"], serde_json::json!(["file-4106.txt"]));
         assert_eq!(result["limited"], false);
         assert_eq!(result["incomplete"], false);
         fs::create_dir(root.path().join("broken")).unwrap();
         use std::os::unix::ffi::OsStringExt;
-        fs::write(root.path().join("broken").join(std::ffi::OsString::from_vec(vec![0xff])), "x").unwrap();
+        fs::write(
+            root.path()
+                .join("broken")
+                .join(std::ffi::OsString::from_vec(vec![0xff])),
+            "x",
+        )
+        .unwrap();
         let partial = super::find_files(root.path(), "file-4106").unwrap();
         assert_eq!(partial["paths"], serde_json::json!(["file-4106.txt"]));
         assert_eq!(partial["incomplete"], true);
@@ -1814,25 +2023,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn optional_agent_worktree_uses_committed_head_and_removes_unpublished_checkouts(){
-        let project=tempfile::tempdir().unwrap();
-        let runtime=tempfile::tempdir().unwrap();
-        git(project.path(), &["init","-q"]).await.unwrap();
-        fs::write(project.path().join("source"),"committed").unwrap();
-        git(project.path(), &["add","source"]).await.unwrap();
-        git(project.path(), &["-c","user.name=Tiller","-c","user.email=test@example.invalid","commit","-qm","setup"]).await.unwrap();
-        fs::write(project.path().join("source"),"unsaved change").unwrap();
-        let checkout=super::agent_worktree(project.path(),runtime.path()).await.unwrap();
-        assert_eq!(fs::read_to_string(checkout.path.join("source")).unwrap(),"committed");
+    async fn optional_agent_worktree_uses_committed_head_and_removes_unpublished_checkouts() {
+        let project = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        git(project.path(), &["init", "-q"]).await.unwrap();
+        fs::write(project.path().join("source"), "committed").unwrap();
+        git(project.path(), &["add", "source"]).await.unwrap();
+        git(
+            project.path(),
+            &[
+                "-c",
+                "user.name=Tiller",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "setup",
+            ],
+        )
+        .await
+        .unwrap();
+        fs::write(project.path().join("source"), "unsaved change").unwrap();
+        let checkout = super::agent_worktree(project.path(), runtime.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(checkout.path.join("source")).unwrap(),
+            "committed"
+        );
         assert!(!checkout.path.starts_with(runtime.path()));
-        let plan=tiller_core::VerificationPlan{setup:String::new(),test:"grep -qx committed source".into(),runtimes:Default::default()};
-        let mut sandbox=super::verification_sandbox(&checkout.path,&plan,None,true);
-        sandbox.env("TILLER_PRIVATE_ROOT",runtime.path());
-        assert!(super::verification_output(sandbox,&plan,std::time::Duration::from_secs(20)).await.unwrap().0);
-        let path=checkout.path.clone();
+        let plan = tiller_core::VerificationPlan {
+            setup: String::new(),
+            test: "grep -qx committed source".into(),
+            runtimes: Default::default(),
+        };
+        let mut sandbox = super::verification_sandbox(&checkout.path, &plan, None, true);
+        sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
+        assert!(
+            super::verification_output(sandbox, &plan, std::time::Duration::from_secs(20))
+                .await
+                .unwrap()
+                .0
+        );
+        let path = checkout.path.clone();
         drop(checkout);
         assert!(!path.exists());
-        assert_eq!(fs::read_to_string(project.path().join("source")).unwrap(),"unsaved change");
+        assert_eq!(
+            fs::read_to_string(project.path().join("source")).unwrap(),
+            "unsaved change"
+        );
     }
 
     #[tokio::test]

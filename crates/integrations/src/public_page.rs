@@ -20,13 +20,10 @@ fn public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 pub(crate) async fn public_https_client(host: &str, timeout: Duration) -> Result<Client, String> {
-    let ips = tokio::time::timeout(
-        Duration::from_secs(4),
-        tokio::net::lookup_host((host, 443)),
-    )
-    .await
-    .map_err(|_| "DNS lookup timed out.")?
-    .map_err(|_| "Unable to resolve the page.")?;
+    let ips = tokio::time::timeout(Duration::from_secs(4), tokio::net::lookup_host((host, 443)))
+        .await
+        .map_err(|_| "DNS lookup timed out.")?
+        .map_err(|_| "Unable to resolve the page.")?;
     let ip = ips
         .filter_map(|addr| match addr.ip() {
             IpAddr::V4(ip) if public_ipv4(ip) => Some(ip),
@@ -55,7 +52,11 @@ pub async fn read(input: &str) -> Result<serde_json::Value, String> {
     {
         return Err("Choose a public HTTPS page on the standard port.".into());
     }
-    let client = public_https_client(url.host_str().ok_or("Missing hostname.")?, Duration::from_secs(12)).await?;
+    let client = public_https_client(
+        url.host_str().ok_or("Missing hostname.")?,
+        Duration::from_secs(12),
+    )
+    .await?;
     let mut response = client
         .get(url.clone())
         .header("Accept", "text/plain, text/html, application/json")

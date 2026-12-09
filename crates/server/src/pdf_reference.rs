@@ -111,7 +111,9 @@ impl Cache {
             let first = lines.len() + 1;
             lines.extend(part.lines());
             if let (Some(start), Some(end)) = range
-                && first <= start && end <= lines.len() {
+                && first <= start
+                && end <= lines.len()
+            {
                 page = Some(index + 1);
             }
         }

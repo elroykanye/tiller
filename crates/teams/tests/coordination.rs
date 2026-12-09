@@ -33,7 +33,11 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
     spec["source"] = json!({"kind":"picked","taskIds":[]});
     for lane in spec["lanes"].as_array_mut().unwrap() {
         if let Some(provider) = lane["model"]["provider"].as_str() {
-            lane["model"]["id"] = json!(if provider == "openai-codex" { "fixture-gpt" } else { "fixture-claude" });
+            lane["model"]["id"] = json!(if provider == "openai-codex" {
+                "fixture-gpt"
+            } else {
+                "fixture-claude"
+            });
         }
     }
     spec
@@ -41,17 +45,36 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
 
 #[test]
 fn starter_requires_a_chosen_team_budget_and_lanes_inherit_it() {
-    let root=tempfile::tempdir().unwrap();
-    let store=Store::open(root.path()).unwrap();
-    let mut spec=starter(&store,"project","review");
-    spec["limits"].as_object_mut().unwrap().remove("dailyTokens");
-    let request=|spec:Value|tiller_teams::Request {request_id:uuid::Uuid::new_v4().to_string(),team_id:None,revision:None,command:json!({"kind":"create","spec":spec})};
-    assert!(store.execute("project",&request(spec.clone()),0).is_err(),"a budget must be chosen");
-    spec["limits"]["dailyTokens"]=json!(125_000);
-    let receipt=store.execute("project",&request(spec),0).unwrap();
-    let team=store.team("project",receipt["teamId"].as_str().unwrap()).unwrap();
-    assert_eq!(team["limits"]["dailyTokens"],125_000);
-    assert!(team["lanes"].as_array().unwrap().iter().all(|lane|lane["dailyTokens"]==125_000));
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let mut spec = starter(&store, "project", "review");
+    spec["limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dailyTokens");
+    let request = |spec: Value| tiller_teams::Request {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        team_id: None,
+        revision: None,
+        command: json!({"kind":"create","spec":spec}),
+    };
+    assert!(
+        store.execute("project", &request(spec.clone()), 0).is_err(),
+        "a budget must be chosen"
+    );
+    spec["limits"]["dailyTokens"] = json!(125_000);
+    let receipt = store.execute("project", &request(spec), 0).unwrap();
+    let team = store
+        .team("project", receipt["teamId"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(team["limits"]["dailyTokens"], 125_000);
+    assert!(
+        team["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|lane| lane["dailyTokens"] == 125_000)
+    );
 }
 
 #[test]
@@ -60,30 +83,88 @@ fn conversation_team_starts_without_goal_or_plan_gate() {
     let store = Store::open(dir.path()).unwrap();
     let mut spec = starter(&store, "project", "two");
     spec["source"] = json!({"kind":"conversation"});
-    let created = command(&store, "new-chat", None, None, json!({"kind":"create","spec":spec})).unwrap();
+    let created = command(
+        &store,
+        "new-chat",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
     let id = created["teamId"].as_str().unwrap();
     let board = store.snapshot("project").unwrap();
     let team = &board["teams"][0];
     assert_eq!(team["state"], "active");
     assert!(team["plan"].is_null());
-    command(&store, "say", Some(id), Some(team["revision"].as_u64().unwrap()), json!({"kind":"message","to":"team","text":"Hello manager"})).unwrap();
-    store.record("project", id, "bind-manager", RuntimeEvent::SessionReady {
-        lane_id: None, session_id: "manager".into(), model: Model { provider: "test".into(), id: "fixture".into() }, cwd: "/project".into(),
-    }, 1_800_000_000_000).unwrap();
-    store.record("project", id, "plan-from-chat", RuntimeEvent::Plan {
-        generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-one".into(), text: "Build the page".into(),
-        tasks: vec![PlanTask { title: "Write the page".into(), ..Default::default() }],
-    }, 1_800_000_000_000).unwrap();
+    command(
+        &store,
+        "say",
+        Some(id),
+        Some(team["revision"].as_u64().unwrap()),
+        json!({"kind":"message","to":"team","text":"Hello manager"}),
+    )
+    .unwrap();
+    store
+        .record(
+            "project",
+            id,
+            "bind-manager",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: "manager".into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            1_800_000_000_000,
+        )
+        .unwrap();
+    store
+        .record(
+            "project",
+            id,
+            "plan-from-chat",
+            RuntimeEvent::Plan {
+                generation: 0,
+                approval_required: false,
+                session_id: "manager".into(),
+                entry_id: "entry-one".into(),
+                text: "Build the page".into(),
+                tasks: vec![PlanTask {
+                    title: "Write the page".into(),
+                    ..Default::default()
+                }],
+            },
+            1_800_000_000_000,
+        )
+        .unwrap();
     let board = store.snapshot("project").unwrap();
     let team = &board["teams"][0];
     assert_eq!(team["state"], "active");
     assert_eq!(team["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(team["tasks"][0]["planEntryId"], "entry-one");
     assert_eq!(team["plan"]["approval"], "automatic");
-    store.record("project", id, "second-plan", RuntimeEvent::Plan {
-        generation: 0, approval_required: false, session_id: "manager".into(), entry_id: "entry-two".into(), text: "Add a second task".into(),
-        tasks: vec![PlanTask { title: "Add a footer".into(), ..Default::default() }],
-    }, 1_800_000_000_001).unwrap();
+    store
+        .record(
+            "project",
+            id,
+            "second-plan",
+            RuntimeEvent::Plan {
+                generation: 0,
+                approval_required: false,
+                session_id: "manager".into(),
+                entry_id: "entry-two".into(),
+                text: "Add a second task".into(),
+                tasks: vec![PlanTask {
+                    title: "Add a footer".into(),
+                    ..Default::default()
+                }],
+            },
+            1_800_000_000_001,
+        )
+        .unwrap();
     let updated = store.snapshot("project").unwrap();
     assert_eq!(updated["teams"][0]["tasks"][0]["planEntryId"], "entry-one");
     assert_eq!(updated["teams"][0]["tasks"][1]["planEntryId"], "entry-two");
@@ -94,48 +175,130 @@ fn plan_keeps_acceptance_criteria_done_conditions_and_deadline() {
     let task: PlanTask=serde_json::from_value(json!({"title":"Implement page","laneId":null,"sourceRef":"T-42",
         "acceptanceCriteria":["The page has a heading"],"definitionOfDone":["Verify the rendered page"],
         "deadline":"2030-01-01T12:00:00Z"})).unwrap();
-    let dir=tempfile::tempdir().unwrap();
-    let store=Store::open(dir.path()).unwrap();
-    let mut spec=starter(&store,"project","two");
-    spec["source"]=json!({"kind":"conversation"});
-    let created=command(&store,"handoff-create",None,None,json!({"kind":"create","spec":spec})).unwrap();
-    let id=created["teamId"].as_str().unwrap();
-    let now=1_800_000_000_000;
-    store.record("project",id,"manager",RuntimeEvent::SessionReady {lane_id:None,session_id:id.into(),
-        model:Model{provider:"test".into(),id:"fixture".into()},cwd:"/project".into()},now).unwrap();
-    store.record("project",id,"plan",RuntimeEvent::Plan {generation:0,approval_required:false,session_id:id.into(),
-        entry_id:"entry".into(),text:"Build it".into(),tasks:vec![task]},now).unwrap();
-    let saved=store.team("project",id).unwrap();
-    assert_eq!(saved["tasks"][0]["acceptanceCriteria"],json!(["The page has a heading"]));
-    assert_eq!(saved["tasks"][0]["definitionOfDone"],json!(["Verify the rendered page"]));
-    assert_eq!(saved["tasks"][0]["deadline"],"2030-01-01T12:00:00Z");
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = starter(&store, "project", "two");
+    spec["source"] = json!({"kind":"conversation"});
+    let created = command(
+        &store,
+        "handoff-create",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let now = 1_800_000_000_000;
+    store
+        .record(
+            "project",
+            id,
+            "manager",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: id.into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            now,
+        )
+        .unwrap();
+    store
+        .record(
+            "project",
+            id,
+            "plan",
+            RuntimeEvent::Plan {
+                generation: 0,
+                approval_required: false,
+                session_id: id.into(),
+                entry_id: "entry".into(),
+                text: "Build it".into(),
+                tasks: vec![task],
+            },
+            now,
+        )
+        .unwrap();
+    let saved = store.team("project", id).unwrap();
+    assert_eq!(
+        saved["tasks"][0]["acceptanceCriteria"],
+        json!(["The page has a heading"])
+    );
+    assert_eq!(
+        saved["tasks"][0]["definitionOfDone"],
+        json!(["Verify the rendered page"])
+    );
+    assert_eq!(saved["tasks"][0]["deadline"], "2030-01-01T12:00:00Z");
 }
 
 #[test]
 fn a_pending_conversation_plan_does_not_stop_existing_work() {
-    let dir=tempfile::tempdir().unwrap();
-    let store=Store::open(dir.path()).unwrap();
-    let mut spec=starter(&store,"project","two");
-    spec["source"]=json!({"kind":"conversation"});
-    let created=command(&store,"create-plan-mode",None,None,json!({"kind":"create","spec":spec})).unwrap();
-    let team=created["teamId"].as_str().unwrap();
-    let clock=1_800_000_000_000;
-    store.record("project",team,"manager",RuntimeEvent::SessionReady {lane_id:None,session_id:team.into(),
-        model:Model{provider:"test".into(),id:"fixture".into()},cwd:"/project".into()},clock).unwrap();
-    let plan=|entry:&str,approval_required:bool| RuntimeEvent::Plan {generation:0,approval_required,
-        session_id:team.into(),entry_id:entry.into(),text:entry.into(),
-        tasks:vec![PlanTask{title:entry.into(),..Default::default()}]};
-    store.record("project",team,"first",plan("first",false),clock).unwrap();
-    store.record("project",team,"second",plan("second",true),clock).unwrap();
-    let pending=store.team("project",team).unwrap();
-    assert_eq!(pending["state"],"active");
-    assert_eq!(pending["tasks"].as_array().unwrap().len(),1);
-    assert_eq!(pending["plan"]["approval"],"pending");
-    command(&store,"approve-second",Some(team),pending["revision"].as_u64(),
-        json!({"kind":"approve_plan","planRevision":pending["plan"]["revision"]})).unwrap();
-    let approved=store.team("project",team).unwrap();
-    assert_eq!(approved["tasks"].as_array().unwrap().len(),2);
-    assert_eq!(approved["tasks"][1]["planEntryId"],"second");
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = starter(&store, "project", "two");
+    spec["source"] = json!({"kind":"conversation"});
+    let created = command(
+        &store,
+        "create-plan-mode",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let clock = 1_800_000_000_000;
+    store
+        .record(
+            "project",
+            team,
+            "manager",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: team.into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            clock,
+        )
+        .unwrap();
+    let plan = |entry: &str, approval_required: bool| RuntimeEvent::Plan {
+        generation: 0,
+        approval_required,
+        session_id: team.into(),
+        entry_id: entry.into(),
+        text: entry.into(),
+        tasks: vec![PlanTask {
+            title: entry.into(),
+            ..Default::default()
+        }],
+    };
+    store
+        .record("project", team, "first", plan("first", false), clock)
+        .unwrap();
+    store
+        .record("project", team, "second", plan("second", true), clock)
+        .unwrap();
+    let pending = store.team("project", team).unwrap();
+    assert_eq!(pending["state"], "active");
+    assert_eq!(pending["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["plan"]["approval"], "pending");
+    command(
+        &store,
+        "approve-second",
+        Some(team),
+        pending["revision"].as_u64(),
+        json!({"kind":"approve_plan","planRevision":pending["plan"]["revision"]}),
+    )
+    .unwrap();
+    let approved = store.team("project", team).unwrap();
+    assert_eq!(approved["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(approved["tasks"][1]["planEntryId"], "second");
 }
 #[test]
 fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
@@ -170,29 +333,104 @@ fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
 fn pi_replies_and_failures_are_linked_and_replayed_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let created = command(&store, "new", None, None, json!({"kind":"create","spec":starter(&store,"project","two")})).unwrap();
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":starter(&store,"project","two")}),
+    )
+    .unwrap();
     let team = created["teamId"].as_str().unwrap();
     let clock = 1_800_000_000_000;
-    store.record("project", team, "manager-bind", RuntimeEvent::SessionReady {
-        lane_id: None, session_id: "manager".into(), model: Model { provider: "test".into(), id: "fixture".into() }, cwd: "/project".into(),
-    }, clock).unwrap();
-    let event = || RuntimeEvent::TurnMessage { session_id: "manager".into(), entry_id: "answer".into(), text: "Hello".into(), failed: false };
-    store.record("project", team, "turn-answer", event(), clock).unwrap();
-    store.record("project", team, "turn-answer", event(), clock).unwrap();
-    store.record("project", team, "turn-error", RuntimeEvent::TurnMessage {
-        session_id: "manager".into(), entry_id: "error".into(), text: "Model unavailable".into(), failed: true,
-    }, clock).unwrap();
-    store.record("project", team, "launch-error", RuntimeEvent::LaunchFailure {
-        lane_id: None, reason: "Pi did not start".into(),
-    }, clock).unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "manager-bind",
+            RuntimeEvent::SessionReady {
+                lane_id: None,
+                session_id: "manager".into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            clock,
+        )
+        .unwrap();
+    let event = || RuntimeEvent::TurnMessage {
+        session_id: "manager".into(),
+        entry_id: "answer".into(),
+        text: "Hello".into(),
+        failed: false,
+    };
+    store
+        .record("project", team, "turn-answer", event(), clock)
+        .unwrap();
+    store
+        .record("project", team, "turn-answer", event(), clock)
+        .unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "turn-error",
+            RuntimeEvent::TurnMessage {
+                session_id: "manager".into(),
+                entry_id: "error".into(),
+                text: "Model unavailable".into(),
+                failed: true,
+            },
+            clock,
+        )
+        .unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "launch-error",
+            RuntimeEvent::LaunchFailure {
+                lane_id: None,
+                reason: "Pi did not start".into(),
+            },
+            clock,
+        )
+        .unwrap();
     let board = store.snapshot("project").unwrap();
     let channel = board["teams"][0]["channel"].as_array().unwrap();
-    assert_eq!(channel.iter().filter(|item| item["entryId"] == "answer").count(), 1);
-    assert!(channel.iter().any(|item| item["entryId"] == "error" && item["kind"] == "error" && item["sessionId"] == "manager"));
-    assert!(channel.iter().any(|item| item["text"] == "Pi did not start" && item["kind"] == "error"));
-    assert!(store.record("project", team, "wrong-sender", RuntimeEvent::TurnMessage {
-        session_id: "stranger".into(), entry_id: "fake".into(), text: "No".into(), failed: false,
-    }, clock).is_err());
+    assert_eq!(
+        channel
+            .iter()
+            .filter(|item| item["entryId"] == "answer")
+            .count(),
+        1
+    );
+    assert!(channel.iter().any(|item| item["entryId"] == "error"
+        && item["kind"] == "error"
+        && item["sessionId"] == "manager"));
+    assert!(
+        channel
+            .iter()
+            .any(|item| item["text"] == "Pi did not start" && item["kind"] == "error")
+    );
+    assert!(
+        store
+            .record(
+                "project",
+                team,
+                "wrong-sender",
+                RuntimeEvent::TurnMessage {
+                    session_id: "stranger".into(),
+                    entry_id: "fake".into(),
+                    text: "No".into(),
+                    failed: false,
+                },
+                clock
+            )
+            .is_err()
+    );
 }
 #[test]
 fn lanes_run_concurrently_without_sharing_a_slot() {
@@ -287,7 +525,9 @@ fn lanes_run_concurrently_without_sharing_a_slot() {
         epoch: "writer-a".into(),
     };
     store.record("project", team, "wake", wake, clock).unwrap();
-    let first = store.record("project", team, "claim0", claim(0), clock).unwrap();
+    let first = store
+        .record("project", team, "claim0", claim(0), clock)
+        .unwrap();
     let finish = |epoch: &str| RuntimeEvent::MailEnded {
         lane_id: lanes[1].clone(),
         key: "team-letter-a".into(),
@@ -313,14 +553,36 @@ fn lanes_run_concurrently_without_sharing_a_slot() {
         first
     );
     let current = store.team("project", team).unwrap();
-    command(&store, "change-running-mode", Some(team), current["revision"].as_u64(),
-        json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"mode":"plan_first"}})).unwrap();
-    assert_eq!(store.team("project", team).unwrap()["lanes"][0]["mode"], "plan_first");
-    let current=store.team("project",team).unwrap();
-    assert!(matches!(command(&store,"change-running-project",Some(team),current["revision"].as_u64(),
-        json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"projectId":"another-project"}})),Err(Error::Conflict(_))));
-    store.record("project", team, "claim1", claim(1), clock).unwrap();
-    assert!(matches!(store.record("project", team, "duplicate-claim", claim(0), clock), Err(Error::Conflict(_))));
+    command(
+        &store,
+        "change-running-mode",
+        Some(team),
+        current["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"mode":"plan_first"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        store.team("project", team).unwrap()["lanes"][0]["mode"],
+        "plan_first"
+    );
+    let current = store.team("project", team).unwrap();
+    assert!(matches!(
+        command(
+            &store,
+            "change-running-project",
+            Some(team),
+            current["revision"].as_u64(),
+            json!({"kind":"edit_lane","laneId":lanes[0],"changes":{"projectId":"another-project"}})
+        ),
+        Err(Error::Conflict(_))
+    ));
+    store
+        .record("project", team, "claim1", claim(1), clock)
+        .unwrap();
+    assert!(matches!(
+        store.record("project", team, "duplicate-claim", claim(0), clock),
+        Err(Error::Conflict(_))
+    ));
 }
 
 #[test]
@@ -633,12 +895,18 @@ fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
         store.team("project", team).unwrap()["lanes"][0]["session"]["id"],
         replacement
     );
-    let current=store.team("project",team).unwrap();
-    command(&store,"change-project",Some(team),current["revision"].as_u64(),
-        json!({"kind":"edit_lane","laneId":lane,"changes":{"projectId":"other-project"}})).unwrap();
-    let moved=store.team("project",team).unwrap();
-    assert_eq!(moved["lanes"][0]["projectId"],"other-project");
-    assert_eq!(moved["lanes"][0]["previousSessions"][1]["id"],replacement);
+    let current = store.team("project", team).unwrap();
+    command(
+        &store,
+        "change-project",
+        Some(team),
+        current["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"projectId":"other-project"}}),
+    )
+    .unwrap();
+    let moved = store.team("project", team).unwrap();
+    assert_eq!(moved["lanes"][0]["projectId"], "other-project");
+    assert_eq!(moved["lanes"][0]["previousSessions"][1]["id"], replacement);
     assert!(moved["lanes"][0]["session"].is_null());
 }
 

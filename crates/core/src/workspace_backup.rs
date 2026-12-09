@@ -198,9 +198,20 @@ mod tests {
         })).unwrap();
         let encoded = encode(&state).unwrap();
         let document: Value = serde_json::from_slice(&encoded).unwrap();
-        assert!(document["workspace"]["projects"][0].get("extra_roots").is_none());
-        assert_eq!(state.projects[0].extra_roots.len(), 1, "export must not mutate the live workspace");
-        let untrusted = serde_json::to_vec(&json!({"format":"tiller-workspace", "version":1, "workspace":state})).unwrap();
+        assert!(
+            document["workspace"]["projects"][0]
+                .get("extra_roots")
+                .is_none()
+        );
+        assert_eq!(
+            state.projects[0].extra_roots.len(),
+            1,
+            "export must not mutate the live workspace"
+        );
+        let untrusted = serde_json::to_vec(
+            &json!({"format":"tiller-workspace", "version":1, "workspace":state}),
+        )
+        .unwrap();
         let restored = decode(&untrusted).unwrap();
         assert!(restored.projects[0].extra_roots.is_empty());
     }

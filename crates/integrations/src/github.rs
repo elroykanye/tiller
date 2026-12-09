@@ -304,19 +304,34 @@ impl GitHub {
         self.api_request(source, path, None).await
     }
 
-    pub(super) async fn create_resource(&self, path: &str, payload: &Value) -> Result<Value, String> {
-        self.api_request(self.connected_config().await?, path, Some(payload)).await
+    pub(super) async fn create_resource(
+        &self,
+        path: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        self.api_request(self.connected_config().await?, path, Some(payload))
+            .await
     }
 
-    async fn api_request(&self, source: Source, path: &str, payload: Option<&Value>) -> Result<Value, String> {
+    async fn api_request(
+        &self,
+        source: Source,
+        path: &str,
+        payload: Option<&Value>,
+    ) -> Result<Value, String> {
         use tokio::io::AsyncWriteExt;
         let mut command = self.profile.command(source)?;
         command.args(["api", "--hostname", "github.com", path]);
         if payload.is_some() {
-            command.args(["--method", "POST", "--input", "-"]).stdin(Stdio::piped());
+            command
+                .args(["--method", "POST", "--input", "-"])
+                .stdin(Stdio::piped());
         }
         let output = timeout(Duration::from_secs(18), async {
-            let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            let mut child = command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
             if let (Some(mut stdin), Some(payload)) = (child.stdin.take(), payload) {
                 stdin.write_all(&serde_json::to_vec(payload)?).await?;
             }

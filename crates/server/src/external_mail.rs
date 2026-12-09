@@ -33,9 +33,12 @@ pub(super) enum Action {
 }
 
 pub(super) fn ledger_deadlines(root: &FsPath, project: &str) -> io::Result<Vec<Worker>> {
-    Ok(roster(root,project)?.into_iter().filter(|w|!w.deadline.trim().is_empty()).collect())
+    Ok(roster(root, project)?
+        .into_iter()
+        .filter(|w| !w.deadline.trim().is_empty())
+        .collect())
 }
-pub(super) fn roster(root:&FsPath,project:&str)->io::Result<Vec<Worker>>{
+pub(super) fn roster(root: &FsPath, project: &str) -> io::Result<Vec<Worker>> {
     let path = root
         .join("external-mail")
         .join(format!("{:x}", Sha256::digest(project.as_bytes())))
@@ -161,13 +164,13 @@ pub(super) async fn handle(
         .runtime
         .join("external-mail")
         .join(format!("{:x}", Sha256::digest(project.as_bytes())));
-    let audit=match &action {
-        Action::Inbox=>None,
-        Action::Worker{worker}=>Some(("external worker","updated",worker.name.clone())),
-        Action::Read{id}=>Some(("external mail","read",id.clone())),
-        Action::Reply{ticket,..}=>Some(("external mail","replied",ticket.clone())),
+    let audit = match &action {
+        Action::Inbox => None,
+        Action::Worker { worker } => Some(("external worker", "updated", worker.name.clone())),
+        Action::Read { id } => Some(("external mail", "read", id.clone())),
+        Action::Reply { ticket, .. } => Some(("external mail", "replied", ticket.clone())),
     };
-    let result=tokio::task::spawn_blocking(move || operate(root, folder, action))
+    let result = tokio::task::spawn_blocking(move || operate(root, folder, action))
         .await
         .map_err(|_| {
             error(
@@ -176,7 +179,7 @@ pub(super) async fn handle(
             )
         })?
         .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-    if let Some((entity,change,key))=audit {
+    if let Some((entity, change, key)) = audit {
         ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":entity,"action":change,"id":key,"project":project,"chat":id})])
             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?;
     }

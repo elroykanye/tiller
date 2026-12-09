@@ -38,9 +38,13 @@ fn load_queue(app: &App) -> io::Result<Vec<Decision>> {
         Err(e) => Err(e),
     }
 }
-pub(super) fn project_records(app:&App,chats:&HashSet<String>)->io::Result<Vec<Value>> {
-    load_queue(app)?.into_iter().filter(|decision|chats.contains(&decision.chat))
-        .map(serde_json::to_value).collect::<Result<Vec<_>,_>>().map_err(io::Error::other)
+pub(super) fn project_records(app: &App, chats: &HashSet<String>) -> io::Result<Vec<Value>> {
+    load_queue(app)?
+        .into_iter()
+        .filter(|decision| chats.contains(&decision.chat))
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)
 }
 pub(super) fn pending_for_ledger(
     app: &App,
@@ -264,22 +268,71 @@ mod tests {
         let registry = tiller_native_sessions::Registry::at(runtime.path());
         let session = registry.create(project.path()).unwrap();
         let chat = new_chat(session.id.clone(), Some("p".into()));
-        let project_record: Project = serde_json::from_value(json!({"id":"p","name":"fixture","root":project.path(),"check":""})).unwrap();
-        store(&runtime.path().join("state.json"), &Workbench { chats: vec![chat], projects: vec![project_record], ..Workbench::default() }).unwrap();
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
         let fake_pi = runtime.path().join("record-pi.sh");
-        fs::write(&fake_pi, super::super::fake_model_and_wake_script("decision-started")).unwrap();
-        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake_pi.clone(), sdk: fake_pi.clone(), claude_bridge: fake_pi };
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("decision-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         let id = Uuid::new_v4();
-        let decision = Decision { id, chat: session.id.clone(), entry: None, created: 1, questions: vec![Question { header: "Choose".into(), question: "Proceed?".into(), options: vec!["Yes".into(), "No".into()], multiple: false, preview: None }], answered: Some(2), answers: Some(vec![Answer { selected: vec![0], other: None }]), delivered: false };
+        let decision = Decision {
+            id,
+            chat: session.id.clone(),
+            entry: None,
+            created: 1,
+            questions: vec![Question {
+                header: "Choose".into(),
+                question: "Proceed?".into(),
+                options: vec!["Yes".into(), "No".into()],
+                multiple: false,
+                preview: None,
+            }],
+            answered: Some(2),
+            answers: Some(vec![Answer {
+                selected: vec![0],
+                other: None,
+            }]),
+            delivered: false,
+        };
         store_queue(&runner.app, &[decision]).unwrap();
         deliver(&runner.app).await;
         assert!(load_queue(&runner.app).unwrap()[0].delivered);
-        assert!(registry.directory(&session.id).unwrap().join("mail").join(format!("decision:{id}.json")).is_file());
+        assert!(
+            registry
+                .directory(&session.id)
+                .unwrap()
+                .join("mail")
+                .join(format!("decision:{id}.json"))
+                .is_file()
+        );
         let started = project.path().join("decision-started");
         timeout(Duration::from_secs(3), async {
-            while !started.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("the answered decision should wake the session");
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the answered decision should wake the session");
         assert_eq!(fs::read_to_string(started).unwrap(), "headless");
     }
 }

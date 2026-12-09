@@ -193,12 +193,18 @@ pub(super) async fn execute(
         let _ = child.wait().await;
     }
     let (stdout, stderr) = tokio::time::timeout(Duration::from_secs(2), async {
-        let stdout = out.await.map_err(|_| "Gate output was interrupted.")?
+        let stdout = out
+            .await
+            .map_err(|_| "Gate output was interrupted.")?
             .map_err(|_| "Gate output could not be read.")?;
-        let stderr = err.await.map_err(|_| "Gate output was interrupted.")?
+        let stderr = err
+            .await
+            .map_err(|_| "Gate output was interrupted.")?
             .map_err(|_| "Gate output could not be read.")?;
         Ok::<_, &str>((stdout, stderr))
-    }).await.map_err(|_| "Gate output did not close.")??;
+    })
+    .await
+    .map_err(|_| "Gate output did not close.")??;
     let output = if stdout.1 || stderr.1 {
         "[gate output exceeded the limit]".into()
     } else {

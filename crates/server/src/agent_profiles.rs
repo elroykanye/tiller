@@ -97,9 +97,27 @@ pub(super) async fn edit(
             if !matches!(
                 profile.kind.as_str(),
                 "general" | "explore" | "planner" | "reviewer" | "web-fetch"
-            ) || profile.model.as_deref().is_some_and(|provider|!super::model(provider))
-                || profile.exact_model.as_deref().is_some_and(|model|model.is_empty() || model.len()>160 || !model.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-/:".contains(&b)))
-                || profile.tools.as_ref().is_some_and(|tools|tools.len()>128 || tools.iter().any(|name|name.is_empty() || name.len()>128 || !name.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-'|b'.'))))
+            ) || profile
+                .model
+                .as_deref()
+                .is_some_and(|provider| !super::model(provider))
+                || profile.exact_model.as_deref().is_some_and(|model| {
+                    model.is_empty()
+                        || model.len() > 160
+                        || !model
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
+                })
+                || profile.tools.as_ref().is_some_and(|tools| {
+                    tools.len() > 128
+                        || tools.iter().any(|name| {
+                            name.is_empty()
+                                || name.len() > 128
+                                || !name.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                                })
+                        })
+                })
                 || profile.instructions.trim().is_empty()
                 || profile.instructions.len() > 4000
                 || tiller_channel::private(&profile.instructions)

@@ -47,9 +47,21 @@ async fn registry_for(
     let cwd = project_root(app, pid).await?;
     let registry = Registry::at(&app.runtime);
     if registry.get(id).map_err(native_error)?.cwd != cwd {
-        let bound = registry.directory(id).ok().and_then(|dir|fs::read_to_string(dir.join("project-id")).ok()).is_some_and(|project|project==pid);
-        let member = app.data.lock().await.chats.iter().any(|chat|chat.id==id && !chat.archived && chat.project_id.as_deref()==Some(pid));
-        if !bound || !member {return Err(error(StatusCode::NOT_FOUND,"Session belongs to another project."));}
+        let bound = registry
+            .directory(id)
+            .ok()
+            .and_then(|dir| fs::read_to_string(dir.join("project-id")).ok())
+            .is_some_and(|project| project == pid);
+        let member =
+            app.data.lock().await.chats.iter().any(|chat| {
+                chat.id == id && !chat.archived && chat.project_id.as_deref() == Some(pid)
+            });
+        if !bound || !member {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "Session belongs to another project.",
+            ));
+        }
     }
     Ok(registry)
 }
@@ -57,8 +69,14 @@ async fn registry_for(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum NativeHistoryAction {
-    Tree { #[serde(default)] retained_offset: u32 },
-    Label { entry: String, label: String },
+    Tree {
+        #[serde(default)]
+        retained_offset: u32,
+    },
+    Label {
+        entry: String,
+        label: String,
+    },
 }
 
 pub(super) async fn history(
@@ -71,13 +89,31 @@ pub(super) async fn history(
     registry_for(&app, &project, &session).await?;
     let cwd = super::pi_runtime::project_root(&app, &project).await?;
     let operation = match action {
-        NativeHistoryAction::Tree { retained_offset } => json!({"action":"tree","retained_offset":retained_offset}),
+        NativeHistoryAction::Tree { retained_offset } => {
+            json!({"action":"tree","retained_offset":retained_offset})
+        }
         NativeHistoryAction::Label { entry, label }
-            if !entry.is_empty() && entry.len() <= 80 && entry.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-                && label.len() <= 300 && !label.chars().any(char::is_control) => json!({"action":"label","entry":entry,"label":label.trim()}),
-        _ => return Err(error(StatusCode::BAD_REQUEST, "Choose a Pi history entry and a short checkpoint label.")),
+            if !entry.is_empty()
+                && entry.len() <= 80
+                && entry
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                && label.len() <= 300
+                && !label.chars().any(char::is_control) =>
+        {
+            json!({"action":"label","entry":entry,"label":label.trim()})
+        }
+        _ => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Choose a Pi history entry and a short checkpoint label.",
+            ));
+        }
     };
-    app.engine.session_history(&cwd, &session, operation).await.map(Json)
+    app.engine
+        .session_history(&cwd, &session, operation)
+        .await
+        .map(Json)
         .map_err(|message| error(StatusCode::CONFLICT, message))
 }
 
@@ -186,7 +222,11 @@ pub(super) async fn input(
     pi_runtime::chat_input(State(app), Path(id), headers, Json(live)).await
 }
 
-fn conversation_context(registry: &Registry, id: &str, owner: Option<&Value>) -> io::Result<Option<Value>> {
+fn conversation_context(
+    registry: &Registry,
+    id: &str,
+    owner: Option<&Value>,
+) -> io::Result<Option<Value>> {
     if let Some(owner) = owner {
         return Ok(owner["context"].as_object().map(|context| json!({
             "source": "live", "tokens": context.get("tokens"), "window": context.get("window"),
@@ -273,23 +313,63 @@ pub(super) async fn inspect(
     Ok(Json(result))
 }
 
-fn session_entry_row(e: &Value, inherited: &std::collections::HashMap<String,String>) -> Option<Value> {
-    let m=&e["message"];
-    if e["type"]!="message" && e["type"]!="custom_message"{return None}
-    let content=if e["type"]=="custom_message"{&e["content"]}else{&m["content"]};
-    let mut text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
-        .filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n"));
-    let assistant_failed=m["role"]=="assistant" && matches!(m["stopReason"].as_str(),Some("error"|"aborted"));
-    if assistant_failed {
-        let reason=m["errorMessage"].as_str().filter(|reason|!reason.trim().is_empty())
-            .unwrap_or(if m["stopReason"]=="aborted" {"The run was stopped."} else {"Pi reported an error."});
-        if !text.is_empty() {text.push('\n');}
-        text.push_str(reason);
-        if tiller_channel::private(&text) { text="The Pi reply contains protected content. Open the session to view it.".into(); }
+fn session_entry_row(
+    e: &Value,
+    inherited: &std::collections::HashMap<String, String>,
+) -> Option<Value> {
+    let m = &e["message"];
+    if e["type"] != "message" && e["type"] != "custom_message" {
+        return None;
     }
-    let error=if assistant_failed {json!(true)} else {m["isError"].clone()};
-    let calls=m["content"].as_array().into_iter().flatten().filter(|b| b["type"]=="toolCall").map(|b|json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]})).collect::<Vec<_>>();
-    Some(json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}))
+    let content = if e["type"] == "custom_message" {
+        &e["content"]
+    } else {
+        &m["content"]
+    };
+    let mut text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let assistant_failed =
+        m["role"] == "assistant" && matches!(m["stopReason"].as_str(), Some("error" | "aborted"));
+    if assistant_failed {
+        let reason = m["errorMessage"]
+            .as_str()
+            .filter(|reason| !reason.trim().is_empty())
+            .unwrap_or(if m["stopReason"] == "aborted" {
+                "The run was stopped."
+            } else {
+                "Pi reported an error."
+            });
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(reason);
+        if tiller_channel::private(&text) {
+            text = "The Pi reply contains protected content. Open the session to view it.".into();
+        }
+    }
+    let error = if assistant_failed {
+        json!(true)
+    } else {
+        m["isError"].clone()
+    };
+    let calls = m["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "toolCall")
+        .map(|b| json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]}))
+        .collect::<Vec<_>>();
+    Some(
+        json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -397,7 +477,8 @@ pub(super) fn last_writer_surface(registry: &Registry, id: &str) -> Option<Strin
         return owner["surface"].as_str().map(str::to_owned);
     }
     let directory = registry.directory(id).ok()?;
-    let owner: Value = serde_json::from_slice(&fs::read(directory.join("owner.json")).ok()?).ok()?;
+    let owner: Value =
+        serde_json::from_slice(&fs::read(directory.join("owner.json")).ok()?).ok()?;
     owner["surface"].as_str().map(str::to_owned)
 }
 
@@ -416,39 +497,76 @@ pub(super) fn entry_speaker(chat: &Chat, entry: &Value) -> Option<String> {
 
 /// Find the first terminal turn on the current Pi branch without guessing from legacy text.
 pub(super) fn external_history_start(chat: &Chat, branch: &[Value]) -> Option<usize> {
-    let marker = branch.iter().position(|entry| entry["type"] == "custom" && entry["customType"] == "tiller.terminal-turn");
+    let marker = branch.iter().position(|entry| {
+        entry["type"] == "custom" && entry["customType"] == "tiller.terminal-turn"
+    });
     if let Some(marker) = marker {
         // Pi emits agent_start before appending the prompt. The marker therefore
         // precedes the terminal's user entry, sometimes with a system entry between.
-        return branch.iter().enumerate().skip(marker + 1)
+        return branch
+            .iter()
+            .enumerate()
+            .skip(marker + 1)
             .take_while(|(_, entry)| entry["message"]["role"] != "assistant")
             .find_map(|(index, entry)| (entry["message"]["role"] == "user").then_some(index));
     }
-    (chat.messages.is_empty() || chat.messages.iter().any(|message| message.native_entry.is_some())).then_some(0)
+    (chat.messages.is_empty()
+        || chat
+            .messages
+            .iter()
+            .any(|message| message.native_entry.is_some()))
+    .then_some(0)
 }
 
 /// Record references to completed Pi messages before the desktop continues an external session.
 /// The core store clears the message text for every native reference; Pi remains the only history.
 pub(super) fn bind_external_history(chat: &mut Chat, entries: &[Value]) {
     let mut ancestors = std::collections::HashSet::new();
-    let mut leaf = entries.iter().rev().find_map(|entry|entry["id"].as_str().filter(|_|entry["type"]!="session"));
+    let mut leaf = entries
+        .iter()
+        .rev()
+        .find_map(|entry| entry["id"].as_str().filter(|_| entry["type"] != "session"));
     for entry in entries.iter().rev() {
-        if leaf.is_some() && entry["id"].as_str()==leaf {
+        if leaf.is_some() && entry["id"].as_str() == leaf {
             ancestors.insert(leaf.unwrap().to_owned());
-            leaf=entry["parentId"].as_str();
+            leaf = entry["parentId"].as_str();
         }
     }
-    let branch=entries.iter().filter(|entry|entry["id"].as_str().is_some_and(|id|ancestors.contains(id))).cloned().collect::<Vec<_>>();
-    let Some(start)=external_history_start(chat,&branch) else {return};
-    let known: std::collections::HashSet<String> = chat.messages.iter().filter_map(|message|message.native_entry.clone()).collect();
+    let branch = entries
+        .iter()
+        .filter(|entry| {
+            entry["id"]
+                .as_str()
+                .is_some_and(|id| ancestors.contains(id))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let Some(start) = external_history_start(chat, &branch) else {
+        return;
+    };
+    let known: std::collections::HashSet<String> = chat
+        .messages
+        .iter()
+        .filter_map(|message| message.native_entry.clone())
+        .collect();
     for entry in branch.iter().skip(start) {
-        let Some(id)=entry["id"].as_str().filter(|id|!known.contains(*id)) else {continue};
-        if entry["type"]!="message" {continue;}
-        let Some(speaker)=entry_speaker(chat,entry) else {continue};
-        let text=entry_text(entry);
-        if text.is_empty() {continue;}
-        add_message(chat,&speaker,text,None);
-        if let Some(message)=chat.messages.last_mut() {message.native_entry=Some(id.to_owned());}
+        let Some(id) = entry["id"].as_str().filter(|id| !known.contains(*id)) else {
+            continue;
+        };
+        if entry["type"] != "message" {
+            continue;
+        }
+        let Some(speaker) = entry_speaker(chat, entry) else {
+            continue;
+        };
+        let text = entry_text(entry);
+        if text.is_empty() {
+            continue;
+        }
+        add_message(chat, &speaker, text, None);
+        if let Some(message) = chat.messages.last_mut() {
+            message.native_entry = Some(id.to_owned());
+        }
     }
 }
 
@@ -555,10 +673,18 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
-                let status=child.wait().await;
+                let status = child.wait().await;
                 app.native_wake_processes.lock().await.remove(&id);
-                if status.as_ref().is_ok_and(|s|!s.success()) && let Some(code)=status.as_ref().ok().and_then(|s|s.code()) {
-                    let _=super::teams::launch_failed(&app,&id,&format!("Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."));
+                if status.as_ref().is_ok_and(|s| !s.success())
+                    && let Some(code) = status.as_ref().ok().and_then(|s| s.code())
+                {
+                    let _ = super::teams::launch_failed(
+                        &app,
+                        &id,
+                        &format!(
+                            "Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."
+                        ),
+                    );
                 }
                 status.is_ok_and(|status| status.success())
                     && mail.parent().is_some_and(|dir| {
@@ -575,7 +701,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                     })
             } else {
                 app.native_wake_processes.lock().await.remove(&id);
-                let _=super::teams::launch_failed(&app,&id,"Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.");
+                let _ = super::teams::launch_failed(
+                    &app,
+                    &id,
+                    "Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.",
+                );
                 false
             };
             let mut wakes = app.native_wakes.lock().await;
@@ -629,25 +759,47 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         let open = data.projects.iter().any(|p| {
             Some(&p.id) == chat.project_id.as_ref() && !p.archived && p.backup_folder.is_none()
         });
-        let projectless_pa=chat.project_id.is_none() && session.cwd==app.runtime.join("no-project")
-            && personal_assistant::load(app).ok().flatten().is_some_and(|config|config.session_id==id);
+        let projectless_pa = chat.project_id.is_none()
+            && session.cwd == app.runtime.join("no-project")
+            && personal_assistant::load(app)
+                .ok()
+                .flatten()
+                .is_some_and(|config| config.session_id == id);
         if !open && !projectless_pa {
             return None;
         }
         (chat.model.clone(), chat.mode, projectless_pa)
     };
-    let (ready,team_edits)=super::teams::headless_access(app,id).ok()?;
-    if !ready{return None;}
-    let is_team = registry.directory(id).ok()?.join("team-binding.json").exists();
-    let allow_edits = if is_team { team_edits } else { mode != tiller_core::ChatMode::Plan };
+    let (ready, team_edits) = super::teams::headless_access(app, id).ok()?;
+    if !ready {
+        return None;
+    }
+    let is_team = registry
+        .directory(id)
+        .ok()?
+        .join("team-binding.json")
+        .exists();
+    let allow_edits = if is_team {
+        team_edits
+    } else {
+        mode != tiller_core::ChatMode::Plan
+    };
     let mut command = app
         .engine
-        .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None).await
+        .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None)
+        .await
         .ok()?;
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
-        .env("TILLER_TOOL_ACCESS", if projectless_pa {"unscoped"} else {"project"})
+        .env(
+            "TILLER_TOOL_ACCESS",
+            if projectless_pa {
+                "unscoped"
+            } else {
+                "project"
+            },
+        )
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -737,7 +889,11 @@ pub(super) async fn release_mail(
     if allowed {
         fs::rename(&held, dir.join(format!("{key}.json"))).map_err(native_error)?;
     } else {
-        fs::rename(&held, held.with_extension(if expired {"expired"} else {"closed"})).map_err(native_error)?;
+        fs::rename(
+            &held,
+            held.with_extension(if expired { "expired" } else { "closed" }),
+        )
+        .map_err(native_error)?;
     }
     wake_addressed(&app, source).await;
     if allowed {
@@ -747,7 +903,11 @@ pub(super) async fn release_mail(
 }
 
 /// Held letters have no running recipient to notice their deadline.
-fn expire_held_letters(registry: &Registry, id: &str, now: u64) -> io::Result<Vec<(String,String)>> {
+fn expire_held_letters(
+    registry: &Registry,
+    id: &str,
+    now: u64,
+) -> io::Result<Vec<(String, String)>> {
     let held = registry.directory(id)?.join("mail/held");
     let files = match fs::read_dir(&held) {
         Ok(files) => files,
@@ -757,38 +917,75 @@ fn expire_held_letters(registry: &Registry, id: &str, now: u64) -> io::Result<Ve
     let mut expired = Vec::new();
     for file in files {
         let path = file?.path();
-        let Some(key) = path.file_stem().and_then(|s|s.to_str()) else {continue};
-        if path.extension().and_then(|s|s.to_str()) != Some("json")
-            || !key.strip_prefix("peer:").is_some_and(|s|Uuid::parse_str(s).is_ok()) {continue;}
+        let Some(key) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().and_then(|s| s.to_str()) != Some("json")
+            || !key
+                .strip_prefix("peer:")
+                .is_some_and(|s| Uuid::parse_str(s).is_ok())
+        {
+            continue;
+        }
         let mail: Value = serde_json::from_reader(fs::File::open(&path)?)?;
-        if mail["key"] != key || mail["target"] != id
-            || mail["delivery"]["expires_at"].as_u64().is_none_or(|until| until > now) {continue;}
-        let sender = mail["source"].as_str().ok_or(io::Error::other("Missing sender"))?;
-        registry.enqueue(sender,&format!("expired:{key}"),id,None,"The session message expired while waiting for approval.")?;
-        fs::rename(&path,path.with_extension("expired"))?;
-        expired.push((sender.to_owned(),key.to_owned()));
+        if mail["key"] != key
+            || mail["target"] != id
+            || mail["delivery"]["expires_at"]
+                .as_u64()
+                .is_none_or(|until| until > now)
+        {
+            continue;
+        }
+        let sender = mail["source"]
+            .as_str()
+            .ok_or(io::Error::other("Missing sender"))?;
+        registry.enqueue(
+            sender,
+            &format!("expired:{key}"),
+            id,
+            None,
+            "The session message expired while waiting for approval.",
+        )?;
+        fs::rename(&path, path.with_extension("expired"))?;
+        expired.push((sender.to_owned(), key.to_owned()));
     }
     Ok(expired)
 }
 
 pub(super) async fn expire_held(app: &Arc<App>) {
-    let sessions: Vec<_> = app.data.lock().await.chats.iter()
-        .filter(|c|Uuid::parse_str(&c.id).is_ok()).map(|c|(c.id.clone(),c.project_id.clone())).collect();
+    let sessions: Vec<_> = app
+        .data
+        .lock()
+        .await
+        .chats
+        .iter()
+        .filter(|c| Uuid::parse_str(&c.id).is_ok())
+        .map(|c| (c.id.clone(), c.project_id.clone()))
+        .collect();
     let registry = app.engine.native_registry();
     let mut senders = std::collections::BTreeSet::new();
     {
         let _guard = app.decision_update.lock().await;
-        for (id,project) in sessions {
-            match expire_held_letters(&registry,&id,evidence_now()) {
-                Ok(expired) => for (sender,key) in expired {
-                    let _ = ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"session_mail","action":"expired","id":key,"chat":id,"target":sender,"project":project})]);
-                    senders.insert(sender);
-                },
+        for (id, project) in sessions {
+            match expire_held_letters(&registry, &id, evidence_now()) {
+                Ok(expired) => {
+                    for (sender, key) in expired {
+                        let _ = ledger::append(
+                            &app.runtime,
+                            &[
+                                json!({"at":evidence_now(),"entity":"session_mail","action":"expired","id":key,"chat":id,"target":sender,"project":project}),
+                            ],
+                        );
+                        senders.insert(sender);
+                    }
+                }
                 Err(e) => eprintln!("Unable to reconcile held session mail for {id}: {e}"),
             }
         }
     }
-    for sender in senders { wake_addressed(app,&sender).await; }
+    for sender in senders {
+        wake_addressed(app, &sender).await;
+    }
 }
 
 pub(super) async fn resume_mail(app: &Arc<App>) {
@@ -815,27 +1012,51 @@ pub(super) async fn resume_mail(app: &Arc<App>) {
 }
 
 /// A released lease is evidence of past activity only. Never present its PID as a current writer.
-pub(super) fn lane_activity(registry:&Registry,id:&str,owner:Option<&Value>,busy:bool,waiting:bool)->io::Result<Value>{
-    let dir=registry.directory(id)?;
-    let last:Option<Value>=if owner.is_none(){match fs::read(dir.join("owner.json")){
-        Ok(bytes)=>Some(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
-        Err(e)=>return Err(e),
-    }}else{None};
-    let record=owner.or(last.as_ref());
-    let stopped=record.and_then(|r|r["epoch"].as_str()).and_then(|e|Uuid::parse_str(e).ok())
-        .is_some_and(|epoch|dir.join(format!("stop-{epoch}")).is_file());
-    let state=if waiting{"waiting-for-human"}else if stopped{"stopped"}
-        else if busy || owner.is_some_and(|v|v["busy"]==true){"busy"}
-        else if last.as_ref().is_some_and(|v|v["busy"]==true) || record.is_some_and(|v|v["last_error"]==true){"errored"}else{"idle"};
-    Ok(json!({"state":state,"ref":id.get(..8),"last_activity_ms":record.and_then(|r|r["updated_ms"].as_u64()),
+pub(super) fn lane_activity(
+    registry: &Registry,
+    id: &str,
+    owner: Option<&Value>,
+    busy: bool,
+    waiting: bool,
+) -> io::Result<Value> {
+    let dir = registry.directory(id)?;
+    let last: Option<Value> = if owner.is_none() {
+        match fs::read(dir.join("owner.json")) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let record = owner.or(last.as_ref());
+    let stopped = record
+        .and_then(|r| r["epoch"].as_str())
+        .and_then(|e| Uuid::parse_str(e).ok())
+        .is_some_and(|epoch| dir.join(format!("stop-{epoch}")).is_file());
+    let state = if waiting {
+        "waiting-for-human"
+    } else if stopped {
+        "stopped"
+    } else if busy || owner.is_some_and(|v| v["busy"] == true) {
+        "busy"
+    } else if last.as_ref().is_some_and(|v| v["busy"] == true)
+        || record.is_some_and(|v| v["last_error"] == true)
+    {
+        "errored"
+    } else {
+        "idle"
+    };
+    Ok(
+        json!({"state":state,"ref":id.get(..8),"last_activity_ms":record.and_then(|r|r["updated_ms"].as_u64()),
         "model":record.and_then(|r|r["model"].as_str()),"mode":record.map(|r|&r["edit_mode"]),
-        "context":record.map(|r|&r["context"]),"task":owner.map(|r|&r["task"])}))
+        "context":record.map(|r|&r["context"]),"task":owner.map(|r|&r["task"])}),
+    )
 }
 
 /// A cross-project snapshot. History and patch bodies are read only on drill-down.
 pub(super) async fn overview(State(app): State<Arc<App>>) -> ResultJson {
-    let (chats,projects) = {
+    let (chats, projects) = {
         let data = app.data.lock().await;
         (data.chats.iter().map(|c| (c.id.clone(), json!({"id":c.id,"title":c.title,"role":c.role,"model":c.model,"archived":c.archived,"busy":c.busy,"project_id":c.project_id}))).collect::<Vec<_>>(),data.projects.iter().filter(|p|!p.archived).map(|p|p.id.clone()).collect::<Vec<_>>())
     };
@@ -859,7 +1080,13 @@ pub(super) async fn overview(State(app): State<Arc<App>>) -> ResultJson {
             let held = held_messages(&registry, &id)?.into_iter().map(|v|
                 json!({"id":v["key"],"source":v["source"],"title":v["delivery"]["summary"]})
             ).collect::<Vec<_>>();
-            row["activity"]=lane_activity(&registry,&id,owner.as_ref(),row["busy"]==true,!edits.is_empty()||!held.is_empty())?;
+            row["activity"] = lane_activity(
+                &registry,
+                &id,
+                owner.as_ref(),
+                row["busy"] == true,
+                !edits.is_empty() || !held.is_empty(),
+            )?;
             row["usage"] = json!(registry.usage(&id)?);
             row["cwd"] = json!(session.cwd);
             row["owner"] = json!(owner);
@@ -872,18 +1099,20 @@ pub(super) async fn overview(State(app): State<Arc<App>>) -> ResultJson {
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(native_error)?;
-    let mut workers=Vec::new();
-    let mut ci=BTreeMap::new();
-    for project in projects{
-        for worker in external_mail::roster(&app.runtime,&project).map_err(native_error)?{
+    let mut workers = Vec::new();
+    let mut ci = BTreeMap::new();
+    for project in projects {
+        for worker in external_mail::roster(&app.runtime, &project).map_err(native_error)? {
             workers.push(json!({"project":project,"worker":worker}));
         }
-        if let Ok(file)=fs::File::open(ci_snapshot_path(&app,&project)){
-            let value:Value=serde_json::from_reader(file).map_err(|e|native_error(e.into()))?;
-            ci.insert(project,value);
+        if let Ok(file) = fs::File::open(ci_snapshot_path(&app, &project)) {
+            let value: Value = serde_json::from_reader(file).map_err(|e| native_error(e.into()))?;
+            ci.insert(project, value);
         }
     }
-    Ok(Json(json!({"version":1,"sessions":rows,"hold":operations::held(&app),"workers":workers,"ci":ci})))
+    Ok(Json(
+        json!({"version":1,"sessions":rows,"hold":operations::held(&app),"workers":workers,"ci":ci}),
+    ))
 }
 
 pub(super) async fn send_from_directory(
@@ -918,8 +1147,13 @@ pub(super) async fn send_from_directory(
         return Err(error(StatusCode::NOT_FOUND, "Session unavailable."));
     };
     if from.project_id.is_none()
-        || ((from.project_id != to.project_id || sender.cwd != recipient.cwd) && !registry.worktree_peers(source,target))
-        || [from,to].iter().any(|chat|!data.projects.iter().any(|p|Some(&p.id)==chat.project_id.as_ref()&&!p.archived&&p.backup_folder.is_none()))
+        || ((from.project_id != to.project_id || sender.cwd != recipient.cwd)
+            && !registry.worktree_peers(source, target))
+        || [from, to].iter().any(|chat| {
+            !data.projects.iter().any(|p| {
+                Some(&p.id) == chat.project_id.as_ref() && !p.archived && p.backup_folder.is_none()
+            })
+        })
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -939,18 +1173,42 @@ pub(super) async fn send_from_directory(
     let project = from.project_id.clone();
     drop(data);
     if let Some(parent) = reply_to {
-        if !parent.strip_prefix("peer:").is_some_and(|v|Uuid::parse_str(v).is_ok()) {
+        if !parent
+            .strip_prefix("peer:")
+            .is_some_and(|v| Uuid::parse_str(v).is_ok())
+        {
             return Err(error(StatusCode::BAD_REQUEST, "Invalid reply reference."));
         }
-        let belongs_to_pair = [(source,target),(target,source)].iter().any(|(recipient,sender)|{
-            let Ok(dir)=registry.directory(recipient) else{return false};
-            ["","held"].iter().any(|folder|["json","closed","expired"].iter().any(|ext|{
-                let file=dir.join("mail").join(folder).join(format!("{parent}.{ext}"));
-                fs::File::open(file).ok().and_then(|f|serde_json::from_reader::<_,Value>(f).ok())
-                    .is_some_and(|mail|mail["source"]==*sender && mail["target"]==*recipient && mail["key"]==parent)
-            }))
-        });
-        if !belongs_to_pair { return Err(error(StatusCode::CONFLICT,"This message belongs to a different conversation.")); }
+        let belongs_to_pair =
+            [(source, target), (target, source)]
+                .iter()
+                .any(|(recipient, sender)| {
+                    let Ok(dir) = registry.directory(recipient) else {
+                        return false;
+                    };
+                    ["", "held"].iter().any(|folder| {
+                        ["json", "closed", "expired"].iter().any(|ext| {
+                            let file = dir
+                                .join("mail")
+                                .join(folder)
+                                .join(format!("{parent}.{ext}"));
+                            fs::File::open(file)
+                                .ok()
+                                .and_then(|f| serde_json::from_reader::<_, Value>(f).ok())
+                                .is_some_and(|mail| {
+                                    mail["source"] == *sender
+                                        && mail["target"] == *recipient
+                                        && mail["key"] == parent
+                                })
+                        })
+                    })
+                });
+        if !belongs_to_pair {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "This message belongs to a different conversation.",
+            ));
+        }
     }
     let entries = registry.entries(source).map_err(native_error)?;
     let entry = entries
@@ -959,11 +1217,14 @@ pub(super) async fn send_from_directory(
         .and_then(|e| e["id"].as_str());
     let key = format!("peer:{}", Uuid::new_v4());
     let at = evidence_now();
-    let mut delivery=json!({"reply_to":reply_to,"summary":text.lines().next().unwrap_or("").chars().take(180).collect::<String>(),"assignment":assignment.is_some(),"allow_review_edits":assignment==Some("Build"),"sent_at":at,"expires_at":at+86_400_000,"notify_when_idle":notify,"human_dispatch":true});
-    if assignment==Some("Build") {
-        delivery["authority"]=json!({"root":recipient.cwd,"scope":"reviewed_edits","origin":entry.unwrap_or(&key)});
+    let mut delivery = json!({"reply_to":reply_to,"summary":text.lines().next().unwrap_or("").chars().take(180).collect::<String>(),"assignment":assignment.is_some(),"allow_review_edits":assignment==Some("Build"),"sent_at":at,"expires_at":at+86_400_000,"notify_when_idle":notify,"human_dispatch":true});
+    if assignment == Some("Build") {
+        delivery["authority"] =
+            json!({"root":recipient.cwd,"scope":"reviewed_edits","origin":entry.unwrap_or(&key)});
     }
-    registry.enqueue_with(target,&key,source,entry,text,delivery,false).map_err(native_error)?;
+    registry
+        .enqueue_with(target, &key, source, entry, text, delivery, false)
+        .map_err(native_error)?;
     ledger::append(&app.runtime,&[json!({"at":at,"entity":"session_mail","action":"sent","id":key,"chat":source,"entry":entry,"target":target,"project":project})]).map_err(native_error)?;
     wake_addressed(app, target).await;
     Ok(Json(
@@ -1087,16 +1348,47 @@ mod mail_expiry_tests {
         let sender = registry.create(temp.path()).unwrap();
         let receiver = registry.create(temp.path()).unwrap();
         let key = format!("peer:{}", Uuid::new_v4());
-        registry.enqueue_with(&receiver.id, &key, &sender.id, None, "Question",
-            json!({"expires_at":100}),true).unwrap();
-        assert!(expire_held_letters(&registry,&receiver.id,99).unwrap().is_empty());
-        assert_eq!(expire_held_letters(&registry,&receiver.id,100).unwrap(),[(sender.id.clone(),key.clone())]);
-        assert!(expire_held_letters(&registry,&receiver.id,101).unwrap().is_empty());
-        assert!(registry.directory(&receiver.id).unwrap().join("mail/held").join(format!("{key}.expired")).is_file());
-        let receipt=registry.directory(&sender.id).unwrap().join("mail").join(format!("expired:{key}.json"));
-        let envelope:Value=serde_json::from_reader(fs::File::open(receipt).unwrap()).unwrap();
-        assert_eq!(envelope["source"],receiver.id);
-        assert_eq!(envelope["target"],sender.id);
+        registry
+            .enqueue_with(
+                &receiver.id,
+                &key,
+                &sender.id,
+                None,
+                "Question",
+                json!({"expires_at":100}),
+                true,
+            )
+            .unwrap();
+        assert!(
+            expire_held_letters(&registry, &receiver.id, 99)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            expire_held_letters(&registry, &receiver.id, 100).unwrap(),
+            [(sender.id.clone(), key.clone())]
+        );
+        assert!(
+            expire_held_letters(&registry, &receiver.id, 101)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            registry
+                .directory(&receiver.id)
+                .unwrap()
+                .join("mail/held")
+                .join(format!("{key}.expired"))
+                .is_file()
+        );
+        let receipt = registry
+            .directory(&sender.id)
+            .unwrap()
+            .join("mail")
+            .join(format!("expired:{key}.json"));
+        let envelope: Value = serde_json::from_reader(fs::File::open(receipt).unwrap()).unwrap();
+        assert_eq!(envelope["source"], receiver.id);
+        assert_eq!(envelope["target"], sender.id);
     }
 }
 
@@ -1106,51 +1398,62 @@ mod manager_defect_tests {
 
     #[test]
     fn external_history_is_bound_once_with_native_ids_and_correct_providers() {
-        let mut chat=super::super::new_chat("session".into(),None);
-        let entries=vec![
+        let mut chat = super::super::new_chat("session".into(), None);
+        let entries = vec![
             json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"hello"}}),
             json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","provider":"claude-code-cli","content":[{"type":"text","text":"answer"}]}}),
         ];
-        bind_external_history(&mut chat,&entries);
-        assert_eq!(chat.messages.len(),2);
-        assert_eq!(chat.messages[0].native_entry.as_deref(),Some("u"));
-        assert_eq!(chat.messages[1].native_entry.as_deref(),Some("a"));
-        assert_eq!(chat.messages[1].speaker,"Claude");
-        bind_external_history(&mut chat,&entries);
-        assert_eq!(chat.messages.len(),2);
-        let mut legacy=super::super::new_chat("legacy".into(),None);
-        add_message(&mut legacy,"You","Existing legacy content",None);
-        bind_external_history(&mut legacy,&entries);
-        assert_eq!(legacy.messages.len(),1);
-        assert_eq!(legacy.messages[0].text,"Existing legacy content");
-        let terminal=vec![
+        bind_external_history(&mut chat, &entries);
+        assert_eq!(chat.messages.len(), 2);
+        assert_eq!(chat.messages[0].native_entry.as_deref(), Some("u"));
+        assert_eq!(chat.messages[1].native_entry.as_deref(), Some("a"));
+        assert_eq!(chat.messages[1].speaker, "Claude");
+        bind_external_history(&mut chat, &entries);
+        assert_eq!(chat.messages.len(), 2);
+        let mut legacy = super::super::new_chat("legacy".into(), None);
+        add_message(&mut legacy, "You", "Existing legacy content", None);
+        bind_external_history(&mut legacy, &entries);
+        assert_eq!(legacy.messages.len(), 1);
+        assert_eq!(legacy.messages[0].text, "Existing legacy content");
+        let terminal = vec![
             json!({"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"Existing legacy content"}}),
             json!({"type":"custom","id":"terminal-marker","parentId":"old","customType":"tiller.terminal-turn","data":{"version":1}}),
             json!({"type":"message","id":"terminal-user","parentId":"terminal-marker","message":{"role":"user","content":"Terminal question"}}),
             json!({"type":"message","id":"terminal-answer","parentId":"terminal-user","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"text","text":"Terminal answer"}]}}),
         ];
-        bind_external_history(&mut legacy,&terminal);
-        assert_eq!(legacy.messages.len(),3);
-        assert_eq!(legacy.messages[0].text,"Existing legacy content");
-        assert_eq!(legacy.messages[1].native_entry.as_deref(),Some("terminal-user"));
-        assert_eq!(legacy.messages[2].native_entry.as_deref(),Some("terminal-answer"));
-        bind_external_history(&mut legacy,&terminal);
-        assert_eq!(legacy.messages.len(),3);
+        bind_external_history(&mut legacy, &terminal);
+        assert_eq!(legacy.messages.len(), 3);
+        assert_eq!(legacy.messages[0].text, "Existing legacy content");
+        assert_eq!(
+            legacy.messages[1].native_entry.as_deref(),
+            Some("terminal-user")
+        );
+        assert_eq!(
+            legacy.messages[2].native_entry.as_deref(),
+            Some("terminal-answer")
+        );
+        bind_external_history(&mut legacy, &terminal);
+        assert_eq!(legacy.messages.len(), 3);
     }
     #[test]
     fn failed_assistant_reply_keeps_its_error_in_session_history() {
-        let entry=json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});
-        let row=session_entry_row(&entry,&std::collections::HashMap::new()).unwrap();
-        assert_eq!(row["error"],true);
-        assert_eq!(row["text"],"Model unavailable");
-        let sensitive=json!({"id":"entry","type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"api_key=01234567890123456789","content":[]}});
-        let hidden=session_entry_row(&sensitive,&std::collections::HashMap::new()).unwrap();
-        assert!(!hidden["text"].as_str().unwrap().contains("01234567890123456789"));
+        let entry = json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});
+        let row = session_entry_row(&entry, &std::collections::HashMap::new()).unwrap();
+        assert_eq!(row["error"], true);
+        assert_eq!(row["text"], "Model unavailable");
+        let sensitive = json!({"id":"entry","type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"api_key=01234567890123456789","content":[]}});
+        let hidden = session_entry_row(&sensitive, &std::collections::HashMap::new()).unwrap();
+        assert!(
+            !hidden["text"]
+                .as_str()
+                .unwrap()
+                .contains("01234567890123456789")
+        );
     }
     #[test]
     fn reply_row_preserves_pi_entry_timestamp() {
-        let entry=json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}});
-        let row=session_entry_row(&entry,&std::collections::HashMap::new()).unwrap();
-        assert_eq!(row["at"],"2026-12-07T23:14:00Z");
+        let entry = json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}});
+        let row = session_entry_row(&entry, &std::collections::HashMap::new()).unwrap();
+        assert_eq!(row["at"], "2026-12-07T23:14:00Z");
     }
 }
