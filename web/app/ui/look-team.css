@@ -28,6 +28,7 @@
      being drawn over the Manager column (WebKitGTK overlay scrollbars). */ width: 8px; height: 8px; }
 .c-lanes::-webkit-scrollbar-thumb { /* shown only while the pointer is over the columns, as the prototype's thin bars stay out of sight */ background: transparent; border-radius: 4px; }
 .c-lanes:hover::-webkit-scrollbar-thumb { background: var(--line-strong); }
+.c-lanes::-webkit-scrollbar-thumb:horizontal { /* Show that clipped lanes can be reached when the board overflows. */ background: var(--ink-3); }
 .c-lanes::-webkit-scrollbar-track { background: transparent; }
 .c-lane { flex: 1 1 196px; min-width: 196px; max-width: 320px; background: var(--surface); border: 0; border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .c-lane-mgr { flex: 0 0 290px; max-width: none; background: color-mix(in srgb, var(--teal) 6%, var(--surface)); }

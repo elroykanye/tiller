@@ -273,6 +273,11 @@ describe('the board columns (run 4 frame 102: the overlay scrollbar covered the 
   });
 });
 
+it('shows the board’s horizontal scrollbar when the pointer is outside the lanes', () => {
+  const thumb = ruleFor(css('look-team.css'), '.c-lanes::-webkit-scrollbar-thumb:horizontal');
+  expect(thumb).toMatch(/background:\s*var\(--ink-3\)/);
+});
+
 describe('Settings controls (run 4 item 6, frame 084)', () => {
   const look = () => css('look.css');
   it('draws every select (Settings, lane panel, research desk) at the 28px control height, not the taller native GTK box', () => {
