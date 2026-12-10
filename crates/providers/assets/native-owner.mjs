@@ -252,7 +252,10 @@ export default function nativeOwner(pi) {
         const current=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full},'verify-root:'+event.toolCallId);
         if(current.root?.id!==grant.id||!currentRootGrant(grant))return {block:true,reason:'The folder grant changed during review.'};
       }
-      if(before!==stamp(writeRoot,full))return {block:true,reason:'The file changed during review. Request approval again.'};
+      if(before!==stamp(writeRoot,full)){
+        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id,reason:'changed',path:payload.path});
+        return {block:true,reason:'The file changed during review. Request approval again.'};
+      }
       expected.set(event.toolCallId,effect);
     }
     } catch (error) {

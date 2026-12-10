@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -71,4 +71,43 @@ test('an assignment requires edit approval even in a direct-edit owner',async t=
   assert.equal(entries[0].data.reason,'interrupted');
   assert.equal(entries[0].data.path,'index.html');
   assert.deepEqual(await readdir(project),[]);
+
+  const approvals=join(dir,'approvals');
+  const gate=hooks.at(-1);
+  const answer=async ({approved,changed,stale=false})=>{
+    const ctl=new AbortController();
+    const operation=gate({toolName:'write',toolCallId:'next-write',input:{path:'index.html',content:'Approved bytes'}},
+      {signal:ctl.signal,sessionManager:{getSessionId:()=>'fixture',getLeafId:()=>'entry'}});
+    try{
+      let pending;
+      for(let attempt=0;attempt<100&&!pending;attempt++){
+        pending=(await readdir(approvals)).find(name=>name.endsWith('.pending.json'));
+        if(!pending)await new Promise(resolve=>setTimeout(resolve,20));
+      }
+      assert.ok(pending,'the native worker published an approval');
+      const payload=JSON.parse(await readFile(join(approvals,pending),'utf8'));
+      if(changed)await writeFile(join(project,'index.html'),'newer bytes');
+      const file=join(approvals,payload.id+'.answer.json');
+      await writeFile(file+'.tmp',JSON.stringify({approved,session:payload.session,entry:payload.entry,epoch:stale?'prior-writer':payload.epoch,at:Date.now()}));
+      await rename(file+'.tmp',file);
+      const outcome=await operation;
+      return {outcome,decision:payload.id};
+    }finally{ctl.abort();}
+  };
+
+  await writeFile(join(project,'index.html'),'original bytes');
+  const deny=await answer({approved:false});
+  assert.deepEqual(deny.outcome,{block:true,reason:'Edit was denied. The file was left unchanged.'});
+  assert.deepEqual(entries.at(-1).data,{tool:'write',call:'next-write',decision:deny.decision,reason:'denied',path:'index.html'});
+  assert.equal(await readFile(join(project,'index.html'),'utf8'),'original bytes');
+
+  const stale=await answer({approved:true,stale:true});
+  assert.equal(stale.outcome.block,true);
+  assert.equal(await readFile(join(project,'index.html'),'utf8'),'original bytes');
+
+  const changed=await answer({approved:true,changed:true});
+  assert.equal(changed.outcome.reason,'The file changed during review. Request approval again.');
+  assert.equal(await readFile(join(project,'index.html'),'utf8'),'newer bytes');
+  assert.deepEqual(entries.at(-1).data,{tool:'write',call:'next-write',decision:changed.decision,reason:'changed',path:'index.html'});
+
 });
