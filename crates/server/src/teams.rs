@@ -3056,6 +3056,12 @@ pub(super) async fn native(
                 .ok_or("Invalid stream ID")?;
             let sequence = args["sequence"].as_u64().ok_or("Invalid stream sequence")?;
             let text = args["text"].as_str().ok_or("Missing stream text")?;
+            // The Manager's answer to the operator's own letter stays in the Manager's chat; team_reply keeps the
+            // settled reply out of the channel, so its stream must stay out too, or the operator sees it appear there
+            // and vanish when the turn ends.
+            if !post_manager_reply(binding.lane.is_none(), active_delivery) {
+                return Ok(json!({"accepted":true}));
+            }
             app.team_streams.publish(
                 &binding.project,
                 &binding.team,
@@ -4562,6 +4568,78 @@ mod manager_defect_tests {
         let mail = json!({"details":{"key":"peer:mail","source":build}});
         assert!(!plan_answers_request(&after, Some(&mail)));
         assert!(!plan_answers_request(&after, None));
+    }
+
+    /// The gate tests' flake, 9 and 10 Dec: the Manager's answer to the operator's own letter showed up in the team
+    /// channel. The settled reply was kept out, but its live stream was published there until the turn ended
+    /// (captured row: id "live:…", streaming true, text "Hello from manager.").
+    #[tokio::test]
+    async fn manager_stream_answering_the_operator_letter_stays_out_of_the_channel() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let (project, team_id) = (
+            "7e0aa639-d6ee-4b56-b9bd-31a36e8b7240",
+            "3853ae9e-1f01-4407-b321-1026b4a1594d",
+        );
+        let teams = app.runtime.join("teams");
+        Store::open(&teams).unwrap();
+        let team = json!({"id":team_id,"projectId":project,"name":"Team","state":"active","planGeneration":1,"planningStopped":false,
+            "plan":null,"source":{"kind":"conversation"},"tasks":[],"inbox":[],"channel":[],"jobs":[],"removedLanes":[],"revision":1,
+            "rules":tiller_teams::Rules::default(),"limits":{"exhaustion":"pause","timezone":"UTC"},"budget":{"used":0,"limit":100000},
+            "manager":{"id":team_id,"status":"idle","entryId":null,"model":{"provider":"openai-codex","id":"gpt"}},"lanes":[]});
+        rusqlite::Connection::open(teams.join("teams-v1.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()],
+            )
+            .unwrap();
+        let session = app.engine.native_registry().directory(team_id).unwrap();
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("team-binding.json"),
+            json!({"project":project,"team":team_id,"lane":null}).to_string(),
+        )
+        .unwrap();
+        let letter = json!({"type":"custom_message","customType":"tiller.delivery",
+            "details":{"key":"team-letter-42faeaa8-a868-4163-a6e4-7bf265ac44e0","source":"human"}});
+        let stream = |id: &str| json!({"streamId":id,"sequence":1,"text":"Hello from manager."});
+        let private = "d0e8c074-d64a-404d-84bb-78482e9a82df";
+        native(
+            app,
+            team_id,
+            "247b707c",
+            "team_stream",
+            &stream(private),
+            "stream-private",
+            "epoch",
+            Some(&letter),
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.team_streams.channel(project, team_id).is_empty(),
+            "the Manager's answer to the operator streamed into the team channel: {:?}",
+            app.team_streams.channel(project, team_id)
+        );
+        // A Manager turn that is not answering the operator still streams to the channel.
+        let public = "5b0f3a6e-8c1d-4e2f-9a7b-1c2d3e4f5a6b";
+        native(
+            app,
+            team_id,
+            "247b707c",
+            "team_stream",
+            &stream(public),
+            "stream-public",
+            "epoch",
+            None,
+        )
+        .await
+        .unwrap();
+        let channel = app.team_streams.channel(project, team_id);
+        assert_eq!(channel.len(), 1, "{channel:?}");
+        assert_eq!(channel[0]["text"], "Hello from manager.");
     }
 
     #[test]
