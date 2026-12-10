@@ -42,8 +42,8 @@ const display = await new Promise((ok, no) => {
   let buf = ''; const t = setTimeout(() => no(new Error('Xvfb did not start')), 10000);
   xvfb.stdio[3].on('data', (d) => { buf += d; if (buf.includes('\n')) { clearTimeout(t); ok(`:${buf.trim()}`); } });
 });
-const measure = (win, frame) => new Promise((ok) => {
-  const args = [join(import.meta.dirname, 'board-layout-webkit.py'), base, String(win), '860', ...(frame ? [frame] : [])];
+const measure = (win, frame, then) => new Promise((ok) => {
+  const args = [join(import.meta.dirname, 'board-layout-webkit.py'), base, String(win), '860', frame ?? '', ...(then ? [String(then)] : [])];
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, DISPLAY: display, GDK_BACKEND: 'x11', NO_AT_BRIDGE: '1',
     WEBKIT_DISABLE_DMABUF_RENDERER: '1', XDG_RUNTIME_DIR: mkdtempSync(join(tmpdir(), 'board-layout-run-')) };
   const p = spawn('python3', args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -59,6 +59,11 @@ try {
     if (!ok) failed += 1;
     console.log(`${ok ? 'PASS' : 'FAIL'} window ${win} (WebKitGTK, display ${display}): ${JSON.stringify(m)}`);
   }
+  // The channel keeps its newest letter in view when the window narrows (10 Dec: older entries after 1360 -> 900).
+  const r = await measure(1360, framesDir ? join(framesDir, 'board-resized-1360-to-900.png') : null, 900);
+  const kept = !r.error && r.window === 900 && r.before?.channelScrolls && r.before.channelGap < 8 && r.channelGap < 8;
+  if (!kept) failed += 1;
+  console.log(`${kept ? 'PASS' : 'FAIL'} channel after 1360 -> 900: gap before ${r.before?.channelGap}, after ${r.channelGap} (window ${r.window}${r.error ? `, ${r.error}` : ''})`);
 } finally {
   server.close();
   xvfb.kill();

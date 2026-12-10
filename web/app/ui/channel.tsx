@@ -142,9 +142,14 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   useEffect(() => {
     const b = box.current;
     if (!b || typeof MutationObserver === 'undefined') return;
-    const follow = new MutationObserver(() => { if (stick.current) b.scrollTop = b.scrollHeight; });
+    const toEnd = () => { if (stick.current) b.scrollTop = b.scrollHeight; };
+    const follow = new MutationObserver(toEnd);
     follow.observe(b, { childList: true, subtree: true, characterData: true });
-    return () => follow.disconnect();
+    // A resize reflows the letters, so the list grows while its position stays: at 900 px it showed older entries (10 Dec).
+    // WebKitGTK has no scroll anchoring to make up for it, so the channel follows its own size too.
+    const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(toEnd);
+    sized?.observe(b);
+    return () => { follow.disconnect(); sized?.disconnect(); };
   }, [min]);
 
   const send = () => {

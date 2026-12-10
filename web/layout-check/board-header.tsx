@@ -20,7 +20,10 @@ live.managerModel = { ...live.managerModel, id: 'haiku' };
 live.lanes = live.lanes.slice(0, 2).map((l, i) => ({ ...l, name: i ? 'Review' : 'Build' }));
 live.inbox = [];
 // The live Manager letter that ended in a tool call written as text (team store, 10 Dec 13:04:54Z).
-live.channel = [...live.channel, { id: 'live-invoke', from: 'manager', to: 'team', at: '2026-12-10T14:04:54+01:00', taskId: null, entryId: null,
+// Enough earlier letters that the channel scrolls, so a resize can lose the newest one (10 Dec at 900 px).
+const earlier = Array.from({ length: 10 }, (_, i) => ({ id: `earlier-${i}`, from: 'manager', to: 'team', at: '2026-12-10T13:0' + i + ':00+01:00',
+  taskId: null, entryId: null, text: `Check ${i + 1}: Build is on its task and Review is waiting for the handover; nothing needs you yet.` }));
+live.channel = [...live.channel, ...earlier, { id: 'live-invoke', from: 'manager', to: 'team', at: '2026-12-10T14:04:54+01:00', taskId: null, entryId: null,
   text: 'The Review lane reports PASS, but its task still shows `running` in the last status I read. I\'ll check the current state before reporting.\n\n\n<invoke_tool name="team_status">\n</invoke>' }];
 snapshot.pendingEdits = [];
 const team = { teams: snapshot.teams, templates: snapshot.templates, models: [] };
@@ -56,6 +59,9 @@ const openBoard = () => (document.querySelector('[aria-label="Board: manager and
       const el = document.querySelector(sel);
       return [sel, el ? Math.round(el.getBoundingClientRect().width) : null];
     })),
+    channelGap: (() => { const c = document.querySelector('.c-msgs') as HTMLElement | null;
+      return c ? Math.round(c.scrollHeight - c.scrollTop - c.clientHeight) : null; })(),
+    channelScrolls: (() => { const c = document.querySelector('.c-msgs') as HTMLElement | null; return c ? c.scrollHeight > c.clientHeight : null; })(),
     chipWidths: [...document.querySelectorAll('.c-chips > .c-chip')].map((el) => Math.round(el.getBoundingClientRect().width)),
   };
 };

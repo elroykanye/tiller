@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure the Board header harness (web/layout-check) in WebKitGTK, the engine the desktop app renders with (wry).
 
-Usage: board-layout-webkit.py <url> <width> <height> [frame.png]
+Usage: board-layout-webkit.py <url> <width> <height> [frame.png] [then-width]
+With then-width, the window is resized to it after the first reading and read again (the result has "before").
 Run it on a private X display (scripts/check-board-layout.mjs starts one); it never touches the person's screen.
 Prints one JSON line: the harness's measurements, or {"error": ...}.
 """
@@ -15,7 +16,8 @@ gi.require_version('WebKit2', '4.1')
 from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
 url, width, height = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-frame = sys.argv[4] if len(sys.argv) > 4 else None
+frame = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
+then = int(sys.argv[5]) if len(sys.argv) > 5 else None
 result = {'error': 'timed out'}
 
 win = Gtk.OffscreenWindow()
@@ -34,8 +36,19 @@ tries = {'n': 0}
 
 
 def finish(value):
-    global result
-    result = value
+    global result, then
+    if then:
+        # Narrow the window as a person does, then read again once the layout settles.
+        result = {'before': value}
+        win.set_default_size(then, height)
+        view.set_size_request(then, height)
+        win.resize(then, height)
+        view.queue_resize()
+        then = None
+        tries.pop('last', None)
+        GLib.timeout_add(300, poll)
+        return
+    result = {**value, 'before': result['before']} if 'before' in result else value
     if frame:
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.NONE, None, saved)
     else:
