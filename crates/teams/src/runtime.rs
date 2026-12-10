@@ -1557,6 +1557,65 @@ mod fallback_tests {
     }
 
     #[test]
+    fn resume_requeues_only_the_assignment_interrupted_by_stop_all() {
+        let mut team = json!({
+            "id":"team","state":"active","plan":{"approved":true},"source":{"kind":"goal"},
+            "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":1000},
+            "rules":Rules::default(),"inbox":[],"channel":[],
+            "lanes":[
+              {"id":"build","state":"running","taskId":"build-task","budget":{"used":0,"limit":1000},"session":{"id":"build-pi"}},
+              {"id":"review","state":"stopped","budget":{"used":0,"limit":1000},"session":{"id":"review-pi"}}
+            ],
+            "tasks":[
+              {"id":"build-task","state":"running","laneId":"build","claim":"original-claim"},
+              {"id":"old-review","state":"stopped","laneId":"review"}
+            ]
+        });
+        crate::commands::apply(&mut team, &json!({"kind":"stop_team"}), 0, "now").unwrap();
+        assert_eq!(team["state"], "stopped");
+        assert_eq!(team["lanes"][0]["stopRequested"], "immediate");
+        let resume = json!({"kind":"resume_team"});
+        assert!(crate::commands::apply(&mut team, &resume, 0, "now").is_err());
+        apply(
+            &mut team,
+            RuntimeEvent::Settled {
+                lane_id: "build".into(),
+                task_id: "build-task".into(),
+                session_id: "build-pi".into(),
+                entry_id: "checkpoint".into(),
+                claim: "original-claim".into(),
+                outcome: Outcome::Interrupted,
+                summary: "Stopped in the middle of Build".into(),
+                commit: None,
+                gate_failure: None,
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "stopped");
+        crate::commands::apply(&mut team, &resume, 0, "now").expect("a stopped team can resume");
+        assert_eq!(team["state"], "active");
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        assert_eq!(team["tasks"][0]["checkpoint"]["entryId"], "checkpoint");
+        assert_eq!(team["tasks"][1]["state"], "stopped");
+        assert_eq!(team["lanes"][1]["state"], "stopped");
+        apply(
+            &mut team,
+            RuntimeEvent::Claim {
+                lane_id: "build".into(),
+                task_id: "build-task".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "running");
+        assert_ne!(team["tasks"][0]["claim"], "original-claim");
+        assert_eq!(team["lanes"][0]["session"]["id"], "build-pi");
+    }
+
+    #[test]
     fn crash_recovery_preserves_session_and_has_a_bounded_claim() {
         let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},"budget":{},"channel":[],"inbox":[],
             "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{}}],

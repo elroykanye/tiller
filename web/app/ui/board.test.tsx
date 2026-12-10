@@ -40,6 +40,17 @@ describe('TeamBoard header', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Resume all' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_team' });
   });
+  it('offers Resume all after Stop every lane and waits for stopping lanes', async () => {
+    const stopped = team();
+    stopped.state = 'stopped';
+    stopped.lanes[0].state = 'pausing';
+    const {props, rerender} = setup({team: stopped});
+    expect(screen.getByRole('button', {name: 'Stopping lanes…'})).toBeDisabled();
+    const ready = {...stopped, lanes: stopped.lanes.map(lane => ({...lane, state: 'stopped' as const}))};
+    rerender(<TeamBoard {...props} team={ready} />);
+    await userEvent.click(screen.getByRole('button', {name: 'Resume all'}));
+    expect(props.dispatch).toHaveBeenLastCalledWith({kind: 'resume_team'});
+  });
   it('Hand over, Team settings and New team reach their handlers', async () => {
     const { props } = setup();
     await userEvent.click(screen.getByRole('button', { name: 'Hand over' }));

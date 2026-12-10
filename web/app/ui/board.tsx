@@ -115,7 +115,8 @@ export function TeamBoard(props: TeamBoardProps) {
   const edits = pendingEdits.filter((e) => e.teamId === team.id);
   const needs = teamDecisions(team, pendingEdits).length;
   const mst = teamManagerState(team);
-  const paused = team.state === 'paused';
+  const canResume = team.state === 'paused' || team.state === 'stopped';
+  const stopping = team.state === 'stopped' && team.lanes.some((lane) => lane.state === 'pausing');
   const backlog = team.tasks.filter((t) => t.state === 'backlog');
   const providers = [...new Set(team.lanes.flatMap((l) => ('provider' in l.model ? [l.model.provider] : [])))];
   const messageLane = (l: Lane) => {
@@ -321,8 +322,8 @@ export function TeamBoard(props: TeamBoardProps) {
             <span className="c-chip"><Budget b={team.budget} label="team budget today" className="c-team-bud" /></span>
           </div></div>
           <div className="c-team-btns">
-            <Button variant="default" type="button" onClick={() => dispatch({ kind: paused ? 'resume_team' : 'pause_team' })}>
-              {paused ? <><Icon name="play" /> Resume all</> : 'Pause all'}</Button>
+            <Button variant="default" type="button" disabled={stopping} onClick={() => dispatch({ kind: canResume ? 'resume_team' : 'pause_team' })}>
+              {stopping ? 'Stopping lanes…' : canResume ? <><Icon name="play" /> Resume all</> : 'Pause all'}</Button>
             <Button variant="default" type="button" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</Button>
             <Button variant="filled" type="button" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</Button>
             <Button variant="default" type="button" data-tip="Team settings: lanes, who decides, limits" aria-label="Team settings" onClick={onTeamSettings}><Icon name="sliders" /> <span className="c-tbtn-label">Team settings</span></Button>

@@ -435,14 +435,19 @@ pub(crate) fn apply(
                     resume(l)?;
                 }
                 _ => {
+                    l["beforeTeamStop"] = Value::Null;
                     request_stop(l, kind == "handover_lane");
                 }
             }
             Ok(("lane", key.into()))
         }
         "pause_team" | "resume_team" | "stop_team" | "stop_provider" | "handover_team" => {
+            if kind == "resume_team" && team["state"] == "stopped" {
+                resume_stopped_team(team)?;
+                return Ok(("team", tid));
+            }
             if kind == "resume_team" && team["state"] != "paused" {
-                return Err(conflict("Only a paused team can resume"));
+                return Err(conflict("Only a paused or stopped team can resume"));
             }
             if kind == "pause_team"
                 && !matches!(
@@ -454,6 +459,14 @@ pub(crate) fn apply(
             }
             if kind == "pause_team" {
                 team["beforePause"] = team["state"].clone();
+            }
+            let stopping_team = kind == "stop_team" && team["state"] != "stopped";
+            if stopping_team {
+                team["beforeStop"] = if team["state"] == "paused" {
+                    team["beforePause"].clone()
+                } else {
+                    team["state"].clone()
+                };
             }
 
             let provider = if kind == "stop_provider" {
@@ -491,7 +504,23 @@ pub(crate) fn apply(
                             l["teamPause"] = Value::Null;
                         }
                     }
-                    _ => request_stop(l, kind == "handover_team"),
+                    "stop_team" => {
+                        if stopping_team
+                            && l["stopRequested"].is_null()
+                            && (l["teamPause"] == true
+                                || matches!(
+                                    l["state"].as_str(),
+                                    Some("idle" | "queued" | "running")
+                                ))
+                        {
+                            l["beforeTeamStop"] = json!({"taskId":l["taskId"]});
+                        }
+                        request_stop(l, false);
+                    }
+                    _ => {
+                        l["beforeTeamStop"] = Value::Null;
+                        request_stop(l, kind == "handover_team");
+                    }
                 }
             }
             match kind {
@@ -889,6 +918,46 @@ pub(crate) fn apply(
         _ => Err(invalid("Unknown team command")),
     }
 }
+fn resume_stopped_team(team: &mut Value) -> Result<()> {
+    let lanes = team["lanes"].as_array_mut().unwrap();
+    if lanes.iter().any(|lane| lane["stopRequested"].is_string()) {
+        return Err(conflict("Wait for the lanes to stop before resuming"));
+    }
+    let mut interrupted = std::collections::HashSet::new();
+    for lane in lanes {
+        let before = lane["beforeTeamStop"].take();
+        if before.is_object() && lane["state"] == "stopped" {
+            lane["state"] = json!("idle");
+            lane["teamPause"] = Value::Null;
+            if let Some(task) = before["taskId"].as_str() {
+                interrupted.insert(task.to_owned());
+            }
+        }
+    }
+    for task in team["tasks"].as_array_mut().unwrap() {
+        if task["state"] == "stopped"
+            && task["waitingForDecision"] != true
+            && task["id"]
+                .as_str()
+                .is_some_and(|id| interrupted.contains(id))
+        {
+            task["state"] = json!("queued");
+            task["progress"] = json!("Queued to continue after stopping");
+        }
+    }
+    let previous = team["beforeStop"].take();
+    team["state"] = match previous.as_str() {
+        Some(state @ ("active" | "planning" | "awaiting_approval")) => json!(state),
+        _ if team["plan"]["approved"] == false => json!("awaiting_approval"),
+        _ if team["plan"]["approved"] == true || team["source"]["kind"] == "conversation" => {
+            json!("active")
+        }
+        _ => json!("planning"),
+    };
+    team["beforePause"] = Value::Null;
+    Ok(())
+}
+
 fn request_stop(l: &mut Value, handover: bool) {
     if has_work(l) {
         l["stopRequested"] = json!(if handover { "handover" } else { "immediate" });
