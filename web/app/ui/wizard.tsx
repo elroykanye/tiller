@@ -256,19 +256,23 @@ export function TeamWizard(props: TeamWizardProps) {
       </>);
       case 2: return (<>
         <h3>Lanes</h3><p>Each lane is its own agent session with its own model, worktree and permissions.</p>
-        <table className="c-lt"><thead><tr><th style={{ width: '17%' }}>Name</th><th style={{ width: '18%' }}>Model</th><th>What it owns</th><th style={{ width: '16%' }}>Runs in</th><th style={{ width: '17%' }}>Permissions</th><th style={{ width: 30 }} /></tr></thead>
-          <tbody>{w.lanes.map((l, n) => (
-            <tr key={l.id ?? `new-${n}`}>
-              <td><input className="c-field" aria-label="Lane name" value={l.name} onChange={(e) => upLane(n, { name: e.target.value })} /></td>
-              <td>{modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', true)}</td>
-              <td><input className="c-field" aria-label="What it owns" placeholder="repos, folders, labels" value={l.scope} onChange={(e) => upLane(n, { scope: e.target.value })} /></td>
-              <td><select className="c-field" aria-label="Runs in" value={l.environment} onChange={(e) => upLane(n, { environment: e.target.value as LaneSpec['environment'] })}>
-                {ENVS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></td>
-              <td><select className="c-field" aria-label="Permissions" value={l.mode} onChange={(e) => upLane(n, { mode: e.target.value as LaneSpec['mode'] })}>
-                {MODES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></td>
-              <td><button type="button" className="c-ib" aria-label={`Remove ${l.name}`} onClick={() => setW((x) => ({ ...x, lanes: x.lanes.filter((_, i) => i !== n) }))}><Icon name="x" /></button></td>
-            </tr>
-          ))}</tbody></table>
+        {w.lanes.map((l, n) => (
+          <fieldset className="c-wz-lane" key={l.id ?? `new-${n}`} aria-label={l.name.trim() || `Lane ${n + 1}`}>
+            <label><span className="c-label">Name</span>
+              <input className="c-field" aria-label="Lane name" value={l.name} onChange={(e) => upLane(n, { name: e.target.value })} /></label>
+            <label className="c-wz-lane-scope"><span className="c-label">What it owns</span>
+              <input className="c-field" aria-label="What it owns" placeholder="repos, folders, labels" value={l.scope} onChange={(e) => upLane(n, { scope: e.target.value })} /></label>
+            <button type="button" className="c-ib" aria-label={`Remove ${l.name}`} onClick={() => setW((x) => ({ ...x, lanes: x.lanes.filter((_, i) => i !== n) }))}><Icon name="x" /></button>
+            <label><span className="c-label">Model</span>
+              {modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', true)}</label>
+            <label><span className="c-label">Runs in</span>
+              <select className="c-field" aria-label="Runs in" value={l.environment} onChange={(e) => upLane(n, { environment: e.target.value as LaneSpec['environment'] })}>
+                {ENVS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+            <label><span className="c-label">Permissions</span>
+              <select className="c-field" aria-label="Permissions" value={l.mode} onChange={(e) => upLane(n, { mode: e.target.value as LaneSpec['mode'] })}>
+                {MODES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+          </fieldset>
+        ))}
         {!w.lanes.length && <div className="c-lnote">No lanes yet. The manager can plan, but nothing runs until you add one.</div>}
         <Button variant="default" type="button" style={{ marginTop: 10 }} onClick={addLane}><Icon name="plus" /> Add lane</Button>
       </>);

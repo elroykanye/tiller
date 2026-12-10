@@ -95,6 +95,34 @@ async function teamsWalk() {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return el.options[index].value;
   };
+  // Closed selects must show the choice alongside the chevron at each supported width.
+  const laneChoices = [...wizard.querySelectorAll('select[aria-label="Model"], select[aria-label="Runs in"], select[aria-label="Permissions"]')];
+  if (laneChoices.length !== 9) throw Error('The lanes do not show all their model, environment and permissions choices');
+  const reviewModel = wizard.querySelectorAll('select[aria-label="Model"]')[1];
+  const originalModel = reviewModel.selectedIndex;
+  pick(reviewModel, [...reviewModel.options].findIndex(option => option.value === 'opposite'));
+  const measure = document.createElement('canvas').getContext('2d');
+  const clipped = [];
+  for (const [width, height] of [[1360, 860], [900, 860], [1920, 1080]]) {
+    window.ipc.postMessage(`RESIZE ${width} ${height}`);
+    await walkWait(() => innerWidth === width && innerHeight === height, `The lanes window did not resize to ${width}×${height}`);
+    await frame(`c4-lane-labels-${width}`);
+    for (const select of laneChoices) {
+      const selected = select.selectedOptions[0]?.label;
+      if (!selected) throw Error(`No value selected for ${select.getAttribute('aria-label')}`);
+      const style = getComputedStyle(select);
+      measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const reserved = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+        .reduce((total, size) => total + Number.parseFloat(size), 0);
+      const available = select.getBoundingClientRect().width - reserved;
+      const required = measure.measureText(selected).width;
+      if (required > available + 0.5) clipped.push(`${width}px ${select.getAttribute('aria-label')} “${selected}” needs ${required.toFixed(1)}px, has ${available.toFixed(1)}px`);
+    }
+  }
+  if (clipped.length) throw Error(`Lane selections are clipped: ${[...new Set(clipped)].join('; ')}`);
+  window.ipc.postMessage('RESIZE 1360 860');
+  await walkWait(() => innerWidth === 1360 && innerHeight === 860, 'The lanes window did not return to 1360×860');
+  pick(reviewModel, originalModel);
   let names = wizard.querySelectorAll('input[aria-label="Lane name"]');
   walkSet(names[0], 'Builder');
   walkSet(names[1], 'Checker');

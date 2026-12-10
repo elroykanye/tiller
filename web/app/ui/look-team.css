@@ -160,9 +160,17 @@ button.c-lname:hover { color: var(--teal); }
 .c-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .c-pills span { font-size: 11px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 1px 6px; color: var(--ink-3); }
 .c-pills span[data-manager='true'] { border-color: color-mix(in srgb, var(--teal) 45%, var(--line)); color: var(--teal); }
-.c-lt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.c-lt th { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); font-weight: 500; text-align: left; padding: 0 6px 6px; }
-.c-lt td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+.c-wz-lane { /* Keep each lane together and give its model and settings a full row. */ display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.1fr) 28px;
+  gap: 10px; align-items: end; min-width: 0; margin: 0; padding: 12px 0;
+  border: 0; border-top: 1px solid var(--line); }
+.c-wz-lane > label { min-width: 0; }
+.c-wz-lane-scope { grid-column: span 2; }
+@media (max-width: 720px) {
+  .c-wz-lane { grid-template-columns: minmax(0, 1fr) 28px; }
+  .c-wz-lane > label { grid-column: 1; }
+  .c-wz-lane > .c-ib { grid-column: 2; grid-row: 1; }
+}
 .c-au, .c-au tbody { /* Who decides (prototype .au). Rows are grids, not table rows: the desktop's table layout rounds each row to
   a whole pixel (51 against the prototype's 51.4), which drifts the rows down the list. */ display: block; width: 100%; }
 .c-au tr { display: grid; grid-template-columns: minmax(0, 1fr) 244px; border-top: 1px solid var(--line); }
