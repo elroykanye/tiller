@@ -1070,6 +1070,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
               {(taskWhere === 'solo' || !shownTeam) && <>
                 <ModelPicker models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pick} onPick={setTaskPick} />
+                {pick && team?.modelsProblem && <p className="c-meta" role="note">{team.modelsProblem}</p>}
                 <Segmented label="Permissions" value={chatMode} onChange={setChatMode} options={CHAT_MODES} disabled={!routes.chatModes}
                   describedBy={routes.chatModes ? undefined : 'c-nt-mode-why'} />
                 {!routes.chatModes && <p id="c-nt-mode-why" className="c-meta">The engine does not take a task&apos;s mode yet, so it runs as your project is set up.</p>}
@@ -1108,7 +1109,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
 
       {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
         <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
-          templates={team.templates} models={team.models} onClose={() => setOverlay(null)}
+          templates={team.templates} models={team.models} modelsProblem={team.modelsProblem} onClose={() => setOverlay(null)}
           dispatch={sendTeam(overlay === 'newteam' ? null : shownTeam?.id ?? null)} />
       )}
 

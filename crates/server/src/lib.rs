@@ -563,9 +563,15 @@ async fn get_chat_model_target(
             let fallback = configured
                 .as_ref()
                 .filter(|requested| selected.as_ref() != Some(*requested));
+            let unavailable = selected.is_none().then(|| {
+                catalog
+                    .claude_problem
+                    .filter(|_| provider == "Claude")
+                    .unwrap_or("Pi has no available model for this provider.")
+            });
             Ok(Json(
                 json!({"model":selected,"requested_model":configured,"fallback_from":fallback,
-                "catalog_context":context,"unavailable_reason":if selected.is_none(){Some("Pi has no available model for this provider.")}else{None}}),
+                "catalog_context":context,"unavailable_reason":unavailable}),
             ))
         }
         Err(reason) => Ok(Json(
@@ -2036,6 +2042,11 @@ async fn validate_pi_model(
         .await
         .map_err(|reason| error(StatusCode::SERVICE_UNAVAILABLE, reason))?;
     let namespace = provider_namespace(provider);
+    if namespace == "claude-code-cli"
+        && let Some(problem) = catalog.claude_problem
+    {
+        return Err(error(StatusCode::CONFLICT, problem));
+    }
     if !catalog
         .available
         .iter()

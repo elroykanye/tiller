@@ -863,3 +863,93 @@ export default pi => {
     assert_eq!(count_warm_requests(), requests_when_stopped);
     job.abort();
 }
+
+/// Use a subprocess so the missing installation cannot change other tests' HOME or PATH.
+#[tokio::test]
+async fn missing_claude_installation_is_unavailable_before_a_turn() {
+    const CHILD: &str = "TILLER_TEST_MISSING_CLAUDE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let no_cli = home.path().join("nonexistent-claude");
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "missing_claude_installation_is_unavailable_before_a_turn",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("WORKBENCH_CLAUDE", no_cli)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "isolated missing Claude test failed:\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        return;
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let runner = Runner::open_with_pi(
+        state.path(),
+        ORIGIN.into(),
+        Some(install_pi(state.path()).unwrap()),
+    )
+    .unwrap();
+    let (status, models) = call(&runner.router(), "/api/settings/pi/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(
+        models["claude"],
+        json!([]),
+        "the desktop offers Claude aliases even though it cannot launch Claude Code"
+    );
+    assert!(
+        models["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["provider"] != "claude-code-cli"),
+        "the unified model picker still exposes the missing provider"
+    );
+    assert!(
+        models["claude_problem"]
+            .as_str()
+            .is_some_and(|problem| problem.contains("Install Claude Code")),
+        "{models}"
+    );
+
+    let project = tempfile::tempdir().unwrap();
+    let router = runner.router();
+    let (status, registered) = call(
+        &router,
+        "/api/projects",
+        Some(json!({"path": project.path()})),
+    )
+    .await;
+    assert!(status.is_success(), "{registered}");
+    let id = registered["id"].as_str().unwrap();
+    let teams = format!("/api/v1/projects/{id}/teams");
+    let (status, board) = call(&router, &teams, None).await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    let mut spec = board["templates"][0]["spec"].clone();
+    spec["managerModel"] = json!({"provider":"claude-code-cli","id":"haiku"});
+    spec["source"] = json!({"kind":"goal","text":"Write a README."});
+    spec["limits"]["dailyTokens"] = json!(500_000);
+    spec["lanes"] = json!([]);
+    let (status, rejected) = call(
+        &router,
+        &format!("{teams}/commands"),
+        Some(
+            json!({"requestId":"missing-manager","teamId":null,"revision":null,
+            "command":{"kind":"create","spec":spec}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+    assert_eq!(rejected["error"], models["claude_problem"]);
+    let (_, board) = call(&router, &teams, None).await;
+    assert_eq!(board["teams"], json!([]));
+}

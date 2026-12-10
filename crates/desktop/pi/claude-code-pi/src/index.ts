@@ -1225,6 +1225,7 @@ function statusLines(status?: CliStatus): string[] {
 }
 
 export default function claudeCodePiExtension(pi: ExtensionAPI) {
+  if (process.env.TILLER_SKIP_CLAUDE_REGISTRATION === "1") return;
   registeredModels = configuredModels(process.env.CLAUDE_CODE_PI_MODELS);
   registerClaudeProvider(pi);
 

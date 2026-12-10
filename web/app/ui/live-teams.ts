@@ -64,7 +64,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (!live) return;
       setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
       setModelNames(Object.fromEntries((m.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!])));
-      setModelsProblem(m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.');
+      setModelsProblem(m.claude_problem ?? (m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.'));
     }).catch((err) => { if (live) setModelsProblem(err instanceof Error ? err.message : String(err)); });
     return () => { live = false; };
   }, [client]);

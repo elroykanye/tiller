@@ -74,7 +74,12 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     if (!active || !supported || !client) return;
     let alive = true;
     client.pa!().then((r) => { if (alive) setChatId(r.chatId); }, (e: unknown) => { if (alive) setState((s) => ({ ...s, status: 'failed', error: message(e) })); });
-    if (client.models) void client.models().then((m) => { if (alive) setCatalog(m); }, (e: unknown) => { if (alive) setModelsProblem(message(e)); });
+    if (client.models) void client.models().then((m) => {
+      if (alive) {
+        setCatalog(m);
+        setModelsProblem(m.claude_problem ?? null);
+      }
+    }, (e: unknown) => { if (alive) setModelsProblem(message(e)); });
     else setModelsProblem('This engine does not list Pi\'s models.');
     if (client.paGrants) void client.paGrants().then((grants) => { if (alive) setState((s) => ({ ...s, grants })); }, () => {});
     return () => { alive = false; };

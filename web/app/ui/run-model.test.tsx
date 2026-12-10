@@ -76,6 +76,17 @@ describe('the model comes from Pi', () => {
     expect(onStartTask.mock.calls).toEqual([['Compare', 'GPT'], ['Compare', 'Claude']]);
   });
 
+  it('explains the missing Claude installation before a user sends on GPT', async () => {
+    const user = userEvent.setup();
+    const onStartTask = vi.fn();
+    const problem = 'Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.';
+    render(<CalmFrame workspace={sampleWorkspace} team={team(both.slice(0, 2), problem)} routes={{ onStartTask }} />);
+    expect(screen.getByText(problem)).toBeInTheDocument();
+    expect([...screen.getByRole('combobox', { name: 'Model' }).querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['openai-codex']);
+    await user.type(box(), 'Fix it{Enter}');
+    expect(onStartTask).toHaveBeenCalledWith('Fix it', 'GPT');
+  });
+
   it('with no models from Pi, the choice is an empty state with the reason and nothing starts', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();

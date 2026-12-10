@@ -174,7 +174,9 @@ pub(super) async fn snapshot(
     match &catalog {
         Ok(value) => {
             resolve_starter_models(&mut board, value);
-            if value["default_gpt"].as_str().is_none_or(str::is_empty)
+            if let Some(problem) = value["claude_problem"].as_str() {
+                board["modelCatalogError"] = json!(problem);
+            } else if value["default_gpt"].as_str().is_none_or(str::is_empty)
                 || value["default_claude"].as_str().is_none_or(str::is_empty)
             {
                 board["modelCatalogError"] = json!(
@@ -823,6 +825,31 @@ pub(super) async fn command(
     } else {
         None
     };
+    let spec = &request.command["spec"];
+    let uses_claude = |model: &Value| {
+        matches!(
+            model["provider"].as_str(),
+            Some("Claude" | "claude-code-cli")
+        )
+    };
+    let launch_problem = if request.command["kind"] == "create"
+        && app.engine.has_native_runtime()
+        && app.engine.claude_installation_problem().is_some()
+        && (uses_claude(&spec["managerModel"])
+            || spec["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|lane| uses_claude(&lane["model"])))
+    {
+        app.engine
+            .subscription_models()
+            .await
+            .map_err(|reason| error(StatusCode::SERVICE_UNAVAILABLE, reason))?
+            .claude_problem
+    } else {
+        None
+    };
     let id = project.clone();
     let check_session = adopted.clone();
     let message_team = if request.command["kind"] == "message" {
@@ -845,6 +872,11 @@ pub(super) async fn command(
                     ));
                 }
             }
+        }
+        if let Some(problem) = launch_problem {
+            return store
+                .replay(&id, &request)?
+                .ok_or_else(|| Error::Conflict(problem.into()));
         }
         store.execute(&id, &request, evidence_now() as i64)
     })

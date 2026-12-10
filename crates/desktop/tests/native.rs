@@ -146,6 +146,25 @@ fn smoke(folder: &std::path::Path) {
         unsafe {
             std::env::set_var("WORKBENCH_CLAUDE", &claude);
         }
+    } else if !tiller_server::claude_executable().is_file() {
+        // Exercise the signed-out path with an installed executable, independent of the host's CLI.
+        let claude = folder.join("fixture-claude-signed-out");
+        fs::write(
+            &claude,
+            r#"#!/bin/sh
+case "$*" in
+  'auth status --json') echo '{"loggedIn":false}'; exit 1;;
+  --version) echo 'Claude Code fixture';;
+  *) exit 42;;
+esac
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        unsafe {
+            std::env::set_var("WORKBENCH_CLAUDE", &claude);
+        }
     }
     let release_plan = state_dir.join("parked-release-plan");
     if parked || steps || pa {

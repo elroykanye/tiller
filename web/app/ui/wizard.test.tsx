@@ -103,6 +103,16 @@ describe('New team', () => {
     expect(sent(p)).toEqual([{ kind: 'create', spec: five.spec }]);
   });
 
+  it('keeps a saved template open when its manager provider is unavailable', async () => {
+    const problem = 'Claude Code is unavailable. Install Claude Code, then restart Tiller.';
+    const props = setup({ models: [models[0]], modelsProblem: problem });
+    const template = screen.getByRole('radio', { name: /My lanes/ });
+    await userEvent.click(within(template).getByRole('button', { name: 'Start now' }));
+    expect(props.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(problem);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
   it('lane names must be unique and not Manager; the sheet returns to Lanes and sends nothing', async () => {
     const p = setup();
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));

@@ -19,6 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
+    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -73,6 +74,8 @@ pub struct SubscriptionModels {
     pub claude: Vec<String>,
     pub default_gpt: String,
     pub default_claude: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_problem: Option<&'static str>,
     pub context_labels: HashMap<String, String>,
     pub available: Vec<Value>,
 }
@@ -739,15 +742,42 @@ impl Engine {
         Some((version, catalog))
     }
 
-    /// Ask Pi for configured models, including provider extensions, without starting a session.
-    pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
+    pub fn claude_installation_problem(&self) -> Option<&'static str> {
+        let executable = |path: &Path| {
+            path.metadata()
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        };
+        let available = if self.claude.as_os_str().as_encoded_bytes().contains(&b'/') {
+            executable(&self.claude)
+        } else {
+            env::var_os("PATH").is_some_and(|path| {
+                env::split_paths(&path).any(|folder| executable(&folder.join(&self.claude)))
+            })
+        };
+        (!available).then_some(
+            "Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.",
+        )
+    }
+
+    fn model_query(&self) -> Command {
         let mut command = self.pi_command();
         command
             .current_dir(&self.assets)
             .args(["--mode", "rpc", "--no-session", "--no-approve"]);
         if self.claude_bridge.is_file() {
             command.arg("--extension").arg(&self.claude_bridge);
+            if self.claude_installation_problem().is_some() {
+                command.env("TILLER_SKIP_CLAUDE_REGISTRATION", "1");
+            } else {
+                command.env("CLAUDE_CODE_PI_BIN", &self.claude);
+            }
         }
+        command
+    }
+
+    /// Ask Pi for configured models, including provider extensions, without starting a session.
+    pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
+        let command = self.model_query();
         let mut rpc = PiRpc::spawn(command)?;
         let response = rpc
             .request(
@@ -764,6 +794,7 @@ impl Engine {
             claude: Vec::new(),
             default_gpt: String::new(),
             default_claude: String::new(),
+            claude_problem: None,
             context_labels: HashMap::new(),
             available: Vec::new(),
         };
@@ -807,7 +838,10 @@ impl Engine {
             choices.sort();
             choices.dedup();
         }
-        if models.available.is_empty() {
+        if models.claude.is_empty() && self.claude_bridge.is_file() {
+            models.claude_problem = self.claude_installation_problem();
+        }
+        if models.available.is_empty() && models.claude_problem.is_none() {
             return Err("Pi did not report any available models.".into());
         }
         let settings = self.settings();
@@ -841,19 +875,20 @@ impl Engine {
             Some(models) => models,
             None => self.subscription_models().await?,
         };
-        models.resolve(provider, requested, recommended).ok_or_else(|| format!("Pi has no available {provider} model. Connect the provider or choose another model."))
+        models.resolve(provider, requested, recommended).ok_or_else(|| {
+            if matches!(provider, "Claude" | "claude-code-cli")
+                && let Some(problem) = models.claude_problem
+            {
+                return problem.into();
+            }
+            format!("Pi has no available {provider} model. Connect the provider or choose another model.")
+        })
     }
 
     /// Resolve a new chat's default from Pi's current model and available catalog.
     pub async fn default_pi_model(&self) -> Result<(String, String), String> {
         let models = self.subscription_models().await?;
-        let mut command = self.pi_command();
-        command
-            .current_dir(&self.assets)
-            .args(["--mode", "rpc", "--no-session", "--no-approve"]);
-        if self.claude_bridge.is_file() {
-            command.arg("--extension").arg(&self.claude_bridge);
-        }
+        let command = self.model_query();
         let state = match PiRpc::spawn(command) {
             Ok(mut rpc) => rpc
                 .request("get_state", serde_json::json!({}), Duration::from_secs(5))
@@ -912,7 +947,12 @@ impl Engine {
                     model["id"].as_str()?.to_owned(),
                 ))
             })
-            .ok_or_else(|| "Pi has no available model. Connect a provider and try again.".into())
+            .ok_or_else(|| {
+                models
+                    .claude_problem
+                    .unwrap_or("Pi has no available model. Connect a provider and try again.")
+                    .into()
+            })
     }
 
     /// Recover file metadata from a Pi transcript when both session IDs and the checkout match.

@@ -652,14 +652,15 @@ async function soloTask() {
   trace(`Header chip names ${recorded}; footer reads "${foot.textContent}" (Pi version from the engine: ${pi ?? 'none'}); side divider is one 1px line`);
   const box = main.querySelector('textarea[aria-label="Message"]');
   const feed = main.querySelector('[role="log"][aria-label="Conversation"]');
-  const failuresBefore = (feed.textContent.match(/Tiller could not start Claude Code/g) ?? []).length;
+  const claudeFailure = /Tiller could not start Claude Code|Claude needs a subscription sign-in/g;
+  const failuresBefore = (feed.textContent.match(claudeFailure) ?? []).length;
   inputValue(box, 'Also add a title line.');
   await realClick(named(main, 'button', 'Send'), 'Send in the solo conversation');
   // Elroy, 7 Dec: a sign of life between Send and the reply. The agent row must be on screen within 1 s of the send,
   // before any reply arrives; its frame is saved the moment it shows (FRAME working-row).
   const sentAt = performance.now();
   const working = await waitFor(() => main.querySelector('[role="status"][aria-label="Agent working"]') ??
-    ((feed.textContent.match(/Tiller could not start Claude Code/g) ?? []).length > failuresBefore ? 'failed' : null),
+    ((feed.textContent.match(claudeFailure) ?? []).length > failuresBefore ? 'failed' : null),
     'Neither agent row nor the new engine error appeared within 1 s of Send', 10);
   window.ipc.postMessage('FRAME working-row');
   if (working === 'failed') trace(`The engine error appeared ${Math.round(performance.now() - sentAt)} ms after Send`);
@@ -669,7 +670,7 @@ async function soloTask() {
   }
   const outcome = await waitFor(() => (box.value === '' ? 'accepted by the engine' : main.querySelector('.c-composer [role="alert"]')?.textContent), 'The follow-up got no answer from the engine', 150);
   trace(`Solo task "${title}" started from New task, opened its own conversation (${row.getAttribute('data-task')}); the follow-up was ${outcome}`);
-  // Manager, 7 Dec: on a chat the engine cannot run (this one is blocked: no Claude Code here), the agent row must give
+  // Manager, 7 Dec: on a chat the engine cannot run (this one is blocked without a Claude subscription), the agent row must give
   // way to what the engine reports, not spin to the 2-minute stall. Measured: how long the row stays and what follows it.
   const feedBefore = main.querySelectorAll('[role="log"][aria-label="Conversation"] > *').length;
   const rowGone = await waitFor(() => !main.querySelector('[role="status"][aria-label="Agent working"]') && Math.round(performance.now() - sentAt), 'The agent row was still up 15 s after a follow-up to a blocked chat', 150).catch(e => { trace(e.message); return null; });

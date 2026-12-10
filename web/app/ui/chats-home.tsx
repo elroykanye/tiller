@@ -76,6 +76,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           <Button variant="filled" type="button" disabled={!canStart} onClick={onStart}>{busy ? 'Starting…' : 'Start chat'}</Button>
         </div>
       </div>
+      {pick && modelsProblem && <p className="c-meta c-home-note" role="note">{modelsProblem}</p>}
       <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} providers={twoProviders} />
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
       {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.

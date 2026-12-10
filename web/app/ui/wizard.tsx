@@ -16,6 +16,7 @@ export interface TeamWizardProps {
   templates: Template[];
   /** The exact models the user can pick (from the provider settings). */
   models: Model[];
+  modelsProblem?: string | null;
   /** Submits each command; in edit mode the caller sends them in order against the team's latest revision. */
   dispatch: Dispatch;
   onClose: () => void;
@@ -75,7 +76,7 @@ function initial(p: TeamWizardProps): WState {
 }
 
 export function TeamWizard(props: TeamWizardProps) {
-  const { mode, team, templates, models, dispatch, onClose } = props;
+  const { mode, team, templates, models, modelsProblem, dispatch, onClose } = props;
   const edit = mode === 'edit' && !!team;
   const [w, setW] = useState<WState>(() => initial(props));
   const [error, setError] = useState<string | null>(null);
@@ -100,7 +101,7 @@ export function TeamWizard(props: TeamWizardProps) {
   });
 
   const check = (): boolean => {
-    if (!w.managerModel) { setError('Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
+    if (!w.managerModel) { setError(modelsProblem ?? 'Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
     const names = w.lanes.map((l) => l.name.trim());
     const low = names.map((n) => n.toLowerCase());
     const dup = names.find((n, i) => !n || low.indexOf(n.toLowerCase()) !== i || n.toLowerCase() === 'manager');
@@ -121,10 +122,18 @@ export function TeamWizard(props: TeamWizardProps) {
     limits: limits(), lanes: w.lanes.map(laneSpec),
   });
 
-  const create = () => {
-    if (!check()) return;
-    dispatch({ kind: 'create', spec: spec() });
+  const start = (next: TeamSpec) => {
+    const selected = [next.managerModel, ...next.lanes.map((lane) => lane.model)];
+    if (modelsProblem && selected.some((model) => 'provider' in model && !models.some((available) => available.provider === model.provider))) {
+      setError(modelsProblem);
+      return;
+    }
+    dispatch({ kind: 'create', spec: next });
     onClose();
+  };
+
+  const create = () => {
+    if (check()) start(spec());
   };
 
   const save = () => {
@@ -208,8 +217,8 @@ export function TeamWizard(props: TeamWizardProps) {
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
               <span role="button" tabIndex={0} className="c-wz-start"
-                onClick={(e) => { e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); }}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); dispatch({ kind: 'create', spec: t.spec }); onClose(); } }}>
+                onClick={(e) => { e.stopPropagation(); start(t.spec); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); start(t.spec); } }}>
                 <Icon name="play" />Start now</span>
             </button>
           ))}
@@ -226,7 +235,8 @@ export function TeamWizard(props: TeamWizardProps) {
         <div className="c-fld"><div className="c-label">Manager model</div>
           {w.managerModel
             ? modelSelect(w.managerModel, (m) => up({ managerModel: m as Model }), 'Manager model', false)
-            : <div className="c-lnote">No models are available until a provider is signed in.</div>}</div>
+            : null}
+          {(modelsProblem || !w.managerModel) && <div className="c-lnote" role="note">{modelsProblem ?? 'No models are available until a provider is signed in.'}</div>}</div>
         <div className="c-fld"><div className="c-label">Where the work comes from</div>
           <div className="c-opts" role="radiogroup" aria-label="Where the work comes from">
             {([['jira', 'A Jira query'], ['goal', 'A goal in words'], ['picked', 'Tasks I pick']] as const).map(([k, l]) => (
