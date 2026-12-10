@@ -6,7 +6,29 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
-import {installMail} from '../crates/providers/assets/native-mail.mjs';
+import {installMail,service} from '../crates/providers/assets/native-mail.mjs';
+
+test('an independent review gets its durable receipt after a slow project check',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-review-receipt-'));
+  const receipt={chat_id:'reviewer',delivery:'peer:reviewer'};
+  const calls=[];
+  const server=createServer(socket=>socket.once('data',async data=>{
+    calls.push(JSON.parse(data.toString()));
+    await delay(8500);
+    socket.end(JSON.stringify({result:receipt})+'\n');
+  }));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  try{
+    const response=await service({dir:join(root,'manager'),epoch:'fixture'},'manager','entry',
+      'team_request_review',{taskId:'build'},'request');
+    assert.deepEqual(response,receipt);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].request,'request');
+  }finally{
+    await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true});
+  }
+});
 
 test('pruned manager pulses do not recreate receipts from Pi history',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-pulse-'));
