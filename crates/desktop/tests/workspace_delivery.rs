@@ -242,6 +242,14 @@ fn stopped_review_retries_after_a_writer_dies_during_approval() {
 }
 
 #[test]
+fn a_build_with_verified_writes_can_retry_a_missing_report() {
+    run_managed_chat_fixture(
+        "a_build_with_verified_writes_can_retry_a_missing_report",
+        ManagedFixture::Team,
+    );
+}
+
+#[test]
 fn conversational_team_chats_then_builds_without_a_plan_gate() {
     run_managed_chat_fixture(
         "conversational_team_chats_then_builds_without_a_plan_gate",
@@ -589,6 +597,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name == "stopped_review_retries_after_a_writer_dies_during_approval" {
         fs::write(root.path().join("interrupted-review-case"), "1").unwrap();
     }
+    if test_name == "a_build_with_verified_writes_can_retry_a_missing_report" {
+        fs::write(root.path().join("unreported-build-case"), "1").unwrap();
+    }
     if test_name == "manager_retry_plan_is_working_while_pi_answers" {
         fs::write(root.path().join("planning-fail-case"), "1").unwrap();
         fs::write(root.path().join("manager-retry-case"), "1").unwrap();
@@ -837,6 +848,21 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                             Some(("team_finish",json!({"taskId":task,"outcome":"complete","summary":"Verified the project and saved PASS."})))
                         } else {None};
                         return fixture_completion(messages.len(),tool,"Review turn settled.").into_response();
+                    }
+                    if assignment && dossier.join("unreported-build-case").exists() {
+                        let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
+                        let invoked=|name: &str| messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
+                            .any(|call|call["function"]["name"]==name);
+                        let retry=dossier.join("unreported-build-retry").exists();
+                        let tool=if !retry && !invoked("write") {
+                            Some(("write",json!({"path":"hello-world.html","content":PAGE})))
+                        } else if retry && !invoked("read") {
+                            Some(("read",json!({"path":"hello-world.html"})))
+                        } else if retry && !invoked("team_finish") {
+                            let id=fs::read_to_string(dossier.join("approved-task")).unwrap();
+                            Some(("team_finish",json!({"taskId":id,"outcome":"complete","summary":"Read the verified file from the previous attempt."})))
+                        } else {None};
+                        return fixture_completion(messages.len(),tool,"The requested page is present.").into_response();
                     }
                     if assignment && dossier.join("expired-edit-case").exists() {
                         let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
@@ -6211,6 +6237,51 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         },
     )
     .await;
+    if root.join("unreported-build-case").exists() {
+        let unfinished = wait_for(router, &url, |t| t["tasks"][0]["checkpoint"].is_object()).await;
+        let original = &unfinished["tasks"][0];
+        assert_eq!(original["id"], task);
+        assert_eq!(original["state"], "stopped");
+        assert!(original["report"].is_null());
+        assert_eq!(original["changes"]["files"], 1);
+        let lane = &unfinished["lanes"][0]["id"];
+        let session = unfinished["lanes"][0]["session"]["id"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+            PAGE
+        );
+
+        fs::write(root.join("unreported-build-retry"), "1").unwrap();
+        send_current(
+            router, &url, &commands, unfinished.clone(),
+            json!({"kind":"retry_task","taskId":task,"checkpointEntryId":original["checkpoint"]["entryId"]}),
+            "retry-unreported-build", |latest| latest["tasks"][0]["state"] == "stopped",
+        ).await;
+        let ready = wait_for(router, &url, |t| {
+            t["tasks"][0]["state"] == "ready_for_review"
+        })
+        .await;
+        assert_eq!(ready["tasks"][0]["id"], task);
+        assert_eq!(ready["tasks"][0]["laneId"], *lane);
+        assert_eq!(ready["lanes"][0]["session"]["id"], session);
+        assert_eq!(ready["tasks"][0]["report"]["outcome"], "complete");
+        let history = tiller_native_sessions::Registry::at(&root.join("tiller-state"))
+            .entries(session)
+            .unwrap();
+        let writes = history
+            .iter()
+            .filter(|entry| {
+                entry["message"]["toolName"] == "write"
+                    && entry["message"]["details"]["verified"]["path"] == "hello-world.html"
+            })
+            .count();
+        assert_eq!(writes, 1);
+        assert_eq!(
+            fs::read_to_string(folder.join("hello-world.html")).unwrap(),
+            PAGE
+        );
+        return;
+    }
     if expire_edit || review_approval {
         let approval_path = if review_approval {
             "review-verdict.md"

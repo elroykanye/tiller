@@ -57,6 +57,7 @@ export interface Task {
   state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
   progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
   editApproval?: { reason: 'expired'; path: string } | null;
+  report?: { outcome: 'complete' | 'ready_for_review' | 'blocked' | 'interrupted' | 'handover'; summary: string; entryId: Id } | null;
   waitingForDecision?: boolean;
   reviews?: { at: string; accepted: boolean; note: string | null; entryId: Id | null;
     sessionId: Id | null; claim: Id | null; commit: string | null; laneId: Id | null }[];

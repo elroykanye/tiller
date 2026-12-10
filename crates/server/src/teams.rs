@@ -4111,7 +4111,12 @@ pub(super) async fn settled(
     } else {
         expired_edit
     };
-    let mut outcome = if aborted || expired_edit.is_some() {
+    let changes = edit_counts(&history, entry, key);
+    let missing_report = !aborted
+        && expired_edit.is_none()
+        && report.is_null()
+        && changes.as_ref().is_some_and(|changes| changes.files > 0);
+    let mut outcome = if aborted || expired_edit.is_some() || missing_report {
         tiller_teams::Outcome::Interrupted
     } else {
         serde_json::from_value(report["outcome"].clone()).unwrap_or(tiller_teams::Outcome::Blocked)
@@ -4172,7 +4177,6 @@ pub(super) async fn settled(
         }
     }
 
-    let changes = edit_counts(&history, entry, key);
     let visual_required = verified_edits(&history, entry, key).is_some_and(|edits| {
         edits.iter().any(|edit| {
             edit["message"]["details"]["verified"]["path"]
@@ -4228,6 +4232,7 @@ pub(super) async fn settled(
             .clone()
             .or_else(|| expired_edit.map(|path| format!("Edit approval expired for {path}.")))
             .as_deref()
+            .or_else(|| missing_report.then_some("Verified edits were saved before the task result was recorded. Retry to verify the existing files and report the result."))
             .or_else(|| report["summary"].as_str())
             .unwrap_or(reply)
             .chars()

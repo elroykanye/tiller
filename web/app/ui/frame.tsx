@@ -423,7 +423,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const taskTeam = current?.team ? team?.teams.find((item) => item.id === current.team) : undefined;
   const teamTask = taskTeam?.tasks.find((item) => item.id === current?.id);
   const taskRetry = taskTeam && teamTask ? retryTaskCommand(taskTeam, teamTask) : null;
-  const sendBlocked = teamTask?.state === 'stopped' || (teamTask?.state === 'blocked' && teamTask.editApproval)
+  const sendBlocked = teamTask?.state === 'stopped' || (teamTask?.state === 'blocked' && (teamTask.editApproval || taskRetry))
     ? taskRetry ? 'Retry this task before sending a message.' : 'This task is stopped. Your draft stays here.'
     : teamTask?.state === 'queued' && (teamTask.checkpoint || teamTask.interruptedClaim)
       ? 'This task is waiting for its lane. Your draft stays here.' : undefined;

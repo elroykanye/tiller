@@ -667,7 +667,13 @@ pub(crate) fn apply(
                 }
                 _ => false,
             };
-            if (!expired && task["state"] != "stopped")
+            let saved_without_report = task["state"] == "blocked"
+                && task["report"].is_null()
+                && task["checkpoint"]["entryId"].is_string()
+                && task["changes"]["files"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0);
+            if (!expired && !saved_without_report && task["state"] != "stopped")
                 || !same_attempt
                 || task["waitingForDecision"] == true
                 || task["handoverRequested"] == true

@@ -95,9 +95,13 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   }));
   return [...plan, ...inbox, ...edits, ...retries];
 }
+const savedWithoutReport = (task: Task) => task.state === 'blocked' && task.report == null
+  && !!task.checkpoint?.entryId && (task.changes?.files ?? 0) > 0;
+
 export function retryTaskCommand(team: Team, task: Task) {
   if (team.state !== 'active' || !task.laneId || task.waitingForDecision) return null;
-  if (task.state !== 'stopped' && !(task.state === 'blocked' && task.editApproval?.reason === 'expired')) return null;
+  if (task.state !== 'stopped' && !savedWithoutReport(task)
+    && !(task.state === 'blocked' && task.editApproval?.reason === 'expired')) return null;
   if (!team.lanes.some((lane) => lane.id === task.laneId)) return null;
   if (task.interruptedClaim) return { kind: 'retry_task' as const, taskId: task.id, interruptedClaim: task.interruptedClaim };
   const entry = task.checkpoint?.entryId ?? task.lastReceivedEntryId;
@@ -105,7 +109,11 @@ export function retryTaskCommand(team: Team, task: Task) {
 }
 
 export const retryTaskLabel = (task: Task) => task.editApproval ? 'Request fresh edit approval' : 'Retry task';
-export const retryTaskReason = (task: Task) => task.editApproval ? `Edit approval expired for ${task.editApproval.path}.` : (task.progress || 'This task stopped.');
+export function retryTaskReason(task: Task) {
+  if (task.editApproval) return `Edit approval expired for ${task.editApproval.path}.`;
+  if (savedWithoutReport(task)) return 'Verified edits were saved. Retry to verify the existing files and report the result.';
+  return task.progress || 'This task stopped.';
+}
 
 /** The next lane's spec, the same from every surface that adds one: the next free "Lane N", with the last lane's model and
  * token limit (or the manager's model and the team limit for a first lane), in a worktree, asking before edits. */

@@ -4,11 +4,27 @@ import type { Lane, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import {
   askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, letterAuthor, modelLabel, needsYouCount,
-  MANAGER_LABEL, openInbox, parseMention, ruleTag, sourceLabel, teamManagerState,
+  MANAGER_LABEL, openInbox, parseMention, retryTaskCommand, retryTaskReason, ruleTag, sourceLabel, teamManagerState,
 } from './team-model';
 
 const team = (): Team => structuredClone(mockSnapshot.teams[0]);
 const lane = (t: Team, id: string): Lane => t.lanes.find((l) => l.id === id)!;
+
+describe('retrying saved work', () => {
+  it('retries a legacy blocked task with measured edits and a checkpoint when its result is missing', () => {
+    const t = team();
+    t.state = 'active';
+    const task = {
+      ...t.tasks[0], state: 'blocked' as const, laneId: 'ln-review', report: null,
+      changes: { files: 2, added: 18, removed: 0 },
+      checkpoint: { cwd: '/project', entryId: 'checkpoint', commit: null },
+    };
+    expect(retryTaskCommand(t, task)).toEqual({ kind: 'retry_task', taskId: task.id, checkpointEntryId: 'checkpoint' });
+    expect(retryTaskReason(task)).toMatch(/Verified edits were saved/);
+    expect(retryTaskCommand(t, { ...task, report: { outcome: 'blocked', summary: 'Waiting', entryId: 'report' } })).toBeNull();
+    expect(retryTaskCommand(t, { ...task, checkpoint: null })).toBeNull();
+  });
+});
 
 describe('lane display state', () => {
   it('maps the engine states to the prototype labels', () => {
