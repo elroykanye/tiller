@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
+import { workspaceFromSnapshot } from './teams-adapter';
 
 const teams = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [{ provider: 'openai-codex', id: 'gpt-5-codex' }] };
 // Pi's model list as the engine reports it (get_available_models): a start needs one, never a fixed GPT/Claude pair.
@@ -40,6 +41,29 @@ describe('the bell', () => {
     render(<CalmFrame workspace={{ ...sampleWorkspace, tasks: sampleWorkspace.tasks.filter((t) => t.state !== 'needs') }} />);
     await user.click(screen.getByRole('button', { name: '0 need you' }));
     expect(within(screen.getByRole('dialog', { name: 'Needs you' })).getByText('Nothing needs you right now.')).toBeInTheDocument();
+  });
+
+  it('takes an expired Build approval from Needs you to a fresh request on the same task', async () => {
+    const user = userEvent.setup();
+    const t = structuredClone(mockSnapshot.teams[0]);
+    t.inbox = [];
+    t.tasks = [{
+      ...t.tasks[0], id: 'build', title: 'Create elroy.html', laneId: 'ln-platform', state: 'blocked',
+      progress: 'Edit approval expired for elroy.html.',
+      checkpoint: { entryId: 'expired-turn', commit: null, cwd: '/work/build' },
+      editApproval: { reason: 'expired', path: 'elroy.html' },
+    }];
+    const snapshot = { ...mockSnapshot, teams: [t], pendingEdits: [] };
+    const workspace = workspaceFromSnapshot(snapshot, { project: t.projectId, sample: false });
+    const onTeamCommand = vi.fn();
+    render(<CalmFrame workspace={workspace} team={{ ...snapshot, models: piModels }} routes={{ onTeamCommand }} />);
+    await user.click(screen.getByRole('button', { name: '1 need you' }));
+    const inbox = within(screen.getByRole('dialog', { name: 'Needs you' }));
+    await user.click(inbox.getByRole('button', { name: /Edit approval expired for elroy.html/ }));
+    await user.click(screen.getByRole('button', { name: 'Request fresh edit approval' }));
+    expect(onTeamCommand).toHaveBeenCalledExactlyOnceWith(t.id, {
+      kind: 'retry_task', taskId: 'build', checkpointEntryId: 'expired-turn',
+    });
   });
 
   it('opens the stopped Manager’s board from Needs you', async () => {

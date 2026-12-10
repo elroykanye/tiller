@@ -55,20 +55,34 @@ test('discovered skills can be read without granting writes or broad filesystem 
   } finally { rmSync(fixture, {recursive:true,force:true}); }
 });
 
-test('a reviewer can distinguish a missing project file from a denied path', () => {
-  const previous=process.env.TILLER_TOOL_ACCESS;
+test('an absent project file reports missing without recording a permission denial', () => {
+  const keys = ['TILLER_TOOL_ACCESS', 'TILLER_NATIVE_SESSION_DIR'];
+  const previous = keys.map(key => [key, process.env[key]]);
   let handler;
+  const recorded = [];
   try {
-    process.env.TILLER_TOOL_ACCESS='review';
-    guard({ getCommands:()=>[], on:(_event,callback)=>{handler=callback;} });
-    const missing=handler({toolName:'read',input:{path:'missing-review-'+process.pid+'.html'}});
+    process.env.TILLER_TOOL_ACCESS = 'review';
+    process.env.TILLER_NATIVE_SESSION_DIR = 'test-session';
+    guard({
+      getCommands: () => [],
+      on: (_event, callback) => { handler = callback; },
+      appendEntry: (type, data) => { recorded.push({type, data}); },
+    });
+    const missing = handler({toolName:'read',toolCallId:'missing',input:{path:'missing-review-'+process.pid+'.html'}});
     assert.equal(missing.block,true);
     assert.match(missing.reason,/does not exist/);
-    const denied=handler({toolName:'read',input:{path:'.git/missing-review-file'}});
+    assert.deepEqual(recorded, [], 'checking for an absent project file must not taint the turn');
+    const denied = handler({toolName:'read',toolCallId:'outside',input:{path:'.git/missing-review-file'}});
+    assert.equal(denied.block,true);
     assert.match(denied.reason,/outside the permissions/);
+    assert.equal(recorded.length,1);
+    assert.equal(recorded[0].type,'tiller.permission-denied');
+    assert.equal(recorded[0].data.call,'outside');
   } finally {
-    if(previous===undefined)delete process.env.TILLER_TOOL_ACCESS;
-    else process.env.TILLER_TOOL_ACCESS=previous;
+    for (const [key,value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

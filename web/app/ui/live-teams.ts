@@ -18,7 +18,7 @@ const ALLOW_ALL = 'Allowed, and this lane edits without asking';
 /** Task ids of chats with no folder: the engine's chat id behind this prefix, so they never collide with a run id. */
 export const LOOSE = 'chat:';
 /** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
-const RESENT_ON_MOVE = new Set<Command['kind']>(['stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
+const RESENT_ON_MOVE = new Set<Command['kind']>(['retry_task', 'stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
 export type LiveTeams = {
   status: 'loading' | 'live' | 'error'; error: string | null;

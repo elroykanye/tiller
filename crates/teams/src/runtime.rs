@@ -197,6 +197,8 @@ pub enum RuntimeEvent {
         commit: Option<String>,
         #[serde(default)]
         gate_failure: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit_approval_expired: Option<String>,
     },
     GateFailed {
         lane_id: String,
@@ -1344,6 +1346,7 @@ pub(crate) fn apply(
             summary,
             commit,
             gate_failure,
+            edit_approval_expired,
         } => {
             let fallback_policy =
                 team["state"] == "active" && team["limits"]["exhaustion"] == "smaller";
@@ -1396,6 +1399,7 @@ pub(crate) fn apply(
             t["checkpoint"] = json!({"cwd":cwd,"sessionId":session_id,"claim":claim,"entryId":entry_id,"commit":commit,"model":model,"summary":summary});
             t["claim"] = Value::Null;
             t["progress"] = json!(summary);
+            t["editApproval"] = Value::Null;
             if gate_failure.is_some() {
                 t["state"] = json!("blocked");
             } else if waiting && !stopped {
@@ -1410,6 +1414,9 @@ pub(crate) fn apply(
                 } else {
                     "queued"
                 });
+            } else if !stopped && let Some(path) = edit_approval_expired {
+                t["state"] = json!("blocked");
+                t["editApproval"] = json!({"reason":"expired","path":path});
             } else if !stopped
                 && !paused
                 && fallback_policy
@@ -1588,6 +1595,7 @@ mod fallback_tests {
                 summary: "Stopped in the middle of Build".into(),
                 commit: None,
                 gate_failure: None,
+                edit_approval_expired: None,
             },
             0,
             "now",
@@ -1815,6 +1823,7 @@ mod fallback_tests {
                 summary: "Implemented".into(),
                 commit: Some("abc".into()),
                 gate_failure: None,
+                edit_approval_expired: None,
             },
             0,
             "now",
@@ -1993,6 +2002,7 @@ mod fallback_tests {
                     summary: "Paused mid-task".into(),
                     commit: None,
                     gate_failure: None,
+                    edit_approval_expired: None,
                 },
                 0,
                 "now",

@@ -24,14 +24,24 @@ function stamp(root,path){
   } catch(e){if(e.code==='ENOENT')return 'absent';throw e;}
 }
 
-function waitForAnswer(folder,id,signal){
+function approvalAnswer(answer,payload){
+  if (answer.session!==payload.session||answer.entry!==payload.entry||answer.epoch!==payload.epoch)
+    return 'denied';
+  if (!Number.isFinite(answer.at)||answer.at>=payload.expires_ms) return 'expired';
+  return answer.approved===true ? 'approved' : 'denied';
+}
+
+function waitForAnswer(folder,payload,signal){
   return new Promise(resolve=>{
-    const file=join(folder,id+'.answer.json');
+    const file=join(folder,payload.id+'.answer.json');
     const finish=value=>{watcher.close();clearTimeout(timer);signal?.removeEventListener('abort',abort);resolve(value);};
-    const inspect=()=>{try{finish(JSON.parse(readFileSync(file,'utf8')).approved===true);}catch(e){if(e.code!=='ENOENT')finish(false);}};
-    const abort=()=>finish(false);
-    const watcher=watch(folder,(_,name)=>{if(name===id+'.answer.json')inspect();});
-    const timer=setTimeout(abort,120000);
+    const inspect=()=>{
+      try{finish(approvalAnswer(JSON.parse(readFileSync(file,'utf8')),payload));}
+      catch(e){if(e.code!=='ENOENT')finish('denied');}
+    };
+    const abort=()=>finish('interrupted');
+    const watcher=watch(folder,(_,name)=>{if(name===payload.id+'.answer.json')inspect();});
+    const timer=setTimeout(()=>finish('expired'),Math.max(0,payload.expires_ms-Date.now()));
     signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted)abort();else inspect();
   });
@@ -91,26 +101,28 @@ export default function nativeOwner(pi) {
   const approvals=join(lease.dir,'approvals');
   mkdirSync(approvals,{recursive:true,mode:0o700});
   async function askApproval(payload,ctx){
+    payload.expires_ms=payload.requested_ms+120000;
     const bytes=JSON.stringify(payload);
     if(Buffer.byteLength(bytes)>512*1024)throw Error('This request is too large to review.');
     const pending=join(approvals,payload.id+'.pending.json');
     writeFileSync(pending+'.tmp',bytes,{mode:0o600,flag:'wx'});
     renameSync(pending+'.tmp',pending);
     try{
-      if(process.env.TILLER_NATIVE_SURFACE!=='terminal')return await waitForAnswer(approvals,payload.id,ctx.signal);
+      if(process.env.TILLER_NATIVE_SURFACE!=='terminal')return await waitForAnswer(approvals,payload,ctx.signal);
       const controller=new AbortController();
       const interrupted=()=>controller.abort();
       ctx.signal?.addEventListener('abort',interrupted,{once:true});
       const answer=join(approvals,payload.id+'.answer.json');
       try{
         const ui=ctx.ui.confirm('Review '+payload.tool+' · '+payload.path,payload.patch,{signal:controller.signal}).then(choice=>{
-          if(controller.signal.aborted)return false;
+          if(controller.signal.aborted)return 'interrupted';
+          if(Date.now()>=payload.expires_ms)return 'expired';
           const temporary=join(approvals,randomUUID()+'.tmp');
           writeFileSync(temporary,JSON.stringify({approved:choice,session:payload.session,entry:payload.entry,epoch:lease.epoch,at:Date.now()}),{flag:'wx',mode:0o600,flush:true});
           try{linkSync(temporary,answer);}catch(e){if(e.code!=='EEXIST')throw e;}finally{unlinkSync(temporary);}
-          return JSON.parse(readFileSync(answer,'utf8')).approved===true;
+          return approvalAnswer(JSON.parse(readFileSync(answer,'utf8')),payload);
         });
-        return await Promise.race([ui,waitForAnswer(approvals,payload.id,controller.signal)]);
+        return await Promise.race([ui,waitForAnswer(approvals,payload,controller.signal)]);
       }finally{controller.abort();ctx.signal?.removeEventListener('abort',interrupted);}
     }finally{renameSync(pending,join(approvals,payload.id+'.closed.json'));}
   }
@@ -196,7 +208,7 @@ export default function nativeOwner(pi) {
       const contextDetail=event.toolName==='script_run' && approvalContext ? '\nExecutable: '+approvalContext.pin.executable+'\nSHA-256: '+approvalContext.pin.sha256+'\nKeys: '+JSON.stringify(approvalContext.pin.keys) : approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
         tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
-      if(!await askApproval(payload,ctx)){
+      if(await askApproval(payload,ctx)!=='approved'){
         pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});
         return {block:true,reason:'Command denied or approval expired.'};
       }
@@ -230,7 +242,12 @@ export default function nativeOwner(pi) {
     const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
       tool:event.toolName,call:event.toolCallId,path:grant?full:relative(root,full),before,input:event.input,patch:diff??generateUnifiedPatch(path,original,content),requested_ms:Date.now()};
     {
-      if(!await askApproval(payload,ctx)){pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});return {block:true,reason:'Edit denied or approval expired. The file was left unchanged.'};}
+      const decision=await askApproval(payload,ctx);
+      if(decision!=='approved'){
+        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id,reason:decision,path:payload.path});
+        const reason=decision==='expired'?'Edit approval expired.':decision==='interrupted'?'Edit approval was interrupted.':'Edit was denied.';
+        return {block:true,reason:reason+' The file was left unchanged.'};
+      }
       if(grant){
         const current=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full},'verify-root:'+event.toolCallId);
         if(current.root?.id!==grant.id||!currentRootGrant(grant))return {block:true,reason:'The folder grant changed during review.'};

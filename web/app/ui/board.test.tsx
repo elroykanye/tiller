@@ -378,3 +378,21 @@ describe('the Manager column while the plan is parked', () => {
     expect(manager).not.toHaveTextContent(/^planning/);
   });
 });
+
+it('requests a fresh edit approval from the Board without moving the stopped Build task', async () => {
+  const t = team();
+  t.inbox = [];
+  t.tasks = [{
+    ...t.tasks[0], id: 'build', title: 'Create elroy.html', laneId: 'ln-platform', state: 'blocked',
+    progress: 'Edit approval expired for elroy.html.',
+    checkpoint: { entryId: 'expired-turn', commit: null, cwd: '/work/build' },
+    editApproval: { reason: 'expired', path: 'elroy.html' },
+  }];
+  const { props } = setup({ team: t });
+  const manager = within(screen.getByRole('region', { name: 'Manager' }));
+  expect(manager.getByText('Edit approval expired for elroy.html.')).toBeInTheDocument();
+  await userEvent.click(manager.getByRole('button', { name: 'Request fresh edit approval' }));
+  expect(props.dispatch).toHaveBeenCalledExactlyOnceWith({
+    kind: 'retry_task', taskId: 'build', checkpointEntryId: 'expired-turn',
+  });
+});

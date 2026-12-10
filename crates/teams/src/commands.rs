@@ -640,6 +640,46 @@ pub(crate) fn apply(
             }
             Ok(("task", key.to_owned()))
         }
+        "retry_task" => {
+            let key = field(c, "taskId", 128)?;
+            let entry = field(c, "checkpointEntryId", 128)?;
+            if !crate::runtime::ready_for_dispatch(team) {
+                return Err(conflict(
+                    "Resume the approved team before retrying this task",
+                ));
+            }
+            let task = find(team, "tasks", key)?;
+            let expired = task["state"] == "blocked" && task["editApproval"]["reason"] == "expired";
+            if (!expired && task["state"] != "stopped")
+                || task["checkpoint"]["entryId"] != entry
+                || task["waitingForDecision"] == true
+                || task["handoverRequested"] == true
+                || !task["claim"].is_null()
+            {
+                return Err(conflict("This task is no longer waiting to be retried"));
+            }
+            let lane_id = task["laneId"]
+                .as_str()
+                .ok_or_else(|| conflict("The task has no assigned lane"))?
+                .to_owned();
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["state"] == "stopped" || lane["state"] == "interrupted" {
+                if has_work(lane) {
+                    return Err(conflict(
+                        "Wait for the lane to finish stopping before retrying",
+                    ));
+                }
+                resume(lane)?;
+            }
+            let task = find(team, "tasks", key)?;
+            task["state"] = json!("queued");
+            task["progress"] = json!(if expired {
+                "Queued to request fresh edit approval."
+            } else {
+                "Queued to retry on the same lane."
+            });
+            Ok(("task", key.into()))
+        }
         "move_task" => {
             let key = field(c, "taskId", 128)?;
             if let Some(to) = c["laneId"].as_str() {
@@ -970,6 +1010,35 @@ fn request_stop(l: &mut Value, handover: bool) {
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+
+    #[test]
+    fn task_retry_keeps_assignment_and_requires_the_current_checkpoint() {
+        let fixture = json!({"id":"team","state":"active","source":{"kind":"conversation"},
+            "lanes":[{"id":"build","state":"idle"},{"id":"review","state":"idle"}],
+            "tasks":[{"id":"task","laneId":"build","state":"blocked","checkpoint":{"entryId":"first"},
+                      "editApproval":{"reason":"expired","path":"elroy.html"}}]});
+        let retry = |entry| json!({"kind":"retry_task","taskId":"task","checkpointEntryId":entry});
+        let mut team = fixture.clone();
+        assert!(apply(&mut team, &retry("stale"), 0, "now").is_err());
+        assert_eq!(team, fixture);
+        apply(&mut team, &retry("first"), 0, "now").unwrap();
+        assert_eq!(team["tasks"][0]["laneId"], "build");
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        assert!(team["tasks"][0]["claim"].is_null());
+        assert!(apply(&mut team, &retry("first"), 0, "now").is_err());
+
+        let mut pending = fixture.clone();
+        pending["tasks"][0]["waitingForDecision"] = json!(true);
+        assert!(apply(&mut pending, &retry("first"), 0, "now").is_err());
+
+        let mut stopped = fixture;
+        stopped["tasks"][0]["state"] = json!("stopped");
+        stopped["tasks"][0]["editApproval"] = Value::Null;
+        stopped["tasks"][0]["laneId"] = json!("review");
+        apply(&mut stopped, &retry("first"), 0, "now").unwrap();
+        assert_eq!(stopped["tasks"][0]["laneId"], "review");
+        assert_eq!(stopped["tasks"][0]["state"], "queued");
+    }
 
     #[test]
     fn review_records_the_displayed_checkpoint_and_preserves_previous_rounds() {

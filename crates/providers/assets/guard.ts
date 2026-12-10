@@ -87,13 +87,13 @@ export default function guard(pi) {
     if (toolName === "ls" && (access === "project" || access === "review") && isProjectDirectory(root, target)) return;
     if (toolName === "read" && access !== "fixture" && isDiscoveredSkillFile(pi, target)) return;
     const permission = access !== "unscoped" && checkPath(root, path, toolName === "grep" ? "read" : toolName, access);
-    if (permission === "missing") return { block:true, reason:"The requested file does not exist in the working directory." };
+    if (permission === "missing") return { block:true, missing:true, reason:"The requested file does not exist in the working directory." };
     if (!permission) {
       return { block: true, reason: "Path or tool is outside the permissions for this run." };
     }
   }
   function recordDenial(event,result){
-    if(result?.block && process.env.TILLER_NATIVE_SESSION_DIR){
+    if(result?.block && !result.missing && process.env.TILLER_NATIVE_SESSION_DIR){
       pi.appendEntry("tiller.permission-denied",{tool:event.toolName,call:event.toolCallId,reason:result.reason});
     }
     return result;
@@ -117,7 +117,7 @@ export default function guard(pi) {
               if(event.toolName==='ls' && isProjectDirectory(grant.path,target))return;
               const permission=checkPath(grant.path,target,event.toolName==='grep'?'read':event.toolName,edit?'project':'review');
               if(permission===true)return;
-              if(permission==='missing')return recordDenial(event,{block:true,reason:'The requested file does not exist in the granted folder.'});
+              if(permission==='missing')return {block:true,reason:'The requested file does not exist in the granted folder.'};
             }
             return recordDenial(event,result);
           },error=>recordDenial(event,{block:true,reason:error.message}));

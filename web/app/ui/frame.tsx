@@ -16,7 +16,7 @@ import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView, type LiveReply } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
-import { inboxWho, nextLaneSpec, teamDecisions, teamManagerState, type Decision } from './team-model';
+import { inboxWho, nextLaneSpec, retryTaskCommand, retryTaskLabel, retryTaskReason, teamDecisions, teamManagerState, type Decision } from './team-model';
 import { DecisionCard } from './decision-card';
 import type { InboxItem } from '../../lib/teams-api';
 import { SideTeam } from './side-team';
@@ -420,6 +420,9 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
     return chat ? [[t.id, t.title], [chat, t.title]] : [[t.id, t.title]];
   })), [workspace.tasks, chats]);
   const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
+  const taskTeam = current?.team ? team?.teams.find((item) => item.id === current.team) : undefined;
+  const teamTask = taskTeam?.tasks.find((item) => item.id === current?.id);
+  const taskRetry = taskTeam && teamTask ? retryTaskCommand(taskTeam, teamTask) : null;
   useEffect(() => {
     if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
   }, [openWhenListed, workspace.tasks]);
@@ -895,6 +898,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                     </Tabs.List>
                   </Tabs>
                 </div>
+                {taskTeam && teamTask && taskRetry && <div className="c-main-head" role="status">
+                  <p className="c-meta">{retryTaskReason(teamTask)}</p>
+                  <Button type="button" variant="default" onClick={() => quiet(sendTeam(taskTeam.id)(taskRetry))}>{retryTaskLabel(teamTask)}</Button>
+                </div>}
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}

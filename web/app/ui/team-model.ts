@@ -73,7 +73,7 @@ export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i
 export const needsYouCount = (team: Team): number => openInbox(team).length;
 
 /** One thing waiting on a person: a plan, stopped planning, an inbox question or an edit to answer. */
-export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' };
+export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' | 'edit_retry' };
 
 /**
  * Everything in a team that waits on a person, as the board's Needs you section shows it. The bell reads this same list,
@@ -90,8 +90,21 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
     key: `edit:${e.id}`, teamId: team.id, title: `Apply edit to ${e.path}`, kind: 'edit',
     taskId: team.lanes.find((l) => l.id === e.laneId)?.taskId ?? null,
   }));
-  return [...plan, ...inbox, ...edits];
+  const retries = team.tasks.filter((task) => task.editApproval && task.state === 'blocked' && retryTaskCommand(team, task)).map((task): Decision => ({
+    key: `edit_retry:${task.id}`, teamId: team.id, title: retryTaskReason(task), taskId: task.id, kind: 'edit_retry',
+  }));
+  return [...plan, ...inbox, ...edits, ...retries];
 }
+export function retryTaskCommand(team: Team, task: Task) {
+  if (team.state !== 'active' || !task.laneId || !task.checkpoint?.entryId || task.waitingForDecision) return null;
+  if (task.state !== 'stopped' && !(task.state === 'blocked' && task.editApproval?.reason === 'expired')) return null;
+  if (!team.lanes.some((lane) => lane.id === task.laneId)) return null;
+  return { kind: 'retry_task' as const, taskId: task.id, checkpointEntryId: task.checkpoint.entryId };
+}
+
+export const retryTaskLabel = (task: Task) => task.editApproval ? 'Request fresh edit approval' : 'Retry task';
+export const retryTaskReason = (task: Task) => task.editApproval ? `Edit approval expired for ${task.editApproval.path}.` : (task.progress || 'This task stopped.');
+
 /** The next lane's spec, the same from every surface that adds one: the next free "Lane N", with the last lane's model and
  * token limit (or the manager's model and the team limit for a first lane), in a worktree, asking before edits. */
 export function nextLaneSpec(team: Team): LaneSpec {

@@ -210,6 +210,14 @@ fn team_planning_assignment_edit_and_operator_review_use_native_pi_sessions() {
 }
 
 #[test]
+fn expired_team_edit_approval_can_be_requested_again_on_the_same_build_task() {
+    run_managed_chat_fixture(
+        "expired_team_edit_approval_can_be_requested_again_on_the_same_build_task",
+        ManagedFixture::Team,
+    );
+}
+
+#[test]
 fn conversational_team_chats_then_builds_without_a_plan_gate() {
     run_managed_chat_fixture(
         "conversational_team_chats_then_builds_without_a_plan_gate",
@@ -543,6 +551,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name.starts_with("team_gate_") {
         fs::write(root.path().join("gate-case"), test_name).unwrap();
     }
+    if test_name == "expired_team_edit_approval_can_be_requested_again_on_the_same_build_task" {
+        fs::write(root.path().join("expired-edit-case"), "1").unwrap();
+    }
     if test_name == "manager_retry_plan_is_working_while_pi_answers" {
         fs::write(root.path().join("planning-fail-case"), "1").unwrap();
         fs::write(root.path().join("manager-retry-case"), "1").unwrap();
@@ -777,6 +788,21 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    if assignment && dossier.join("expired-edit-case").exists() {
+                        let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
+                        let invoked=|name: &str| messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
+                            .any(|call|call["function"]["name"]==name);
+                        let tool=if !invoked("read") {
+                            Some(("read",json!({"path":"elroy.html"})))
+                        } else if !invoked("write") {
+                            Some(("write",json!({"path":"elroy.html","content":PAGE})))
+                        } else if dossier.join("team-project/elroy.html").is_file() && !invoked("team_finish") {
+                            let task=fs::read_to_string(dossier.join("approved-task")).unwrap();
+                            Some(("team_finish",json!({"taskId":task,"outcome":"complete","summary":"Created elroy.html."})))
+                        } else {None};
+                        return fixture_completion(messages.len(),tool,"Build turn settled.").into_response();
+                    }
+
                     if scenario==ManagedFixture::TeamChat && dossier.join("manager-live-case").exists() && latest.contains("Hello manager") {
                         fs::write(dossier.join("manager-live-started"),"1").unwrap();
                         while !dossier.join("manager-live-release").exists() {tokio::time::sleep(Duration::from_millis(25)).await;}
@@ -5885,6 +5911,7 @@ async fn conversational_team_fixture(
 }
 
 async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
+    let expire_edit = root.join("expired-edit-case").exists();
     let folder = root.join("team-project");
     fs::create_dir(&folder).unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
@@ -5909,7 +5936,11 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     spec["lanes"].as_array_mut().unwrap().truncate(1);
     let lane = &mut spec["lanes"][0];
     lane["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    lane["mode"] = json!("allow_edits");
+    lane["mode"] = json!(if expire_edit {
+        "ask_edits"
+    } else {
+        "allow_edits"
+    });
     lane["environment"] = json!("project");
     let receipt=request(router,&commands,Some(json!({"requestId":"new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team = receipt["teamId"].as_str().unwrap();
@@ -6122,6 +6153,149 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         },
     )
     .await;
+    if expire_edit {
+        let running = wait_for(router, &url, |t| t["tasks"][0]["claim"].is_string()).await;
+        let lane = running["lanes"][0]["id"].as_str().unwrap();
+        let session = running["lanes"][0]["session"]["id"].as_str().unwrap();
+        let route = format!(
+            "/api/v1/projects/{}/sessions/{session}",
+            project["id"].as_str().unwrap()
+        );
+        let wait_for_approval = |previous: Option<String>| {
+            let route = route.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(40), async {
+                    loop {
+                        let history = request(router, &route, None).await;
+                        if let Some(item) =
+                            history["approvals"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|item| {
+                                    item["path"] == "elroy.html"
+                                        && item["id"].as_str() != previous.as_deref()
+                                })
+                        {
+                            break item.clone();
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                })
+                .await
+                .expect("Build did not ask to write elroy.html")
+            }
+        };
+        let original = wait_for_approval(None).await;
+        let stopped = tokio::time::timeout(Duration::from_secs(155), async {
+            loop {
+                let current = request(router, &url, None).await["teams"][0].clone();
+                if matches!(
+                    current["tasks"][0]["state"].as_str(),
+                    Some("stopped" | "blocked")
+                ) {
+                    break current;
+                }
+                tokio::time::sleep(Duration::from_millis(450)).await;
+            }
+        })
+        .await
+        .expect("The unanswered edit request did not expire and settle");
+        assert!(!folder.join("elroy.html").exists());
+        assert_eq!(stopped["tasks"][0]["id"], task);
+        assert_eq!(stopped["tasks"][0]["laneId"], lane);
+        assert_eq!(stopped["tasks"][0]["state"], "blocked");
+        assert_eq!(
+            stopped["tasks"][0]["editApproval"],
+            json!({"reason":"expired","path":"elroy.html"})
+        );
+        let old_edit = format!("{route}/edits/{}", original["id"].as_str().unwrap());
+        assert_eq!(
+            call(
+                router,
+                &old_edit,
+                Some(json!({"approved":true,"epoch":original["epoch"]}))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let retry = json!({
+            "requestId":"retry-expired-edit","teamId":team,"revision":stopped["revision"],
+            "command":{"kind":"retry_task","taskId":task,"checkpointEntryId":stopped["tasks"][0]["checkpoint"]["entryId"]}
+        });
+        let ((status, body), (replayed_status, replayed)) = tokio::join!(
+            call(router, &commands, Some(retry.clone())),
+            call(router, &commands, Some(retry.clone()))
+        );
+        assert!(
+            status.is_success(),
+            "The operator could not retry the same Build task: {status} {body}"
+        );
+        assert!(replayed_status.is_success());
+        assert_eq!(
+            replayed, body,
+            "simultaneous requests must replay the same receipt"
+        );
+        let mut distinct = retry;
+        distinct["requestId"] = json!("another-click-same-checkpoint");
+        distinct["revision"] = request(router, &url, None).await["teams"][0]["revision"].clone();
+        assert_eq!(
+            call(router, &commands, Some(distinct)).await.0,
+            StatusCode::CONFLICT
+        );
+        let renewed = wait_for_approval(original["id"].as_str().map(str::to_owned)).await;
+        let current = request(router, &url, None).await["teams"][0].clone();
+        assert_eq!(current["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(current["tasks"][0]["id"], task);
+        assert_eq!(current["tasks"][0]["laneId"], lane);
+        assert_eq!(current["lanes"][0]["session"]["id"], session);
+        assert!(current["tasks"][0]["claim"].is_string());
+        assert_ne!(current["tasks"][0]["claim"], running["tasks"][0]["claim"]);
+        assert_eq!(current["lanes"][0]["mode"], "ask_edits");
+        assert!(!folder.join("elroy.html").exists());
+        let renewed_edit = format!("{route}/edits/{}", renewed["id"].as_str().unwrap());
+        let answer = json!({"approved":true,"epoch":renewed["epoch"]});
+        request(router, &renewed_edit, Some(answer.clone())).await;
+        let ready = wait_for(router, &url, |t| {
+            t["tasks"][0]["state"] == "ready_for_review"
+        })
+        .await;
+        assert!(
+            !call(router, &renewed_edit, Some(answer))
+                .await
+                .0
+                .is_success()
+        );
+        assert_eq!(fs::read_to_string(folder.join("elroy.html")).unwrap(), PAGE);
+        assert_eq!(ready["tasks"][0]["changes"]["files"], 1);
+        assert!(ready["tasks"][0]["editApproval"].is_null());
+        let session_directory = root.join("tiller-state/native-v1").join(session);
+        let verified_writes = fs::read_dir(session_directory)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+            .flat_map(|entry| {
+                fs::read_to_string(entry.path())
+                    .unwrap()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|entry| {
+                let message = &entry["message"];
+                message["role"] == "toolResult"
+                    && message["toolName"] == "write"
+                    && message["isError"] != true
+                    && message["details"]["verified"]["path"] == "elroy.html"
+            })
+            .count();
+        assert_eq!(
+            verified_writes, 1,
+            "replaying the request must never write the file again"
+        );
+        return;
+    }
     let ready = wait_for(router, &url, |t| {
         t["tasks"][0]["state"] == "ready_for_review"
     })

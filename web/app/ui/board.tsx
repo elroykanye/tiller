@@ -10,7 +10,7 @@ import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import { Button } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions,
+  envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
   nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -234,6 +234,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const st = cardState(team, t);
     const lane = t.laneId ? team.lanes.find((l) => l.id === t.laneId) : null;
     const note = st === 'running' ? (t.progress || (lane?.taskId === t.id ? lane.status : '') || '') : '';
+    const retry = !t.editApproval ? retryTaskCommand(team, t) : null;
     return (
       <div key={t.id} className="c-bc" draggable="true"
         onDragStart={(e) => { e.dataTransfer.setData('text/plain', t.id); e.dataTransfer.effectAllowed = 'move'; }}>
@@ -241,6 +242,7 @@ export function TeamBoard(props: TeamBoardProps) {
           <b>{t.title}</b>
           <span className="c-bc-row"><StateSymbol state={st} />{CARD_LABEL[st]}<span className="c-bc-note">{note.slice(0, 22)}</span></span>
         </button>
+        {retry && <Button type="button" variant="subtle" onClick={() => dispatch(retry)}>{retryTaskLabel(t)}</Button>}
         <button type="button" className="c-bc-mv" aria-label={`Move ${t.title}`} onClick={(e) => cardMenu(t, e.currentTarget)}><Icon name="dots" /></button>
       </div>
     );
@@ -355,6 +357,14 @@ export function TeamBoard(props: TeamBoardProps) {
             {mst === 'plan_stopped' && <div className="c-lnote">The Manager stopped without a plan. Request a new plan in the team channel.</div>}
             {open.map(inboxCard)}
             {edits.map(editCard)}
+            {team.tasks.map((task) => {
+              const retry = task.editApproval ? retryTaskCommand(team, task) : null;
+              return retry && <article className="c-inb" key={task.id}>
+                <b>{task.title}</b>
+                <div>{retryTaskReason(task)}</div>
+                <div className="c-inb-acts"><Button type="button" variant="default" onClick={() => dispatch(retry)}>{retryTaskLabel(task)}</Button></div>
+              </article>;
+            })}
             {needs === 0 && <div className="c-lnote">Nothing needs you.</div>}
             {settled.map(inboxCard)}
             <div className="c-sect"><span>Backlog</span><b>{backlog.length}</b></div>

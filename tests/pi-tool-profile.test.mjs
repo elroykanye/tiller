@@ -60,12 +60,15 @@ test('an assignment requires edit approval even in a direct-edit owner',async t=
   const {default:install}=await import('../crates/providers/assets/native-owner.mjs');
   const hooks=[];
   const entries=[];
-  install({registerCommand(){},registerTool(){},appendEntry(type){entries.push(type);},
+  install({registerCommand(){},registerTool(){},appendEntry(type,data){entries.push({type,data});},
     on(name,handler){if(name==='tool_call')hooks.push(handler);}});
   const result=await hooks.at(-1)({toolName:'write',toolCallId:'fixture',input:{path:'index.html',content:'Hello'}},
     {signal:AbortSignal.abort(),sessionManager:{getSessionId:()=>'fixture',getLeafId:()=>'entry'}});
   assert.equal(result.block,true);
-  assert.match(result.reason,/Edit denied or approval expired/);
-  assert.deepEqual(entries,['tiller.permission-denied']);
+  assert.equal(result.reason,'Edit approval was interrupted. The file was left unchanged.');
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].type,'tiller.permission-denied');
+  assert.equal(entries[0].data.reason,'interrupted');
+  assert.equal(entries[0].data.path,'index.html');
   assert.deepEqual(await readdir(project),[]);
 });

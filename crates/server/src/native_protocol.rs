@@ -1038,12 +1038,23 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     let mut active_delivery = None;
     let mut last_assistant = None;
     let mut turn_denied = false;
+    let mut expired_edit = None;
+    let mut other_denial = false;
     for _ in 0..entries.len() {
         let Some(entry) = cursor.and_then(|id| entries.get(id)) else {
             break;
         };
         if entry["type"] == "custom" && entry["customType"] == "tiller.permission-denied" {
             turn_denied = true;
+            let detail = &entry["data"];
+            if detail["reason"] == "expired"
+                && matches!(detail["tool"].as_str(), Some("write" | "edit"))
+                && let Some(path) = detail["path"].as_str()
+            {
+                expired_edit.get_or_insert(path);
+            } else {
+                other_denial = true;
+            }
         }
         if entry["type"] == "message" && entry["message"]["role"] == "assistant" {
             last_assistant.get_or_insert(&entry["message"]);
@@ -1982,7 +1993,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && event["details"]["origin_entry"] == original["origin_entry"];
             let mut gate_failure = None;
             if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
-                gate_failure = super::teams::settled(app,source,key,&call.entry,!completed,args["reply"].as_str().unwrap_or("")).await?;
+                let expired_edit = if other_denial || args["aborted"] != false { None } else { expired_edit };
+                gate_failure = super::teams::settled(app,source,key,&call.entry,!completed,expired_edit,args["reply"].as_str().unwrap_or("")).await?;
                 if gate_failure.is_some() { completed = false; }
             }
             let body = gate_failure.as_deref().unwrap_or(body);

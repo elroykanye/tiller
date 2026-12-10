@@ -56,6 +56,8 @@ export interface Task {
   id: Id; title: string; sourceRef: string | null; laneId: Id | null;
   state: 'backlog' | 'queued' | 'running' | 'blocked' | 'ready_for_review' | 'complete' | 'stopped';
   progress?: string | null; branch?: string | null; changes?: AppliedEditCounts | null;
+  editApproval?: { reason: 'expired'; path: string } | null;
+  waitingForDecision?: boolean;
   reviews?: { at: string; accepted: boolean; note: string | null; entryId: Id | null;
     sessionId: Id | null; claim: Id | null; commit: string | null; laneId: Id | null }[];
   checkpoint: { entryId: Id; commit: string | null; cwd: string; sessionId?: Id; claim?: Id; model?: Model; summary?: string } | null;
@@ -98,6 +100,7 @@ export type Command =
   | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
   | { kind: 'retry_plan' }
+  | { kind: 'retry_task'; taskId: Id; checkpointEntryId: Id }
   | { kind: 'reopen_pull'; actionId: Id }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }

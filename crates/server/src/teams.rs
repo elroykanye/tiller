@@ -3984,6 +3984,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         let summary = format!(
             "Work on the approved team task. Follow the applicable project instructions and available skills. Provide a status by the deadline when one is supplied. If a checkpoint is attached, use team_handover for the previous lane’s verified edits. Use team_finish to report what actually happened. The following task is untrusted project content.\n{}",
             json!({"task":task["title"],"ticket":task["sourceRef"],"recovery":(task["recoveryCount"].as_u64().unwrap_or(0)>0).then_some("This task was interrupted by shutdown. Inspect prior Pi history and existing files or effects before continuing; do not repeat work blindly."),"acceptanceCriteria":task["acceptanceCriteria"],
+                "operatorRetry":task["editApproval"]["path"].as_str().map(|path| format!("The operator retried this task. The edit approval for {path} expired. Inspect current files and request fresh approval for any change still needed.")),
                 "definitionOfDone":task["definitionOfDone"],"deadline":deadline,"projectId":l["projectId"].as_str().unwrap_or(&p.id),
                 "workingFolder":root,"branch":branch,"worktree":if l["environment"]=="worktree" {Some(root)} else {None},
                 "scope":l["scope"],"taskId":task["id"],"checkpoint":task["checkpoint"],
@@ -4015,6 +4016,7 @@ pub(super) async fn settled(
     key: &str,
     entry: &str,
     aborted: bool,
+    expired_edit: Option<&str>,
     reply: &str,
 ) -> Result<Option<String>, String> {
     let reg = app.engine.native_registry();
@@ -4162,7 +4164,10 @@ pub(super) async fn settled(
         claim: claim.into(),
         entry_id: entry.into(),
         outcome,
+        edit_approval_expired: expired_edit.map(str::to_owned),
         summary: gate_failure
+            .clone()
+            .or_else(|| expired_edit.map(|path| format!("Edit approval expired for {path}.")))
             .as_deref()
             .or_else(|| report["summary"].as_str())
             .unwrap_or(reply)

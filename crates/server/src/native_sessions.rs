@@ -412,7 +412,12 @@ pub(super) fn pending(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {
             continue;
         }
         let value: Value = serde_json::from_reader(fs::File::open(file.path())?)?;
-        if value["session"] == id && value["epoch"] == owner["epoch"] {
+        if value["session"] == id
+            && value["epoch"] == owner["epoch"]
+            && value["expires_ms"]
+                .as_u64()
+                .is_none_or(|expiry| evidence_now() < expiry)
+        {
             requests.push(value);
         }
     }
