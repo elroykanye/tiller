@@ -9,10 +9,13 @@ fn failure(e: Error) -> (StatusCode, Json<Value>) {
         Error::Missing(m) => (StatusCode::NOT_FOUND, m),
         Error::Conflict(m) => (StatusCode::CONFLICT, m),
         Error::Forbidden(m) => (StatusCode::FORBIDDEN, m),
-        Error::Storage(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Team storage is unavailable".into(),
-        ),
+        Error::Storage(problem) => {
+            eprintln!("Could not access team storage: {problem}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Team storage is unavailable".into(),
+            )
+        }
     };
     error(code, message)
 }
@@ -4489,6 +4492,37 @@ mod manager_pulse_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn team_snapshot_remains_readable_while_another_connection_writes() {
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = serde_json::from_value(json!({
+            "id": "fixture", "name": "Fixture", "root": folder.path(),
+        }))
+        .unwrap();
+        app.data.lock().await.projects.push(project);
+
+        let root = app.runtime.join("teams");
+        Store::open(&root).unwrap();
+        let mut writer = rusqlite::Connection::open(root.join("teams-v1.sqlite3")).unwrap();
+        let _reservation = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let Json(board) = read(app, "fixture", |store| store.snapshot("fixture"))
+            .await
+            .unwrap();
+        assert_eq!(board["teams"], json!([]));
+        assert!(
+            board["templates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "review")
+        );
+    }
 
     /// Elroy's preview, 9 Dec: a picked team (no tasks) whose planning stopped at generation 10. He wrote "can you build
     /// a basic portfolio?"; the Manager's team_plan was refused, and nothing in chat could ever unstick the team. The

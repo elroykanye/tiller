@@ -140,7 +140,8 @@ impl Store {
         let store = Self {
             path: private_root.join("teams-v1.sqlite3"),
         };
-        store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS teams(project TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(project,id));
+        let connection = store.connection()?;
+        connection.execute_batch("CREATE TABLE IF NOT EXISTS teams(project TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(project,id));
    CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, data TEXT NOT NULL);
    CREATE INDEX IF NOT EXISTS events_project ON events(project,seq);
    CREATE TABLE IF NOT EXISTS receipts(project TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(project,request));
@@ -149,12 +150,20 @@ impl Store {
    CREATE TABLE IF NOT EXISTS templates(project TEXT,id TEXT,data TEXT NOT NULL,PRIMARY KEY(project,id));")?;
         // Builds before 085f763 stored a parked plan as the Manager's start error, and a stored start error refuses every
         // wake, so a parked team's Manager never answered (Elroy, 8 Dec 12:44Z). A park is a state: clear that error.
-        store.connection()?.execute(
-            "UPDATE teams SET data=json_set(data,'$.manager.lastError',json('null'))
-             WHERE json_extract(data,'$.planningStopped')=1
-               AND json_extract(data,'$.manager.lastError') LIKE 'Manager received % and exited without proposing a plan%'",
+        const OLD_PARKS: &str = "json_extract(data,'$.planningStopped')=1
+            AND json_extract(data,'$.manager.lastError') LIKE 'Manager received % and exited without proposing a plan%'";
+        // Opening an up-to-date store for a read must not acquire a write lock.
+        let needs_migration: bool = connection.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM teams WHERE {OLD_PARKS})"),
             [],
+            |row| row.get(0),
         )?;
+        if needs_migration {
+            connection.execute(
+                &format!("UPDATE teams SET data=json_set(data,'$.manager.lastError',json('null')) WHERE {OLD_PARKS}"),
+                [],
+            )?;
+        }
         Ok(store)
     }
     fn connection(&self) -> Result<Connection> {
