@@ -218,6 +218,22 @@ fn expired_team_edit_approval_can_be_requested_again_on_the_same_build_task() {
 }
 
 #[test]
+fn expired_review_approval_does_not_override_a_later_verified_pass_in_the_same_claim() {
+    run_managed_chat_fixture(
+        "expired_review_approval_does_not_override_a_later_verified_pass_in_the_same_claim",
+        ManagedFixture::Team,
+    );
+}
+
+#[test]
+fn a_denied_review_write_cannot_complete_a_team_task() {
+    run_managed_chat_fixture(
+        "a_denied_review_write_cannot_complete_a_team_task",
+        ManagedFixture::Team,
+    );
+}
+
+#[test]
 fn conversational_team_chats_then_builds_without_a_plan_gate() {
     run_managed_chat_fixture(
         "conversational_team_chats_then_builds_without_a_plan_gate",
@@ -554,6 +570,14 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name == "expired_team_edit_approval_can_be_requested_again_on_the_same_build_task" {
         fs::write(root.path().join("expired-edit-case"), "1").unwrap();
     }
+    if test_name
+        == "expired_review_approval_does_not_override_a_later_verified_pass_in_the_same_claim"
+    {
+        fs::write(root.path().join("expired-review-case"), "1").unwrap();
+    }
+    if test_name == "a_denied_review_write_cannot_complete_a_team_task" {
+        fs::write(root.path().join("denied-review-case"), "1").unwrap();
+    }
     if test_name == "manager_retry_plan_is_working_while_pi_answers" {
         fs::write(root.path().join("planning-fail-case"), "1").unwrap();
         fs::write(root.path().join("manager-retry-case"), "1").unwrap();
@@ -788,6 +812,20 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                     let assignment = messages.iter().any(|m|m["role"]=="user"
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
+                    let denied_review = dossier.join("denied-review-case").exists();
+                    if assignment && (denied_review || dossier.join("expired-review-case").exists()) {
+                        let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
+                        let calls=|| messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten());
+                        let writes=calls().filter(|call|call["function"]["name"]=="write").count();
+                        let expected_writes=if denied_review {1} else {2};
+                        let tool=if writes<expected_writes {
+                            Some(("write",json!({"path":"review-verdict.md","content":"# PASS\nVerified the fixture.\n"})))
+                        } else if !calls().any(|call|call["function"]["name"]=="team_finish") {
+                            let task=fs::read_to_string(dossier.join("approved-task")).unwrap();
+                            Some(("team_finish",json!({"taskId":task,"outcome":"complete","summary":"Verified the project and saved PASS."})))
+                        } else {None};
+                        return fixture_completion(messages.len(),tool,"Review turn settled.").into_response();
+                    }
                     if assignment && dossier.join("expired-edit-case").exists() {
                         let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
                         let invoked=|name: &str| messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten())
@@ -5912,6 +5950,9 @@ async fn conversational_team_fixture(
 
 async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     let expire_edit = root.join("expired-edit-case").exists();
+    let expire_review = root.join("expired-review-case").exists();
+    let deny_review = root.join("denied-review-case").exists();
+    let review_approval = expire_review || deny_review;
     let folder = root.join("team-project");
     fs::create_dir(&folder).unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
@@ -5933,10 +5974,14 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     spec["source"] = json!({"kind":"goal","text":"Build a hello world page"});
     // The manager proposes an unassigned task. Enable pickup by the idle build lane.
     spec["jobs"] = json!(["idle"]);
-    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    let lanes = spec["lanes"].as_array_mut().unwrap();
+    if review_approval {
+        lanes.remove(0);
+    }
+    lanes.truncate(1);
     let lane = &mut spec["lanes"][0];
     lane["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
-    lane["mode"] = json!(if expire_edit {
+    lane["mode"] = json!(if expire_edit || review_approval {
         "ask_edits"
     } else {
         "allow_edits"
@@ -6153,7 +6198,12 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         },
     )
     .await;
-    if expire_edit {
+    if expire_edit || review_approval {
+        let approval_path = if review_approval {
+            "review-verdict.md"
+        } else {
+            "elroy.html"
+        };
         let running = wait_for(router, &url, |t| t["tasks"][0]["claim"].is_string()).await;
         let lane = running["lanes"][0]["id"].as_str().unwrap();
         let session = running["lanes"][0]["session"]["id"].as_str().unwrap();
@@ -6161,10 +6211,10 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             "/api/v1/projects/{}/sessions/{session}",
             project["id"].as_str().unwrap()
         );
-        let wait_for_approval = |previous: Option<String>| {
+        let wait_for_approval = |previous: Option<String>, timeout| {
             let route = route.clone();
             async move {
-                tokio::time::timeout(Duration::from_secs(40), async {
+                tokio::time::timeout(timeout, async {
                     loop {
                         let history = request(router, &route, None).await;
                         if let Some(item) =
@@ -6173,7 +6223,7 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
                                 .unwrap()
                                 .iter()
                                 .find(|item| {
-                                    item["path"] == "elroy.html"
+                                    item["path"] == approval_path
                                         && item["id"].as_str() != previous.as_deref()
                                 })
                         {
@@ -6183,10 +6233,79 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
                     }
                 })
                 .await
-                .expect("Build did not ask to write elroy.html")
+                .expect("Lane did not request approval for the expected path")
             }
         };
-        let original = wait_for_approval(None).await;
+        let original = wait_for_approval(None, Duration::from_secs(40)).await;
+        if deny_review {
+            let decision = format!("{route}/edits/{}", original["id"].as_str().unwrap());
+            request(
+                router,
+                &decision,
+                Some(json!({"approved":false,"epoch":original["epoch"]})),
+            )
+            .await;
+            let settled = wait_for(router, &url, |t| t["tasks"][0]["claim"].is_null()).await;
+            assert_eq!(settled["lanes"][0]["name"], "Review");
+            assert_eq!(settled["tasks"][0]["report"]["outcome"], "complete");
+            assert_eq!(settled["tasks"][0]["state"], "stopped");
+            assert!(settled["tasks"][0]["editApproval"].is_null());
+            assert!(!folder.join(approval_path).exists());
+            return;
+        }
+        if expire_review {
+            let renewed = wait_for_approval(
+                original["id"].as_str().map(str::to_owned),
+                Duration::from_secs(165),
+            )
+            .await;
+            let current = request(router, &url, None).await["teams"][0].clone();
+            assert_eq!(current["lanes"][0]["name"], "Review");
+            assert_eq!(current["tasks"][0]["claim"], running["tasks"][0]["claim"]);
+            assert!(!folder.join(approval_path).exists());
+            let renewed_edit = format!("{route}/edits/{}", renewed["id"].as_str().unwrap());
+            request(
+                router,
+                &renewed_edit,
+                Some(json!({"approved":true,"epoch":renewed["epoch"]})),
+            )
+            .await;
+            let settled = wait_for(router, &url, |t| t["tasks"][0]["claim"].is_null()).await;
+            assert_eq!(
+                fs::read_to_string(folder.join(approval_path)).unwrap(),
+                "# PASS\nVerified the fixture.\n"
+            );
+            assert_eq!(settled["tasks"][0]["report"]["outcome"], "complete");
+            let history = fs::read_dir(root.join("tiller-state/native-v1").join(session))
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+                .map(|entry| fs::read_to_string(entry.path()).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let entries: Vec<Value> = history
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let expired = entries
+                .iter()
+                .position(|entry| {
+                    entry["customType"] == "tiller.permission-denied"
+                        && entry["data"]["reason"] == "expired"
+                        && entry["data"]["decision"] == original["id"]
+                })
+                .expect("the original expiry must remain in Pi history");
+            let verified = entries
+                .iter()
+                .position(|entry| entry["message"]["details"]["verified"]["path"] == approval_path)
+                .expect("the renewed edit must be verified in Pi history");
+            assert!(expired < verified);
+            assert_eq!(
+                settled["tasks"][0]["state"], "ready_for_review",
+                "a verified Review completion must survive a superseded expired approval"
+            );
+            return;
+        }
         let stopped = tokio::time::timeout(Duration::from_secs(155), async {
             loop {
                 let current = request(router, &url, None).await["teams"][0].clone();
@@ -6244,7 +6363,11 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             call(router, &commands, Some(distinct)).await.0,
             StatusCode::CONFLICT
         );
-        let renewed = wait_for_approval(original["id"].as_str().map(str::to_owned)).await;
+        let renewed = wait_for_approval(
+            original["id"].as_str().map(str::to_owned),
+            Duration::from_secs(40),
+        )
+        .await;
         let current = request(router, &url, None).await["teams"][0].clone();
         assert_eq!(current["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(current["tasks"][0]["id"], task);

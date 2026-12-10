@@ -4049,13 +4049,27 @@ pub(super) async fn settled(
     else {
         return Ok(None);
     };
+    let native = reg.get(source).map_err(|e| e.to_string())?;
+    let history = reg.entries(source).map_err(|e| e.to_string())?;
     let report = &task["report"];
-    let mut outcome = if aborted {
+    let expired_edit = if !aborted
+        && expired_edit.is_some()
+        && matches!(
+            report["outcome"].as_str(),
+            Some("complete" | "ready_for_review")
+        )
+        && report["entryId"].as_str().is_some_and(|reported| {
+            expired_edits_recovered(&history, entry, key, reported, &native.cwd)
+        }) {
+        None
+    } else {
+        expired_edit
+    };
+    let mut outcome = if aborted || expired_edit.is_some() {
         tiller_teams::Outcome::Interrupted
     } else {
         serde_json::from_value(report["outcome"].clone()).unwrap_or(tiller_teams::Outcome::Blocked)
     };
-    let native = reg.get(source).map_err(|e| e.to_string())?;
     let mut gate_failure = None;
     if matches!(
         outcome,
@@ -4112,7 +4126,6 @@ pub(super) async fn settled(
         }
     }
 
-    let history = reg.entries(source).map_err(|e| e.to_string())?;
     let changes = edit_counts(&history, entry, key);
     let visual_required = verified_edits(&history, entry, key).is_some_and(|edits| {
         edits.iter().any(|edit| {
@@ -4262,6 +4275,113 @@ pub(super) async fn recheck_gate(
         return Err(reason);
     }
     Ok(())
+}
+
+/// A report can supersede expiry once Pi verifies every previously expired path
+/// before reporting the outcome, on the same delivery ancestry.
+fn expired_edits_recovered(
+    history: &[Value],
+    leaf: &str,
+    key: &str,
+    report_entry: &str,
+    cwd: &FsPath,
+) -> bool {
+    let entries: HashMap<_, _> = history
+        .iter()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
+        .collect();
+    let mut cursor = Some(leaf);
+    let mut before_report = false;
+    let mut verified_paths = HashSet::new();
+    for _ in 0..entries.len() {
+        let Some(entry) = cursor.and_then(|id| entries.get(id)) else {
+            break;
+        };
+        if entry["customType"] == "tiller.delivery" {
+            return before_report && entry["details"]["key"] == key;
+        }
+        if entry["message"]["role"] == "user" {
+            break;
+        }
+        if entry["id"] == report_entry {
+            before_report = true;
+        }
+        if entry["customType"] == "tiller.permission-denied"
+            && (entry["data"]["reason"] != "expired"
+                || !matches!(entry["data"]["tool"].as_str(), Some("edit" | "write"))
+                || !entry["data"]["path"]
+                    .as_str()
+                    .is_some_and(|path| verified_paths.contains(&cwd.join(path))))
+        {
+            return false;
+        }
+        let message = &entry["message"];
+        let verified = &message["details"]["verified"];
+        if before_report
+            && message["role"] == "toolResult"
+            && message["isError"] == false
+            && matches!(message["toolName"].as_str(), Some("edit" | "write"))
+            && let Some(root) = verified["cwd"].as_str()
+            && let Some(path) = verified["path"].as_str()
+            && verified["sha256"].as_str().is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            verified_paths.insert(FsPath::new(root).join(path));
+        }
+        cursor = entry["parentId"].as_str();
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn expired_review_approval_requires_a_verified_replacement_before_reporting() {
+    let digest = "a".repeat(64);
+    let mut entries = vec![
+        json!({"id":"delivery","customType":"tiller.delivery","details":{"key":"peer:claim"}}),
+        json!({"id":"earlier","parentId":"delivery","message":{
+            "role":"toolResult","toolName":"write","isError":false,
+            "details":{"verified":{"cwd":"/project","path":"verdict.md","sha256":digest}}}}),
+        json!({"id":"expiry","parentId":"earlier","customType":"tiller.permission-denied",
+            "data":{"reason":"expired","tool":"write","path":"verdict.md"}}),
+        json!({"id":"current","parentId":"expiry","message":{
+            "role":"toolResult","toolName":"write","isError":false,
+            "details":{"verified":{"cwd":"/project","path":"verdict.md","sha256":digest}}}}),
+        json!({"id":"report","parentId":"current"}),
+        json!({"id":"last","parentId":"report"}),
+    ];
+    let recovered = |history: &[Value], report| {
+        expired_edits_recovered(
+            history,
+            "last",
+            "peer:claim",
+            report,
+            FsPath::new("/project"),
+        )
+    };
+    assert!(recovered(&entries, "report"));
+    assert!(
+        !recovered(&entries, "expiry"),
+        "a later write cannot validate an earlier report"
+    );
+
+    for (field, value) in [
+        ("/message/details/verified/path", json!("other.md")),
+        ("/message/details/verified/cwd", json!("/other/project")),
+        ("/message/details/verified", Value::Null),
+        ("/message/isError", json!(true)),
+    ] {
+        let mut unverified = entries.clone();
+        *unverified[3].pointer_mut(field).unwrap() = value;
+        assert!(!recovered(&unverified, "report"), "{field}");
+    }
+
+    entries[2]["data"]["reason"] = json!("denied");
+    assert!(
+        !recovered(&entries, "report"),
+        "a hard denial cannot be superseded"
+    );
 }
 
 /// Walk only the ancestry of the recorded task turn. Results from sibling

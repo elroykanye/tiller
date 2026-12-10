@@ -1987,14 +1987,15 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && !personal_assistant::valid_mail(app,source,target,key,&original)
                 && !team_links::valid_mail(app,source,target,key,&original)) {return Err("Invalid reply destination".into());}
             let body=text("reply")?;
-            let mut completed = !turn_denied && args["aborted"] == false
+            let delivery_settled = args["aborted"] == false
                 && last_assistant.is_some_and(|message| message["stopReason"] == "stop")
                 && active_delivery.is_some_and(|active| active["id"] == event["id"])
                 && event["details"]["origin_entry"] == original["origin_entry"];
+            let mut completed = delivery_settled && !turn_denied;
             let mut gate_failure = None;
             if active_delivery.is_some_and(|active| active["id"]==event["id"]) && original["target"]==*source && event["details"]["origin_entry"]==original["origin_entry"] {
                 let expired_edit = if other_denial || args["aborted"] != false { None } else { expired_edit };
-                gate_failure = super::teams::settled(app,source,key,&call.entry,!completed,expired_edit,args["reply"].as_str().unwrap_or("")).await?;
+                gate_failure = super::teams::settled(app,source,key,&call.entry,!delivery_settled || other_denial,expired_edit,args["reply"].as_str().unwrap_or("")).await?;
                 if gate_failure.is_some() { completed = false; }
             }
             let body = gate_failure.as_deref().unwrap_or(body);
