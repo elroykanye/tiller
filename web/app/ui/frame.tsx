@@ -16,7 +16,7 @@ import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView, type LiveReply } from './chat';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
-import { inboxWho, nextLaneSpec, teamDecisions, type Decision } from './team-model';
+import { inboxWho, nextLaneSpec, teamDecisions, teamManagerState, type Decision } from './team-model';
 import { DecisionCard } from './decision-card';
 import type { InboxItem } from '../../lib/teams-api';
 import { SideTeam } from './side-team';
@@ -936,7 +936,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
               </>
             )}
             </>)}
-          {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}><SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} /></div>}
+          {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}>
+            <SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} parkedManagers={team?.teams.flatMap((t) =>
+              t.manager && teamManagerState(t) === 'plan_stopped' ? [{ id: t.manager.id, project: t.manager.projectId ?? t.projectId }] : [])} />
+          </div>}
           {codeVisited && (projectId || lastCodeProject) && <div className={classes.body} role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
             {/* Code phase 2: the agent's waiting edits above the editor, the bottom pane below it. */}
             {current && chatNow && <CodeAgentEdits entries={chatNow.entries} onAnswer={answerEntry}

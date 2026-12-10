@@ -41,6 +41,17 @@ describe('the bell', () => {
     await user.click(screen.getByRole('button', { name: '0 need you' }));
     expect(within(screen.getByRole('dialog', { name: 'Needs you' })).getByText('Nothing needs you right now.')).toBeInTheDocument();
   });
+
+  it('opens the stopped Manager’s board from Needs you', async () => {
+    const user = userEvent.setup();
+    const parked = { ...mockSnapshot.teams[0], state: 'planning' as const, plan: null, planningStopped: true, inbox: [] };
+    render(<CalmFrame workspace={{ ...sampleWorkspace, tasks: [] }} team={{ ...teams, teams: [parked] }} />);
+    await user.click(screen.getByRole('button', { name: '1 need you' }));
+    const inbox = screen.getByRole('dialog', { name: 'Needs you' });
+    await user.click(within(inbox).getByRole('button', { name: /Manager stopped without a plan/ }));
+    expect(screen.queryByRole('dialog', { name: 'Needs you' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request a new plan' })).toBeInTheDocument();
+  });
 });
 
 describe('controls that cannot act yet', () => {

@@ -499,7 +499,8 @@ async function teamsParked(project, teams) {
   board.click();
   const parked = await walkWait(async () => { const t = await now(); return t.planningStopped === true && t.manager?.status === 'stopped' && t; },
     'The Manager did not park the plan within 90 seconds', 900).catch(async e => { throw Error(e.message + '. Engine: ' + brief(await now())); });
-  const banner = await walkWait(() => document.querySelector('[role="alert"][aria-label="Planning stopped"]'), 'The board showed no Planning stopped banner for the parked team');
+  const stoppedBanner = () => document.querySelector('[role="alert"][aria-label="Planning stopped"]');
+  let banner = await walkWait(stoppedBanner, 'The board showed no Planning stopped banner for the parked team');
   if (!/The Manager stopped before proposing a plan/.test(banner.textContent)) throw Error('The banner reads: ' + banner.textContent);
   // The banner is one line above the letters; the letters keep the channel's free height (it once took the 1fr row).
   const bannerHeight = Math.round(banner.getBoundingClientRect().height);
@@ -512,6 +513,24 @@ async function teamsParked(project, teams) {
   trace(`Parked Manager column: "${chip()}"`);
   await frame('parked-banner');
   trace(`Parked: the engine reports planningStopped ${parked.planningStopped}, Manager ${parked.manager.status}; the banner reads "${banner.textContent.trim()}"`);
+
+  for (const [width, height] of [[1360, 860], [900, 860], [1920, 1080]]) {
+    window.ipc.postMessage(`RESIZE ${width} ${height}`);
+    await walkWait(() => innerWidth === width && innerHeight === height, `The Manager window did not resize to ${width}×${height}`);
+    await walkClick('1 need you');
+    const needs = await walkWait(() => document.querySelector('[role="dialog"][aria-label="Needs you"]'), 'Needs you did not open');
+    const item = await walkWait(() => [...needs.querySelectorAll('button')].find(b => b.textContent.includes('Manager stopped without a plan')), 'Needs you omitted the stopped Manager');
+    await frame(`parked-needs-${width}`);
+    item.click();
+    banner = await walkWait(stoppedBanner, 'Opening the stopped Manager did not return to its Board banner');
+    await walkClick('Open Manager conversation', banner);
+    await walkWait(() => [...document.querySelectorAll('section[aria-label="Pi session"] .c-meta')].some(node => !node.closest('[hidden]') && node.textContent.includes('Stopped before proposing a plan')), 'The Manager conversation did not explain why planning stopped');
+    await frame(`parked-manager-${width}`);
+    board.click();
+    banner = await walkWait(stoppedBanner, 'The stopped banner disappeared after opening the Manager conversation');
+  }
+  window.ipc.postMessage('RESIZE 1360 860');
+  await walkWait(() => innerWidth === 1360 && innerHeight === 860, 'The Manager window did not return to 1360×860');
 
   // Elroy's path (8 Dec): on the parked team he sent "Hello" to the Manager without pressing Request a new plan, and nothing
   // came back. A message to a Manager goes straight to its Pi session, so a reply row must start within a few seconds.

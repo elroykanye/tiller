@@ -351,6 +351,7 @@ export function TeamBoard(props: TeamBoardProps) {
             <div className="c-lmeta"><div className="c-lmeta-r">{team.managerModel.id} · {sourceLabel(team.source)}</div></div>
             <div className="c-sect"><span>Needs you</span><b>{needs}</b></div>
             {planPending && <div className="c-lnote">The plan to approve is in the team channel.</div>}
+            {mst === 'plan_stopped' && <div className="c-lnote">The Manager stopped without a plan. Request a new plan in the team channel.</div>}
             {open.map(inboxCard)}
             {edits.map(editCard)}
             {needs === 0 && <div className="c-lnote">Nothing needs you.</div>}

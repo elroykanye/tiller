@@ -72,8 +72,8 @@ export function setAuth(rules: Rules, k: Rule, v: Authority): Rules | null {
 export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i.status === 'pending');
 export const needsYouCount = (team: Team): number => openInbox(team).length;
 
-/** One thing waiting on a person: the plan to approve, an inbox question or an edit to answer. */
-export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'inbox' | 'edit' };
+/** One thing waiting on a person: a plan, stopped planning, an inbox question or an edit to answer. */
+export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' };
 
 /**
  * Everything in a team that waits on a person, as the board's Needs you section shows it. The bell reads this same list,
@@ -81,6 +81,9 @@ export type Decision = { key: string; teamId: string; title: string; taskId: str
  */
 export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[] {
   const plan: Decision[] = team.plan && !team.plan.approved ? [{ key: `plan:${team.id}`, teamId: team.id, title: 'Approve the plan?', taskId: null, kind: 'plan' }] : [];
+  if (teamManagerState(team) === 'plan_stopped') {
+    plan.push({ key: `plan_stopped:${team.id}`, teamId: team.id, title: 'Manager stopped without a plan', taskId: null, kind: 'plan_stopped' });
+  }
   const inbox = openInbox(team).filter((i) => i.kind !== 'plan')
     .map((i): Decision => ({ key: `inbox:${i.id}`, teamId: team.id, title: i.title, taskId: i.taskId, kind: 'inbox' }));
   const edits = pendingEdits.filter((e) => e.teamId === team.id).map((e): Decision => ({

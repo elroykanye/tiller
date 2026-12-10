@@ -8,13 +8,13 @@ import type { NativeSessionInspection } from '../../lib/teams-api';
 import { MessageMarkdown } from './message-markdown';
 import { sessionRows } from './native-session-rows';
 
-type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean };
+type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean; planningStopped?: boolean };
 type Attempt = { text: string; action: 'send' | 'steer' | 'follow_up'; id: string };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 const reason = (problem: unknown) => problem instanceof Error ? problem.message : String(problem);
 
 /** A Pi-owned session; all input and decisions go through its native owner. */
-export function NativeSessionView({ project, session, title, onBack, active = true }: Props) {
+export function NativeSessionView({ project, session, title, onBack, active = true, planningStopped = false }: Props) {
   const [data, setData] = useState<NativeSessionInspection | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -123,7 +123,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
       <Button variant="default" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</Button>
       <Button variant="default" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</Button></div>}
-    {data && <p className="c-meta">{data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
+    {data && <p className="c-meta">{planningStopped && !running ? 'Stopped before proposing a plan' : data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
     <div className="c-col" role="log" aria-label="Session">{rows.map((row) => {

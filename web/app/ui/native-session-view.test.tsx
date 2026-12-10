@@ -4,6 +4,15 @@ import { NativeSessionView } from './native-session-view';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
 const session = { version: 1, session: 's', revision: 'r', state: 'idle', owner: null, context: null, approvals: [], held: [], entries: [{ entry: 'e', type: 'message', role: 'assistant', text: '**Hello**', model: 'GPT', tool: null, error: false, calls: [] }] };
+
+it('explains why an idle Manager has no plan until the team state changes', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue(session);
+  const result = render(<NativeSessionView project="p" session="s" title="Manager" planningStopped onBack={() => {}} />);
+  expect(await screen.findByText(/Stopped before proposing a plan/)).toBeInTheDocument();
+  result.rerender(<NativeSessionView project="p" session="s" title="Manager" planningStopped={false} onBack={() => {}} />);
+  expect(screen.queryByText(/Stopped before proposing a plan/)).not.toBeInTheDocument();
+});
+
 it('renders Pi messages and retries a failed send with the same request ID', async () => {
   const sent: { request_id: string }[] = [];
   vi.mocked(request).mockReset().mockImplementation(async (path, data) => {
