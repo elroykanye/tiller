@@ -59,6 +59,15 @@ describe('a tool call written as text in the team channel', () => {
     expect(screen.queryByText(/did not run/)).toBeNull();
   });
 
+  it('hides the bare placeholder recorded in a managed reply while preserving a human example', () => {
+    const t = withLetter('_call_placeholder');
+    const { rerender } = render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    expect(screen.queryByText('_call_placeholder')).toBeNull();
+    const human = { ...t.channel[0], id: 'human', from: 'human' };
+    rerender(<TeamChannel team={{ ...t, channel: [human] }} dispatch={vi.fn()} />);
+    expect(screen.getByText('_call_placeholder')).toBeVisible();
+  });
+
   it('leaves a letter that only mentions markup in prose alone', () => {
     const text = 'Use `<invoke>` tags only in the fixture file; nothing else changed.';
     const { container } = render(<TeamChannel team={withLetter(text)} dispatch={vi.fn()} />);

@@ -190,7 +190,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   };
 
   const letterRow = (m: Letter, folded: boolean) => {
-              if (m.from !== 'human' && m.text.trim() === '=""') return null;
+              if (m.from !== 'human' && /^(?:=""|_call_placeholder)$/.test(m.text.trim())) return null;
               // The Manager's lane mapping card (team_propose_lanes) stands in place of a text row.
               if (m.kind === 'lane_proposal') return (
                 <li key={m.id} className="c-msg c-msg-card">
