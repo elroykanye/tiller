@@ -56,8 +56,11 @@ export function splitToolText(text: string, streaming = false): TextPart[] {
   return parts;
 }
 
-/** The letter as the channel shows it. */
-export function ChannelText({ text, project, streaming = false }: { text: string; project: string; streaming?: boolean }) {
+export function isToolPlaceholder(text: string) {
+  return /^(?:=""|_call_placeholder)$/.test(text.trim());
+}
+
+export function ReplyText({ text, project, streaming = false }: { text: string; project?: string; streaming?: boolean }) {
   return splitToolText(text, streaming).map((part, index) => typeof part === 'string'
     ? <MessageMarkdown key={index} text={part} project={project} />
     : <div key={index} className="c-msg-note">{part.tool ? `Wrote a ${part.tool} call as text. It did not run.` : 'Wrote a tool call as text. It did not run.'}</div>);

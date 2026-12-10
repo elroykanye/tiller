@@ -10,6 +10,7 @@ import { CHAT_MODES } from './chats-home';
 import { RingProgress, Button } from '@mantine/core';
 import { Kbd } from './frame-parts';
 import { FoldedSteps, StepList, stepsKey, type TurnStep } from './steps';
+import { isToolPlaceholder, ReplyText } from './channel-text';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean; scope?: string };
 // Allowing every later edit changes the lane's permission, so it names the lane and appears only when the lane is known.
@@ -78,12 +79,16 @@ export function Diff({ file }: { file: DiffFile }) {
   );
 }
 
-function Entry({ e, onAnswer, policy }: { e: ChatEntry; onAnswer: (id: string, a: string) => void; policy?: Policy | null }) {
+function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: string, a: string) => void; policy?: Policy | null; project?: string }) {
   switch (e.kind) {
     case 'you':
       return <div className="c-you">{e.text}{e.tag && <span className="c-chip c-chip-sm">{e.tag}</span>}</div>;
     case 'say':
-      return <>{e.steps && e.steps.length > 0 && <FoldedSteps steps={e.steps} />}<div className="c-say"><p>{e.text}</p></div></>;
+      return <>
+        {e.steps && e.steps.length > 0 && <FoldedSteps steps={e.steps} />}
+        {e.by === 'Tiller' ? <div className="c-say"><p>{e.text}</p></div>
+          : !isToolPlaceholder(e.text) && <div className="c-msg-body"><ReplyText text={e.text} project={project} /></div>}
+      </>;
     case 'tool': {
       const Icon = TOOL_ICON[e.tool] ?? FileText;
       return (
@@ -161,7 +166,7 @@ export function useWaiting(conversation: Pick<Conversation, 'entries' | 'running
   };
 }
 
-export function Working({ model, live, seconds }: { model?: string | null; live?: LiveReply | null; seconds: number | null }) {
+export function Working({ model, live, seconds, project }: { model?: string | null; live?: LiveReply | null; seconds: number | null; project?: string }) {
   const dots = <span className="c-typing" aria-hidden="true"><i /><i /><i /></span>;
   const steps = live?.steps ?? [];
   // With steps on screen they are the sign of life; the row then carries only the reply streaming in under them.
@@ -170,8 +175,8 @@ export function Working({ model, live, seconds }: { model?: string | null; live?
     {live?.streamProblem && <p className="c-meta" role="alert">{live.streamProblem}</p>}
     {(steps.length === 0 || live?.text) && (
       <div className="c-working" role="status" aria-label="Agent working">
-        {live?.text
-          ? <p className="c-say c-working-text">{live.text} {dots}</p>
+        {live?.text && !isToolPlaceholder(live.text)
+          ? <div className="c-msg-body"><ReplyText text={live.text} project={project} streaming />{dots}</div>
           : <p className="c-working-line">{dots}<span>{live?.activity || 'Thinking'}</span>
             {model && <span className="c-meta">· {model}</span>}{seconds != null && <span className="c-meta">· {seconds}s</span>}</p>}
       </div>
@@ -268,15 +273,16 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const liveSteps = conversation.running && !!live?.steps?.length;
   const lastYou = conversation.entries.map((e) => e.kind).lastIndexOf('you');
   const visibleEntries = liveSteps ? conversation.entries.filter((e, i) => !(e.kind === 'tool' && i > lastYou)) : conversation.entries;
+  const project = conversation.nativeSession?.projectId;
 
   return (
     <div className="c-chat">
       <div ref={feedRef} className="c-feed" role="log" aria-label="Conversation" onScroll={onFeedScroll}>
         <div className="c-col">
-          {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} />)}
+          {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} project={project} />)}
           {sendingTurn ? <Working model={conversation.model} live={{ text: null, activity: 'Sending' }} seconds={null} />
             : wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
-            : (wait.waiting || liveSteps) && <Working model={conversation.model} live={live} seconds={wait.seconds} />}
+            : (wait.waiting || liveSteps) && <Working model={conversation.model} live={live} seconds={wait.seconds} project={project} />}
         </div>
       </div>
       <div className="c-composer">

@@ -76,6 +76,34 @@ describe('the steps of a running turn', () => {
 });
 
 describe('the steps of a finished turn', () => {
+  it('renders reply Markdown in the same format before and after settlement', () => {
+    const text = [
+      '## Review result',
+      '',
+      '- **Passed**',
+      '',
+      '```html',
+      '<h1>Portfolio proof</h1>',
+      '```',
+      '',
+      '<invoke_tool name="team_status">',
+    ].join('\n');
+    const view = render(<ChatView conversation={conv([you], true)}
+      live={{ text, activity: null, steps: STEPS_RUNNING }} onAnswer={() => {}} />);
+    const running = screen.getByRole('status', { name: 'Agent working' });
+    expect(within(running).getByRole('heading', { level: 2, name: 'Review result' })).toBeInTheDocument();
+    expect(within(running).getByText('<h1>Portfolio proof</h1>').closest('pre')).not.toBeNull();
+    expect(running).not.toHaveTextContent('<invoke_tool');
+
+    const reply: ChatEntry = { kind: 'say', id: 'm1', by: 'GPT', text, steps: STEPS_DONE };
+    view.rerender(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
+    expect(screen.getByRole('heading', { level: 2, name: 'Review result' })).toBeInTheDocument();
+    expect(screen.getByText('Passed').closest('li')).not.toBeNull();
+    expect(screen.getByText('<h1>Portfolio proof</h1>').closest('pre')).not.toBeNull();
+    expect(screen.getByText('Wrote a team_status call as text. It did not run.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Thought for 12 s · 2 tools/ })).toBeInTheDocument();
+  });
+
   it('fold into one line above the reply that opens them', () => {
     const reply: ChatEntry = { kind: 'say', id: 'm1', by: 'GPT', text: 'Link 2 is broken.', steps: STEPS_DONE };
     render(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
