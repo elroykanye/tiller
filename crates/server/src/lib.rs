@@ -1570,8 +1570,8 @@ fn run_model_context(samples: &[Value]) -> (Option<String>, Option<f64>) {
     (model, percent)
 }
 
-/// One solo run's own conversation and patch (audit 4a4824d #6): the messages of the chat the run was started in, and
-/// the run's patch. An unknown run, or one from another project, is a 404, never an empty conversation.
+/// A solo run's conversation, patch and verified direct edits.
+/// An unknown run or a run from another project returns 404.
 async fn project_run_conversation(
     State(app): State<Arc<App>>,
     Path((project, run)): Path<(String, String)>,
@@ -1618,11 +1618,17 @@ async fn project_run_conversation(
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
     let (model_id, context_percent) = run_model_context(&run.context_usage);
+    let direct_paths = if run.delivery == Some(DeliveryMode::Direct) {
+        direct_edit_paths(run)
+    } else {
+        Vec::new()
+    };
     let mut response = json!({
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
+        "directEditPaths": direct_paths,
     });
     let verified_session = response["nativeSession"]["sessionId"]
         .as_str()

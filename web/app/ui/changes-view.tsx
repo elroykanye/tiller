@@ -121,7 +121,7 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               ))}
             </ul>
             {applied && <p className="c-meta">{applied}</p>}
-            {onAddComment && <p className="c-rfiles-note">Click any line to comment. Your comments go to the agent when you send them.</p>}
+            {onAddComment && lines.length > 0 && <p className="c-rfiles-note">Click any line to comment. Your comments go to the agent when you send them.</p>}
           </div>
           <div className="c-rcol">
             <div className="c-rmain">
@@ -137,8 +137,7 @@ export function ChangesView({ changes, branch, applied, reviewing, onReview, ini
               {stray.length > 0 && <div className="c-lc-stray" aria-label="Comments on lines no longer in this diff">{stray.map((c) => <CommentBox key={c.id} comment={c} onDelete={onDeleteComment} busy={sendingComments} where />)}</div>}
               {file.uncaptured > 0 && (
                 <p className="c-meta">
-                  {file.uncaptured === 1 ? 'This edit was verified, but its patch was not captured' : `${file.uncaptured} edits were verified, but their patch was not captured`}
-                  {' '}(the session carries patches up to 64 KiB).
+                  {file.uncaptured === 1 ? 'Verified edit. Its patch was not captured.' : `${file.uncaptured} verified edits. Their patches were not captured.`}
                 </p>
               )}
             </div>

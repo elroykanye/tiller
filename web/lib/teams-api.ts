@@ -127,6 +127,8 @@ export interface ChatMessage { text: string; chat_model: string; run_model: stri
 export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
   patch: string; model: string;
+  /** Paths of successful direct edits that have no proposal patch. */
+  directEditPaths?: string[];
   /** The model recorded on the run, and the one it was handed over from, if any (audit #13). */
   runModel?: string | null; fallbackFrom?: string | null;
   /** The exact model and context share Pi reported on the run's newest context sample; absent when it reported none. */

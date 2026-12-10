@@ -6648,6 +6648,13 @@ printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":
     );
     assert!(!project.join(".git").exists());
     let id = queued["runId"].as_str().unwrap();
+    let conversation = request(&router, &format!("{route}/{id}/conversation"), None).await;
+    assert_eq!(conversation["runId"], id);
+    assert_eq!(
+        conversation["directEditPaths"],
+        json!(["existing.txt", "index.html"])
+    );
+    assert_eq!(conversation["patch"], "");
     let handoff = request(&router, &format!("/api/runs/{id}/handoff"), None).await;
     assert_eq!(handoff["output_count"], 2);
     assert_eq!(handoff["outputs"][0]["path"], "existing.txt");

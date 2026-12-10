@@ -66,13 +66,20 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
   return out;
 }
 
-/** Each solo task's changes: the files in its own run's patch. */
+/** Each solo task's changed files, as recorded on its own run. */
 export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConversation>): Record<string, TaskChanges> {
   const out: Record<string, TaskChanges> = {};
   for (const solo of snapshot.soloTasks ?? []) {
     const read = reads[solo.id];
     if (!read || read.runId !== solo.id || read.chatId !== solo.chatId) continue;
-    out[solo.id] = { files: parseUnifiedDiff(read.patch).map((d) => ({ path: d.path, status: d.status, added: d.added, removed: d.removed, edits: [d], uncaptured: 0 })) };
+    const files: TaskChanges['files'] = parseUnifiedDiff(read.patch)
+      .map((d) => ({ path: d.path, status: d.status, added: d.added, removed: d.removed, edits: [d], uncaptured: 0 }));
+    for (const path of read.directEditPaths ?? []) {
+      if (!files.some((file) => file.path === path)) {
+        files.push({ path, status: 'modified', added: null, removed: null, edits: [], uncaptured: 1 });
+      }
+    }
+    out[solo.id] = { files };
   }
   return out;
 }

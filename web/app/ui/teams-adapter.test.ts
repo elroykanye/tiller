@@ -304,6 +304,15 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(changes.b.files.map((f) => f.path)).toEqual(['b.txt']);
   });
 
+  it('shows successful direct writes when the solo task has no patch', () => {
+    const result = { ...read('a', 'did a', 'a.txt'), patch: '', directEditPaths: ['index.html', 'style.css'] };
+    const changes = soloChanges(snapshot(solo('a')), { a: result });
+    expect(changes.a.files.map(({ path, added, removed }) => ({ path, added, removed }))).toEqual([
+      { path: 'index.html', added: null, removed: null },
+      { path: 'style.css', added: null, removed: null },
+    ]);
+  });
+
   it('says what the automatic review is and whether it passed, and never offers a team review', () => {
     const tasks = (s: SoloTask) => workspaceFromSnapshot(snapshot(s), { project: 'p', sample: false }).tasks[0];
     expect(tasks(solo('a', { status: 'Checking', reviewPending: true }))).toMatchObject({ state: 'running', note: 'Solo · Checking · independent review running' });

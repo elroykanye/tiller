@@ -42,8 +42,10 @@ describe('the Changes tab', () => {
 
   it('says when a file patch was not captured instead of showing an empty diff', async () => {
     const user = userEvent.setup();
-    render(<ChangesView changes={changes} branch={null} applied={null} reviewing={false} />);
+    render(<ChangesView changes={changes} branch={null} applied={null} reviewing={false} onAddComment={vi.fn()} />);
+    expect(screen.getByText(/Click any line to comment/)).toBeInTheDocument();
     await user.click(screen.getByRole('option', { name: /big.json/ }));
+    expect(screen.queryByText(/Click any line to comment/)).not.toBeInTheDocument();
     expect(screen.queryByRole('table', { name: /Diff of big.json/ })).not.toBeInTheDocument();
     expect(screen.getByText(/patch was not captured/i)).toBeInTheDocument();
   });
