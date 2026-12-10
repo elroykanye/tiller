@@ -2610,6 +2610,7 @@ struct PiEvents {
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    network_failure: bool,
     output_truncated: bool,
     retry_cancelled: bool,
     usage_limit: bool,
@@ -2657,6 +2658,10 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.network_failure = message["stopReason"] == "error"
+                        && message["errorMessage"]
+                            .as_str()
+                            .is_some_and(|error| error.trim().eq_ignore_ascii_case("fetch failed"));
                     self.output_truncated = message["stopReason"] == "length";
                     self.usage_limit =
                         message["stopReason"] == "error" && provider_usage_limit(message);
@@ -2738,7 +2743,11 @@ impl PiEvents {
         }
         if !success || !self.settled || self.provider_failure {
             return Err(TurnError::Other {
-                message:"Pi did not complete the provider turn. Check the subscription connection and configured model.".into(),
+                message: if self.network_failure {
+                    "Tiller could not reach the provider. Check your network connection and retry from this chat."
+                } else {
+                    "Pi did not complete the provider turn. Check the subscription connection and configured model."
+                }.into(),
                 metered_tokens,
             });
         }
@@ -2977,6 +2986,19 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 "{provider}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn pi_reports_an_unreachable_provider_without_guessing_about_the_model() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{
+            "role":"assistant","provider":"openai-codex","stopReason":"error","errorMessage":"fetch failed"
+        }]}));
+        events.record(&serde_json::json!({"type":"agent_settled"}));
+        assert_eq!(
+            events.finish(true, None).err().unwrap().to_string(),
+            "Tiller could not reach the provider. Check your network connection and retry from this chat."
+        );
     }
 
     #[test]
