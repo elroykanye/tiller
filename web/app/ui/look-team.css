@@ -195,6 +195,7 @@ button.c-lname:hover { color: var(--teal); }
 .c-sheet:has(> .c-wz) > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
 .c-msg[data-reply='true'] .c-msg-reply { /* an agent's answer keeps its paragraphs */ white-space: pre-wrap; }
 .c-msg-fail { color: var(--red); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.c-msg-note { /* a tool call a model wrote as text (channel-text.tsx): said in words, quieter than the prose */ display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; }
 .c-msg-state { color: var(--ink-3); font-style: italic; }
 .c-typing { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: middle; }
 .c-typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-3); animation: c-typing 1s infinite ease-in-out; }

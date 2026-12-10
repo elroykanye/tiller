@@ -19,6 +19,9 @@ live.budget = { ...live.budget, used: 1_700_000, limit: 2_000_000 };
 live.managerModel = { ...live.managerModel, id: 'haiku' };
 live.lanes = live.lanes.slice(0, 2).map((l, i) => ({ ...l, name: i ? 'Review' : 'Build' }));
 live.inbox = [];
+// The live Manager letter that ended in a tool call written as text (team store, 10 Dec 13:04:54Z).
+live.channel = [...live.channel, { id: 'live-invoke', from: 'manager', to: 'team', at: '2026-12-10T14:04:54+01:00', taskId: null, entryId: null,
+  text: 'The Review lane reports PASS, but its task still shows `running` in the last status I read. I\'ll check the current state before reporting.\n\n\n<invoke_tool name="team_status">\n</invoke>' }];
 snapshot.pendingEdits = [];
 const team = { teams: snapshot.teams, templates: snapshot.templates, models: [] };
 

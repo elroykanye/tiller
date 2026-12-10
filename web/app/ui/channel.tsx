@@ -7,6 +7,7 @@ import { request } from '../../lib/runner';
 import { threadsFor, type Thread } from './channel-thread';
 import { channelRows } from './channel-fold';
 import { Icon } from './team-icons';
+import { ChannelText } from './channel-text';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 import { Button } from '@mantine/core';
 import { LaneProposalCard } from './lane-proposal';
@@ -185,7 +186,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                       {who}{to && <> <small>→ {to}</small></>}
                     </span>
                     {/* A Pi reply still arriving (snapshot streaming: true): its text so far, with the working dots. */}
-                    <span data-streaming={m.streaming || undefined} aria-live={m.streaming ? 'polite' : undefined}>{m.text || (m.streaming ? 'working on it' : '')}
+                    <span data-streaming={m.streaming || undefined} aria-live={m.streaming ? 'polite' : undefined}>{m.text ? <ChannelText text={m.text} streaming={!!m.streaming} /> : (m.streaming ? 'working on it' : '')}
                       {m.streaming && <> <span className="c-typing" aria-hidden="true"><i /><i /><i /></span></>}</span>
                   </li>
                   {thread?.replies.map((r) => (
@@ -198,7 +199,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                         : r.failed
                         ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
                           {onChangeModel && <button type="button" className="c-ghl" onClick={() => onChangeModel(thread.target.laneId)}>Change model</button>}</span>
-                        : <span className="c-msg-reply">{r.text}</span>}
+                        : <span className="c-msg-reply"><ChannelText text={r.text} /></span>}
                     </li>
                   ))}
                   {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
