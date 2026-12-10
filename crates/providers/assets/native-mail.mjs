@@ -75,7 +75,27 @@ export function installMail(pi,lease){
   register("team_decide","Request an operator decision under an Ask me team rule. To approve a lane command, supply its exact shell text in command.",{action:txt,proposed:txt,tried:txt,recommendation:txt,command:txt},["action","proposed","tried","recommendation"]);
   register("team_handover","Inspect verified edits from the previous lane on your current task. List edits, then request a patch by entryId. Use nextOffset for the next page.",{taskId:txt,entryId:txt,offset:{type:"integer",minimum:0}},["taskId"]);
   register("team_status","Read team status. The default returns counts and your lane. Page through lanes, tasks, inbox, or channel; request an item by ID for details.",{section:{type:"string",enum:["overview","lanes","tasks","inbox","channel"]},id:txt,offset:{type:"integer",minimum:0}});
-  register("team_plan","Record a task plan using lane IDs from the board. Include acceptanceCriteria and definitionOfDone for each task, a deadline when known, and visualEvidenceRequired for UI work. Conversation teams use it immediately unless the manager is in Plan mode; other plans require operator approval.",{text:txt,tasks:{type:"array",items:{type:"object",properties:{title:txt,laneId:{type:["string","null"]},sourceRef:{type:["string","null"]},acceptanceCriteria:{type:"array",items:txt,maxItems:32},definitionOfDone:{type:"array",items:txt,maxItems:32},deadline:{type:["string","null"]},visualEvidenceRequired:{type:"boolean"}},required:["title","laneId","sourceRef"],additionalProperties:false}}},["text","tasks"]);
+  register("team_plan","Record a task plan using lane IDs from the board. Use dependsOn to list the 1-based positions of earlier tasks whose results are needed. For example, give a review of task 1 dependsOn: [1]. Include acceptanceCriteria and definitionOfDone for each task, a deadline when known, and visualEvidenceRequired for UI work. Use file-based completion criteria in plain folders and when Git availability is unknown. Conversation teams use the plan immediately unless the manager is in Plan mode; other plans require operator approval.", {
+    text: txt,
+    tasks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          title: txt,
+          laneId: {type: ["string", "null"]},
+          sourceRef: {type: ["string", "null"]},
+          dependsOn: {type: "array", items: {type: "integer", minimum: 1}},
+          acceptanceCriteria: {type: "array", items: txt, maxItems: 32},
+          definitionOfDone: {type: "array", items: txt, maxItems: 32},
+          deadline: {type: ["string", "null"]},
+          visualEvidenceRequired: {type: "boolean"},
+        },
+        required: ["title", "laneId", "sourceRef"],
+        additionalProperties: false,
+      },
+    },
+  }, ["text", "tasks"]);
   const fields={type:'object',additionalProperties:true};
   register('ask_user','Ask the human for a decision and put it in the Decisions queue.',{questions:{type:'array',items:fields}},['questions']);
   register('read_memory','Read an indexed project memory by name.',{name:txt},['name']);

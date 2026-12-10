@@ -12,6 +12,8 @@ pub struct PlanTask {
     pub title: String,
     pub lane_id: Option<String>,
     pub source_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<usize>,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
     #[serde(default)]
@@ -253,21 +255,41 @@ pub(crate) fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
     }
     Ok(())
 }
+fn dependencies_ready(tasks: &[Value], task: &Value) -> bool {
+    task["dependsOnTaskIds"]
+        .as_array()
+        .is_none_or(|dependencies| {
+            dependencies.iter().all(|id| {
+                tasks.iter().any(|candidate| {
+                    &candidate["id"] == id
+                        && matches!(
+                            candidate["state"].as_str(),
+                            Some("ready_for_review" | "complete")
+                        )
+                })
+            })
+        })
+}
+
 /// Explicit assignments have priority over an idle lane picking up the backlog.
 pub fn next_task<'a>(team: &'a Value, lane: &str) -> Option<&'a Value> {
     let tasks = team["tasks"].as_array()?;
-    let ready = |t: &&Value| matches!(t["state"].as_str(), Some("queued" | "backlog"));
+    let ready = |task: &Value| {
+        matches!(task["state"].as_str(), Some("queued" | "backlog"))
+            && dependencies_ready(tasks, task)
+    };
     tasks
         .iter()
-        .filter(ready)
-        .find(|t| t["laneId"] == lane)
+        .find(|task| task["laneId"] == lane && ready(task))
         .or_else(|| {
             if team["rules"]["next"] != "manager"
                 || !team["jobs"].as_array()?.iter().any(|j| j == "idle")
             {
                 return None;
             }
-            tasks.iter().filter(ready).find(|t| t["laneId"].is_null())
+            tasks
+                .iter()
+                .find(|task| task["laneId"].is_null() && ready(task))
         })
 }
 pub fn occupied_slots(team: &Value) -> usize {
@@ -791,7 +813,7 @@ pub(crate) fn apply(
                 .iter()
                 .filter_map(|v| v["id"].as_str())
                 .collect();
-            let mut proposed = Vec::new();
+            let mut proposed: Vec<Value> = Vec::new();
             let mut sources = HashSet::new();
             for t in tasks {
                 if !text(&t.title, 8000)
@@ -829,6 +851,22 @@ pub(crate) fn apply(
                 let mut task = json!({"id":id(),"title":t.title,"laneId":t.lane_id,"sourceRef":t.source_ref,
                     "acceptanceCriteria":t.acceptance_criteria,"definitionOfDone":t.definition_of_done,"deadline":t.deadline,"visualEvidenceRequired":t.visual_evidence_required,
                     "state":"backlog","checkpoint":null});
+                if !t.depends_on.is_empty() {
+                    let dependencies = t
+                        .depends_on
+                        .into_iter()
+                        .map(|position| {
+                            position
+                                .checked_sub(1)
+                                .and_then(|index| proposed.get(index))
+                                .map(|preceding| preceding["id"].clone())
+                                .ok_or_else(|| {
+                                    Error::Invalid("Task dependencies must refer to earlier tasks in this plan".into())
+                                })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    task["dependsOnTaskIds"] = json!(dependencies);
+                }
                 if conversational {
                     task["planEntryId"] = json!(entry_id);
                 }
@@ -860,11 +898,21 @@ pub(crate) fn apply(
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
             let full = consumed(&team["budget"]);
-            let task = find(team, "tasks", &task_id)?;
+            let tasks = team["tasks"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let task = tasks
+                .iter()
+                .find(|task| task["id"] == task_id)
+                .ok_or_else(|| Error::Missing("tasks entry not found".into()))?;
             if !matches!(task["state"].as_str(), Some("backlog" | "queued"))
                 || !task["laneId"].is_null() && task["laneId"] != lane_id
             {
                 return Err(conflict("Task is already owned"));
+            }
+            if !dependencies_ready(tasks, task) {
+                return Err(conflict("This task is waiting for earlier work"));
             }
             if task["laneId"].is_null() && rules.authority(Action::Next) != Authority::Manager {
                 return Err(forbidden("Automatic assignment requires Manager authority"));
@@ -1452,6 +1500,61 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn approved_plan_waits_for_predecessors_before_dispatching_review() {
+        let lane = |key| json!({"id":key,"state":"idle","taskId":null,"session":{"id":key},"budget":{"used":0,"limit":1000}});
+        let mut team = json!({
+            "id":"team","state":"planning","planGeneration":1,"manager":{"id":"manager"},"source":{"kind":"goal"},
+            "rules":Rules::default(),"limits":{"timezone":"UTC"},"budget":{"used":0,"limit":1000},"channel":[],"tasks":[],
+            "lanes":[lane("build"),lane("review"),lane("independent")],
+        });
+        let tasks = serde_json::from_value(json!([
+            {"title":"Build portfolio","laneId":"build","sourceRef":null},
+            {"title":"Review built files","laneId":"review","sourceRef":null,"dependsOn":[1]},
+            {"title":"Gather project details","laneId":"independent","sourceRef":null},
+        ]))
+        .expect("the planning tool must accept predecessors");
+        apply(
+            &mut team,
+            RuntimeEvent::Plan {
+                generation: 1,
+                approval_required: true,
+                session_id: "manager".into(),
+                entry_id: "plan".into(),
+                text: "Build before reviewing and gather details independently".into(),
+                tasks,
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert!(team["tasks"].as_array().unwrap().is_empty());
+        crate::commands::apply(
+            &mut team,
+            &json!({"kind":"approve_plan","planRevision":1}),
+            0,
+            "now",
+        )
+        .unwrap();
+
+        let review = team["tasks"][1]["id"].as_str().unwrap().to_owned();
+        let claim_review = || RuntimeEvent::Claim {
+            lane_id: "review".into(),
+            task_id: review.clone(),
+        };
+        assert!(next_task(&team, "build").is_some());
+        assert!(next_task(&team, "independent").is_some());
+        assert!(next_task(&team, "review").is_none());
+        assert!(apply(&mut team, claim_review(), 0, "now").is_err());
+
+        team["tasks"][0]["state"] = json!("blocked");
+        assert!(next_task(&team, "review").is_none());
+        team["tasks"][0]["state"] = json!("ready_for_review");
+        assert_eq!(next_task(&team, "review").unwrap()["id"], review);
+        apply(&mut team, claim_review(), 0, "now").unwrap();
+        assert_eq!(team["tasks"][1]["state"], "running");
+    }
 
     #[test]
     fn crash_recovery_preserves_session_and_has_a_bounded_claim() {
