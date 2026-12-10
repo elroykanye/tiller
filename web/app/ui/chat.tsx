@@ -2,7 +2,7 @@
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { useDiffHighlight, lineText } from './diff-highlight';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
 import { CHAT_MODES } from './chats-home';
@@ -205,6 +205,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
 }) {
   const [localText, setLocalText] = useState('');
   const text = draft?.text ?? localText;
+  const oversizedDraft = useMemo(() => new TextEncoder().encode(text.trim()).byteLength > 8_000, [text]);
   const setText = draft?.setText ?? setLocalText;
   const [sending, setSending] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
@@ -248,7 +249,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   // The text stays until the engine accepted it; a rejection keeps it and says why beside the composer (audit #9).
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
-    if (!value || !to || sending) return;
+    if (!value || !to || sending || oversizedDraft) return;
     setSending(true); setSendingTurn(to === onSend); setNotSent(null);
     try {
       await to(value);
@@ -278,7 +279,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       </div>
       <div className="c-composer">
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
-        {notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
+        {oversizedDraft ? <p className="c-meta" role="alert">The message limit is 8,000 bytes. Shorten this draft to send it.</p>
+          : notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
         <div className="c-cbox">
           <textarea ref={boxRef} aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
@@ -306,7 +308,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               <RingProgress size={18} thickness={2.5} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
                 sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
             )}
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>

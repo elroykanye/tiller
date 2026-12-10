@@ -2,7 +2,7 @@
 // prototype's keys (Enter send, Alt Enter queue, Shift Tab mode, Esc stop).
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { act, render, screen, within } from './test-render';
+import { act, fireEvent, render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { ChatView } from './chat';
 import { parseUnifiedDiff, type Conversation, type PermissionMode } from './conversation';
@@ -279,6 +279,21 @@ describe('a message is kept until it is sent (audit #9)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Not sent: Session is busy/);
     expect(box).toHaveValue('please retry this');
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  });
+
+  it('keeps oversized pasted drafts and explains the byte limit before sending', () => {
+    const onSend = vi.fn();
+    render(<Harness start={idle} onSend={onSend} />);
+    const draft = 'é'.repeat(125_011);
+    const box = screen.getByRole('textbox');
+    fireEvent.change(box, {target: {value: draft}});
+    expect(screen.getByText(/8,000 bytes/)).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
+    fireEvent.keyDown(box, {key: 'Enter'});
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue(draft);
+    fireEvent.change(box, {target: {value: 'é'.repeat(4_000)}});
+    expect(screen.getByRole('button', {name: 'Send'})).toBeEnabled();
   });
 
   it('clears the text only once the send succeeded', async () => {
