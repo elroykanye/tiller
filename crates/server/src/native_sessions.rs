@@ -592,11 +592,15 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
     let Some(reply) = chat.messages.last_mut() else {
         return;
     };
-    if !matches!(reply.speaker.as_str(), "GPT" | "Claude") {
+    if matches!(reply.speaker.as_str(), "You" | "Tiller") {
         return;
     }
     if let Some(entry) = native
         .filter(|e| e["message"]["role"] == "assistant")
+        .filter(|e| {
+            model(&reply.speaker)
+                || e["message"]["provider"].as_str() == Some(reply.speaker.as_str())
+        })
         .find(|e| entry_text(e) == reply.text)
     {
         reply.native_entry = entry["id"].as_str().map(str::to_owned);
@@ -1414,6 +1418,41 @@ mod mail_expiry_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[test]
+    fn configured_pi_provider_keeps_saved_tool_steps_with_its_reply() {
+        let runtime = tempfile::tempdir().unwrap();
+        let registry = Registry::at(runtime.path());
+        let session = registry.create(runtime.path()).unwrap();
+        let entries = [
+            json!({"type":"session","id":session.id,"version":3,"cwd":session.cwd}),
+            json!({"type":"message","id":"u","message":{"role":"user","content":"Check the team."}}),
+            json!({"type":"message","id":"c","parentId":"u","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"toolCall","id":"call","name":"pa_status","arguments":{}}]}}),
+            json!({"type":"message","id":"r","parentId":"c","message":{"role":"toolResult","toolName":"pa_status","toolCallId":"call","content":[{"type":"text","text":"Build is ready."}]}}),
+            json!({"type":"message","id":"a","parentId":"r","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"text","text":"The build is ready."}]}}),
+        ];
+        fs::write(
+            registry
+                .directory(&session.id)
+                .unwrap()
+                .join(format!("fixture_{}.jsonl", session.id)),
+            entries
+                .iter()
+                .map(|entry| format!("{entry}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let mut chat = new_chat(session.id, None);
+        add_message(&mut chat, "You", "Check the team.", None);
+        add_message(&mut chat, "openai-codex", "The build is ready.", None);
+        bind_turn(&mut chat, &entries, 0);
+
+        let projected = super::super::project_chat(&chat, &registry, &HashSet::new());
+        let reply = &projected["messages"][1];
+        assert_eq!(reply["native_entry"], "a");
+        assert_eq!(reply["steps"][0]["tool"], "pa_status");
+        assert_eq!(reply["steps"][0]["output"], "Build is ready.");
+    }
 
     #[test]
     fn external_history_is_bound_once_with_native_ids_and_correct_providers() {
