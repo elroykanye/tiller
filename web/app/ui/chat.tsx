@@ -1,6 +1,7 @@
 'use client';
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
+import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
 import { useDiffHighlight, lineText } from './diff-highlight';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
@@ -206,7 +207,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
 }) {
   const [localText, setLocalText] = useState('');
   const text = draft?.text ?? localText;
-  const oversizedDraft = useMemo(() => new TextEncoder().encode(text.trim()).byteLength > 8_000, [text]);
+  const oversizedDraft = useMemo(() => messageExceedsLimit(text), [text]);
   const setText = draft?.setText ?? setLocalText;
   const [sending, setSending] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
@@ -281,7 +282,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       <div className="c-composer">
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}
-        {oversizedDraft ? <p className="c-meta" role="alert">The message limit is 8,000 bytes. Shorten this draft to send it.</p>
+        {oversizedDraft ? <p className="c-meta" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
           : notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
         <div className="c-cbox">
           <textarea ref={boxRef} aria-label="Message" value={text} rows={2}

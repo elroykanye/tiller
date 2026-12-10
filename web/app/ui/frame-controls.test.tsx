@@ -2,7 +2,7 @@
 // what needs you; a control that cannot act yet says why in visible text, not only in a tooltip; the home starts a chat,
 // the Ctrl K sheet adds a task to a team, and each says what is missing.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from './test-render';
+import { fireEvent, render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -212,6 +212,21 @@ describe('the chats home (spec row 1)', () => {
     render(<CalmFrame workspace={sampleWorkspace} />);
     await user.type(box(), 'x{Enter}');
     expect(screen.getByRole('status')).toHaveTextContent('Sample data: nothing was sent.');
+  });
+
+  it('keeps a 250 KB or over-limit Unicode draft without starting a chat', () => {
+    const onStartTask = vi.fn();
+    render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask }} />);
+    for (const text of ['x'.repeat(250 * 1024), 'é'.repeat(4001)]) {
+      fireEvent.change(box(), { target: { value: text } });
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      expect(onStartTask).not.toHaveBeenCalled();
+      expect(box()).toHaveValue(text);
+      expect(screen.getByRole('button', { name: 'Start chat' })).toBeDisabled();
+      expect(screen.getByRole('alert')).toHaveTextContent('The message limit is 8,000 bytes.');
+    }
+    fireEvent.change(box(), { target: { value: 'é'.repeat(4000) } });
+    expect(screen.getByRole('button', { name: 'Start chat' })).toBeEnabled();
   });
 
   it('keeps a rejected chat in the composer and shows the reason', async () => {

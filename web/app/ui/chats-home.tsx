@@ -2,12 +2,13 @@
 // The chats home (TILLER-SPEC-0.1.0 row 1): Tiller opens here. Typing starts a chat with your defaults; Enter sends.
 // Each chat has a mode (full auto, edit auto, plan). The engine cannot take a mode or a folderless chat yet, so those
 // choices are shown, not offered, and say why: Tiller never pretends a setting was applied.
-import { forwardRef, type KeyboardEvent } from 'react';
+import { forwardRef, useMemo, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
 import { Segmented, StateSymbol } from './frame-parts';
 import type { CalmTask } from './sample';
 import type { Model } from '../../lib/teams-api';
 import { ModelPicker, type RunPick } from './run-model';
+import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
 
 export type ChatMode = 'allow_all' | 'allow_edits' | 'plan_first';
 export const CHAT_MODES: { value: ChatMode; label: string }[] = [
@@ -55,7 +56,8 @@ export type ChatsHomeProps = {
 export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(function ChatsHome(
   { folder, where = 'folder', onWhere, text, onText, models, modelNames, modelsProblem, pick, onPick, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo, twoProviders = [], sample = false }, composer,
 ) {
-  const canStart = folder !== '' && text.trim() !== '' && !busy && (pick !== null || sample);
+  const oversized = useMemo(() => messageExceedsLimit(text), [text]);
+  const canStart = folder !== '' && text.trim() !== '' && !busy && !oversized && (pick !== null || sample);
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canStart) onStart(); }
   };
@@ -64,7 +66,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
       <Title order={1} className="c-home-title">What do you want to do?</Title>
       <div className="c-cbox c-home-box">
         <textarea id="c-home-text" ref={composer} aria-label="Start a chat" value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
-          disabled={!folder || busy} aria-describedby={folder ? undefined : 'c-home-folder-why'} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
+          disabled={!folder || busy} aria-describedby={!folder ? 'c-home-folder-why' : oversized ? 'c-home-size-why' : undefined} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
         <div className="c-crow">
           {onWhere && folder
             ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
@@ -81,7 +83,8 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
       {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.
         {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
-      {error && <p className="c-meta c-home-note" role="alert">{error}</p>}
+      {oversized ? <p id="c-home-size-why" className="c-meta c-home-note" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
+        : error && <p className="c-meta c-home-note" role="alert">{error}</p>}
       {onOpenFiles && <p className="c-home-note"><Button variant="subtle" size="compact-sm" type="button" onClick={onOpenFiles}>Open project files</Button></p>}
       <section className="c-home-recent" aria-labelledby="c-home-recent-h">
         <h2 id="c-home-recent-h" className="c-home-h">Recent chats</h2>
