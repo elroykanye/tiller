@@ -7914,6 +7914,13 @@ impl Runner {
             ),
             fs::TryLockError::Error(error) => error,
         })?;
+        // Configure the team's database while this runner has exclusive access,
+        // before the Board and lane workers start using separate connections.
+        if let Err(problem) =
+            tiller_teams::Store::open(&runtime.join("teams")).and_then(|store| store.enable_wal())
+        {
+            eprintln!("Could not initialize concurrent team storage: {problem:?}");
+        }
         let fixture = runtime.join("fixture");
         fs::create_dir_all(&fixture)?;
         for (name, bytes) in [

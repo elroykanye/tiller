@@ -166,6 +166,17 @@ impl Store {
         }
         Ok(store)
     }
+    /// Let board snapshots read committed state while another connection commits team events.
+    pub fn enable_wal(&self) -> Result<()> {
+        let mode: String = self
+            .connection()?
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if mode != "wal" {
+            return Err(Error::Storage(format!("SQLite kept journal mode {mode}")));
+        }
+        Ok(())
+    }
+
     fn connection(&self) -> Result<Connection> {
         let c = Connection::open(&self.path)?;
         c.busy_timeout(Duration::from_secs(5))?;

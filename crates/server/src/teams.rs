@@ -42,11 +42,18 @@ where
 {
     access(app, project).await?;
     let root = app.runtime.join("teams");
-    tokio::task::spawn_blocking(move || operation(&Store::open(&root)?))
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Team worker interrupted"))?
-        .map(Json)
-        .map_err(failure)
+    tokio::task::spawn_blocking(move || {
+        let storage_stage = |stage, error| match error {
+            Error::Storage(detail) => Error::Storage(format!("{stage}: {detail}")),
+            other => other,
+        };
+        let store = Store::open(&root).map_err(|error| storage_stage("open", error))?;
+        operation(&store).map_err(|error| storage_stage("read", error))
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Team worker interrupted"))?
+    .map(Json)
+    .map_err(failure)
 }
 fn local_docker() -> Command {
     let mut cli = Command::new("/usr/bin/docker");
@@ -4716,6 +4723,114 @@ mod manager_defect_tests {
                 .iter()
                 .any(|item| item["id"] == "review")
         );
+    }
+
+    #[tokio::test]
+    async fn team_snapshot_is_consistent_while_a_writer_commits_behind_an_existing_reader() {
+        use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+        use std::sync::mpsc;
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let root = runtime.path().join("teams");
+        Store::open(&root).unwrap();
+        let path = root.join("teams-v1.sqlite3");
+        let seed = Connection::open(&path).unwrap();
+        assert_eq!(
+            seed.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "delete"
+        );
+        seed.execute(
+            "INSERT INTO teams(project,id,data) VALUES ('fixture','team','{\"id\":\"team\",\"revision\":1}')",
+            [],
+        ).unwrap();
+        seed.execute(
+            "INSERT INTO events(project,data) VALUES ('fixture','{}')",
+            [],
+        )
+        .unwrap();
+        drop(seed);
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = serde_json::from_value(json!({
+            "id":"fixture", "name":"Fixture", "root":folder.path(),
+        }))
+        .unwrap();
+        app.data.lock().await.projects.push(project);
+
+        let mut reader = Connection::open(&path).unwrap();
+        let read_revision = |connection: &Connection| {
+            connection.query_row(
+                "SELECT json_extract(data,'$.revision') FROM teams WHERE project='fixture'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let saved = reader.transaction().unwrap();
+        assert_eq!(read_revision(&saved).unwrap(), 1);
+
+        let (committing, wait_for_commit) = mpsc::channel();
+        let (done, wait_for_done) = mpsc::channel();
+        let writer_path = path.clone();
+        let writer =
+            std::thread::spawn(move || {
+                let mut connection = Connection::open(writer_path).unwrap();
+                connection.busy_timeout(Duration::from_secs(12)).unwrap();
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .unwrap();
+                transaction.execute(
+                "UPDATE teams SET data=json_set(data,'$.revision',2) WHERE project='fixture'",
+                [],
+            ).unwrap();
+                transaction
+                    .execute(
+                        "INSERT INTO events(project,data) VALUES ('fixture','{}')",
+                        [],
+                    )
+                    .unwrap();
+                committing.send(()).unwrap();
+                let result = transaction.commit();
+                done.send(()).unwrap();
+                result
+            });
+        wait_for_commit
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        let probe = Connection::open(&path).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match read_revision(&probe) {
+                Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => break,
+                Ok(2) => {
+                    wait_for_done.recv_timeout(Duration::from_secs(2)).unwrap();
+                    break;
+                }
+                Ok(1) => {}
+                result => panic!("Unexpected revision probe: {result:?}"),
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "writer never attempted to commit"
+            );
+            std::thread::yield_now();
+        }
+
+        // Resolve the request before releasing the older snapshot. The old reader
+        // must keep revision 1 while the endpoint reports one consistent revision.
+        let response = read(app, "fixture", |store| store.snapshot("fixture")).await;
+        assert_eq!(read_revision(&saved).unwrap(), 1);
+        drop(saved);
+        writer.join().unwrap().unwrap();
+        let Json(board) = response.expect("team snapshot must remain available during a commit");
+        assert_eq!(board["teams"][0]["revision"], board["cursor"]);
+        assert!(matches!(board["cursor"].as_i64(), Some(1 | 2)));
+        let Json(updated) = read(app, "fixture", |store| store.snapshot("fixture"))
+            .await
+            .unwrap();
+        assert_eq!(updated["cursor"], 2);
+        assert_eq!(updated["teams"][0]["revision"], 2);
     }
 
     /// Elroy's preview, 9 Dec: a picked team (no tasks) whose planning stopped at generation 10. He wrote "can you build
