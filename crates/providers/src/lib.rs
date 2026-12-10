@@ -2611,6 +2611,7 @@ struct PiEvents {
     settled: bool,
     provider_failure: bool,
     network_failure: bool,
+    claude_safety_rejection: bool,
     output_truncated: bool,
     retry_cancelled: bool,
     usage_limit: bool,
@@ -2662,6 +2663,12 @@ impl PiEvents {
                         && message["errorMessage"]
                             .as_str()
                             .is_some_and(|error| error.trim().eq_ignore_ascii_case("fetch failed"));
+                    self.claude_safety_rejection = message["stopReason"] == "error"
+                        && message["provider"] == "claude-code-cli"
+                        && message["errorMessage"].as_str().is_some_and(|error| {
+                            error.starts_with("claude-code-pi: API Error:")
+                                && error.contains("safeguards flagged this message")
+                        });
                     self.output_truncated = message["stopReason"] == "length";
                     self.usage_limit =
                         message["stopReason"] == "error" && provider_usage_limit(message);
@@ -2745,6 +2752,8 @@ impl PiEvents {
             return Err(TurnError::Other {
                 message: if self.network_failure {
                     "Tiller could not reach the provider. Check your network connection and retry from this chat."
+                } else if self.claude_safety_rejection {
+                    "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
                 } else {
                     "Pi did not complete the provider turn. Check the subscription connection and configured model."
                 }.into(),
@@ -2998,6 +3007,20 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert_eq!(
             events.finish(true, None).err().unwrap().to_string(),
             "Tiller could not reach the provider. Check your network connection and retry from this chat."
+        );
+    }
+
+    #[test]
+    fn claude_safety_rejection_explains_an_incomplete_turn_without_echoing_provider_details() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{
+            "role":"assistant","provider":"claude-code-cli","stopReason":"error",
+            "errorMessage":"claude-code-pi: API Error: Model safeguards flagged this message.\nRequest ID: private_fixture_id"
+        }]}));
+        events.record(&serde_json::json!({"type":"agent_settled"}));
+        assert_eq!(
+            events.finish(true, None).err().unwrap().to_string(),
+            "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
         );
     }
 
