@@ -183,6 +183,7 @@ struct RunJob {
 struct ChatJob {
     handle: tokio::task::AbortHandle,
     preview: Arc<SyncMutex<String>>,
+    interrupted_preview: Option<String>,
     live_session: Option<String>,
     tool_activity: Arc<SyncMutex<Option<String>>>,
 }
@@ -2928,19 +2929,29 @@ fn launch_chat(
                 (_, Err(problem)) => Err(problem),
             }
         };
+        let mut jobs = app.chat_jobs.lock().await;
+        let Some(job) = jobs
+            .get(&job_id)
+            .filter(|job| Arc::ptr_eq(&job.preview, &active_preview))
+        else {
+            return;
+        };
+        let interrupted = job
+            .interrupted_preview
+            .as_deref()
+            .filter(|_| response.is_err());
         let outcome = completion.as_ref().map(|_| {
             response
                 .as_ref()
                 .map(|reply| reply.text.clone())
-                .map_err(Clone::clone)
+                .map_err(|problem| {
+                    if interrupted.is_some() {
+                        "Reply stopped.".to_owned()
+                    } else {
+                        problem.clone()
+                    }
+                })
         });
-        let mut jobs = app.chat_jobs.lock().await;
-        if !jobs
-            .get(&job_id)
-            .is_some_and(|job| Arc::ptr_eq(&job.preview, &active_preview))
-        {
-            return;
-        }
         let mut data = app.data.lock().await;
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
             let request_index = chat.retry_message;
@@ -2974,13 +2985,22 @@ fn launch_chat(
                         );
                     }
                 }
-                Err(problem) => add_message(chat, "Tiller", problem, None),
+                Err(problem) => match interrupted {
+                    Some(partial) if !partial.trim().is_empty() => {
+                        add_message(chat, &reply_provider, partial, None);
+                    }
+                    Some(_) => {}
+                    None => add_message(chat, "Tiller", problem, None),
+                },
             }
             if let (Some(start), Some(request)) = (previous_entries, request_index)
                 && let Ok(entries) = app.engine.native_registry().entries(&session)
                 && let Some(turn) = entries.get(start..)
             {
                 native_sessions::bind_turn(chat, turn, request);
+            }
+            if interrupted.is_some() {
+                add_message(chat, "Tiller", "Reply stopped.", None);
             }
         }
         if let (Some(completion), Some(outcome)) = (&completion, &outcome) {
@@ -3007,6 +3027,7 @@ fn launch_chat(
         ChatJob {
             handle: task.abort_handle(),
             preview,
+            interrupted_preview: None,
             live_session: Some(live_session),
             tool_activity,
         },

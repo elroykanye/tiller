@@ -411,6 +411,22 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(c.stop).not.toHaveBeenCalled();
   });
 
+  it('stops the active native reply after its initial solo run has completed', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Completed', chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
+    } : reads[run]);
+    c.session.mockImplementation(async (_p, session) => ({
+      version: 1, session, revision: 'r', state: 'working', entries: [],
+      owner: { surface: 'desktop', epoch: 'solo-epoch' },
+    }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.stop).toHaveBeenCalledWith('pi-workbench', 'solo-native', 'solo-epoch');
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
   it('keeps a solo run last read and says so when its read fails', async () => {
     const c = soloFake();
     const { result } = await live(c);

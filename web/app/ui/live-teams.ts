@@ -201,7 +201,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }
   };
 
-  // A solo task talks to its own run's chat and stops by cancelling its own run (audit 4a4824d #6).
+  // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
   const sendSolo = async (solo: SoloTask, text: string) => {
     const model = state.current.solos[solo.id]?.model;
@@ -247,6 +247,17 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onStop: (taskId) => post(async () => {
       const solo = soloOf(taskId);
       if (solo) {
+        const reply = state.current.solos[solo.id];
+        if (reply?.status === 'Completed' && reply.chatBusy && reply.nativeSession) {
+          const { projectId, sessionId } = reply.nativeSession;
+          const current = await client.session(projectId, sessionId);
+          const epoch = current.owner?.epoch;
+          if (current.session !== sessionId || !epoch || (current.state !== 'working' && current.state !== 'starting')) {
+            throw new Error('There is no ongoing reply to stop.');
+          }
+          await client.stop(projectId, sessionId, epoch);
+          return;
+        }
         if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
         await client.cancelRun(solo.id);
         return;

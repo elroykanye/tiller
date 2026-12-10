@@ -430,6 +430,7 @@ pub(super) async fn compact(
         ChatJob {
             handle: task.abort_handle(),
             preview,
+            interrupted_preview: None,
             live_session: None,
             tool_activity: Default::default(),
         },

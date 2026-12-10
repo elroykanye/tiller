@@ -1285,6 +1285,7 @@ pub(super) async fn stop_owner(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let registry = registry_for(&app, &pid, &id).await?;
+    let mut jobs = app.chat_jobs.lock().await;
     let owner = registry.owner(&id).map_err(native_error)?;
     if Uuid::parse_str(&input.epoch).is_err()
         || owner.as_ref().is_none_or(|v| v["epoch"] != input.epoch)
@@ -1295,8 +1296,21 @@ pub(super) async fn stop_owner(
         ));
     }
     let dir = registry.directory(&id).map_err(native_error)?;
+    let job = jobs
+        .values_mut()
+        .find(|job| job.live_session.as_deref() == Some(&id));
+    let preview = job.as_ref().map(|job| {
+        job.preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    });
     continuity::atomic(&dir.join(format!("stop-{}", input.epoch)), b"stop")
         .map_err(native_error)?;
+    if let (Some(job), Some(preview)) = (job, preview) {
+        job.interrupted_preview.get_or_insert(preview);
+    }
+    drop(jobs);
     ledger::append(&app.runtime,&[json!({"at":evidence_now(),"entity":"session","chat":id,"project":pid,"action":"stop requested"})]).map_err(native_error)?;
     Ok(Json(json!({"requested":true})))
 }
