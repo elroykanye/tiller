@@ -47,10 +47,23 @@ describe('a tool call written as text in the team channel', () => {
     expect(partial.container.querySelector('.c-msgs')!.textContent).toContain('Checking.');
   });
 
+  it('keeps a fenced tool example as code while suppressing a stray tool fragment', () => {
+    const text = '```xml\n<invoke name="team_status">\n</invoke>\n```';
+    const t = withLetter(text);
+    t.channel.push({ ...t.channel[0], id: 'stray', text: '="" \n' });
+    const { container } = render(<TeamChannel team={t} dispatch={vi.fn()} />);
+    const sample = container.querySelector('pre > code');
+    expect(sample).toHaveTextContent('<invoke name="team_status">');
+    expect(sample).toHaveTextContent('</invoke>');
+    expect(screen.queryByText('=""')).toBeNull();
+    expect(screen.queryByText(/did not run/)).toBeNull();
+  });
+
   it('leaves a letter that only mentions markup in prose alone', () => {
     const text = 'Use `<invoke>` tags only in the fixture file; nothing else changed.';
     const { container } = render(<TeamChannel team={withLetter(text)} dispatch={vi.fn()} />);
-    expect(container.querySelector('.c-msgs')!.textContent).toContain(text);
+    expect(container.querySelector('.c-msgs')!.textContent).toContain('Use <invoke> tags only in the fixture file');
+    expect(screen.getByText('<invoke>', { selector: 'code' })).toBeVisible();
     expect(screen.queryByText(/did not run/)).toBeNull();
   });
 });

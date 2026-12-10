@@ -362,7 +362,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-fold:hover { color: var(--ink-2); }
 .c-fold:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 4px; }
 .c-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
-.c-msg[data-folded] > span:last-child { /* An opened fold: the team's own letters, marked off under their line. */ padding-left: 10px; border-left: 2px solid var(--line); }
+.c-msg[data-folded] > .c-msg-body { /* An opened fold: the team's own letters, marked off under their line. */ padding-left: 10px; border-left: 2px solid var(--line); }
 .c-plan { /* The manager's plan card, in the thread where it was proposed. */ display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-card); }
 .c-plan p { margin: 0; white-space: pre-wrap; }
 .c-plan-tasks { margin: 0; padding-left: 18px; }

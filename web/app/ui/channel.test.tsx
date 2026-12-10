@@ -36,6 +36,37 @@ describe('TeamChannel', () => {
     expect(screen.queryByRole('button', { name: /between the manager and/ })).toBeNull();
   });
 
+  it('renders streamed and saved message Markdown without flattening its blocks', () => {
+    const t = team();
+    const timestamp = '2026-12-06T15:01:00+01:00';
+    const text = [
+      '## Review verdict',
+      '',
+      '**PASS** after reading `review-verdict.md`.',
+      '',
+      '1. Check the heading.',
+      '2. Record the evidence.',
+      '',
+      '| Check | Result |',
+      '| --- | --- |',
+      '| Title | Passed |',
+      '',
+      '```sh',
+      'test -f review-verdict.md',
+      '```',
+    ].join('\n');
+    const letter = { id: 'm', from: 'manager', to: 'team', at: timestamp, text, taskId: null, entryId: null };
+    const { rerender } = render(<TeamChannel team={{ ...t, channel: [{ ...letter, streaming: true }] }} dispatch={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'Review verdict' })).toBeVisible();
+    expect(screen.getByText('PASS', { selector: 'strong' })).toBeVisible();
+    expect(screen.getByText('review-verdict.md', { selector: 'code' })).toBeVisible();
+
+    rerender(<TeamChannel team={{ ...t, channel: [letter] }} dispatch={vi.fn()} />);
+    expect(screen.getByText('Check the heading.', { selector: 'ol > li' })).toBeVisible();
+    expect(within(screen.getByRole('table')).getByRole('cell', { name: 'Passed' })).toBeVisible();
+    expect(screen.getByText('test -f review-verdict.md', { selector: 'pre > code' })).toBeVisible();
+  });
+
   it('shows each letter with its time in the team time zone, its author and its addressee', async () => {
     render(<TeamChannel team={team()} dispatch={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: /between the manager and/ }));
@@ -174,12 +205,12 @@ describe('a reply still arriving', () => {
     const t = team();
     t.channel = [{ id: 'live-1', from: 'manager', to: 'human', at: '2026-12-07T10:14:00+01:00', text: 'Reading the repo', taskId: null, entryId: null, streaming: true, sessionId: 's-manager', sequence: 3 }];
     const { rerender } = render(<TeamChannel team={t} dispatch={vi.fn()} />);
-    const live = screen.getByText(/Reading the repo/);
+    const live = screen.getByText(/Reading the repo/).closest('.c-msg-body');
     expect(live).toHaveAttribute('data-streaming', 'true');
-    expect(live.querySelector('.c-typing')).not.toBeNull();
+    expect(live?.querySelector('.c-typing')).not.toBeNull();
     t.channel = [{ id: 'e-9', from: 'manager', to: 'human', at: '2026-12-07T10:14:00+01:00', text: 'Reading the repo. Two lanes will do.', taskId: null, entryId: 'e-9' }];
     rerender(<TeamChannel team={structuredClone(t)} dispatch={vi.fn()} />);
-    const done = screen.getByText('Reading the repo. Two lanes will do.');
+    const done = screen.getByText('Reading the repo. Two lanes will do.').closest('.c-msg-body');
     expect(done).not.toHaveAttribute('data-streaming');
     expect(document.querySelector('.c-typing')).toBeNull();
   });

@@ -8,6 +8,7 @@ import { threadsFor, type Thread } from './channel-thread';
 import { channelRows } from './channel-fold';
 import { Icon } from './team-icons';
 import { ChannelText } from './channel-text';
+import { MessageMarkdown } from './message-markdown';
 import { letterAuthor, letterTarget, parseMention, type Dispatch } from './team-model';
 import { Button } from '@mantine/core';
 import { LaneProposalCard } from './lane-proposal';
@@ -170,6 +171,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   };
 
   const letterRow = (m: Letter, folded: boolean) => {
+              if (m.from !== 'human' && m.text.trim() === '=""') return null;
               // The Manager's lane mapping card (team_propose_lanes) stands in place of a text row.
               if (m.kind === 'lane_proposal') return (
                 <li key={m.id} className="c-msg c-msg-card">
@@ -191,8 +193,10 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                       {who}{to && <> <small>→ {to}</small></>}
                     </span>
                     {/* A Pi reply still arriving (snapshot streaming: true): its text so far, with the working dots. */}
-                    <span data-streaming={m.streaming || undefined} aria-live={m.streaming ? 'polite' : undefined}>{m.text ? <ChannelText text={m.text} streaming={!!m.streaming} /> : (m.streaming ? 'working on it' : '')}
-                      {m.streaming && <> <span className="c-typing" aria-hidden="true"><i /><i /><i /></span></>}</span>
+                    <div className="c-msg-body" data-streaming={m.streaming || undefined} aria-live={m.streaming ? 'polite' : undefined}>
+                      {m.text ? <ChannelText text={m.text} project={team.projectId} streaming={!!m.streaming} /> : (m.streaming ? 'working on it' : '')}
+                      {m.streaming && <span className="c-typing" aria-hidden="true"><i /><i /><i /></span>}
+                    </div>
                   </li>
                   {thread?.replies.map((r) => (
                     <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
@@ -204,7 +208,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                         : r.failed
                         ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
                           {onChangeModel && <button type="button" className="c-ghl" onClick={() => onChangeModel(thread.target.laneId)}>Change model</button>}</span>
-                        : <span className="c-msg-reply"><ChannelText text={r.text} /></span>}
+                        : <div className="c-msg-body"><ChannelText text={r.text} project={team.projectId} /></div>}
                     </li>
                   ))}
                   {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
@@ -287,7 +291,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
               <li className="c-msg" data-pending="true">
                 <time dateTime={pending.at}>{teamClock(pending.at, team.limits.timezone)}</time>
                 <span className="c-msg-w" data-who="you">You</span>
-                <span>{pending.text}</span>
+                <div className="c-msg-body"><ChannelText text={pending.text} project={team.projectId} /></div>
               </li>
               <li className="c-msg c-msg-state" aria-live="polite"><time /><span /><span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> Sending…</span></li>
             </>)}
@@ -297,7 +301,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                 <span className="c-msg-w">Manager</span>
                 <article className="c-plan" aria-label="Approve the plan?">
                   <b>Approve the plan?</b>
-                  {plan.text && <p>{plan.text}</p>}
+                  {plan.text && <div className="c-msg-body"><MessageMarkdown text={plan.text} project={team.projectId} /></div>}
                   {!!plan.proposedTasks?.length && <ol className="c-plan-tasks">{plan.proposedTasks.map((t) => <li key={t.id}><b>{t.laneId ? team.lanes.find((l) => l.id === t.laneId)?.name ?? 'a removed lane' : 'Backlog'}</b>: {t.title}</li>)}</ol>}
                   <div className="c-plan-acts">
                     <Button variant="filled" type="button" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</Button>

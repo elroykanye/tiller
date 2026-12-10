@@ -115,7 +115,27 @@ button.c-lname:hover { color: var(--teal); }
 .c-chan-h em { font-weight: 400; color: var(--ink-3); font-style: normal; font-size: 12px; }
 .c-chan-h > button { margin-left: auto; }
 .c-msgs { overflow: auto; padding: 8px 16px; display: flex; flex-direction: column; gap: 5px; background: var(--surface); }
-.c-msg { display: grid; grid-template-columns: 44px 150px 1fr; gap: 8px; font-size: 12.5px; color: var(--ink-2); padding-bottom: 4px; }
+.c-msg { display: grid; grid-template-columns: 38px minmax(84px, 104px) minmax(0, 1fr); gap: 8px; font-size: 13px; color: var(--ink-2); padding: 4px 0; }
+.c-msg-body { min-width: 0; max-inline-size: 92ch; color: var(--ink); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.c-msg-body .c-markdown > * { margin: 0; }
+.c-msg-body .c-markdown > * + *, .c-msg-body > * + * { margin-top: .65em; }
+.c-msg-body .c-markdown p { white-space: pre-line; }
+.c-msg-body .c-markdown strong, .c-msg-body .c-markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--ink); }
+.c-msg-body .c-markdown :is(h1, h2) { font-size: 1.15em; }
+.c-msg-body .c-markdown :is(h3, h4, h5, h6) { font-size: 1em; }
+.c-msg-body .c-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
+.c-msg-body .c-markdown li + li { margin-top: .2em; }
+.c-msg-body .c-markdown a { color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
+.c-msg-body .c-markdown code { font-family: var(--mono); font-size: .9em; }
+.c-msg-body .c-markdown :not(pre) > code { border-radius: 3px; background: var(--wash); padding: .08em .28em; }
+.c-msg-body .c-markdown pre { overflow: auto; background: var(--wash); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.c-msg-body .c-markdown pre code { white-space: pre; overflow-wrap: normal; }
+.c-msg-body .c-markdown blockquote { border-inline-start: 2px solid var(--line-strong); padding-inline-start: .8em; }
+.c-msg-body .c-markdown table { display: block; overflow: auto; max-width: 100%; border-collapse: collapse; }
+.c-msg-body .c-markdown :is(th, td) { padding: 3px 7px; border: 1px solid var(--line); text-align: start; }
+.c-msg-body .c-markdown th { background: var(--wash); }
+.c-msg-body .c-markdown img { max-width: 100%; height: auto; }
+.c-msg-body > .c-typing { display: flex; width: fit-content; }
 .c-msg time { font: 400 11px var(--mono); color: var(--ink-3); padding-top: 2px; }
 .c-msg-w { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c-msg-w[data-who='you'] { color: var(--teal); }
@@ -193,7 +213,6 @@ button.c-lname:hover { color: var(--teal); }
 .c-sheet:has(> .c-wz) { /* prototype team sheet: 940px, head, steps and footer flush to the edges */ width: min(940px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
 .c-sheet:has(> .c-wz) > .c-sheet-head { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .c-sheet:has(> .c-wz) > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
-.c-msg[data-reply='true'] .c-msg-reply { /* an agent's answer keeps its paragraphs */ white-space: pre-wrap; }
 .c-msg-fail { color: var(--red); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .c-msg-note { /* a tool call a model wrote as text (channel-text.tsx): said in words, quieter than the prose */ display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; }
 .c-msg-state { color: var(--ink-3); font-style: italic; }
@@ -206,3 +225,9 @@ button.c-lname:hover { color: var(--teal); }
 .c-lp-ctl > .mantine-Button-root { /* the lane panel's controls fill their grid cells, as in the prototype */ max-width: none; }
 .c-chan-stuck { /* The team-level planning failure (channel.tsx): one banner above the letters, with its two ways out. */ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 16px 8px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); font-size: 13px; }
 .c-chan-stuck p { /* The banner sentence takes the free width. */ margin: 0; flex: 1 1 auto; }
+
+@media (max-width: 1000px) {
+  .c-msg { grid-template-columns: 34px minmax(70px, 88px) minmax(0, 1fr); }
+  .c-msg:has(> .c-msg-body) { grid-template-columns: 34px minmax(0, 1fr); row-gap: 3px; }
+  .c-msg > .c-msg-body { grid-column: 2; }
+}
