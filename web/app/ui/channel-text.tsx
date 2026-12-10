@@ -6,9 +6,10 @@ import { MessageMarkdown } from './message-markdown';
 
 export type TextPart = string | { tool: string | null };
 
-const MARKUP = /(?:^|\n)[ \t]*(?:<(?:invoke_tool|invoke)\s+name="([^"]*)"[^>]*>[\s\S]*?<\/(?:invoke_tool|invoke)>|<\/?function_calls>[ \t]*(?=\n|$))/g;
+const MARKUP = /(?:^|\n)[ \t]*(?:<(?:invoke_tool|invoke)\s+name="([^"]*)"[^>]*>[\s\S]*?<\/(?:invoke_tool|invoke)>|<\/?function_calls>[ \t]*(?=\n|$)|(<tool_call>)[ \t]*(?=\n|$)(?:\n(?:[ \t]*\n)*[ \t]*<br[ \t]*\/?>[ \t]*(?=\n|$))*)/g;
 const OPEN_TAIL = /(?:^|\n)[ \t]*<(?:invoke_tool|invoke)\b(?:\s+name="([^"\n]*)")?[^\n]*(?:\n[\s\S]*)?$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const BREAK_BEFORE_PLACEHOLDER = /(?:^|\n)[ \t]*<br[ \t]*\/?>[ \t\n]*$/;
 
 // Keep offsets into the original text while ignoring tags shown in Markdown code examples.
 function outsideCode(text: string): string {
@@ -24,7 +25,7 @@ function outsideCode(text: string): string {
     } else {
       return line;
     }
-    return ' '.repeat(line.length);
+    return '\0'.repeat(line.length);
   }).join('\n');
 }
 
@@ -36,9 +37,13 @@ export function splitToolText(text: string, streaming = false): TextPart[] {
   let last = 0;
   for (const match of scan.matchAll(MARKUP)) {
     prose += text.slice(last, match.index);
-    if (match[1] !== undefined) {
+    const placeholder = match[2] !== undefined;
+    if (placeholder) prose = prose.replace(BREAK_BEFORE_PLACEHOLDER, '');
+    if (match[1] !== undefined || placeholder) {
       if (prose.trim()) parts.push(prose.trimEnd());
-      parts.push({ tool: match[1] || null });
+      if (!placeholder || !streaming || match.index + match[0].length < scan.trimEnd().length) {
+        parts.push({ tool: match[1] || null });
+      }
       prose = '';
     }
     last = match.index + match[0].length;

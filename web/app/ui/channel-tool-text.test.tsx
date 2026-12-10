@@ -68,6 +68,20 @@ describe('a tool call written as text in the team channel', () => {
     expect(screen.getByText('_call_placeholder')).toBeVisible();
   });
 
+  it('keeps the prose on both sides of a tool placeholder with stray break tags', () => {
+    const text = 'Plan approved.\n\n\n<br>\n\n\n<tool_call>\n'
+      + '\n<br>\n\n'.repeat(587)
+      + "\nI'll check the lanes with a clean status call.\n\n```xml\n<tool_call>\n<br>\n```";
+    const { container } = render(<TeamChannel team={withLetter(text)} dispatch={vi.fn()} />);
+    expect(screen.getByText('Plan approved.')).toBeVisible();
+    expect(screen.getByText("I'll check the lanes with a clean status call.")).toBeVisible();
+    expect(screen.getByText('Wrote a tool call as text. It did not run.')).toBeVisible();
+    const shown = container.querySelector('.c-msgs')!.textContent!;
+    expect(shown.match(/<br>/g)).toHaveLength(1);
+    expect(shown.match(/<tool_call>/g)).toHaveLength(1);
+    expect(container.querySelector('pre > code')).toHaveTextContent('<tool_call>');
+  });
+
   it('leaves a letter that only mentions markup in prose alone', () => {
     const text = 'Use `<invoke>` tags only in the fixture file; nothing else changed.';
     const { container } = render(<TeamChannel team={withLetter(text)} dispatch={vi.fn()} />);
