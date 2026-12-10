@@ -2,7 +2,7 @@
 // open on the sidebar instead of like a chat on its own"). It reads every registered project's teams through
 // the engine client, and a team's row opens its board, or switches to its project when the team lives in another one.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from './test-render';
+import { act, render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -25,6 +25,33 @@ const side = () => screen.getByRole('complementary', { name: 'Side panel' });
 const openTeams = async (user: ReturnType<typeof userEvent.setup>) => user.click(await within(side()).findByText(/^Every team/, { selector: 'summary' }));
 
 describe('PA in the frame', () => {
+  it.each(['home', 'board'] as const)('keeps open PA in a drawer when the %s view narrows', async (view) => {
+    const originalWidth = window.innerWidth;
+    const resize = (width: number) => act(() => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+      window.dispatchEvent(new Event('resize'));
+    });
+    resize(1360);
+    try {
+      const { user } = setup();
+      if (view === 'board') await user.click(screen.getByRole('button', { name: 'Board: manager and lanes' }));
+      const toggle = screen.getByRole('button', { name: 'PA: oversight of every team' });
+      await user.click(toggle);
+      expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
+      expect(side().querySelector('[data-drawer]')).toBeNull();
+
+      resize(900);
+      expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      expect(within(side()).getByRole('textbox', { name: 'Message PA' }).closest('[data-drawer]')).not.toBeNull();
+
+      resize(1920);
+      expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      expect(within(side()).getByRole('textbox', { name: 'Message PA' }).closest('[data-drawer]')).toBeNull();
+    } finally {
+      resize(originalWidth);
+    }
+  });
+
   it('opens in the side panel beside the open task, and the PA button closes it again', async () => {
     const { user } = setup();
     const title = screen.getByRole('heading', { level: 1 }).textContent;

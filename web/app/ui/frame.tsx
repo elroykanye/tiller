@@ -231,15 +231,23 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   // The side panel on a task: open by default; a second click on its rail button closes it (prototype panel(p)). When the
   // window narrows below 1000px it folds to the rail so the task keeps the room; a panel opened again there stays open.
   const [taskPanel, setTaskPanel] = useState(true);
-  // Below 1000px a panel opened again is a drawer over the task pane, not a column (Manager decision, run 5).
+  // Below 1000px open panels are drawers. Keep PA open so switching layouts does not interrupt its conversation.
   const [narrow, setNarrow] = useState(false);
+  const wasNarrow = useRef(false);
   useEffect(() => {
-    let wasNarrow = false;
-    const fold = () => { const now = window.innerWidth < 1000; if (now && !wasNarrow) { setTaskPanel(false); setBoardPanel(false); } wasNarrow = now; setNarrow(now); };
+    const fold = () => {
+      const now = window.innerWidth < 1000;
+      if (now && !wasNarrow.current && panel !== 'pa') {
+        setTaskPanel(false);
+        setBoardPanel(false);
+      }
+      wasNarrow.current = now;
+      setNarrow(now);
+    };
     fold();
     window.addEventListener('resize', fold);
     return () => window.removeEventListener('resize', fold);
-  }, []);
+  }, [panel]);
   const [editorRequest, setEditorRequest] = useState<{ path: string; line: number | null; nonce: number } | null>(null);
   const [openEditorFiles, setOpenEditorFiles] = useState<Record<string, string[]>>({});
   const [messageRequest, setMessageRequest] = useState<{ laneId: string; nonce: number } | null>(null);
