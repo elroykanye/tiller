@@ -61,7 +61,8 @@ button.c-lname:hover { color: var(--teal); }
 .c-bud[data-hot='true'] .c-bud-scale s[data-on='true'] { background: var(--orange); }
 .c-bud em { font: 400 11px var(--mono); font-style: normal; }
 .c-team-bud { /* Frame 112: a fixed 150px wrapped "0 / 2M team budget today" onto two lines; the scale keeps 60px and the text one line. */ width: auto; }
-.c-team-bud .c-bud-scale { flex: 0 0 60px; }
+.c-team-bud .c-bud-scale { /* WebKitGTK (the desktop app) sizes the chip from the bars' content, not from flex-basis, so
+  the label ran past the header at 900 px (10 Dec); an explicit width counts in both engines. */ flex: 0 0 60px; width: 60px; }
 .c-team-bud em { white-space: nowrap; }
 
 /* task cards (proto .bc 257-260/386-389/588/696/698, .mv 387-388) */
