@@ -122,6 +122,42 @@ describe('the feed while a turn streams', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 2_000 });
   });
 
+  it('follows the saved reply when its text grows in place', () => {
+    const reply: ChatEntry = { kind: 'say', id: 'saved', by: 'GPT', text: 'Short reply.' };
+    const onAnswer = vi.fn();
+    const view = render(<ChatView conversation={conv([you, reply], false)} onAnswer={onAnswer} />);
+    const feed = feedOf();
+    const scrollTo = vi.fn();
+    feed.scrollTo = scrollTo as unknown as typeof feed.scrollTo;
+    place(feed, 1_500);
+    fireEvent.scroll(feed);
+    view.rerender(<ChatView conversation={conv([you, {...reply, text: 'The full saved reply is now available.'}], false)} onAnswer={onAnswer} />);
+    expect(scrollTo).toHaveBeenCalledWith({top: 2_000});
+  });
+
+  it('keeps the newest reply in view when the conversation viewport resizes', () => {
+    let resize: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const reply: ChatEntry = {kind: 'say', id: 'saved', by: 'GPT', text: 'Finished.'};
+      render(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
+      const feed = feedOf();
+      const scrollTo = vi.fn();
+      feed.scrollTo = scrollTo as unknown as typeof feed.scrollTo;
+      place(feed, 1_500);
+      fireEvent.scroll(feed);
+      Object.defineProperty(feed, 'scrollHeight', {configurable: true, value: 2_300});
+      resize?.();
+      expect(scrollTo).toHaveBeenCalledWith({top: 2_300});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('leaves the scroll alone once you have scrolled up', () => {
     const view = render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: STEPS_RUNNING.slice(0, 1) }} onAnswer={() => {}} />);
     const feed = feedOf();

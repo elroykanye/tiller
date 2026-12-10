@@ -2,7 +2,7 @@
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { useDiffHighlight, lineText } from './diff-highlight';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
 import { CHAT_MODES } from './chats-home';
@@ -227,7 +227,21 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const pinned = useRef(true);
   const onFeedScroll = () => { const f = feedRef.current; if (f) pinned.current = f.scrollHeight - f.scrollTop - f.clientHeight < 48; };
   const liveKey = stepsKey(live?.steps);
-  useEffect(() => { if (pinned.current) feedRef.current?.scrollTo?.({ top: feedRef.current.scrollHeight }); }, [conversation.entries.length, wait.waiting, wait.stalled, live?.text, liveKey]);
+  const lastEntry = conversation.entries.at(-1);
+  const savedReply = lastEntry?.kind === 'say' ? lastEntry.text : undefined;
+  const scrollToLatest = useCallback(() => {
+    const feed = feedRef.current;
+    if (pinned.current && feed) feed.scrollTo?.({ top: feed.scrollHeight });
+  }, []);
+  useLayoutEffect(scrollToLatest, [scrollToLatest, conversation.entries.length, lastEntry?.id, savedReply,
+    conversation.running, wait.waiting, wait.stalled, live?.text, liveKey]);
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(scrollToLatest);
+    observer.observe(feed);
+    return () => observer.disconnect();
+  }, [scrollToLatest]);
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
