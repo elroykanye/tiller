@@ -775,7 +775,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         }
         (chat.model.clone(), chat.mode, projectless_pa)
     };
-    let (ready, team_edits) = super::teams::headless_access(app, id).ok()?;
+    let (ready, team_edits) = super::teams::headless_access(app, id).await.ok()?;
     if !ready {
         return None;
     }

@@ -382,21 +382,57 @@ mod starter_model_tests {
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let team = json!({"managerModel":{"provider":"openai-codex","id":"author"},"tasks":[],"lanes":[],"limits":{"exhaustion":"pause"},"budget":{"used":0,"limit":100}});
         let lane = json!({"id":"review","model":{"strategy":"opposite_vendor"}});
-        assert!(desired_model(&runner.app, &team, Some(&lane)).is_err());
+        assert!(
+            desired_model(&runner.app, &team, Some(&lane))
+                .await
+                .is_err()
+        );
         *runner.app.model_catalog.lock().await = Some((
             std::time::Instant::now(),
             json!({"claude":["actual-review-model"],"default_claude":"actual-review-model"}),
         ));
-        let model = desired_model(&runner.app, &team, Some(&lane)).unwrap();
+        let model = desired_model(&runner.app, &team, Some(&lane))
+            .await
+            .unwrap();
         assert_eq!(model.provider, "claude-code-cli");
         assert_eq!(model.id, "actual-review-model");
         let mut settings = runner.app.engine.settings();
         settings.profiles.review.claude_model = Some("stale-review-model".into());
         runner.app.engine.save_settings(settings).unwrap();
         assert_eq!(
-            desired_model(&runner.app, &team, Some(&lane)).unwrap().id,
+            desired_model(&runner.app, &team, Some(&lane))
+                .await
+                .unwrap()
+                .id,
             "actual-review-model"
         );
+    }
+
+    #[tokio::test]
+    async fn a_busy_catalog_does_not_make_an_available_team_model_disappear() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut writer = runner.app.model_catalog.lock().await;
+        *writer = Some((
+            std::time::Instant::now(),
+            json!({"claude":["haiku"],"default_claude":"haiku"}),
+        ));
+        let team = json!({"managerModel":{"provider":"openai-codex","id":"author"}});
+        let lane = json!({"model":{"provider":"claude-code-cli","id":"haiku"}});
+        let mut selected = Box::pin(async { desired_model(&runner.app, &team, Some(&lane)).await });
+        poll_fn(|context| {
+            let selection = selected.as_mut().poll(context);
+            assert!(
+                selection.is_pending(),
+                "the catalog read returned before the writer released it: {selection:?}"
+            );
+            Poll::Ready(())
+        })
+        .await;
+        drop(writer);
+        assert_eq!(selected.await.unwrap().id, "haiku");
     }
 
     #[tokio::test]
@@ -404,13 +440,13 @@ mod starter_model_tests {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let team = json!({"managerModel":{"provider":"openai-codex","id":"unsupported"},"tasks":[],"lanes":[],"limits":{"exhaustion":"pause"},"budget":{"used":0,"limit":100}});
-        assert!(desired_model(&runner.app, &team, None).is_err());
+        assert!(desired_model(&runner.app, &team, None).await.is_err());
         *runner.app.model_catalog.lock().await = Some((
             std::time::Instant::now(),
             json!({"gpt":["supported"],"default_gpt":"supported"}),
         ));
         assert_eq!(
-            desired_model(&runner.app, &team, None).unwrap().id,
+            desired_model(&runner.app, &team, None).await.unwrap().id,
             "supported"
         );
     }
@@ -1000,11 +1036,13 @@ fn record(
         .map_err(|e| format!("{e:?}"))
 }
 
-fn desired_model(
+async fn desired_model(
     app: &App,
     team: &Value,
     lane: Option<&Value>,
 ) -> Result<tiller_teams::Model, String> {
+    let cached = app.model_catalog.lock().await;
+    let catalog = cached.as_ref().map(|(_, value)| value);
     let requested = lane.map(|l| &l["model"]).unwrap_or(&team["managerModel"]);
     let model: tiller_teams::Model = if requested["strategy"] == "opposite_vendor" {
         let task = team["tasks"].as_array().into_iter().flatten().find(|t| {
@@ -1044,19 +1082,15 @@ fn desired_model(
                 "gpt",
             )
         };
-        let selected = app.model_catalog.try_lock().ok().and_then(|catalog| {
-            catalog.as_ref().and_then(|(_, value)| {
-                let choices = value[choices_key].as_array()?;
-                name.filter(|id| choices.iter().any(|choice| choice == id))
-                    .or_else(|| {
-                        value[default_key]
-                            .as_str()
-                            .filter(|id| {
-                                !id.is_empty() && choices.iter().any(|choice| choice == id)
-                            })
-                            .map(str::to_owned)
-                    })
-            })
+        let selected = catalog.and_then(|value| {
+            let choices = value[choices_key].as_array()?;
+            name.filter(|id| choices.iter().any(|choice| choice == id))
+                .or_else(|| {
+                    value[default_key]
+                        .as_str()
+                        .filter(|id| !id.is_empty() && choices.iter().any(|choice| choice == id))
+                        .map(str::to_owned)
+                })
         });
         tiller_teams::Model {
             provider: provider.into(),
@@ -1096,11 +1130,11 @@ fn desired_model(
                 },
             )
         };
-        let selected = app.model_catalog.try_lock().ok().and_then(|catalog| catalog.as_ref().and_then(|(_, value)| {
+        let selected = catalog.and_then(|value| {
             let choices = value[choices_key].as_array()?;
             [Some(requested.id.as_str()), recommended.as_deref(), value[default_key].as_str()].into_iter().flatten()
                 .find(|id| !id.is_empty() && choices.iter().any(|choice| choice == *id)).map(str::to_owned)
-        })).ok_or("Pi has no available model for this team provider. Refresh the catalog or connect the provider.")?;
+        }).ok_or("Pi has no available model for this team provider. Refresh the catalog or connect the provider.")?;
         tiller_teams::Model {
             provider: requested.provider,
             id: selected,
@@ -1148,7 +1182,7 @@ async fn bind(
     };
     validate_open_project(app, FsPath::new(&working_project.root))?;
     refresh_team_catalog(app).await?;
-    let model = desired_model(app, team, lane)?;
+    let model = desired_model(app, team, lane).await?;
     let provider = platform(&model)?;
     let registry = app.engine.native_registry();
     let environment = lane
@@ -1638,6 +1672,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
             };
             if Some(target) == manager
                 && !desired_model(app, team, None)
+                    .await
                     .is_ok_and(|model| json!(model) == team["manager"]["model"])
             {
                 continue;
@@ -2055,7 +2090,9 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         return Ok(());
     }
     let changing_manager = !t["manager"].is_null()
-        && desired_model(app, t, None).is_ok_and(|model| json!(model) != t["manager"]["model"]);
+        && desired_model(app, t, None)
+            .await
+            .is_ok_and(|model| json!(model) != t["manager"]["model"]);
     if t["manager"].is_null() {
         let registry = app.engine.native_registry();
         if registry.get(team).is_ok()
@@ -2788,7 +2825,7 @@ pub(super) fn launch_failed(app: &App, session: &str, reason: &str) -> Result<()
     Ok(())
 }
 
-pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), String> {
+pub(super) async fn headless_access(app: &App, session: &str) -> Result<(bool, bool), String> {
     let dir = app
         .engine
         .native_registry()
@@ -2809,6 +2846,7 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
         return Ok((
             team["manager"]["lastError"].is_null()
                 && desired_model(app, &team, None)
+                    .await
                     .is_ok_and(|model| json!(model) == team["manager"]["model"]),
             false,
         ));
@@ -2823,6 +2861,7 @@ pub(super) fn headless_access(app: &App, session: &str) -> Result<(bool, bool), 
         && lane["mailSlot"].is_null()
         && (lane["rebind"] == true
             || !desired_model(app, &team, Some(lane))
+                .await
                 .is_ok_and(|m| json!(m) == lane["session"]["model"]))
     {
         return Ok((false, false));
@@ -3839,7 +3878,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             {
                 continue;
             }
-            let expected = desired_model(app, team, Some(l));
+            let expected = desired_model(app, team, Some(l)).await;
             if l["session"].is_null()
                 || expected
                     .as_ref()
