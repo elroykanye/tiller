@@ -66,6 +66,31 @@ describe('the bell', () => {
     });
   });
 
+  it('retries a stopped Review claim without a checkpoint and keeps its draft off the provider', async () => {
+    const user = userEvent.setup();
+    const t = structuredClone(mockSnapshot.teams[0]);
+    t.inbox = [];
+    t.tasks = [{
+      ...t.tasks[0], id: 'first-review', title: 'Review the portfolio', laneId: 'ln-review',
+      state: 'stopped', checkpoint: null, progress: 'The lane writer stopped while awaiting approval.',
+      interruptedClaim: 'interrupted-first-claim',
+    }];
+    const snapshot = { ...mockSnapshot, teams: [t], pendingEdits: [] };
+    const workspace = workspaceFromSnapshot(snapshot, { project: t.projectId, sample: false });
+    const onSend = vi.fn();
+    const onTeamCommand = vi.fn();
+    render(<CalmFrame workspace={workspace} team={{ ...snapshot, models: piModels }} routes={{ onSend, onTeamCommand }} opensOn="task"
+      conversations={{ 'first-review': { running: false, contextPercent: null, entries: [] } }} />);
+    await user.type(screen.getByRole('textbox', {name: 'Message'}), 'Continue the review{Enter}');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', {name: 'Message'})).toHaveValue('Continue the review');
+    expect(screen.getByRole('button', {name: /^Send$/})).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Retry task' }));
+    expect(onTeamCommand).toHaveBeenCalledExactlyOnceWith(t.id, {
+      kind: 'retry_task', taskId: 'first-review', interruptedClaim: 'interrupted-first-claim',
+    });
+  });
+
   it('opens the stopped Manager’s board from Needs you', async () => {
     const user = userEvent.setup();
     const parked = { ...mockSnapshot.teams[0], state: 'planning' as const, plan: null, planningStopped: true, inbox: [] };

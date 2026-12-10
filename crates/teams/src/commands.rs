@@ -642,7 +642,14 @@ pub(crate) fn apply(
         }
         "retry_task" => {
             let key = field(c, "taskId", 128)?;
-            let entry = field(c, "checkpointEntryId", 128)?;
+            let interrupted = c
+                .get("interruptedClaim")
+                .map(|_| field(c, "interruptedClaim", 128))
+                .transpose()?;
+            let entry = c
+                .get("checkpointEntryId")
+                .map(|_| field(c, "checkpointEntryId", 128))
+                .transpose()?;
             if !crate::runtime::ready_for_dispatch(team) {
                 return Err(conflict(
                     "Resume the approved team before retrying this task",
@@ -650,8 +657,18 @@ pub(crate) fn apply(
             }
             let task = find(team, "tasks", key)?;
             let expired = task["state"] == "blocked" && task["editApproval"]["reason"] == "expired";
+            let same_attempt = match (task["interruptedClaim"].as_str(), interrupted, entry) {
+                (Some(old), Some(asked), None) => old == asked,
+                (None, None, Some(asked)) => {
+                    task["checkpoint"]["entryId"]
+                        .as_str()
+                        .or_else(|| task["lastReceivedEntryId"].as_str())
+                        == Some(asked)
+                }
+                _ => false,
+            };
             if (!expired && task["state"] != "stopped")
-                || task["checkpoint"]["entryId"] != entry
+                || !same_attempt
                 || task["waitingForDecision"] == true
                 || task["handoverRequested"] == true
                 || !task["claim"].is_null()

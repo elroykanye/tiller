@@ -566,6 +566,7 @@ pub(crate) fn apply(
             task["claim"] = Value::Null;
             task["progress"] = json!(detail);
             task["lastReceivedEntryId"] = json!(received_entry);
+            task["interruptedClaim"] = json!(claim);
             task["state"] = json!("stopped");
             if task["handoverRequested"] == true {
                 task["laneId"] = task["pendingLaneId"].take();
@@ -941,6 +942,7 @@ pub(crate) fn apply(
             t["laneId"] = json!(lane_id);
             t["state"] = json!("running");
             t["claim"] = json!(grant);
+            t["interruptedClaim"] = Value::Null;
             t["report"] = Value::Null;
             t["fallbackRequest"] = Value::Null;
             t["progress"] = json!("Assigned to lane");
@@ -1507,6 +1509,50 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn operator_retries_an_interrupted_first_claim_without_a_checkpoint() {
+        let mut team = json!({"id":"team","state":"active","plan":{"approved":true},
+            "limits":{"timezone":"UTC"},"rules":Rules::default(),
+            "budget":{"used":0,"limit":1000},"channel":[],"inbox":[],
+            "lanes":[{"id":"review","taskId":"task","state":"running","mode":"ask_edits",
+                      "budget":{"used":0,"limit":1000},"session":{"id":"review-pi"}}],
+            "tasks":[{"id":"task","state":"running","laneId":"review","checkpoint":null,"claim":"old-claim"}]});
+        apply(
+            &mut team,
+            RuntimeEvent::ClaimInterrupted {
+                lane_id: "review".into(),
+                task_id: "task".into(),
+                claim: "old-claim".into(),
+                detail: "Writer exited while waiting for approval.".into(),
+                received_entry: Some("delivered-entry".into()),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert!(team["tasks"][0]["checkpoint"].is_null());
+        assert_eq!(team["tasks"][0]["interruptedClaim"], "old-claim");
+        let retry = |claim| json!({"kind":"retry_task","taskId":"task","interruptedClaim":claim});
+        assert!(crate::commands::apply(&mut team, &retry("different-claim"), 0, "now").is_err());
+        crate::commands::apply(&mut team, &retry("old-claim"), 0, "now").unwrap();
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        assert_eq!(team["tasks"][0]["laneId"], "review");
+        assert_eq!(team["lanes"][0]["mode"], "ask_edits");
+        assert_eq!(team["lanes"][0]["session"]["id"], "review-pi");
+        apply(
+            &mut team,
+            RuntimeEvent::Claim {
+                lane_id: "review".into(),
+                task_id: "task".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_ne!(team["tasks"][0]["claim"], "old-claim");
+        assert!(team["tasks"][0]["interruptedClaim"].is_null());
+    }
 
     #[test]
     fn approved_plan_waits_for_predecessors_before_dispatching_review() {

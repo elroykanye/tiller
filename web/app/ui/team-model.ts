@@ -96,10 +96,12 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   return [...plan, ...inbox, ...edits, ...retries];
 }
 export function retryTaskCommand(team: Team, task: Task) {
-  if (team.state !== 'active' || !task.laneId || !task.checkpoint?.entryId || task.waitingForDecision) return null;
+  if (team.state !== 'active' || !task.laneId || task.waitingForDecision) return null;
   if (task.state !== 'stopped' && !(task.state === 'blocked' && task.editApproval?.reason === 'expired')) return null;
   if (!team.lanes.some((lane) => lane.id === task.laneId)) return null;
-  return { kind: 'retry_task' as const, taskId: task.id, checkpointEntryId: task.checkpoint.entryId };
+  if (task.interruptedClaim) return { kind: 'retry_task' as const, taskId: task.id, interruptedClaim: task.interruptedClaim };
+  const entry = task.checkpoint?.entryId ?? task.lastReceivedEntryId;
+  return entry ? { kind: 'retry_task' as const, taskId: task.id, checkpointEntryId: entry } : null;
 }
 
 export const retryTaskLabel = (task: Task) => task.editApproval ? 'Request fresh edit approval' : 'Retry task';

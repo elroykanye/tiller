@@ -189,7 +189,7 @@ export function Stalled({ model, onStop, onRetry }: { model?: string | null; onS
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false, sendBlocked }: {
   conversation: Conversation;
   /** The engine's live report on the running turn: its activity text and the reply so far. */
   live?: LiveReply | null;
@@ -197,6 +197,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   onRetry?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
   hasChanges?: boolean;
+  sendBlocked?: string;
   /** Optional owner-managed draft survives navigation between workspaces. */
   draft?: { text: string; setText: (text: string) => void; clearIfUnchanged?: (text: string) => void };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
@@ -249,7 +250,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   // The text stays until the engine accepted it; a rejection keeps it and says why beside the composer (audit #9).
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
-    if (!value || !to || sending || oversizedDraft) return;
+    if (!value || !to || sending || oversizedDraft || sendBlocked) return;
     setSending(true); setSendingTurn(to === onSend); setNotSent(null);
     try {
       await to(value);
@@ -279,6 +280,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       </div>
       <div className="c-composer">
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
+        {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}
         {oversizedDraft ? <p className="c-meta" role="alert">The message limit is 8,000 bytes. Shorten this draft to send it.</p>
           : notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
         <div className="c-cbox">
@@ -308,13 +310,13 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               <RingProgress size={18} thickness={2.5} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
                 sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
             )}
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft} aria-describedby={onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft || !!sendBlocked} aria-describedby={sendBlocked ? 'c-send-blocked' : onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
-          {([['↵', 'send', !!onSend], ['Alt ↵', 'queue', !!onQueue], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
+          {([['↵', 'send', !!onSend && !sendBlocked], ['Alt ↵', 'queue', !!onQueue && !sendBlocked], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
             // While the agent runs, the Esc hint is also the pointer's way to stop it (the prototype has no other Stop control).
             word === 'stop' && ok && conversation.running ? (
               <span key={word}><button type="button" className="c-hint-btn" aria-label="Stop the agent (Esc)" onClick={() => onStop?.()}><Kbd>{k}</Kbd> {word}</button></span>

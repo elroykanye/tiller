@@ -423,6 +423,10 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const taskTeam = current?.team ? team?.teams.find((item) => item.id === current.team) : undefined;
   const teamTask = taskTeam?.tasks.find((item) => item.id === current?.id);
   const taskRetry = taskTeam && teamTask ? retryTaskCommand(taskTeam, teamTask) : null;
+  const sendBlocked = teamTask?.state === 'stopped' || (teamTask?.state === 'blocked' && teamTask.editApproval)
+    ? taskRetry ? 'Retry this task before sending a message.' : 'This task is stopped. Your draft stays here.'
+    : teamTask?.state === 'queued' && (teamTask.checkpoint || teamTask.interruptedClaim)
+      ? 'This task is waiting for its lane. Your draft stays here.' : undefined;
   useEffect(() => {
     if (openWhenListed && workspace.tasks.some((t) => t.id === openWhenListed)) { openTask(openWhenListed); setOpenWhenListed(null); }
   }, [openWhenListed, workspace.tasks]);
@@ -928,7 +932,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                           .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
                       }}
                       onAnswer={answerEntry}
-                      {...chatRoutes} />
+                      {...chatRoutes} sendBlocked={sendBlocked} />
                   ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}

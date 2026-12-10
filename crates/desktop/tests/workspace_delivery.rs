@@ -234,6 +234,14 @@ fn a_denied_review_write_cannot_complete_a_team_task() {
 }
 
 #[test]
+fn stopped_review_retries_after_a_writer_dies_during_approval() {
+    run_managed_chat_fixture(
+        "stopped_review_retries_after_a_writer_dies_during_approval",
+        ManagedFixture::Team,
+    );
+}
+
+#[test]
 fn conversational_team_chats_then_builds_without_a_plan_gate() {
     run_managed_chat_fixture(
         "conversational_team_chats_then_builds_without_a_plan_gate",
@@ -578,6 +586,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name == "a_denied_review_write_cannot_complete_a_team_task" {
         fs::write(root.path().join("denied-review-case"), "1").unwrap();
     }
+    if test_name == "stopped_review_retries_after_a_writer_dies_during_approval" {
+        fs::write(root.path().join("interrupted-review-case"), "1").unwrap();
+    }
     if test_name == "manager_retry_plan_is_working_while_pi_answers" {
         fs::write(root.path().join("planning-fail-case"), "1").unwrap();
         fs::write(root.path().join("manager-retry-case"), "1").unwrap();
@@ -813,11 +824,12 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                         && m["content"].to_string().contains("Work on the approved team task"));
                     let latest = messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
                     let denied_review = dossier.join("denied-review-case").exists();
-                    if assignment && (denied_review || dossier.join("expired-review-case").exists()) {
+                    let interrupted_review = dossier.join("interrupted-review-case").exists();
+                    if assignment && (denied_review || interrupted_review || dossier.join("expired-review-case").exists()) {
                         let last_user=messages.iter().rposition(|m|m["role"]=="user").unwrap();
                         let calls=|| messages[last_user..].iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten());
                         let writes=calls().filter(|call|call["function"]["name"]=="write").count();
-                        let expected_writes=if denied_review {1} else {2};
+                        let expected_writes=if denied_review || interrupted_review {1} else {2};
                         let tool=if writes<expected_writes {
                             Some(("write",json!({"path":"review-verdict.md","content":"# PASS\nVerified the fixture.\n"})))
                         } else if !calls().any(|call|call["function"]["name"]=="team_finish") {
@@ -5952,7 +5964,8 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
     let expire_edit = root.join("expired-edit-case").exists();
     let expire_review = root.join("expired-review-case").exists();
     let deny_review = root.join("denied-review-case").exists();
-    let review_approval = expire_review || deny_review;
+    let interrupt_review = root.join("interrupted-review-case").exists();
+    let review_approval = expire_review || deny_review || interrupt_review;
     let folder = root.join("team-project");
     fs::create_dir(&folder).unwrap();
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
@@ -6237,6 +6250,106 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             }
         };
         let original = wait_for_approval(None, Duration::from_secs(40)).await;
+        if interrupt_review {
+            let current = request(router, &route, None).await;
+            let owner = &current["owner"];
+            assert_eq!(owner["epoch"], original["epoch"]);
+            let signal = |name: &str| {
+                assert!(
+                    Command::new("python3")
+                        .args([
+                            "-c",
+                            r#"import os, signal, sys
+from pathlib import Path
+pid = int(sys.argv[1])
+fd = os.pidfd_open(pid)
+proc = Path('/proc') / str(pid)
+assert (proc / 'cwd').resolve() == Path(sys.argv[2])
+assert (proc / 'stat').read_text().rsplit(') ', 1)[1].split()[19] == sys.argv[3]
+signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
+"#,
+                            &owner["pid"].as_u64().unwrap().to_string(),
+                            folder.to_str().unwrap(),
+                            owner["process_start"].as_str().unwrap(),
+                            name,
+                        ])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            // Freeze the disposable writer so it cannot settle gracefully before Stop records its intent.
+            signal("SIGSTOP");
+            send_current(
+                router,
+                &url,
+                &commands,
+                running.clone(),
+                json!({"kind":"stop_lane","laneId":lane}),
+                "stop-review",
+                |latest| latest["tasks"][0]["claim"] == running["tasks"][0]["claim"],
+            )
+            .await;
+            signal("SIGKILL");
+            let stopped = wait_for(router, &url, |t| t["tasks"][0]["state"] == "stopped").await;
+            assert_eq!(stopped["lanes"][0]["state"], "stopped");
+            assert_eq!(stopped["tasks"][0]["id"], task);
+            assert!(stopped["tasks"][0]["checkpoint"].is_null());
+            assert_eq!(
+                stopped["tasks"][0]["interruptedClaim"],
+                running["tasks"][0]["claim"]
+            );
+            assert!(!folder.join(approval_path).exists());
+
+            send_current(
+                router, &url, &commands, stopped.clone(),
+                json!({"kind":"retry_task","taskId":task,"interruptedClaim":stopped["tasks"][0]["interruptedClaim"]}),
+                "retry-interrupted-review", |latest| latest["tasks"][0]["state"] == "stopped",
+            ).await;
+            let renewed = wait_for_approval(
+                original["id"].as_str().map(str::to_owned),
+                Duration::from_secs(40),
+            )
+            .await;
+            let current = request(router, &url, None).await["teams"][0].clone();
+            assert_eq!(current["tasks"][0]["id"], task);
+            assert_eq!(current["tasks"][0]["laneId"], lane);
+            assert_eq!(current["lanes"][0]["session"]["id"], session);
+            assert_eq!(current["lanes"][0]["mode"], "ask_edits");
+            assert_ne!(current["tasks"][0]["claim"], running["tasks"][0]["claim"]);
+            assert_ne!(original["epoch"], renewed["epoch"]);
+            let stale_edit = format!("{route}/edits/{}", original["id"].as_str().unwrap());
+            for epoch in [&original["epoch"], &renewed["epoch"]] {
+                assert_eq!(
+                    call(
+                        router,
+                        &stale_edit,
+                        Some(json!({"approved":true,"epoch":epoch}))
+                    )
+                    .await
+                    .0,
+                    StatusCode::CONFLICT,
+                );
+            }
+            assert!(!folder.join(approval_path).exists());
+            let renewed_edit = format!("{route}/edits/{}", renewed["id"].as_str().unwrap());
+            request(
+                router,
+                &renewed_edit,
+                Some(json!({"approved":true,"epoch":renewed["epoch"]})),
+            )
+            .await;
+            let settled = wait_for(router, &url, |t| {
+                t["tasks"][0]["state"] == "ready_for_review"
+            })
+            .await;
+            assert_eq!(settled["tasks"][0]["report"]["outcome"], "complete");
+            assert_eq!(
+                fs::read_to_string(folder.join(approval_path)).unwrap(),
+                "# PASS\nVerified the fixture.\n"
+            );
+            return;
+        }
         if deny_review {
             let decision = format!("{route}/edits/{}", original["id"].as_str().unwrap());
             request(
