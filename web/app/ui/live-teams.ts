@@ -218,6 +218,14 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     await intent(`chat|${chat.id}|${text}`, (request_id) => client.sendChat!(chat.id,
       { text, chat_model: chat.model, run_model: chat.model, auto: false, manual: false, request_id }));
   };
+  const stopChatWriter = async (projectId: string, sessionId: string) => {
+    const current = await client.session(projectId, sessionId);
+    const epoch = current.owner?.epoch;
+    if (current.session !== sessionId || !epoch || (current.state !== 'working' && current.state !== 'starting')) {
+      throw new Error('There is no ongoing reply to stop.');
+    }
+    await client.stop(projectId, sessionId, epoch);
+  };
 
   const routes: Required<ChatRoutes> = {
     chatModes: true,
@@ -245,18 +253,14 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       await intent(`queue|${taskId}|${text}`, (request_id) => client.input(r.projectId, r.sessionId, { action: 'follow_up', request_id, text }));
     }),
     onStop: (taskId) => post(async () => {
+      const loose = looseOf(taskId);
+      if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
         const reply = state.current.solos[solo.id];
         if (reply?.status === 'Completed' && reply.chatBusy && reply.nativeSession) {
           const { projectId, sessionId } = reply.nativeSession;
-          const current = await client.session(projectId, sessionId);
-          const epoch = current.owner?.epoch;
-          if (current.session !== sessionId || !epoch || (current.state !== 'working' && current.state !== 'starting')) {
-            throw new Error('There is no ongoing reply to stop.');
-          }
-          await client.stop(projectId, sessionId, epoch);
-          return;
+          return stopChatWriter(projectId, sessionId);
         }
         if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
         await client.cancelRun(solo.id);

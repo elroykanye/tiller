@@ -81,6 +81,23 @@ describe('chats with no folder (managed Pi chats, edb3415)', () => {
     expect(c.sendChat.mock.calls[0][1]).not.toHaveProperty('mode');
     expect(c.input).not.toHaveBeenCalled();
   });
+
+  it('stops a folderless reply through its current writer and keeps the same chat for follow-ups', async () => {
+    const c = { ...fake(), cancelRun: vi.fn(async () => ({})) };
+    c.session.mockImplementation(async (_p, session) => ({
+      version: 1, session, revision: 'r', state: 'working', entries: [],
+      owner: { surface: 'desktop', epoch: 'chat-epoch' },
+    }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations['chat:c7']?.running).toBe(true));
+
+    await act(() => result.current.routes.onStop!('chat:c7'));
+    expect(c.session).toHaveBeenCalledWith('no-project', 'c7');
+    expect(c.stop).toHaveBeenCalledWith('no-project', 'c7', 'chat-epoch');
+    expect(c.cancelRun).not.toHaveBeenCalled();
+    await act(() => result.current.routes.onSend!('chat:c7', 'keep going from the partial'));
+    expect(c.sendChat).toHaveBeenCalledWith('c7', expect.objectContaining({ text: 'keep going from the partial' }));
+  });
 });
 
 describe('useLiveTeams', () => {
