@@ -770,7 +770,7 @@ pub(super) async fn spawn_team_reviewer(
                 "sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000
             }),false).map_err(|e|e.to_string())?;
         }
-        super::native_sessions::wake_addressed(app, &reviewer).await;
+        wake_team_review(app, &reviewer);
         return Ok(json!({"chat_id":reviewer,"delivery":key,"type":"reviewer","reused":true}));
     }
     spawn_agent(
@@ -790,6 +790,16 @@ pub(super) async fn spawn_team_reviewer(
         None,
     )
     .await
+}
+
+// The assignment is already on disk. Resolving and starting Pi belongs to
+// the wake, so slow provider discovery cannot delay the manager's receipt.
+fn wake_team_review(app: &Arc<App>, reviewer: &str) {
+    let app = Arc::clone(app);
+    let reviewer = reviewer.to_owned();
+    tokio::spawn(async move {
+        super::native_sessions::wake_addressed(&app, &reviewer).await;
+    });
 }
 
 async fn spawn_agent(
@@ -1141,7 +1151,11 @@ async fn spawn_agent(
             .lock()
             .unwrap()
             .insert(id.clone(), super::evidence_now() + 45_000);
-        super::native_sessions::wake_visible(app, &id).await;
+        if brief.team_review.is_some() {
+            wake_team_review(app, &id);
+        } else {
+            super::native_sessions::wake_visible(app, &id).await;
+        }
         return Ok(
             json!({"chat_id":id,"delivery":key,"type":kind,"profile":brief.profile,"fork":brief.fork}),
         );
@@ -2025,4 +2039,80 @@ pub(super) fn coordination_notices(data: &Workbench) -> Option<Workbench> {
         }
     }
     next
+}
+
+#[cfg(test)]
+mod team_review_wake_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[tokio::test]
+    async fn team_review_acknowledges_durable_work_before_loading_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().join("project");
+        fs::create_dir(&work).unwrap();
+        let node = temp.path().join("slow-model-catalog");
+        fs::write(&node, "#!/bin/sh\nexec /bin/sleep 4\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        let pi = tiller_providers::PiRuntime {
+            node,
+            cli: temp.path().join("pi.mjs"),
+            sdk: temp.path().join("sdk.mjs"),
+            claude_bridge: temp.path().join("claude.mjs"),
+        };
+        let runner = crate::Runner::open_with_pi(
+            &temp.path().join("runtime"),
+            "tiller://app".into(),
+            Some(pi),
+        )
+        .unwrap();
+        let app = &runner.app;
+        let registry = app.engine.native_registry();
+        let native = registry.create(&work).unwrap();
+        registry.bind_project(&native.id, "project").unwrap();
+        {
+            let mut data = app.data.lock().await;
+            data.projects.push(
+                serde_json::from_value(json!({
+                    "id":"project","name":"Project","root":work,
+                }))
+                .unwrap(),
+            );
+            let mut manager = crate::new_chat(native.id.clone(), Some("project".into()));
+            manager.role = tiller_core::SessionRole::Manager;
+            data.chats.push(manager);
+        }
+
+        let request = || {
+            spawn_team_reviewer(
+                app,
+                &native.id,
+                "project",
+                "team",
+                "project",
+                "task",
+                "checkpoint",
+                "head",
+                "ticket",
+                "GPT",
+                "origin",
+            )
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
+            (request().await.unwrap(), request().await.unwrap())
+        })
+        .await
+        .expect("the review receipt must precede a slow model discovery");
+        assert_eq!(first["chat_id"], second["chat_id"]);
+        assert_eq!(first["delivery"], second["delivery"]);
+        assert_eq!(second["reused"], true);
+        let reviewer = first["chat_id"].as_str().unwrap();
+        let delivery = first["delivery"].as_str().unwrap();
+        let dir = registry.directory(reviewer).unwrap();
+        assert!(dir.join("team-review.json").is_file());
+        let mailbox = dir.join("mail").join(format!("{delivery}.json"));
+        let work: Value = serde_json::from_slice(&fs::read(mailbox).unwrap()).unwrap();
+        assert_eq!(work["source"], native.id);
+        assert_eq!(work["target"], reviewer);
+    }
 }

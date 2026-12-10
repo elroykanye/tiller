@@ -3325,7 +3325,7 @@ pub(super) async fn native(
                     to: "team".into(),
                     reply: false,
                     text: format!(
-                        "Started independent {provider} review for task {task_id} in session {review_id}."
+                        "Independent {provider} review for task {task_id} is recorded in session {review_id}."
                     ),
                 },
             )?;
