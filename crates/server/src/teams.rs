@@ -3516,13 +3516,13 @@ pub(super) async fn native(
                     }
                 }
             };
-            record(
-                app,
-                &binding.project,
-                &binding.team,
-                &format!("tool-{session}-{request_id}"),
-                event,
-            )
+            let mut key = format!("tool-{session}-{request_id}");
+            // Provider tool call IDs can exceed the team store's 128-byte
+            // receipt limit once scoped to a session. Keep existing short keys.
+            if key.len() > 128 && !key.contains('\0') {
+                key = format!("tool-digest-{:x}", Sha256::digest(key.as_bytes()));
+            }
+            record(app, &binding.project, &binding.team, &key, event)
         }
         "team_action" if binding.lane.is_none() => record(
             app,
@@ -4492,6 +4492,75 @@ mod manager_pulse_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lane_can_report_with_a_long_provider_tool_call_id() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = "portfolio";
+        let team_id = "7e0aa639-d6ee-4b56-b9bd-31a36e8b7240";
+        let session = "3853ae9e-1f01-4407-b321-1026b4a1594d";
+        let lane = "reviewer";
+        let task = "review-portfolio";
+        let claim = "review-claim";
+        let plan_entry = "plan-entry";
+        let store_dir = app.runtime.join("teams");
+        let store = Store::open(&store_dir).unwrap();
+        let team = json!({
+            "id":team_id, "projectId":project, "name":"Portfolio", "state":"active", "revision":1,
+            "plan":{"entryId":plan_entry},
+            "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":1000},
+            "lanes":[{"id":lane,"taskId":task,"state":"running","session":{"id":session}}],
+            "tasks":[{"id":task,"laneId":lane,"state":"running","claim":claim}],
+        });
+        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()],
+            )
+            .unwrap();
+        let dir = app.engine.native_registry().directory(session).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("team-binding.json"),
+            json!({"project":project,"team":team_id,"lane":lane}).to_string(),
+        )
+        .unwrap();
+        let delivery = json!({"details":{
+            "key":format!("peer:{claim}"),"source":team_id,"origin_entry":plan_entry,
+        }});
+        let report = json!({
+            "taskId":task,"outcome":"complete","summary":"Read index.html and checked the three cards.",
+        });
+        let long_id = format!("call_{}", "a".repeat(86));
+        let send = |id| {
+            native(
+                app,
+                session,
+                "review-entry",
+                "team_finish",
+                &report,
+                id,
+                "epoch",
+                Some(&delivery),
+            )
+        };
+        let receipt = send(&long_id)
+            .await
+            .expect("the provider tool ID must fit the team receipt");
+        assert_eq!(send(&long_id).await.unwrap(), receipt);
+        assert_eq!(store.team(project, team_id).unwrap()["revision"], 2);
+        assert_eq!(
+            store.team(project, team_id).unwrap()["tasks"][0]["report"]["outcome"],
+            "complete"
+        );
+        assert_eq!(
+            send("short-id").await.unwrap()["requestId"],
+            format!("tool-{session}-short-id")
+        );
+    }
 
     #[tokio::test]
     async fn team_snapshot_remains_readable_while_another_connection_writes() {
