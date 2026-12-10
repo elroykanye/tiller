@@ -102,6 +102,34 @@ describe('TeamChannel', () => {
     expect(screen.getByRole('textbox', { name: 'Message the team' })).toHaveAttribute('placeholder', 'Message the manager');
   });
 
+  it('submits a plan revision once even when its approval is double-clicked', async () => {
+    const dispatch = vi.fn(() => Promise.resolve());
+    const t = team();
+    t.state = 'awaiting_approval';
+    t.plan = { revision: 3, text: 'Build once.', approved: false };
+    const { rerender } = render(<TeamChannel team={t} dispatch={dispatch} />);
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Approve plan' }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenLastCalledWith({ kind: 'approve_plan', planRevision: 3 });
+    expect(screen.getByRole('button', { name: 'Approving plan…' })).toBeDisabled();
+    rerender(<TeamChannel team={{ ...t, plan: { ...t.plan, revision: 4 } }} dispatch={dispatch} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Approve plan' }));
+    expect(dispatch).toHaveBeenLastCalledWith({ kind: 'approve_plan', planRevision: 4 });
+  });
+
+  it('allows the same revision to be approved again after a genuine rejection', async () => {
+    const dispatch = vi.fn().mockRejectedValueOnce(Error('Board refresh failed')).mockResolvedValue(undefined);
+    const t = team();
+    t.state = 'awaiting_approval';
+    t.plan = { revision: 3, text: 'Build once.', approved: false };
+    render(<TeamChannel team={t} dispatch={dispatch} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Approve plan' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Board refresh failed');
+    await userEvent.click(screen.getByRole('button', { name: 'Approve plan' }));
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Approving plan…' })).toBeDisabled();
+  });
+
   it('an unknown @name is refused on screen and nothing is sent', async () => {
     const dispatch = vi.fn();
     render(<TeamChannel team={team()} dispatch={dispatch} />);

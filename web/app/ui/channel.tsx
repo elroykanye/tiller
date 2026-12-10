@@ -113,6 +113,11 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   const sameWords = (text: string) => team.channel.filter((l) => l.from === 'human' && l.text === text).length;
   const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l)) });
   const plan = team.plan && !team.plan.approved ? team.plan : null;
+  const planKey = plan ? `${team.id}:${plan.revision}` : null;
+  const sentApproval = useRef<string | null>(null);
+  const [approval, setApproval] = useState<{ key: string; error?: string } | null>(null);
+  const planApproval = approval?.key === planKey ? approval : null;
+  const approving = !!planApproval && !planApproval.error;
   // The engine's own parked flag (runtime.rs PlanningFailed, 699bb00), set once per failed plan and cleared by retry_plan;
   // its failure letter is shown by this banner instead of as a row.
   const planStopped = team.state === 'planning' && !team.plan && team.planningStopped === true;
@@ -168,6 +173,20 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
     void Promise.resolve(dispatch({ kind: 'message', to: parsed.to, text: parsed.text }))
       .then(() => setDraft(''), (err: unknown) => { setPending(null); setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { sending.current = false; });
+  };
+
+  const approvePlan = async () => {
+    if (!plan || !planKey || sentApproval.current === planKey) return;
+    sentApproval.current = planKey;
+    setApproval({ key: planKey });
+    try {
+      await dispatch({ kind: 'approve_plan', planRevision: plan.revision });
+    } catch (reason) {
+      if (sentApproval.current !== planKey) return;
+      sentApproval.current = null;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setApproval({ key: planKey, error: message || 'Approval could not be recorded.' });
+    }
   };
 
   const letterRow = (m: Letter, folded: boolean) => {
@@ -304,9 +323,12 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                   {plan.text && <div className="c-msg-body"><MessageMarkdown text={plan.text} project={team.projectId} /></div>}
                   {!!plan.proposedTasks?.length && <ol className="c-plan-tasks">{plan.proposedTasks.map((t) => <li key={t.id}><b>{t.laneId ? team.lanes.find((l) => l.id === t.laneId)?.name ?? 'a removed lane' : 'Backlog'}</b>: {t.title}</li>)}</ol>}
                   <div className="c-plan-acts">
-                    <Button variant="filled" type="button" onClick={() => dispatch({ kind: 'approve_plan', planRevision: plan.revision })}>Approve plan</Button>
-                    <Button variant="default" type="button" onClick={() => { setDraft('Change the plan: '); setError(null); input.current?.focus(); }}>Change it</Button>
+                    <Button variant="filled" type="button" disabled={approving} onClick={() => void approvePlan()}>
+                      {approving ? 'Approving plan…' : 'Approve plan'}
+                    </Button>
+                    <Button variant="default" type="button" disabled={approving} onClick={() => { setDraft('Change the plan: '); setError(null); input.current?.focus(); }}>Change it</Button>
                   </div>
+                  {planApproval?.error && <p className="c-chan-err" role="alert">{planApproval.error}</p>}
                 </article>
               </li>
             )}
