@@ -14,6 +14,7 @@ import { EmptyState } from './layout-parts';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { Kbd, Segmented, StateSymbol, TillerMark } from './frame-parts';
 import { ChatView, type LiveReply } from './chat';
+import { ChatDraftProvider, useChatDrafts } from './chat-drafts';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
 import { inboxWho, nextLaneSpec, retryTaskCommand, retryTaskLabel, retryTaskReason, teamDecisions, teamManagerState, type Decision } from './team-model';
@@ -189,7 +190,7 @@ const NO_PROJECTS: { id: string; name: string }[] = [];
 /** The projects the chip switches between, and what to do when one is picked or added. */
 export type ProjectChoice = { list: { id: string; name: string }[]; current: string | null; pick: (id: string) => void; added: (id: string) => void };
 
-export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', client }: {
+type CalmFrameProps = {
   /** The screen Tiller opens on: the chats home (spec row 1), or the first task for screens that start inside one. */
   opensOn?: 'home' | 'task';
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
@@ -204,7 +205,14 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   piVersion?: string | null;
   /** The engine client, for screens that read across projects (PA). Without it PA is not offered. */
   client?: TeamsClient;
-}) {
+};
+
+export function CalmFrame(props: CalmFrameProps) {
+  return useChatDrafts() ? <FrameContent {...props} /> : <ChatDraftProvider><FrameContent {...props} /></ChatDraftProvider>;
+}
+
+function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', client }: CalmFrameProps) {
+  const { drafts: chatDrafts, setDrafts: setChatDrafts, sends: chatSends, beginSend, notice: draftNotice } = useChatDrafts()!;
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
   useEffect(() => { setChats(conversations); }, [conversations]);
@@ -281,8 +289,6 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   useEffect(() => { if (mainMode === 'board' && sideViewport.current) sideViewport.current.scrollTop = 0; }, [mainMode]);
   const [sessionVisited, setSessionVisited] = useState(false);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
-  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
-  const [chatStoreReady, setChatStoreReady] = useState(false);
   const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
   const [commentStoreReady, setCommentStoreReady] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
@@ -299,22 +305,6 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
   const [teamId, setTeamId] = useState<string | null>(null);
   const [laneId, setLaneId] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('tiller.chat-drafts.v1');
-      if (raw) {
-        const stored: unknown = JSON.parse(raw);
-        if (!stored || typeof stored !== 'object' || Array.isArray(stored) || !Object.values(stored).every((value) => typeof value === 'string')) throw new Error('Invalid saved chat drafts');
-        setChatDrafts(stored as Record<string, string>);
-      }
-      setChatStoreReady(true);
-    } catch { setLocalNotice('Could not read saved chat drafts. They have not been overwritten.'); }
-  }, []);
-  useEffect(() => {
-    if (!chatStoreReady) return;
-    try { localStorage.setItem('tiller.chat-drafts.v1', JSON.stringify(Object.fromEntries(Object.entries(chatDrafts).filter(([, value]) => value)))); }
-    catch { setLocalNotice('Could not update saved chat drafts. Keep this window open; previously sent text may reappear after restart.'); }
-  }, [chatDrafts, chatStoreReady]);
 
   useEffect(() => {
     try {
@@ -909,7 +899,13 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
-                      draft={{ text: chatDrafts[current.id] ?? '', setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })), clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts) }}
+                      draft={{
+                        text: chatDrafts[current.id] ?? '',
+                        setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),
+                        clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts),
+                        send: chatSends[current.id],
+                        beginSend: (kind) => beginSend(current.id, kind),
+                      }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                       onModeChange={(next) => {
                         const policy = chats[current.id].policy;
@@ -983,7 +979,7 @@ export function CalmFrame({ workspace, conversations = NO_CONVERSATIONS, changes
       <footer className={classes.status} role="contentinfo">
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <span>Sample data</span>}
-        {(notice || localNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice}</Text>}
+        {(notice || localNotice || draftNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice ?? draftNotice}</Text>}
         {current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> <span className={classes.branchName}>{current.branch}</span></UnstyledButton>}
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}

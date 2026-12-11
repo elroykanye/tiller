@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Project, Workspace } from '../../lib/runner';
 import { CalmFrame, type ProjectChoice } from './frame';
+import { ChatDraftProvider } from './chat-drafts';
 import { SELECTION_KEY, resolveProject } from './home';
 import { LiveCalm } from './live-calm';
 import type { TeamsClient } from './teams-client';
@@ -44,11 +45,13 @@ export function CalmHome({ readProjects = readStateProjects, search, selection, 
     };
   }, [read, load]);
 
-  if (read && 'project' in read && read.project) {
-    return <LiveCalm key={read.project} project={read.project} client={client} pollMs={pollMs} projects={choice} />;
-  }
   const empty = !read ? { title: 'Reading your projects…' }
     : 'error' in read ? { title: 'Projects can’t be read', detail: read.error, onRetry: () => load() }
     : { title: 'No project yet', detail: 'Add a project folder to start a task or a team.', addProject: true };
-  return <CalmFrame workspace={NO_PROJECT} empty={empty} projects={choice} />;
+  // The project view remounts on switch, but an accepted send can still finish after that.
+  return <ChatDraftProvider>
+    {read && 'project' in read && read.project
+      ? <LiveCalm key={read.project} project={read.project} client={client} pollMs={pollMs} projects={choice} />
+      : <CalmFrame workspace={NO_PROJECT} empty={empty} projects={choice} />}
+  </ChatDraftProvider>;
 }

@@ -1,7 +1,7 @@
 // The app opens on the project from ?project=, else the one picked last, else the newest live project. With none it
 // shows the empty state with Add project. Projects are added and switched in place; nothing leaves the app.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from './test-render';
+import { act, render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Project } from '../../lib/runner';
 import { SELECTION_KEY, resolveProject } from './home';
@@ -117,6 +117,55 @@ describe('the app home', () => {
     await user.click(within(menu).getByRole('menuitem', { name: /Project B/ }));
     await waitFor(() => expect(c.snapshot).toHaveBeenCalledWith('b'));
     expect(JSON.parse(localStorage.getItem(SELECTION_KEY) ?? '{}')).toEqual({ project: 'b' });
+  });
+
+  it.each([
+    { accepted: true, edit: false, returnEarly: false, expected: '' },
+    { accepted: true, edit: true, returnEarly: true, expected: 'Draft plus newer' },
+    { accepted: false, edit: false, returnEarly: false, expected: 'Draft' },
+  ])('preserves the right draft across a project switch after send (accepted=$accepted, edit=$edit)', async ({ accepted, edit, returnEarly, expected }) => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const c = client();
+    const sendChat = vi.fn(() => new Promise<object>((resolve, reject) => {
+      finish = () => accepted ? resolve({}) : reject(new Error('Send refused'));
+    }));
+    c.sendChat = sendChat;
+    c.chats = async () => ({ runs: [], chats: [
+      { id: 'draft-chat', project_id: null, title: 'Draft conversation', model: 'GPT', busy: false, messages: [] },
+    ] });
+    render(<CalmHome readProjects={async () => [p('a'), p('b')]} search="?project=a" selection={null} client={c} pollMs={0} />);
+    const openChat = async () => {
+      await waitFor(() => within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Draft conversation/ }));
+      await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Draft conversation/ }));
+    };
+    const switchProject = async (from: string, to: string) => {
+      await user.click(screen.getByRole('button', { name: `Project Project ${from}` }));
+      await user.click(within(screen.getByRole('menu', { name: 'Projects' })).getByRole('menuitem', { name: `Project ${to}` }));
+      await screen.findByRole('button', { name: `Project Project ${to}` });
+    };
+    const message = () => screen.getByRole('textbox', { name: 'Message' });
+    await openChat();
+    await user.type(message(), 'Draft');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(sendChat).toHaveBeenCalledOnce();
+    await switchProject('A', 'B');
+    if (returnEarly) {
+      await switchProject('B', 'A');
+      await openChat();
+      expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+      await user.click(message());
+      await user.keyboard('{Enter}');
+      expect(sendChat).toHaveBeenCalledOnce();
+      if (edit) await user.type(message(), ' plus newer');
+    }
+    await act(async () => { finish(); });
+    if (!returnEarly) {
+      await switchProject('B', 'A');
+      await openChat();
+    }
+    expect(message()).toHaveValue(expected);
+    if (!accepted) expect(screen.getByRole('alert')).toHaveTextContent('Not sent: Send refused');
   });
 
   it('offers Add project and the other projects in the command menu (Ctrl K), and nothing outside the app', async () => {

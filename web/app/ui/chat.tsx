@@ -1,4 +1,5 @@
 'use client';
+import type { BeginDraftSend, DraftSendState } from './chat-drafts';
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
@@ -205,7 +206,13 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   hasChanges?: boolean;
   sendBlocked?: string;
   /** Optional owner-managed draft survives navigation between workspaces. */
-  draft?: { text: string; setText: (text: string) => void; clearIfUnchanged?: (text: string) => void };
+  draft?: {
+    text: string;
+    setText: (text: string) => void;
+    clearIfUnchanged?: (text: string) => void;
+    send?: DraftSendState;
+    beginSend?: BeginDraftSend;
+  };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
@@ -214,9 +221,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const text = draft?.text ?? localText;
   const oversizedDraft = useMemo(() => messageExceedsLimit(text), [text]);
   const setText = draft?.setText ?? setLocalText;
-  const [sending, setSending] = useState(false);
-  const [sendingTurn, setSendingTurn] = useState(false);
-  const [notSent, setNotSent] = useState<string | null>(null);
+  const [localSend, setLocalSend] = useState<DraftSendState>();
+  const send = draft?.beginSend ? draft.send : localSend;
+  const sending = !!send?.kind;
+  const sendingTurn = send?.kind === 'turn';
+  const notSent = send?.error;
   const wait = useWaiting(conversation, live);
   const feedRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -257,7 +266,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
     if (!value || !to || sending || oversizedDraft || sendBlocked) return;
-    setSending(true); setSendingTurn(to === onSend); setNotSent(null);
+    const kind = to === onSend ? 'turn' : 'queued';
+    const finish = draft?.beginSend ? draft.beginSend(kind) : (error?: string) => setLocalSend(error === undefined ? undefined : { error });
+    if (!finish) return;
+    if (!draft?.beginSend) setLocalSend({ kind });
+    let failure: string | undefined;
     try {
       await to(value);
       if (to === onSend) { wait.markSent(); pinned.current = true; }
@@ -265,8 +278,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       else if (!draft) setLocalText((current) => current === text ? '' : current);
       else setText('');
     } catch (err) {
-      setNotSent(err instanceof Error ? err.message : String(err));
-    } finally { setSending(false); setSendingTurn(false); }
+      failure = err instanceof Error ? err.message : String(err);
+    } finally { finish(failure); }
   };
   const canQueue = !!onQueue && conversation.running;
   // While the live steps are on screen they stand for the running turn's tool rows, so each call shows once.
