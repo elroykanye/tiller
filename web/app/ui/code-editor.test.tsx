@@ -119,3 +119,20 @@ it('opens an editor at the requested search result line', async () => {
   const editor = await screen.findByRole('textbox', { name: 'Editing a.txt' });
   await waitFor(() => expect(EditorView.findFromDOM(editor)?.state.selection.main.head).toBe(4));
 });
+
+// Sweep T12 (14 Dec): a README at the project root showed its name twice (tab and path line), and the preview offered Go to
+// line and Save as grey buttons it could not use. The path line names folders only, and a preview offers only Edit.
+it('names the folders on the path line and offers only what the preview can do', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue({ text: '# Tiller', version: 'v1', line_ending: '\n' });
+  const { unmount } = render(<CodeEditor project="p" path="README.md" />);
+  expect(await screen.findByRole('button', { name: 'Edit Markdown' })).toBeInTheDocument();
+  expect(screen.queryByText('README.md')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Go to line' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Markdown' }));
+  expect(screen.getByRole('button', { name: 'Go to line' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+  unmount();
+  render(<CodeEditor project="p" path="docs/guide/readme.md" />);
+  expect(await screen.findByText('docs › guide')).toBeInTheDocument();
+});

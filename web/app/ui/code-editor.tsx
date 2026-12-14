@@ -111,10 +111,12 @@ export function CodeEditor({ project, path, onDirtyChange, onSelection, initialL
 
   return <section aria-label={`Editor ${path}`} className="c-editor">
     {/* prototype .crumb: the path in quiet type, with this editor's own actions at its end */}
-    <div className="c-crumb"><span className="c-crumb-path">{path.split('/').join(' › ')}{dirty ? ' •' : ''}</span>
+    {/* The file's folders only: its name is on its tab (sweep T12). A preview offers only Edit; Go to line and Save are
+        for the editor. */}
+    <div className="c-crumb"><span className="c-crumb-path">{path.split('/').slice(0, -1).join(' › ')}{dirty ? ' •' : ''}</span>
       {/\.(md|markdown)$/i.test(path) && <Button variant="default" type="button" disabled={!loaded} onClick={() => setPreview((value) => !value)}>{preview ? 'Edit Markdown' : 'Preview Markdown'}</Button>}
-      <Button variant="default" type="button" disabled={!loaded || preview} onClick={() => setShowLine(true)}>Go to line</Button>
-      <Button variant="default" type="button" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</Button>
+      {!preview && <Button variant="default" type="button" disabled={!loaded} onClick={() => setShowLine(true)}>Go to line</Button>}
+      {!preview && <Button variant="default" type="button" disabled={!loaded || !dirty || busy} onClick={() => save.current()}>{busy ? 'Saving…' : 'Save'}</Button>}
     </div>
     {showLine && <form onSubmit={(event) => {
       event.preventDefault();
