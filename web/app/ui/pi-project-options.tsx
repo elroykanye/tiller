@@ -3,27 +3,31 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Choice, Field, Num, Text } from './settings-parts';
 
 type Project = { id: string; name: string; archived?: boolean };
-type Field = { key: string; label: string; kind: 'number' | 'boolean' | 'transport' };
-const fields: Field[] = [
+type Setting = { key: string; label: string; kind: 'number' | 'boolean' | 'transport'; unit?: string };
+const fields: Setting[] = [
   { key: 'compaction.reserveTokens', label: 'Reserved compaction tokens', kind: 'number' },
   { key: 'compaction.keepRecentTokens', label: 'Recent compaction tokens', kind: 'number' },
   { key: 'compaction.enabled', label: 'Automatic compaction', kind: 'boolean' },
   { key: 'retry.enabled', label: 'Automatic retry', kind: 'boolean' },
   { key: 'retry.maxRetries', label: 'Maximum retries', kind: 'number' },
-  { key: 'retry.baseDelayMs', label: 'Retry base delay (ms)', kind: 'number' },
-  { key: 'retry.maxAgentDelayMs', label: 'Maximum retry delay (ms)', kind: 'number' },
+  { key: 'retry.baseDelayMs', label: 'Retry base delay', kind: 'number', unit: 'ms' },
+  { key: 'retry.maxAgentDelayMs', label: 'Maximum retry delay', kind: 'number', unit: 'ms' },
   { key: 'retry.provider.maxRetries', label: 'Provider retry limit', kind: 'number' },
-  { key: 'retry.provider.timeoutMs', label: 'Provider timeout (ms)', kind: 'number' },
-  { key: 'retry.provider.maxRetryDelayMs', label: 'Provider maximum delay (ms)', kind: 'number' },
+  { key: 'retry.provider.timeoutMs', label: 'Provider timeout', kind: 'number', unit: 'ms' },
+  { key: 'retry.provider.maxRetryDelayMs', label: 'Provider maximum delay', kind: 'number', unit: 'ms' },
   { key: 'transport', label: 'Transport', kind: 'transport' },
-  { key: 'httpIdleTimeoutMs', label: 'HTTP idle timeout (ms)', kind: 'number' },
-  { key: 'websocketConnectTimeoutMs', label: 'WebSocket connection timeout (ms)', kind: 'number' },
+  { key: 'httpIdleTimeoutMs', label: 'HTTP idle timeout', kind: 'number', unit: 'ms' },
+  { key: 'websocketConnectTimeoutMs', label: 'WebSocket connection timeout', kind: 'number', unit: 'ms' },
 ];
-export function PiProjectOptions() {
+/** Overrides for one project. Inside Settings the project is chosen in the page header and passed in; alone, the page
+ *  offers its own choice. */
+export function PiProjectOptions({ project: given }: { project?: string } = {}) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState('');
+  const [own, setOwn] = useState('');
+  const project = given ?? own;
   const [key, setKey] = useState(fields[0].key);
   const [value, setValue] = useState('');
   const [modelInput, setModelInput] = useState('');
@@ -34,11 +38,12 @@ export function PiProjectOptions() {
   const [saved, setSaved] = useState(false);
   const field = fields.find((item) => item.key === key)!;
   useEffect(() => {
+    if (given !== undefined) return;
     let live = true;
     void request<{ projects: Project[] }>('state').then((data) => { if (live) setProjects(data.projects.filter((item) => !item.archived)); })
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { live = false; };
-  }, []);
+  }, [given]);
   useEffect(() => {
     if (!project) { setVersion(null); return; }
     let live = true;
@@ -58,21 +63,27 @@ export function PiProjectOptions() {
     } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(false); }
   };
+  const compactionModel = key.startsWith('compaction.') && key !== 'compaction.enabled';
   return <section className="c-controls" aria-label="Pi project overrides">
-    <p className="c-meta">Overrides are stored in the project's Pi settings. An empty value inherits Pi's other settings.</p>
-    <label className="c-field-row">Project <select className="c-field" aria-label="Project" disabled={busy} value={project} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-    <label className="c-field-row">Setting <select className="c-field" aria-label="Setting" disabled={busy} value={key} onChange={(event) => setKey(event.target.value)}>{fields.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-    {key.startsWith('compaction.') && key !== 'compaction.enabled' && <div className="c-field-row"><label>Model (optional) <input className="c-field" aria-label="Model override" placeholder="provider/model" value={modelInput} disabled={busy} onChange={(event) => setModelInput(event.target.value)} /></label>
-      <Button variant="default" type="button" disabled={busy || (modelInput !== '' && !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(modelInput))} onClick={() => setModel(modelInput)}>Open model setting</Button></div>}
-    {model && key.startsWith('compaction.') && key !== 'compaction.enabled' && <p className="c-meta">Model override: {model}</p>}
+    {given === undefined && <Field label="Project"><Choice label="Project" value={project} placeholder="Choose a project" disabled={busy} onChange={setOwn} data={projects.map((item) => ({ value: item.id, label: item.name }))} /></Field>}
+    <Field label="Setting"><Choice label="Setting" value={key} disabled={busy} onChange={setKey} data={fields.map((item) => ({ value: item.key, label: item.label }))} /></Field>
+    {compactionModel && <Field label="For one model" hint="Optional. Leave empty for every model.">
+      <div className="c-sinline"><Text label="Model override" placeholder="provider/model" value={modelInput} disabled={busy} onChange={setModelInput} />
+        <Button variant="default" type="button" disabled={busy || (modelInput !== '' && !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(modelInput))} onClick={() => setModel(modelInput)}>Open model setting</Button></div>
+    </Field>}
+    {model && compactionModel && <p className="c-meta">Model override: {model}</p>}
     {project && !version && !error && <p className="c-meta">Reading the project setting…</p>}
     {version && <>
-      <label className="c-field-row">Value {field.kind === 'number'
-        ? <input className="c-field" aria-label="Value" type="number" min="0" disabled={busy} placeholder="Inherit" value={value} onChange={(event) => { setValue(event.target.value); setSaved(false); }} />
-        : <select className="c-field" aria-label="Value" disabled={busy} value={value} onChange={(event) => { setValue(event.target.value); setSaved(false); }}><option value="">Inherit</option>{(field.kind === 'boolean' ? ['true', 'false'] : ['auto', 'sse', 'websocket', 'websocket-cached']).map((item) => <option key={item} value={item}>{item}</option>)}</select>}
-      </label>
-      <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save project override</Button>
-      <Button variant="default" type="button" disabled={busy} onClick={() => void save(true)}>Reset override</Button>
+      <Field label="Value">{field.kind === 'number'
+        ? <Num label="Value" value={value === '' ? undefined : Number(value)} min={0} unit={field.unit} disabled={busy} placeholder="Inherit" onChange={(v) => { setValue(v === undefined ? '' : String(v)); setSaved(false); }} />
+        : <Choice label="Value" value={value || '__inherit__'} disabled={busy} onChange={(v) => { setValue(v === '__inherit__' ? '' : v); setSaved(false); }}
+          data={[{ value: '__inherit__', label: 'Inherit' }, ...(field.kind === 'boolean' ? [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]
+            : [{ value: 'auto', label: 'Automatic' }, { value: 'sse', label: 'Server-sent events' }, { value: 'websocket', label: 'WebSocket' }, { value: 'websocket-cached', label: 'Cached WebSocket' }])]} />}
+      </Field>
+      <Actions>
+        <Button variant="filled" type="button" disabled={busy} onClick={() => void save()}>Save project override</Button>
+        <Button variant="default" type="button" disabled={busy} onClick={() => void save(true)}>Reset override</Button>
+      </Actions>
     </>}
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Project setting saved.</p>}
   </section>;

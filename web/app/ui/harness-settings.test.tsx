@@ -7,7 +7,13 @@ it('saves edited instructions without dropping other harness settings', async ()
   const values = { routing_mode: 'conversation', routing_provider: 'GPT', system_prompt: 'Original', cross_chat: true };
   vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: values, defaults: values }).mockResolvedValueOnce({});
   render(<HarnessSettings />);
-  fireEvent.change(await screen.findByLabelText('System instructions'), { target: { value: 'New instructions' } });
+  fireEvent.change(await screen.findByRole('textbox', { name: 'System instructions' }), { target: { value: 'New instructions' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save harness settings' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('settings/harness', { ...values, system_prompt: 'New instructions' }));
+});
+
+it('names the routing provider ChatGPT, not GPT (sweep S10)', async () => {
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: { routing_provider: 'GPT' }, defaults: {} });
+  render(<HarnessSettings />);
+  expect(await screen.findByLabelText('Routing provider', { selector: 'input' })).toHaveValue('ChatGPT');
 });

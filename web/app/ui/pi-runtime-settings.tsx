@@ -1,8 +1,10 @@
 'use client';
-
+// Compaction and retries: label left, control right on every row; numbers in themed fields with the unit beside the
+// value instead of "(ms)" in the label; on/off and modes in themed selects (sweep c5363ff S3 to S5, S12).
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Choice, Field, Num, Sub, Text } from './settings-parts';
 
 type RuntimeOptions = {
   compaction?: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number; keepRecentTokens?: number }> };
@@ -13,6 +15,7 @@ type RuntimeOptions = {
   websocketConnectTimeoutMs?: number;
 };
 type RuntimeResponse = { supported: boolean; overrides: RuntimeOptions };
+const ON_OFF = [{ value: 'default', label: 'Pi default' }, { value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
 
 /** Edits Pi's saved overrides while preserving settings not displayed by this panel. */
 export function PiRuntimeSettings() {
@@ -37,49 +40,49 @@ export function PiRuntimeSettings() {
   };
   if (!value) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading Pi runtime settings…'}</p>;
   if (!value.supported) return <p className="c-meta">Bundled Pi is required to change runtime settings.</p>;
-  const options = value.overrides;
-  const booleanValue = (v: boolean | undefined) => v === undefined ? 'default' : String(v);
-  const booleanOption = (v: string) => v === 'default' ? undefined : v === 'true';
-  const numberOption = (v: string) => v === '' ? undefined : Number(v);
+  const o = value.overrides;
+  const on = (v: boolean | undefined) => v === undefined ? 'default' : String(v);
+  const onValue = (v: string) => v === 'default' ? undefined : v === 'true';
+  const num = (label: string, current: number | undefined, set: (v: number | undefined) => void, max: number, unit?: string) =>
+    <Field label={label}><Num label={label} value={current} onChange={set} min={0} max={max} placeholder="Pi default" unit={unit} disabled={busy} /></Field>;
+  const compaction = (patch: Partial<NonNullable<RuntimeOptions['compaction']>>) => update({ ...o, compaction: { ...o.compaction, ...patch } });
+  const retry = (patch: Partial<NonNullable<RuntimeOptions['retry']>>) => update({ ...o, retry: { ...o.retry, ...patch } });
+  const provider = (patch: Partial<NonNullable<NonNullable<RuntimeOptions['retry']>['provider']>>) => retry({ provider: { ...o.retry?.provider, ...patch } });
+  const budget = (name: string, patch: { reserveTokens?: number; keepRecentTokens?: number }) =>
+    compaction({ modelOverrides: { ...o.compaction?.modelOverrides, [name]: { ...o.compaction?.modelOverrides?.[name], ...patch } } });
   return <section className="c-controls" aria-label="Pi runtime settings">
-    <h2 className="c-group-label">Compaction and retries</h2>
-    <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0 }}>
-    <label className="c-field-row">Automatic compaction <select className="c-field" aria-label="Automatic compaction" value={booleanValue(options.compaction?.enabled)} onChange={(e) => update({ ...options, compaction: { ...options.compaction, enabled: booleanOption(e.target.value) } })}>
-      <option value="default">Pi default</option><option value="true">On</option><option value="false">Off</option>
-    </select></label>
-    <label className="c-field-row">Reserved tokens <input className="c-field" aria-label="Reserved tokens" type="number" min="0" max="1000000" placeholder="Pi default" value={options.compaction?.reserveTokens ?? ''} onChange={(e) => update({ ...options, compaction: { ...options.compaction, reserveTokens: numberOption(e.target.value) } })} /></label>
-    <label className="c-field-row">Recent tokens to keep <input className="c-field" aria-label="Recent tokens to keep" type="number" min="0" max="1000000" placeholder="Pi default" value={options.compaction?.keepRecentTokens ?? ''} onChange={(e) => update({ ...options, compaction: { ...options.compaction, keepRecentTokens: numberOption(e.target.value) } })} /></label>
-    <h3 className="c-group-label">Per-model compaction</h3>
-    {Object.entries(options.compaction?.modelOverrides ?? {}).map(([name, budget]) => <div key={name}>
+    <Sub>Compaction</Sub>
+    <Field label="Automatic compaction"><Choice label="Automatic compaction" value={on(o.compaction?.enabled)} data={ON_OFF} disabled={busy} onChange={(v) => compaction({ enabled: onValue(v) })} /></Field>
+    {num('Reserved tokens', o.compaction?.reserveTokens, (v) => compaction({ reserveTokens: v }), 1_000_000, 'tokens')}
+    {num('Recent tokens to keep', o.compaction?.keepRecentTokens, (v) => compaction({ keepRecentTokens: v }), 1_000_000, 'tokens')}
+    <Sub>Per-model compaction</Sub>
+    {Object.entries(o.compaction?.modelOverrides ?? {}).map(([name, b]) => <div key={name} role="group" aria-label={name} className="c-sgroup">
       <b>{name}</b>
-      <label className="c-field-row">Reserved tokens <input className="c-field" aria-label={`Reserved tokens for ${name}`} type="number" min="0" max="1000000" placeholder="Pi default" value={budget.reserveTokens ?? ''} onChange={(event) => update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [name]: { ...budget, reserveTokens: numberOption(event.target.value) } } } })} /></label>
-      <label className="c-field-row">Recent tokens to keep <input className="c-field" aria-label={`Recent tokens for ${name}`} type="number" min="0" max="1000000" placeholder="Pi default" value={budget.keepRecentTokens ?? ''} onChange={(event) => update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [name]: { ...budget, keepRecentTokens: numberOption(event.target.value) } } } })} /></label>
-      <Button variant="default" type="button" onClick={() => { const overrides = { ...options.compaction?.modelOverrides }; delete overrides[name]; update({ ...options, compaction: { ...options.compaction, modelOverrides: overrides } }); }}>Remove {name}</Button>
+      <Field label="Reserved tokens"><Num label={`Reserved tokens for ${name}`} value={b.reserveTokens} onChange={(v) => budget(name, { reserveTokens: v })} min={0} max={1_000_000} placeholder="Pi default" unit="tokens" disabled={busy} /></Field>
+      <Field label="Recent tokens to keep"><Num label={`Recent tokens for ${name}`} value={b.keepRecentTokens} onChange={(v) => budget(name, { keepRecentTokens: v })} min={0} max={1_000_000} placeholder="Pi default" unit="tokens" disabled={busy} /></Field>
+      <Actions><Button variant="default" type="button" disabled={busy} onClick={() => { const rest = { ...o.compaction?.modelOverrides }; delete rest[name]; compaction({ modelOverrides: rest }); }}>Remove {name}</Button></Actions>
     </div>)}
-    <div className="c-field-row"><input className="c-field" aria-label="Provider and model" placeholder="provider/model" value={model} onChange={(event) => setModel(event.target.value)} />
-      <Button variant="default" type="button" disabled={!/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(model)} onClick={() => { update({ ...options, compaction: { ...options.compaction, modelOverrides: { ...options.compaction?.modelOverrides, [model]: options.compaction?.modelOverrides?.[model] ?? {} } } }); setModel(''); }}>Add model</Button>
-    </div>
-    <label className="c-field-row">Automatic retry <select className="c-field" aria-label="Automatic retry" value={booleanValue(options.retry?.enabled)} onChange={(e) => update({ ...options, retry: { ...options.retry, enabled: booleanOption(e.target.value) } })}>
-      <option value="default">Pi default</option><option value="true">On</option><option value="false">Off</option>
-    </select></label>
-    <label className="c-field-row">Maximum retries <input className="c-field" aria-label="Maximum retries" type="number" min="0" max="12" placeholder="Pi default" value={options.retry?.maxRetries ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, maxRetries: numberOption(e.target.value) } })} /></label>
-    <label className="c-field-row">Retry base delay (ms) <input className="c-field" aria-label="Retry base delay" type="number" min="0" max="3600000" placeholder="Pi default" value={options.retry?.baseDelayMs ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, baseDelayMs: numberOption(e.target.value) } })} /></label>
-    <label className="c-field-row">Maximum retry delay (ms) <input className="c-field" aria-label="Maximum retry delay" type="number" min="0" max="3600000" placeholder="Pi default" value={options.retry?.maxAgentDelayMs ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, maxAgentDelayMs: numberOption(e.target.value) } })} /></label>
-    <label className="c-field-row">Provider retry limit <input className="c-field" aria-label="Provider retry limit" type="number" min="0" max="12" placeholder="Pi default" value={options.retry?.provider?.maxRetries ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, provider: { ...options.retry?.provider, maxRetries: numberOption(e.target.value) } } })} /></label>
-    <label className="c-field-row">Provider timeout (ms) <input className="c-field" aria-label="Provider timeout" type="number" min="0" max="3600000" placeholder="Pi default" value={options.retry?.provider?.timeoutMs ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, provider: { ...options.retry?.provider, timeoutMs: numberOption(e.target.value) } } })} /></label>
-    <label className="c-field-row">Provider maximum delay (ms) <input className="c-field" aria-label="Provider maximum delay" type="number" min="0" max="3600000" placeholder="Pi default" value={options.retry?.provider?.maxRetryDelayMs ?? ''} onChange={(e) => update({ ...options, retry: { ...options.retry, provider: { ...options.retry?.provider, maxRetryDelayMs: numberOption(e.target.value) } } })} /></label>
-    <label className="c-field-row">Cache warming <select className="c-field" aria-label="Cache warming" value={options.cacheWarming ?? 'default'} onChange={(e) => update({ ...options, cacheWarming: e.target.value === 'default' ? undefined : e.target.value as RuntimeOptions['cacheWarming'] })}>
-      <option value="default">Pi default</option><option value="off">Off</option><option value="streaming">During runs</option><option value="idle">While idle</option>
-    </select></label>
-    <h3 className="c-group-label">Connection</h3>
-    <label className="c-field-row">Transport <select className="c-field" aria-label="Transport" value={options.transport ?? 'default'} onChange={(event) => update({ ...options, transport: event.target.value === 'default' ? undefined : event.target.value })}>
-      <option value="default">Pi default</option><option value="auto">Automatic</option><option value="sse">Server-sent events</option><option value="websocket">WebSocket</option><option value="websocket-cached">Cached WebSocket</option>
-    </select></label>
-    <label className="c-field-row">HTTP idle timeout (ms) <input className="c-field" type="number" min="0" max="3600000" placeholder="Pi default" value={options.httpIdleTimeoutMs ?? ''} onChange={(event) => update({ ...options, httpIdleTimeoutMs: numberOption(event.target.value) })} /></label>
-    <label className="c-field-row">WebSocket timeout (ms) <input className="c-field" type="number" min="0" max="3600000" placeholder="Pi default" value={options.websocketConnectTimeoutMs ?? ''} onChange={(event) => update({ ...options, websocketConnectTimeoutMs: numberOption(event.target.value) })} /></label>
-    </fieldset>
+    <Field label="Add a model">
+      <div className="c-sinline"><Text label="Provider and model" placeholder="provider/model" value={model} disabled={busy} onChange={setModel} />
+        <Button variant="default" type="button" disabled={busy || !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:/-]+$/.test(model)} onClick={() => { budget(model, {}); setModel(''); }}>Add model</Button></div>
+    </Field>
+    <Sub>Retries</Sub>
+    <Field label="Automatic retry"><Choice label="Automatic retry" value={on(o.retry?.enabled)} data={ON_OFF} disabled={busy} onChange={(v) => retry({ enabled: onValue(v) })} /></Field>
+    {num('Maximum retries', o.retry?.maxRetries, (v) => retry({ maxRetries: v }), 12)}
+    {num('Retry base delay', o.retry?.baseDelayMs, (v) => retry({ baseDelayMs: v }), 3_600_000, 'ms')}
+    {num('Maximum retry delay', o.retry?.maxAgentDelayMs, (v) => retry({ maxAgentDelayMs: v }), 3_600_000, 'ms')}
+    {num('Provider retry limit', o.retry?.provider?.maxRetries, (v) => provider({ maxRetries: v }), 12)}
+    {num('Provider timeout', o.retry?.provider?.timeoutMs, (v) => provider({ timeoutMs: v }), 3_600_000, 'ms')}
+    {num('Provider maximum delay', o.retry?.provider?.maxRetryDelayMs, (v) => provider({ maxRetryDelayMs: v }), 3_600_000, 'ms')}
+    <Field label="Cache warming"><Choice label="Cache warming" value={o.cacheWarming ?? 'default'} disabled={busy} onChange={(v) => update({ ...o, cacheWarming: v === 'default' ? undefined : v as RuntimeOptions['cacheWarming'] })}
+      data={[{ value: 'default', label: 'Pi default' }, { value: 'off', label: 'Off' }, { value: 'streaming', label: 'During runs' }, { value: 'idle', label: 'While idle' }]} /></Field>
+    <Sub>Connection</Sub>
+    <Field label="Transport"><Choice label="Transport" value={o.transport ?? 'default'} disabled={busy} onChange={(v) => update({ ...o, transport: v === 'default' ? undefined : v })}
+      data={[{ value: 'default', label: 'Pi default' }, { value: 'auto', label: 'Automatic' }, { value: 'sse', label: 'Server-sent events' }, { value: 'websocket', label: 'WebSocket' }, { value: 'websocket-cached', label: 'Cached WebSocket' }]} /></Field>
+    {num('HTTP idle timeout', o.httpIdleTimeoutMs, (v) => update({ ...o, httpIdleTimeoutMs: v }), 3_600_000, 'ms')}
+    {num('WebSocket timeout', o.websocketConnectTimeoutMs, (v) => update({ ...o, websocketConnectTimeoutMs: v }), 3_600_000, 'ms')}
     {error && <p role="alert" className="c-meta">{error}</p>}
     {saved && <p role="status" className="c-meta">Pi runtime settings saved.</p>}
-    <Button variant="default" type="button" disabled={busy} onClick={() => void submit()}>{busy ? 'Saving…' : 'Save Pi runtime settings'}</Button>
+    <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void submit()}>{busy ? 'Saving…' : 'Save Pi runtime settings'}</Button></Actions>
   </section>;
 }

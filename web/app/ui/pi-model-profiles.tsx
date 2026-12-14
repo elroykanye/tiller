@@ -1,30 +1,35 @@
 'use client';
-
+// Models (prototype settings-models): a row per kind of work with its ChatGPT and Claude model and thinking level, the
+// fallback note, then Save closing the rows it saves. Models show under Pi's display name; the page title and intro
+// come from Settings, so there is no second heading or "global" tag here (sweep c5363ff S10, S11).
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Choice, modelName, providerName, type Catalog } from './settings-parts';
 
 type Profile = { gpt_model?: string | null; claude_model?: string | null; thinking: string };
 type PiSettings = Record<string, unknown> & { profiles: Record<'chat' | 'build' | 'review', Profile> };
-type Models = { gpt: string[]; claude: string[] };
 const roles = ['chat', 'build', 'review'] as const;
+const PI_DEFAULT = '__pi_default__';
+const THINKING = ['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-export function PiModelProfiles() {
+export function PiModelProfiles({ catalog }: { catalog?: Catalog } = {}) {
   const [settings, setSettings] = useState<PiSettings | null>(null);
-  const [models, setModels] = useState<Models | null>(null);
+  const [models, setModels] = useState<Catalog | null>(catalog ?? null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    void Promise.all([request<{ settings: PiSettings }>('settings/pi'), request<Models>('settings/pi/models')])
-      .then(([data, catalog]) => { if (active) { setSettings(data.settings); setModels(catalog); } })
+    void Promise.all([request<{ settings: PiSettings }>('settings/pi'), catalog ? Promise.resolve(catalog) : request<Catalog>('settings/pi/models')])
+      .then(([data, list]) => { if (active) { setSettings(data.settings); setModels(list); } })
       .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { active = false; };
-  }, []);
+  }, [catalog]);
   const change = (role: typeof roles[number], field: keyof Profile, value: string) => {
     setSaved(false);
-    setSettings((current) => current && { ...current, profiles: { ...current.profiles, [role]: { ...current.profiles[role], [field]: value || null } } });
+    const next = value === PI_DEFAULT ? null : value || null;
+    setSettings((current) => current && { ...current, profiles: { ...current.profiles, [role]: { ...current.profiles[role], [field]: next } } });
   };
   const save = async () => {
     if (!settings || busy) return;
@@ -35,41 +40,30 @@ export function PiModelProfiles() {
   };
   if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
   return <section className="c-controls" aria-label="Model profiles">
-    {/* Prototype settings-models: one heading for the page with its scope tag, a row per kind of work, then the fallback. */}
-    <div className="c-models-h">
-      <div><b>Model for each kind of work</b>
-        <p className="c-meta">Chats, builds and reviews use these. A team lane uses the model set for it in Team settings.</p></div>
-      <span className="c-tag">global</span>
-    </div>
-    <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
-      {roles.map((role) => {
-        const title = role[0].toUpperCase() + role.slice(1);
-        const profile = settings.profiles[role];
-        // One row per kind of work (prototype .srow): its name, then the GPT and Claude models and the thinking level.
-        return <div key={role} className="c-srow" role="group" aria-label={title}>
-          <b className="c-srow-l">{title}</b>
-          {(['gpt', 'claude'] as const).map((provider) => {
-            const label = provider === 'gpt' ? 'GPT' : 'Claude';
-            const field = provider === 'gpt' ? 'gpt_model' : 'claude_model';
-            const selected = profile[field] ?? '';
-            return <select key={provider} className="c-field" aria-label={`${title} ${label} model`} value={selected} onChange={(event) => change(role, field, event.target.value)}>
-              <option value="">{label}: Pi default</option>
-              {selected && !models[provider].includes(selected) && <option value={selected}>{selected} (not in current catalog)</option>}
-              {models[provider].map((model) => <option key={model} value={model}>{model}</option>)}
-            </select>;
-          })}
-          <select className="c-field" aria-label={`${title} thinking`} value={profile.thinking} onChange={(event) => change(role, 'thinking', event.target.value)}>
-            {['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => <option key={level} value={level}>{level === 'inherit' ? 'Thinking: Pi default' : `Thinking: ${level}`}</option>)}
-          </select>
-        </div>;
-      })}
-    </fieldset>
+    {roles.map((role) => {
+      const title = role[0].toUpperCase() + role.slice(1);
+      const profile = settings.profiles[role];
+      return <div key={role} className="c-srow" role="group" aria-label={title}>
+        <b className="c-srow-l">{title}</b>
+        {(['gpt', 'claude'] as const).map((family) => {
+          const name = providerName(family);
+          const field = family === 'gpt' ? 'gpt_model' : 'claude_model';
+          const selected = profile[field] ?? '';
+          const data = [{ value: PI_DEFAULT, label: `${name}: Pi default` },
+            ...(selected && !models[family].includes(selected) ? [{ value: selected, label: `${selected} (not in current catalog)` }] : []),
+            ...models[family].map((id) => ({ value: id, label: modelName(models, family, id) }))];
+          return <Choice key={family} label={`${title} ${name} model`} value={selected || PI_DEFAULT} data={data} disabled={busy} onChange={(v) => change(role, field, v)} />;
+        })}
+        <Choice label={`${title} thinking`} value={profile.thinking} disabled={busy} onChange={(v) => change(role, 'thinking', v)}
+          data={THINKING.map((level) => ({ value: level, label: level === 'inherit' ? 'Thinking: Pi default' : `Thinking: ${level}` }))} />
+      </div>;
+    })}
     {/* The engine keeps the fallback per team (limits.exhaustion and smallerModels), so this row says where it is set. */}
     <div className="c-srow" role="group" aria-label="Fallback">
       <div><b>Fallback when a subscription limit is hit</b>
         <p className="c-meta">Each team sets this in Team settings: pause the team, or switch to a smaller model.</p></div>
     </div>
     {error && <p className="c-meta" role="alert">{error}</p>}{saved && <p className="c-meta" role="status">Model profiles saved.</p>}
-    <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save model profiles'}</Button>
+    <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save model profiles'}</Button></Actions>
   </section>;
 }

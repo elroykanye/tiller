@@ -288,9 +288,8 @@ describe('Settings controls (run 4 item 6, frame 084)', () => {
   it('leaves room above a section heading that follows other content', () => {
     expect(ruleFor(look(), '.c-settings-body .c-group-label')).toMatch(/margin-top:\s*18px/);
   });
-  it('shows the nav scrollbar only while the pointer is over the nav', () => {
-    expect(ruleFor(look(), '.c-settings-nav::-webkit-scrollbar-thumb')).toMatch(/background:\s*transparent/);
-    expect(ruleFor(look(), '.c-settings-nav:hover::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--/);
+  it('always shows the nav scrollbar as the hint that more sections lie below (sweep c5363ff S1 replaced the hover-only thumb)', () => {
+    expect(ruleFor(look(), '.c-settings-nav::-webkit-scrollbar-thumb')).toMatch(/background:\s*var\(--line-strong\)/);
   });
   it('keeps the search caret inside the field padding (no native search box)', () => {
     expect(ruleFor(look(), "input[type='search'].c-field")).toMatch(/appearance:\s*none/);

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from './test-render';
+import { choose } from './settings-pick';
 import { expect, it, vi } from 'vitest';
 import { McpSettings } from './mcp-settings';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
@@ -21,12 +22,13 @@ it('requires explicit trust before adding a local server', async () => {
   vi.mocked(request).mockReset();
   vi.mocked(request).mockResolvedValueOnce({ servers: {}, sign_in: {} }).mockResolvedValueOnce({}).mockResolvedValueOnce({ servers: {}, sign_in: {} });
   render(<McpSettings />);
-  fireEvent.change(await screen.findByRole('combobox', { name: 'Transport' }), { target: { value: 'stdio' } });
+  await screen.findByRole('region', { name: 'MCP servers' });
+  choose('Transport', 'Local executable');
   fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'local' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Executable' }), { target: { value: '/usr/bin/example' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Arguments, one per line' }), { target: { value: 'serve\n--stdio' } });
   expect(screen.getByRole('button', { name: 'Add server' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'I trust this executable' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'I trust this executable' }));
   fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', { name: 'local', type: 'stdio', command: '/usr/bin/example', args: ['serve', '--stdio'], trusted: true }));
 });
@@ -42,7 +44,8 @@ it('saves the selected tools for a chosen project', async () => {
   render(<McpSettings />);
   fireEvent.click(await screen.findByRole('button', { name: 'Inspect demo' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Choose project tools' }));
-  fireEvent.change(await screen.findByRole('combobox', { name: 'Project' }), { target: { value: 'p1' } });
+  await screen.findByRole('group', { name: 'Project access for demo' });
+  choose('Project', 'Project one');
   expect(screen.getByRole('checkbox', { name: 'read' })).toBeChecked();
   fireEvent.click(screen.getByRole('checkbox', { name: 'search' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save tool access' }));
@@ -52,7 +55,9 @@ it('saves the selected tools for a chosen project', async () => {
 it('fills the official Slack server details from the preset', async () => {
   vi.mocked(request).mockReset().mockImplementation(async (path) => path === 'connectors' ? { servers: {}, sign_in: {} } as never : { approvals: [] } as never);
   render(<McpSettings />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Use Slack' }));
+  await screen.findByRole('region', { name: 'MCP servers' });
+  expect(screen.queryByRole('button', { name: /^Use / })).toBeNull();
+  choose('Provider', 'Slack');
   expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('slack');
   expect(screen.getByRole('textbox', { name: 'Server URL' })).toHaveValue('https://mcp.slack.com/mcp');
 });

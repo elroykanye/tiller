@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from './test-render';
+import { chooseListed } from './settings-pick';
 import { expect, it, vi } from 'vitest';
 import { SchedulesSettings } from './schedules-settings';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
@@ -8,7 +9,7 @@ it('pauses a session schedule using its real id', async () => {
     .mockResolvedValueOnce({ jobs: [{ id: 'job', prompt: 'Check status', cron: '@every 60s', timezone: 'UTC', recurring: true, paused: false }] })
     .mockResolvedValueOnce({ jobs: [{ id: 'job', prompt: 'Check status', cron: '@every 60s', timezone: 'UTC', recurring: true, paused: true }] });
   render(<SchedulesSettings />);
-  fireEvent.change(await screen.findByRole('combobox', { name: 'Chat' }), { target: { value: 'c' } });
+  await chooseListed('Chat', 'Chat');
   fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('chats/c/schedules', { action: 'pause', id: 'job', paused: true }));
 });

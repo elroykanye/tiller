@@ -8,16 +8,15 @@ import { GamingMode, Updates } from './gaming-updates';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('gaming mode', () => {
-  it('shows the switch disabled with the reason until the engine can throttle heavy work', () => {
+  it('says plainly that gaming mode is not in this version, with no switch that can never switch (sweep S8)', () => {
     render(<GamingMode />);
-    const toggle = screen.getByRole('switch', { name: 'Gaming mode' });
-    expect(toggle).toBeDisabled();
-    expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(/comes after 0\.1\.0/);
-    expect(toggle).not.toHaveAccessibleDescription(/yet/);
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    const row = screen.getByRole('group', { name: 'Gaming mode' });
+    expect(row).toHaveTextContent('Not in this version');
+    expect(row).toHaveTextContent(/comes after 0\.1\.0/);
   });
 });
-
 describe('updates', () => {
   it('shows the update check disabled with the reason until the engine can check for a new version', () => {
     render(<Updates />);

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions } from './settings-parts';
 
 type Preview = { token: string; projects: number; chats: number; runs: number };
 
@@ -52,15 +53,16 @@ export function BackupSettings() {
     setResult(`Import finished. ${response.unlocated} project folders need to be located.`);
   });
   return <section aria-label="Workspace backup">
-    <h2 className="c-group-label">Workspace backup</h2>
-    <p className="c-meta">This backup contains portable project records, chats and runs. Pi native history, notebooks, schedules, connector configuration and project files are not included.</p>
-    <Button variant="default" type="button" disabled={busy} onClick={exportBackup}>Export backup</Button>
-    {native
-      ? <Button variant="default" type="button" disabled={busy} onClick={chooseNative}>Choose backup</Button>
-      : <label>Choose a Tiller backup <input type="file" accept="application/json,.json" disabled={busy} onChange={(event) => choose(event.target.files?.[0])} /></label>}
+    {/* The title and what the file holds are the page's own header (sweep c5363ff S3); the two buttons sit apart (S6). */}
+    <Actions>
+      <Button variant="default" type="button" disabled={busy} onClick={exportBackup}>Export backup</Button>
+      {native
+        ? <Button variant="default" type="button" disabled={busy} onClick={chooseNative}>Choose backup</Button>
+        : <label className="c-sfile">Import a backup…<input className="c-sfile-input" type="file" aria-label="Choose a Tiller backup" accept="application/json,.json" disabled={busy} onChange={(event) => choose(event.target.files?.[0])} /></label>}
+    </Actions>
     {preview && <div><p>{preview.projects} projects, {preview.chats} chats, {preview.runs} runs ready to import.</p>
-      <Button variant="default" type="button" disabled={busy} onClick={confirm}>Import backup</Button>
-      <Button variant="default" type="button" onClick={() => setPreview(null)}>Cancel</Button></div>}
+      <Actions><Button variant="filled" type="button" disabled={busy} onClick={confirm}>Import backup</Button>
+      <Button variant="default" type="button" onClick={() => setPreview(null)}>Cancel</Button></Actions></div>}
     {error && <p role="alert" className="c-meta">{error}</p>}{result && <p role="status" className="c-meta">{result}</p>}
   </section>;
 }

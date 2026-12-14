@@ -24,5 +24,5 @@
   display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent;
   font: 400 13px/1.55 var(--sans); color: var(--ink-2); text-align: left; cursor: pointer;
 }
-.section:hover { background: var(--raised); color: var(--ink); }
-.section[aria-selected='true'] { background: var(--sunk); color: var(--ink); }
+.section:hover { /* lighter than selected, so the hovered item never reads as a second selection (sweep c5363ff S2) */ background: color-mix(in srgb, var(--sunk) 45%, transparent); color: var(--ink); }
+.section[aria-selected='true'] { background: var(--sunk); color: var(--ink); font-weight: 600; }

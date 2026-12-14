@@ -23,6 +23,7 @@ import { BackgroundSettings } from './background-settings';
 import { PiLaunchSettings } from './pi-launch-settings';
 import { WorkspaceOperations } from './workspace-operations';
 import { Button } from '@mantine/core';
+import { Choice, Field, providerName, modelName, type Catalog } from './settings-parts';
 
 export const SETTINGS_GROUPS = [
   { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
@@ -49,13 +50,39 @@ function matchesSettings(section: SettingsSection, query: string) {
 }
 
 export const KEYS: [string, string][] = [
-  ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New task'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
+  ['Ctrl K', 'Search files, tasks and commands'], ['Ctrl N', 'New chat'], ['Ctrl ,', 'Settings'], ['Ctrl \\', 'Code view'],
   ['Ctrl 1–9', 'Jump to a task'], ['↵', 'Send the message you are typing'], ['Alt ↵', 'Queue a follow-up'],
   ['Shift Tab', 'Change the permission mode'], ['Esc', 'Stop the agent, or close'],
 ];
 
 type Models = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string };
 type Connections = { gpt: boolean; claude: boolean; problems?: Partial<Record<'GPT' | 'Claude', string | null>> };
+
+/** Every page starts the same way: its name, then one line on what it holds (sweep c5363ff S3). */
+export const INTRO: Record<SettingsSection, string> = {
+  Models: 'The model each kind of work uses in every project. A team lane uses the model set for it in Team settings.',
+  Accounts: 'Your ChatGPT and Claude subscriptions, signed in through Pi.',
+  Permissions: 'Where each kind of permission is decided.',
+  'Phone access': 'Read and reply in your chats and answer decisions from your phone, over your private tailnet only.',
+  'Pi launch': 'What Pi loads when Tiller starts it.',
+  'Compaction and retries': 'How Pi trims a long conversation and retries a failed request. Empty fields keep Pi’s default.',
+  'Project overrides': 'Settings stored in one project’s Pi settings. An empty value inherits Pi’s other settings.',
+  Diagnostics: 'What is running, and a report to attach when something goes wrong.',
+  'Project resources': 'The rules, skills, prompts and tools Pi found in a project.',
+  Packages: 'Pi packages installed in a project.',
+  'MCP servers': 'Tool servers lanes and chats can use, and the approvals they ask for.',
+  Connectors: 'Accounts, your own script connectors, their keys, and your ticket board.',
+  Harness: 'The instructions Tiller gives the manager, lanes and reviewers. Pi sessions find their project instructions through Pi.',
+  Operations: 'Stop everything at once, pause new work for a while, and choose when notifications stay quiet.',
+  'Background tasks': 'Long-running commands started in a chat’s project.',
+  Schedules: 'Messages sent to a chat on a timetable.',
+  Appearance: 'How Tiller looks.',
+  Keyboard: 'The keys Tiller answers to.',
+  'Gaming mode': 'Slow heavy local work, such as builds and tests, so your PC stays smooth.',
+  'Workspace backup': 'Your projects, chats and runs in one file. Pi history, notebooks, schedules, connector settings and project files are not included.',
+};
+const PROJECT_SCOPED: SettingsSection[] = ['Project overrides', 'Project resources', 'Packages'];
+const CHAT_SCOPED: SettingsSection[] = ['Background tasks', 'Schedules'];
 
 /** One read per section, with its error kept as the runner reported it. */
 function useRead<T>(path: string) {
@@ -71,30 +98,27 @@ function useRead<T>(path: string) {
   return { ...state, reread: useCallback(() => setRound((n) => n + 1), []) };
 }
 
-const Row = ({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) => (
-  <div className="c-palette-item"><span><b>{label}</b>{hint && <span className="c-meta"> · {hint}</span>}</span><span>{children}</span></div>
-);
 const Problem = ({ text }: { text: string }) => <p className="c-meta" role="alert">{text}</p>;
 const Lives = ({ children }: { children: ReactNode }) => <p className="c-meta">{children}</p>;
 
 function ModelsSection() {
-  const { value, error } = useRead<Models>('settings/pi/models');
+  const { value, error } = useRead<Models & Catalog>('settings/pi/models');
+  // Pi's own default per subscription first (what "Pi default" means in the choices), then the choices and their
+  // Save at the end, so the button closes the rows it saves (sweep c5363ff S11).
+  if (error) return <Problem text={error} />;
+  if (!value) return <Lives>Reading Pi’s models…</Lives>;
   return (
     <>
-      {/* The kinds of work first, as in the prototype; Pi's own defaults (what "Pi default" means) after them. */}
-      {value && <PiModelProfiles />}
-      <h2 className="c-group-label">Pi default model per subscription</h2>
-      {error ? <Problem text={error} /> : !value ? <Lives>Reading Pi’s models…</Lives> : (
-        <>
-          <Row label="GPT" hint={counted(value.gpt.length, 'model')}><code>{value.default_gpt}</code></Row>
-          <Row label="Claude" hint={counted(value.claude.length, 'model')}><code>{value.default_claude}</code></Row>
-        </>
-      )}
+      <div aria-label="Pi defaults" role="group">
+        <Field label="ChatGPT" hint="Pi default"><span>{modelName(value, 'gpt', value.default_gpt)} <span className="c-meta">· {counted(value.gpt.length, 'model')}</span></span></Field>
+        <Field label="Claude" hint="Pi default"><span>{modelName(value, 'claude', value.default_claude)} <span className="c-meta">· {counted(value.claude.length, 'model')}</span></span></Field>
+      </div>
+      <PiModelProfiles catalog={value} />
     </>
   );
 }
 
-const NAMES = { GPT: 'ChatGPT', Claude: 'Claude' } as const;
+const NAMES = { GPT: providerName('GPT'), Claude: providerName('Claude') } as const;
 
 /** Pi's own login for each subscription: started here, then followed until it connects or fails. */
 function AccountsSection() {
@@ -125,12 +149,9 @@ function AccountsSection() {
         const on = p === 'GPT' ? value.gpt : value.claude;
         const note = value.problems?.[p];
         return (
-          <div key={p} role="group" aria-label={p}>
-            <Row label={NAMES[p]}>{on ? 'Signed in' : (
-              <Button variant="default" type="button" disabled={pending === p} onClick={() => signIn(p)}>{pending === p ? 'Signing in…' : `Sign in to ${NAMES[p]}`}</Button>
-            )}</Row>
-            {note && <p className="c-meta">{note}</p>}
-          </div>
+          <Field key={p} label={NAMES[p]} hint={note ?? undefined}>{on ? 'Signed in' : (
+            <Button variant="default" type="button" disabled={pending === p} onClick={() => signIn(p)}>{pending === p ? 'Signing in…' : `Sign in to ${NAMES[p]}`}</Button>
+          )}</Field>
         );
       })}
       {login?.progress.pending && login.progress.url && (
@@ -142,13 +163,36 @@ function AccountsSection() {
   );
 }
 
+type Item = { id: string; name?: string; title?: string; archived?: boolean };
+/** The project or chat a scoped page shows, chosen once in the page header and kept while moving between those pages
+ *  (sweep c5363ff S7: Project resources, Packages, Background tasks and Schedules were each a lone select on an empty page). */
+function useScope() {
+  const [state, setState] = useState<{ projects: Item[]; chats: Item[] } | null>(null);
+  const [project, setProject] = useState('');
+  const [chat, setChat] = useState('');
+  useEffect(() => {
+    let live = true;
+    request<{ projects?: Item[]; chats?: Item[] }>('state').then((value) => {
+      if (!live) return;
+      const projects = (value.projects ?? []).filter((p) => !p.archived);
+      setState({ projects, chats: (value.chats ?? []).filter((c) => !c.archived) });
+      setProject((current) => current || projects[0]?.id || '');
+    }).catch(() => { if (live) setState({ projects: [], chats: [] }); });
+    return () => { live = false; };
+  }, []);
+  return { state, project, setProject, chat, setChat };
+}
+
 export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () => {} }: {
   theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; onClose?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initial);
   const [search, setSearch] = useState('');
+  const scope = useScope();
   const visible = ALL.filter((item) => matchesSettings(item, search));
   const groups = SETTINGS_GROUPS.map((g) => ({ title: g.label, items: g.sections.filter((item) => visible.includes(item)) as string[] })).filter((g) => g.items.length > 0);
+  const projectScoped = PROJECT_SCOPED.includes(section);
+  const chatScoped = CHAT_SCOPED.includes(section);
   return (
     <div className="c-settings c-settings-sheet">
       <div className="c-settings-nav">
@@ -157,36 +201,56 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}
       </div>
       <div className="c-settings-body" role="tabpanel" aria-label={section}>
+        <header className="c-spage-h">
+          <h2>{section}</h2>
+          <p className="c-meta">{INTRO[section]}</p>
+          {projectScoped && scope.state && (scope.state.projects.length
+            ? <Field label="Project"><Choice label="Project" value={scope.project} onChange={scope.setProject} data={scope.state.projects.map((p) => ({ value: p.id, label: p.name ?? p.id }))} /></Field>
+            : <p className="c-meta">Add a project first; these settings belong to one project.</p>)}
+          {chatScoped && scope.state && (scope.state.chats.length
+            ? <Field label="Chat"><Choice label="Chat" value={scope.chat} placeholder="Choose a chat" onChange={scope.setChat} data={scope.state.chats.map((c) => ({ value: c.id, label: c.title ?? c.id }))} /></Field>
+            : <p className="c-meta">No chats yet.</p>)}
+        </header>
         {section === 'Models' && <ModelsSection />}
         {section === 'Accounts' && <AccountsSection />}
         {section === 'Pi launch' && <PiLaunchSettings />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
-        {section === 'Project overrides' && <PiProjectOptions />}
-        {section === 'Project resources' && <PiResources />}
-        {section === 'Packages' && <PiPackages />}
+        {section === 'Project overrides' && scope.state && <PiProjectOptions project={scope.project} />}
+        {section === 'Project resources' && scope.state && <PiResources project={scope.project} />}
+        {section === 'Packages' && scope.state && <PiPackages project={scope.project} />}
         {section === 'Diagnostics' && <><PiDiagnostics /><Updates /></>}
         {section === 'MCP servers' && <McpSettings />}
         {/* Moved from the rail (plan 3.7); row 6 makes it Connectors: every account, your scripts, keys and the ticket board. */}
         {section === 'Connectors' && <ConnectorsSection />}
         {/* Row 7: the phone page over your tailnet, turned on and paired from here. */}
         {section === 'Phone access' && <PhoneAccess />}
-        {/* Row 8: gaming mode and the update prompt, disabled with the reason until the engine throttles and checks. */}
+        {/* Row 8: gaming mode, said plainly to come in a later version, never shown as a switch that cannot switch. */}
         {section === 'Gaming mode' && <GamingMode />}
-        {section === 'Permissions' && <Lives>Who decides commands, edits, pull requests, merges, live writes and messages is set per team, in
-          Team settings, and each lane has its own permission mode. Credential files are always denied.</Lives>}
+        {section === 'Permissions' && <PermissionsSection />}
         {section === 'Appearance' && (
-          <div className="c-field-row">
-            <span className="c-label">Theme</span>
+          <Field label="Theme">
             <Segmented label="Theme" value={theme} onChange={onTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
-          </div>
+          </Field>
         )}
         {section === 'Operations' && <WorkspaceOperations />}
-        {section === 'Background tasks' && <BackgroundSettings />}
-        {section === 'Schedules' && <SchedulesSettings />}
+        {section === 'Background tasks' && scope.state && <BackgroundSettings chat={scope.chat} />}
+        {section === 'Schedules' && scope.state && <SchedulesSettings chat={scope.chat} />}
         {section === 'Harness' && <HarnessSettings />}
         {section === 'Workspace backup' && <BackupSettings />}
-        {section === 'Keyboard' && KEYS.map(([k, what]) => <Row key={k} label={what}><Kbd>{k}</Kbd></Row>)}
+        {section === 'Keyboard' && KEYS.map(([k, what]) => <Field key={k} label={what}><Kbd>{k}</Kbd></Field>)}
       </div>
     </div>
+  );
+}
+
+/** Who decides what, as rows: each kind of permission and the place it is set (sweep c5363ff S8: it was one sentence). */
+function PermissionsSection() {
+  return (
+    <>
+      <Field label="Commands, edits, pull requests, merges, live writes and messages">Each team, in Team settings · Who decides</Field>
+      <Field label="Edits in one lane">That lane’s permission mode, in its lane settings</Field>
+      <Field label="Edits in a chat">The mode under the chat’s message box (Shift Tab)</Field>
+      <Field label="Credential files">Always denied</Field>
+    </>
   );
 }

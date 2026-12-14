@@ -235,8 +235,7 @@ body { margin: 0; }
 .c-settings-body .c-group-label { /* A section heading after other content gets room above it. */ margin-top: 18px; }
 .c-settings-body > .c-group-label:first-child, .c-settings-body > :first-child > .c-group-label:first-child { margin-top: 4px; }
 .c-settings-nav::-webkit-scrollbar { /* The nav's scrollbar shows only while the pointer is over the nav. */ width: 6px; }
-.c-settings-nav::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
-.c-settings-nav:hover::-webkit-scrollbar-thumb { background: var(--line-strong); }
+.c-settings-nav::-webkit-scrollbar-thumb { /* always shown: the hint that more sections lie below the fold (sweep S1) */ background: var(--line-strong); border-radius: 3px; }
 input[type='search'].c-field { /* No native search box: the caret and placeholder both sit inside the field padding. */ appearance: none; -webkit-appearance: none; }
 .c-srow { /* prototype .srow */ display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
 .c-srow:last-child { border-bottom: 0; }
@@ -297,7 +296,9 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-code-confirm p { margin: 0 8px 0 0; }
 .c-sheet:has(> .c-settings-sheet) { /* prototype .sheet holding .settings: the head and the two columns run flush to the edges */ padding: 0; overflow: hidden; }
 .c-sheet:has(> .c-settings-sheet) > .c-sheet-head { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-.c-settings.c-settings-sheet { gap: 0; }
+.c-settings.c-settings-sheet { /* A fixed, tall sheet (sweep c5363ff S1, S2): every section is reachable, and picking one never resizes the sheet,
+     which had moved the nav's scroll position under the pointer. */ gap: 0; height: min(720px, calc(76vh - 56px)); min-height: 0; }
+.c-settings-sheet > .c-settings-body { max-height: none; }
 .c-settings-sheet > .c-settings-nav { /* prototype .settings nav: the surface colour, a rule on its right */ gap: 0; padding-top: 10px; background: var(--surface); border-right: 1px solid var(--line); }
 .c-settings-sheet > .c-settings-nav > input.c-field { width: auto; margin: 0 8px; }
 .c-settings-sheet > .c-settings-body { /* prototype .sbody */ padding: 6px 20px 16px; }
@@ -519,3 +520,33 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-pa-side .c-pa-box { flex: none; margin-top: auto; }
 .c-pa-side .c-pa-box .c-crow { /* One row like every chat's composer: the model chip shrinks and cuts its name short, the send stays beside it. */ flex-wrap: nowrap; }
 .c-pa-side .c-pa-box .c-send { flex: none; }
+
+/* Settings pages (sweep c5363ff S3 to S6, S14): every page opens with its name and one line, then label-left rows. */
+.c-spage-h { margin: 8px 0 12px; }
+.c-spage-h > h2 { margin: 0 0 4px; font: 600 17px/1.3 var(--sans); color: var(--ink); }
+.c-spage-h > p { margin: 0 0 4px; }
+.c-sfield { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); align-items: center; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.c-sfield:last-child { border-bottom: 0; }
+.c-sfield-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.c-sfield-name { font-size: 13px; color: var(--ink); }
+.c-sfield-c { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; min-width: 0; max-width: 380px; }
+.c-sfield-c > .mantine-Select-root, .c-sfield-c > .mantine-NumberInput-root, .c-sfield-c > .mantine-TextInput-root, .c-sfield-c > .mantine-Textarea-root, .c-sfield-c > .c-sinline { align-self: stretch; }
+.c-sactions { margin-top: 12px; }
+.c-sfield-c .c-sactions { margin-top: 0; }
+.c-ssub { margin: 20px 0 4px; font: 600 11px/1.4 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.c-spage-h + * > .c-ssub:first-child, .c-spage-h + .c-ssub { margin-top: 4px; }
+.c-sinline { display: flex; align-items: center; gap: 8px; }
+.c-sinline > :first-child { flex: 1; min-width: 0; }
+.c-sstatus { display: inline-block; padding: 2px 9px; border-radius: 999px; background: var(--sunk); color: var(--ink-2); font-size: 12px; }
+.c-sgroup { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.c-sconfirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.c-sunit { font-size: 12px; color: var(--ink-3); }
+.c-srow .mantine-Select-root { width: 180px; flex: none; }
+.c-sfile { position: relative; display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); font: 500 13px var(--sans); color: var(--ink); cursor: pointer; }
+.c-sfile:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
+.c-sfile-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.c-settings-body details > summary { list-style: none; display: inline-flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--ink-2); cursor: pointer; }
+.c-settings-body details > summary::-webkit-details-marker { display: none; }
+.c-settings-body details > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
+.c-settings-body details[open] > summary::before { transform: rotate(45deg); }
+@media (max-width: 640px) { .c-sfield { grid-template-columns: minmax(0, 1fr); gap: 4px; } }

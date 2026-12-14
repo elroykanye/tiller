@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Choice, Field, LongText, providerName } from './settings-parts';
 
 type Settings = Record<string, string | number | boolean | null>;
 type Response = { settings: Settings; defaults: Settings };
@@ -33,20 +34,17 @@ export function HarnessSettings() {
   };
   if (!data) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading harness settings…'}</p>;
   return <section className="c-controls" aria-label="Harness settings">
-    <p className="c-meta">These settings apply to Tiller-managed workflows. Pi sessions discover their project instructions through Pi.</p>
     <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0 }}>
-      <label className="c-field-row">Routing mode <select className="c-field" value={String(data.settings.routing_mode ?? 'conversation')} onChange={(event) => change('routing_mode', event.target.value)}>
-        <option value="conversation">Conversation</option><option value="separate">Separate router</option><option value="manual">Manual</option>
-      </select></label>
-      <label className="c-field-row">Routing provider <select className="c-field" value={String(data.settings.routing_provider ?? 'GPT')} onChange={(event) => change('routing_provider', event.target.value)}>
-        <option value="GPT">GPT</option><option value="Claude">Claude</option>
-      </select></label>
-      {prompts.map(([key, label]) => <div key={key}>
-        <label>{label}<textarea className="c-field" value={String(data.settings[key] ?? '')} maxLength={12000} onChange={(event) => change(key, event.target.value)} /></label>
-        <Button variant="default" type="button" onClick={() => change(key, String(data.defaults[key] ?? ''))}>Reset {label}</Button>
-      </div>)}
+      <Field label="Routing mode"><Choice label="Routing mode" value={String(data.settings.routing_mode ?? 'conversation')} disabled={busy} onChange={(v) => change('routing_mode', v)}
+        data={[{ value: 'conversation', label: 'Conversation' }, { value: 'separate', label: 'Separate router' }, { value: 'manual', label: 'Manual' }]} /></Field>
+      <Field label="Routing provider"><Choice label="Routing provider" value={String(data.settings.routing_provider ?? 'GPT')} disabled={busy} onChange={(v) => change('routing_provider', v)}
+        data={(['GPT', 'Claude'] as const).map((p) => ({ value: p, label: providerName(p) }))} /></Field>
+      {prompts.map(([key, label]) => <Field key={key} label={label}>
+        <LongText label={label} value={String(data.settings[key] ?? '')} maxLength={12000} disabled={busy} onChange={(v) => change(key, v)} />
+        <Actions><Button variant="subtle" size="compact-sm" type="button" onClick={() => change(key, String(data.defaults[key] ?? ''))}>Reset {label}</Button></Actions>
+      </Field>)}
     </fieldset>
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Harness settings saved.</p>}
-    <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save harness settings</Button>
+    <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void save()}>Save harness settings</Button></Actions>
   </section>;
 }

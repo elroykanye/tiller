@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@mantine/core';
 import { request } from '../../lib/runner';
+import { Actions, Sub } from './settings-parts';
 
 type Remote = { enabled: false } | { enabled: true; url: string; paired: boolean; code: string | null; expires: number };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -31,13 +32,12 @@ export function PhoneAccess() {
 
   return (
     <div className="c-connectors">
-      <section aria-labelledby="c-phone-h">
-        <h3 id="c-phone-h" className="c-home-h">Phone access</h3>
-        <p className="c-meta">Read and reply in your chats and answer decisions from your phone, over your private tailnet only.</p>
+      {/* The page title and its one-line intro come from Settings (sweep c5363ff S3). */}
+      <section aria-label="Phone access">
         {!state && !problem && <p className="c-meta">Reading phone access…</p>}
         {state && !state.enabled && (<>
           <p>Phone access is off.</p>
-          <Button variant="filled" type="button" disabled={busy} onClick={() => void act('enable')}>Turn on phone access</Button>
+          <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void act('enable')}>Turn on phone access</Button></Actions>
         </>)}
         {state?.enabled && (<>
           <p>Open <a href={state.url} target="_blank" rel="noreferrer">{state.url}</a> on your phone.</p>
@@ -46,17 +46,17 @@ export function PhoneAccess() {
             <p>Enter this code on the phone: <code aria-label="Pairing code" className="c-phone-code">{code}</code>{' '}
               <span className="c-meta">(expires in {Math.max(1, Math.ceil((state.expires - now) / 60_000))} min)</span></p>
           ) : !state.paired && <p className="c-meta">The pairing code has expired.</p>}
-          <div className="c-crow">
+          <Actions>
             <Button variant="default" type="button" disabled={busy} onClick={() => void act('pair')}>{state.paired ? 'Pair another phone' : 'New pairing code'}</Button>
             <Button variant="default" type="button" disabled={busy} onClick={() => void act('disable')}>Turn off phone access</Button>
-          </div>
+          </Actions>
         </>)}
         {problem && <p className="c-meta" role="alert">{problem}</p>}
       </section>
       <section aria-labelledby="c-ts-h">
-        <h3 id="c-ts-h" className="c-home-h">Tailscale</h3>
+        <Sub id="c-ts-h">Tailscale</Sub>
         <p id="c-ts-why" className="c-meta">Tiller uses this computer&apos;s Tailscale for now. Signing in from Tiller itself needs Tailscale built into Tiller, which comes after 0.1.0.</p>
-        <Button variant="default" type="button" disabled aria-describedby="c-ts-why">Sign in to Tailscale</Button>
+        <Actions><Button variant="default" type="button" disabled aria-describedby="c-ts-why">Sign in to Tailscale</Button></Actions>
       </section>
     </div>
   );

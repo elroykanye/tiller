@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
-import { CalmSettings, SETTINGS_GROUPS } from './settings';
+import { CalmSettings, INTRO, KEYS, SETTINGS_GROUPS } from './settings';
 
 const routes: Record<string, unknown> = {
   '/api/settings/pi/models': { gpt: ['gpt-5-codex', 'gpt-5-mini'], claude: ['claude-sonnet', 'claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-sonnet' },
@@ -61,18 +61,19 @@ describe('Models', () => {
   it('shows each provider default model and the models it offers, read from Pi', async () => {
     serve();
     open('Models');
-    expect(await within(body()).findByText('gpt-5-codex')).toBeInTheDocument();
-    expect(body()).toHaveTextContent('claude-sonnet');
-    expect(body()).toHaveTextContent('2 models');
+    const defaults = await within(body()).findByRole('group', { name: 'Pi defaults' });
+    expect(defaults).toHaveTextContent('gpt-5-codex');
+    expect(defaults).toHaveTextContent('claude-sonnet');
+    expect(defaults).toHaveTextContent('2 models');
   });
 
   it('says one model in the singular (run 4 item 6: "1 models")', async () => {
     serve({ '/api/settings/pi/models': { gpt: ['gpt-5-codex'], claude: ['claude-sonnet', 'claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-sonnet' } });
     open('Models');
-    await within(body()).findByText('gpt-5-codex');
-    expect(body()).toHaveTextContent('GPT · 1 model');
-    expect(body()).not.toHaveTextContent('1 models');
-    expect(body()).toHaveTextContent('Claude · 2 models');
+    const defaults = await within(body()).findByRole('group', { name: 'Pi defaults' });
+    expect(defaults).toHaveTextContent(/ChatGPT.*gpt-5-codex · 1 model/);
+    expect(defaults).not.toHaveTextContent('1 models');
+    expect(defaults).toHaveTextContent(/Claude.*claude-sonnet · 2 models/);
   });
 
   it('puts each kind of work on one row, its name then its GPT, Claude and thinking choices (prototype .srow)', async () => {
@@ -82,15 +83,15 @@ describe('Models', () => {
     expect(within(profiles).queryAllByRole('heading', { level: 3 })).toHaveLength(0);
     for (const kind of ['Chat', 'Build', 'Review']) {
       const row = within(profiles).getByRole('group', { name: kind });
-      expect(within(row).getAllByRole('combobox').map((c) => c.getAttribute('aria-label'))).toEqual([`${kind} GPT model`, `${kind} Claude model`, `${kind} thinking`]);
+      expect([...row.querySelectorAll('input[aria-label]')].map((c) => c.getAttribute('aria-label'))).toEqual([`${kind} ChatGPT model`, `${kind} Claude model`, `${kind} thinking`]);
     }
   });
 
   it('offers model profiles for chat, build and review', async () => {
     serve();
     open('Models');
-    expect(await within(body()).findByRole('combobox', { name: 'Build GPT model' })).toBeInTheDocument();
-    expect(within(body()).getByRole('combobox', { name: 'Review Claude model' })).toBeInTheDocument();
+    expect(await within(body()).findByLabelText('Build ChatGPT model', { selector: 'input' })).toBeInTheDocument();
+    expect(within(body()).getByLabelText('Review Claude model', { selector: 'input' })).toBeInTheDocument();
   });
 
   it('shows the error when Pi cannot list its models', async () => {
@@ -104,7 +105,7 @@ describe('Accounts', () => {
   it('shows which subscriptions are signed in, with the reported problem, and offers sign-in for the other', async () => {
     serve();
     open('Accounts');
-    const gpt = await within(body()).findByRole('group', { name: 'GPT' });
+    const gpt = await within(body()).findByRole('group', { name: 'ChatGPT' });
     expect(gpt).toHaveTextContent('Signed in');
     expect(within(gpt).queryByRole('button')).not.toBeInTheDocument();
     const claude = within(body()).getByRole('group', { name: 'Claude' });
@@ -156,13 +157,47 @@ describe('Keyboard and Appearance', () => {
   });
 });
 
+describe('every page reads alike (sweep c5363ff)', () => {
+  it('opens each section with its name as the heading and one line on what it holds (S3)', () => {
+    serve();
+    for (const section of SETTINGS_GROUPS.flatMap((g) => g.sections)) {
+      const { unmount } = render(<CalmSettings theme="light" onTheme={() => {}} initial={section} />);
+      expect(within(screen.getByRole('tabpanel')).getByRole('heading', { level: 2, name: section })).toBeInTheDocument();
+      expect(INTRO[section].length).toBeGreaterThan(10);
+      expect(screen.getByRole('tabpanel')).toHaveTextContent(INTRO[section]);
+      unmount();
+    }
+  });
+
+  it('says New chat for Ctrl N, as the button it opens says (S13)', () => {
+    expect(KEYS.find(([k]) => k === 'Ctrl N')?.[1]).toBe('New chat');
+  });
+
+  it('chooses the project once in the page header for project pages, defaulting to the first project (S7)', async () => {
+    serve({ '/api/state': { projects: [{ id: 'p1', name: 'pi-workbench-int' }, { id: 'p2', name: 'other' }], chats: [] } });
+    open('Packages');
+    const header = within(body()).getByRole('banner');
+    expect(await within(header).findByLabelText('Project', { selector: 'input' })).toHaveValue('pi-workbench-int');
+    expect(within(body()).getAllByLabelText('Project', { selector: 'input' })).toHaveLength(1);
+  });
+
+  it('puts the chat choice first on Schedules, above the 24-hour view (S7)', async () => {
+    serve({ '/api/state': { projects: [], chats: [{ id: 'c1', title: 'Fix tests' }] } });
+    open('Schedules');
+    const chat = await within(body()).findByLabelText('Chat', { selector: 'input' });
+    const next = within(body()).getByRole('button', { name: 'Show next 24 hours' });
+    expect(chat.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
 describe('a section with no controls', () => {
-  it('Permissions says where who-decides is set, with no dead controls', () => {
+  it('Permissions says where each kind of permission is set, as rows, with no dead controls (S8)', () => {
     serve();
     for (const s of ['Permissions']) {
       const { unmount } = render(<CalmSettings theme="light" onTheme={() => {}} initial={s as never} />);
       expect(within(screen.getByRole('tabpanel')).queryAllByRole('button')).toHaveLength(0);
       expect(screen.getByRole('tabpanel').textContent?.length).toBeGreaterThan(20);
+      expect(within(screen.getByRole('tabpanel')).getAllByRole('group').length).toBeGreaterThanOrEqual(3);
       unmount();
     }
   });

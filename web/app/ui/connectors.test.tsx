@@ -33,14 +33,21 @@ describe('accounts', () => {
   it('lists every account the engine reports, in its order, with its state', async () => {
     serve((url) => (url === '/api/integrations' ? all : undefined));
     render(<ConnectorsSection />);
-    const list = await screen.findByRole('list', { name: 'Accounts' });
+    const list = await screen.findByRole('list', { name: 'Services' });
     const rows = within(list).getAllByRole('listitem');
-    expect(rows.map((r) => r.getAttribute('aria-label'))).toEqual(['GitHub', 'Slack', 'Jira', 'Gmail', 'Google Calendar', 'Linear', 'Figma', 'Confluence', 'Bitbucket']);
+    expect(rows.map((r) => r.getAttribute('aria-label'))).toEqual(['GitHub', 'Slack', 'Jira', 'Google Calendar', 'Linear', 'Figma', 'Confluence', 'Bitbucket']);
     expect(rows[0]).toHaveTextContent('Connected');
     expect(rows[2]).toHaveTextContent('Token expired');
-    expect(rows[3]).toHaveTextContent('Not available in this build');
-    expect(within(rows[3]).queryByRole('button')).toBeNull();
-    expect(rows[8]).toHaveTextContent('Connected');
+    expect(rows[7]).toHaveTextContent('Connected');
+  });
+
+  it('puts every service this build cannot connect on one line, not a row each (sweep S9)', async () => {
+    serve((url) => (url === '/api/integrations' ? { ...all, slack: { ...off, available: false } } : undefined));
+    render(<ConnectorsSection />);
+    const line = await screen.findByLabelText('Not available in this build');
+    expect(line).toHaveTextContent('Not available in this build: Slack, Gmail.');
+    expect(screen.getAllByText(/Not available in this build/)).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull();
   });
 
   it('connects, follows the sign-in and disconnects through the engine', async () => {
@@ -61,7 +68,7 @@ describe('accounts', () => {
     serve(() => new Error('Keyring locked'));
     render(<ConnectorsSection />);
     // Every section now reads the engine, so each shows its own reason; this one is the accounts'.
-    expect(await within(screen.getByRole('region', { name: 'Accounts' })).findByRole('alert')).toHaveTextContent('Keyring locked');
+    expect(await within(screen.getByRole('region', { name: 'Services' })).findByRole('alert')).toHaveTextContent('Keyring locked');
   });
 });
 
@@ -121,7 +128,7 @@ describe('your own connectors and keys', () => {
     const user = userEvent.setup();
     render(<ConnectorsSection />);
     const section = await screen.findByRole('region', { name: 'Keys' });
-    const value = within(section).getByLabelText('Key value');
+    const value = within(section).getByLabelText('Key value', { selector: 'input' });
     expect(value).toHaveAttribute('type', 'password');
     await user.type(within(section).getByRole('textbox', { name: 'Key name' }), 'JIRA_TOKEN');
     await user.type(value, 'secret-fixture-value');

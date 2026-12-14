@@ -11,6 +11,7 @@
 //   paged with the engine's next cursor. Without a Jira connection the board is an empty state that says so.
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@mantine/core';
+import { Actions, Field, Sub, Text } from './settings-parts';
 import { request } from '../../lib/runner';
 
 type Status = { available: boolean; connected: boolean; pending: boolean; restoring?: boolean; url?: string | null; error?: string | null; storage_warning?: string | null };
@@ -64,25 +65,29 @@ export function ConnectorsSection() {
   return (
     <div className="c-connectors">
       <section aria-labelledby="c-conn-acc-h">
-        <h3 id="c-conn-acc-h" className="c-home-h">Accounts</h3>
-        <p className="c-meta">Tiller keeps each account&apos;s sign-in in your system keyring. Lanes use them through the engine.</p>
-        {!status && !problem && <p className="c-meta">Reading the accounts…</p>}
+        {/* "Services", not "Accounts": the Accounts section holds the ChatGPT and Claude subscriptions (sweep c5363ff S9). */}
+        <Sub id="c-conn-acc-h">Services</Sub>
+        <p className="c-meta">Tiller keeps each service&apos;s sign-in in your system keyring. Lanes use them through the engine.</p>
+        {!status && !problem && <p className="c-meta">Reading the services…</p>}
         {status && (
-          <ul className="c-conn-list" aria-label="Accounts">
-            {tools.map(([tool, name]) => {
+          <ul className="c-conn-list" aria-label="Services">
+            {tools.filter(([tool]) => status[tool].available).map(([tool, name]) => {
               const s = status[tool];
               return (
                 <li key={tool} aria-label={name} className="c-palette-item">
                   <span><b>{name}</b>{s.error && <span className="c-meta"> · {s.error}</span>}{s.storage_warning && <span className="c-meta"> · {s.storage_warning}</span>}</span>
-                  {!s.available ? <span className="c-meta">Not available in this build</span>
-                    : s.restoring ? <span className="c-meta">Restoring the sign-in…</span>
-                      : s.connected ? <span className="c-crow">Connected <Button variant="default" type="button" onClick={() => void act(tool, 'disconnect')}>Disconnect {name}</Button></span>
-                        : s.pending ? <Button variant="default" type="button" onClick={() => void act(tool, 'cancel')}>Cancel</Button>
-                          : <Button variant="default" type="button" onClick={() => void act(tool, 'start')}>Connect {name}</Button>}
+                  {s.restoring ? <span className="c-meta">Restoring the sign-in…</span>
+                    : s.connected ? <span className="c-crow">Connected <Button variant="default" type="button" onClick={() => void act(tool, 'disconnect')}>Disconnect {name}</Button></span>
+                      : s.pending ? <Button variant="default" type="button" onClick={() => void act(tool, 'cancel')}>Cancel</Button>
+                        : <Button variant="default" type="button" onClick={() => void act(tool, 'start')}>Connect {name}</Button>}
                 </li>
               );
             })}
           </ul>
+        )}
+        {/* The services this build cannot connect share one line instead of a row each saying the same thing. */}
+        {status && tools.some(([tool]) => !status[tool].available) && (
+          <p className="c-meta" aria-label="Not available in this build">Not available in this build: {tools.filter(([tool]) => !status[tool].available).map(([, name]) => name).join(', ')}.</p>
         )}
         {tools.map(([tool, name]) => status?.[tool]?.pending && status[tool].url && (
           <p key={tool} className="c-meta"><a href={status[tool].url!} target="_blank" rel="noreferrer">Continue connecting {name} in your browser</a></p>
@@ -118,7 +123,7 @@ function ScriptConnectors() {
   };
   return (
     <section aria-labelledby="c-conn-scripts-h">
-      <h3 id="c-conn-scripts-h" className="c-home-h">Your script connectors</h3>
+      <Sub id="c-conn-scripts-h">Your script connectors</Sub>
       <p className="c-meta">Your own scripts for Jira, Bitbucket, Slack and others, given to lanes as tools. Each gets only the keys it names, and a run asks you first in Needs you.</p>
       {scripts && scripts.length > 0 && (
         <ul className="c-conn-list" aria-label="Script connectors">
@@ -132,13 +137,10 @@ function ScriptConnectors() {
       )}
       {scripts && scripts.length === 0 && <p className="c-meta">No script connectors yet.</p>}
       <form onSubmit={(e) => void add(e)}>
-        <div className="c-field-row"><label htmlFor="c-conn-name">Name</label>
-          <input id="c-conn-name" className="c-field" type="text" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="jira" /></div>
-        <div className="c-field-row"><label htmlFor="c-conn-cmd">Command</label>
-          <input id="c-conn-cmd" className="c-field" type="text" value={draft.command} onChange={(e) => setDraft({ ...draft, command: e.target.value })} placeholder="/usr/local/bin/jira-tool" /></div>
-        <div className="c-field-row"><label htmlFor="c-conn-keys">Keys it needs</label>
-          <input id="c-conn-keys" className="c-field" type="text" value={draft.keys} onChange={(e) => setDraft({ ...draft, keys: e.target.value })} placeholder="JIRA_TOKEN" /></div>
-        <Button variant="default" type="submit" disabled={busy || !draft.name.trim() || !draft.command.trim()}>Add connector</Button>
+        <Field label="Name"><Text label="Name" value={draft.name} onChange={(v) => setDraft({ ...draft, name: v })} placeholder="jira" /></Field>
+        <Field label="Command"><Text label="Command" value={draft.command} onChange={(v) => setDraft({ ...draft, command: v })} placeholder="/usr/local/bin/jira-tool" /></Field>
+        <Field label="Keys it needs"><Text label="Keys it needs" value={draft.keys} onChange={(v) => setDraft({ ...draft, keys: v })} placeholder="JIRA_TOKEN" /></Field>
+        <Actions><Button variant="default" type="submit" disabled={busy || !draft.name.trim() || !draft.command.trim()}>Add connector</Button></Actions>
       </form>
       {problem && <p className="c-meta" role="alert">{problem}</p>}
     </section>
@@ -165,7 +167,7 @@ function Keys() {
   };
   return (
     <section aria-labelledby="c-conn-keys-h">
-      <h3 id="c-conn-keys-h" className="c-home-h">Keys</h3>
+      <Sub id="c-conn-keys-h">Keys</Sub>
       <p className="c-meta">A key is kept in your system keyring and given only to the script that needs it, never to a chat. Tiller never shows a stored value.</p>
       {keys && keys.length > 0 && (
         <ul className="c-conn-list" aria-label="Stored keys">
@@ -178,11 +180,9 @@ function Keys() {
         </ul>
       )}
       <form onSubmit={(e) => void save(e)}>
-        <div className="c-field-row"><label htmlFor="c-key-name">Key name</label>
-          <input id="c-key-name" className="c-field" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="JIRA_TOKEN" /></div>
-        <div className="c-field-row"><label htmlFor="c-key-value">Key value</label>
-          <input id="c-key-value" className="c-field" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} /></div>
-        <Button variant="default" type="submit" disabled={busy || !name.trim() || !value}>Save key</Button>
+        <Field label="Key name"><Text label="Key name" value={name} onChange={setName} placeholder="JIRA_TOKEN" /></Field>
+        <Field label="Key value"><Text label="Key value" type="password" value={value} onChange={setValue} /></Field>
+        <Actions><Button variant="default" type="submit" disabled={busy || !name.trim() || !value}>Save key</Button></Actions>
       </form>
       {problem && <p className="c-meta" role="alert">{problem}</p>}
     </section>
@@ -204,7 +204,7 @@ function TicketBoard({ connected }: { connected: boolean }) {
   };
   if (!connected) return (
     <section aria-labelledby="c-conn-board-h">
-      <h3 id="c-conn-board-h" className="c-home-h">Ticket board</h3>
+      <Sub id="c-conn-board-h">Ticket board</Sub>
       <p className="c-meta">Jira is not connected, so there is no board to show. Connect Jira above to see your sprint or ticket board here.</p>
     </section>
   );
@@ -212,11 +212,10 @@ function TicketBoard({ connected }: { connected: boolean }) {
     .map(([key, label]) => ({ label, issues: board.issues.filter((i) => (i.statusCategory ?? 'none') === key) })).filter((g) => g.issues.length > 0) : [];
   return (
     <section aria-labelledby="c-conn-board-h">
-      <h3 id="c-conn-board-h" className="c-home-h">Ticket board</h3>
+      <Sub id="c-conn-board-h">Ticket board</Sub>
       <form onSubmit={(e) => { e.preventDefault(); void load(jql, null); }}>
-        <div className="c-field-row"><label htmlFor="c-conn-jql">Board query (JQL)</label>
-          <input id="c-conn-jql" className="c-field" type="text" value={jql} onChange={(e) => setJql(e.target.value)} /></div>
-        <Button variant="default" type="submit" disabled={busy || !jql.trim()}>Show board</Button>
+        <Field label="Board query (JQL)"><Text label="Board query (JQL)" value={jql} onChange={setJql} /></Field>
+        <Actions><Button variant="default" type="submit" disabled={busy || !jql.trim()}>Show board</Button></Actions>
       </form>
       {board && board.issues.length === 0 && <p className="c-meta">No tickets match this query.</p>}
       {groups.map((g) => (

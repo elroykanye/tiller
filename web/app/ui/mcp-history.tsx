@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Choice, Field, when } from './settings-parts';
 
 type Entry = { nonce: string; tool: string; owner: string; kind: string; allow: boolean; timestamp_ms: number; outcome: string | null };
 type Project = { id: string; name: string; archived?: boolean };
@@ -37,11 +38,11 @@ export function McpHistory() {
     finally { setBusy(false); }
   };
   return <section className="c-controls" aria-label="MCP approval history">
-    <label className="c-field-row">Project <select className="c-field" aria-label="Project" value={project} disabled={busy} onChange={(event) => setProject(event.target.value)}><option value="">Choose project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    <Field label="Project"><Choice label="Project" value={project} placeholder="Choose a project" disabled={busy} onChange={setProject} data={projects.map((item) => ({ value: item.id, label: item.name }))} /></Field>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {project && !history && !error && <p className="c-meta">Reading approval history…</p>}
     {history?.length === 0 && <p className="c-meta">No recorded MCP decisions.</p>}
-    <ul>{history?.map((entry) => <li key={entry.nonce}>{new Date(entry.timestamp_ms).toLocaleString()} · {entry.tool} · {entry.allow ? 'Allowed' : 'Denied'} · {entry.kind} {entry.owner} · {entry.outcome ? entry.outcome.replaceAll('_', ' ') : 'Outcome not reported'}</li>)}</ul>
-    {older && <Button variant="default" type="button" disabled={busy} onClick={() => void more()}>Load older decisions</Button>}
+    <ul>{history?.map((entry) => <li key={entry.nonce}>{when(entry.timestamp_ms)} · {entry.tool} · {entry.allow ? 'Allowed' : 'Denied'} · {entry.kind} {entry.owner} · {entry.outcome ? entry.outcome.replaceAll('_', ' ') : 'Outcome not reported'}</li>)}</ul>
+    {older && <Actions><Button variant="default" type="button" disabled={busy} onClick={() => void more()}>Load older decisions</Button></Actions>}
   </section>;
 }

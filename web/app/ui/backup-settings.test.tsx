@@ -12,3 +12,10 @@ it('previews a backup before allowing import', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Import backup' }));
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/workspace/backup/confirm', expect.objectContaining({ method: 'POST', body: JSON.stringify({ token: 'review-token' }) })));
 });
+
+it('keeps Export and Import apart in one button row, with the title left to the page (sweep S3, S6)', () => {
+  render(<BackupSettings />);
+  const exp = screen.getByRole('button', { name: 'Export backup' });
+  expect(exp.parentElement).toHaveClass('c-sactions');
+  expect(screen.queryByRole('heading', { name: 'Workspace backup' })).toBeNull();
+});

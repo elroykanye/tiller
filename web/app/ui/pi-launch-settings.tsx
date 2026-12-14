@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
+import { Actions, Field, Toggle } from './settings-parts';
 
 type Settings = Record<string, unknown>;
 const flags = [
@@ -31,14 +32,15 @@ export function PiLaunchSettings() {
     finally { setBusy(false); }
   };
   if (!settings) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading Pi launch settings…'}</p>;
+  // Label left, switch right, in the same columns as every other page (sweep c5363ff S4, S5); the intro is the page's.
   return <section className="c-controls" aria-label="Pi launch settings">
-    <p className="c-meta">These options control Pi launched by Tiller{version ? ` · Pi ${version}` : ''}.</p>
+    {version && <Field label="Pi version">{version}</Field>}
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
-      {flags.filter(([key]) => typeof settings[key] === 'boolean').map(([key, label]) => <label key={key} className="c-field-row">
-        <span>{label}</span><input type="checkbox" checked={settings[key] === true} onChange={(event) => { setSaved(false); setSettings({ ...settings, [key]: event.target.checked }); }} />
-      </label>)}
+      {flags.filter(([key]) => typeof settings[key] === 'boolean').map(([key, label]) => <Field key={key} label={label}>
+        <Toggle label={label} checked={settings[key] === true} disabled={busy} onChange={(on) => { setSaved(false); setSettings({ ...settings, [key]: on }); }} />
+      </Field>)}
     </fieldset>
     {error && <p role="alert" className="c-meta">{error}</p>}{saved && <p role="status" className="c-meta">Pi launch settings saved.</p>}
-    <Button variant="default" type="button" disabled={busy} onClick={() => void save()}>Save Pi launch settings</Button>
+    <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void save()}>Save Pi launch settings</Button></Actions>
   </section>;
 }
