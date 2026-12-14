@@ -38,8 +38,9 @@ function appliedAsAsked(asked: ChatMode | undefined, applied: ChatMode | null | 
   throw new Error(`The engine started the chat in ${word(applied)}, not ${word(asked)}.`);
 }
 
-export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number } = {}): LiveTeams {
+export function useLiveTeams(project: string, client: TeamsClient, opts: { pollMs?: number; modelRetryMs?: number } = {}): LiveTeams {
   const pollMs = opts.pollMs ?? 2000;
+  const modelRetryMs = opts.modelRetryMs ?? 3000;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [natives, setNatives] = useState<Record<string, NativeConversation>>({});
   const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
@@ -59,15 +60,26 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
   useEffect(() => {
     let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     if (!client.models) { setModelsProblem('This engine does not list Pi\'s models.'); return; }
-    client.models().then((m) => {
-      if (!live) return;
-      setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
-      setModelNames(Object.fromEntries((m.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!])));
-      setModelsProblem(m.claude_problem ?? (m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.'));
-    }).catch((err) => { if (live) setModelsProblem(err instanceof Error ? err.message : String(err)); });
-    return () => { live = false; };
-  }, [client]);
+    const list = client.models;
+    // A failed read (Pi slow to start, a timeout) is asked again with a growing wait, never left until a restart:
+    // the preview at 3245ba7 kept "No models" on the composer while Settings listed them.
+    const read = (wait: number) => {
+      list().then((m) => {
+        if (!live) return;
+        setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
+        setModelNames(Object.fromEntries((m.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!])));
+        setModelsProblem(m.claude_problem ?? (m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.'));
+      }).catch((err) => {
+        if (!live) return;
+        setModelsProblem(err instanceof Error ? err.message : String(err));
+        retry = setTimeout(() => read(Math.min(wait * 2, 30_000)), wait);
+      });
+    };
+    read(modelRetryMs);
+    return () => { live = false; if (retry) clearTimeout(retry); };
+  }, [client, modelRetryMs]);
   // Team commands go one at a time; each carries the revision the previous receipt returned (or the snapshot's).
   const revisions = useRef<Record<string, number>>({});
   const queue = useRef<Promise<unknown>>(Promise.resolve());

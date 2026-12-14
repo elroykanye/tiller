@@ -504,6 +504,22 @@ describe('Pi\'s model list (Manager on 1239b0e: never a fixed list)', () => {
     expect(result.current.team?.models).toEqual([]);
   });
 
+  it('asks Pi again after a failed read, so a slow start does not leave the composer without models (preview 14 Dec)', async () => {
+    // Preview 3245ba7: the first read timed out during start-up and the composer said "No models" until a restart,
+    // while Settings in the same window listed GPT and Claude.
+    let calls = 0;
+    const models = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('Pi RPC request timed out.');
+      return { gpt: ['gpt-5.6-luna'], claude: [], default_gpt: 'gpt-5.6-luna', default_claude: '' };
+    });
+    const c = Object.assign(fake(), { models });
+    const { result } = renderHook(() => useLiveTeams('pi-workbench', c, { pollMs: 0, modelRetryMs: 5 }));
+    await waitFor(() => expect(result.current.team?.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5.6-luna' }]));
+    expect(result.current.team?.modelsProblem).toBeNull();
+    expect(models).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps Pi\'s own model names apart from the models, so team commands still carry only provider and id', async () => {
     // GET /api/settings/pi/models `available` rows are {provider,id,name,…} (crates/providers/src/lib.rs:733-737).
     const c = Object.assign(fake(), { models: vi.fn(async () => ({ gpt: ['gpt-5.1'], claude: ['sonnet'], default_gpt: 'gpt-5.1', default_claude: 'sonnet',
