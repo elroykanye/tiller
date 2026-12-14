@@ -42,8 +42,8 @@ const display = await new Promise((ok, no) => {
   let buf = ''; const t = setTimeout(() => no(new Error('Xvfb did not start')), 10000);
   xvfb.stdio[3].on('data', (d) => { buf += d; if (buf.includes('\n')) { clearTimeout(t); ok(`:${buf.trim()}`); } });
 });
-const measure = (win, frame, then) => new Promise((ok) => {
-  const args = [join(import.meta.dirname, 'board-layout-webkit.py'), base, String(win), '860', frame ?? '', ...(then ? [String(then)] : [])];
+const measure = (win, frame, then, url = base) => new Promise((ok) => {
+  const args = [join(import.meta.dirname, 'board-layout-webkit.py'), url, String(win), '860', frame ?? '', ...(then ? [String(then)] : [])];
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, DISPLAY: display, GDK_BACKEND: 'x11', NO_AT_BRIDGE: '1',
     WEBKIT_DISABLE_DMABUF_RENDERER: '1', XDG_RUNTIME_DIR: mkdtempSync(join(tmpdir(), 'board-layout-run-')) };
   const p = spawn('python3', args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -64,6 +64,12 @@ try {
   const kept = !r.error && r.window === 900 && r.before?.channelScrolls && r.before.channelGap < 8 && r.channelGap < 8;
   if (!kept) failed += 1;
   console.log(`${kept ? 'PASS' : 'FAIL'} channel after 1360 -> 900: gap before ${r.before?.channelGap}, after ${r.channelGap} (window ${r.window}${r.error ? `, ${r.error}` : ''})`);
+  // A saved channel height never takes the lanes' room: with 900 px saved in an 860 px window the columns keep at least
+  // 300 px (preview 3245ba7: lane cards were cut to about 120 px under a dragged-up channel).
+  const t = await measure(1360, framesDir ? join(framesDir, 'board-saved-channel-900.png') : null, undefined, `${base}?chan=900`);
+  const roomy = !t.error && t.lanesHeight >= 300 && t.channelHeight >= 120;
+  if (!roomy) failed += 1;
+  console.log(`${roomy ? 'PASS' : 'FAIL'} lanes under a saved 900 px channel at 1360x860: lanes ${t.lanesHeight} px, channel ${t.channelHeight} px${t.error ? `, ${t.error}` : ''}`);
 } finally {
   server.close();
   xvfb.kill();

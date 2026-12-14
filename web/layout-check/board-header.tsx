@@ -10,6 +10,9 @@ import { sampleWorkspace } from '../app/ui/sample';
 import { mockSnapshot } from '../app/ui/teams-mock';
 import { TillerProvider } from '../app/ui/tiller-provider';
 
+// ?chan=<px> starts with that channel height saved, as a person who dragged the channel up has (preview 14 Dec).
+const savedChan = new URLSearchParams(location.search).get('chan');
+if (savedChan) localStorage.setItem('tiller.channelHeight', savedChan); else localStorage.removeItem('tiller.channelHeight');
 const snapshot = structuredClone(mockSnapshot);
 // The live 900 px frame of 10 Dec: 1.7M of 2M used, so the label is as long as it gets with a cap.
 // The same frame's team: a haiku manager, two lanes (Build and Review) and nothing waiting on the person, so no ask
@@ -61,6 +64,8 @@ const openBoard = () => (document.querySelector('[aria-label="Board: manager and
     })),
     channelGap: (() => { const c = document.querySelector('.c-msgs') as HTMLElement | null;
       return c ? Math.round(c.scrollHeight - c.scrollTop - c.clientHeight) : null; })(),
+    lanesHeight: (() => { const c = document.querySelector('.c-lanes') as HTMLElement | null; return c ? Math.round(c.getBoundingClientRect().height) : null; })(),
+    channelHeight: (() => { const c = document.querySelector('.c-chan') as HTMLElement | null; return c ? Math.round(c.getBoundingClientRect().height) : null; })(),
     channelScrolls: (() => { const c = document.querySelector('.c-msgs') as HTMLElement | null; return c ? c.scrollHeight > c.clientHeight : null; })(),
     chipWidths: [...document.querySelectorAll('.c-chips > .c-chip')].map((el) => Math.round(el.getBoundingClientRect().width)),
   };
