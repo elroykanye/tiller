@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveTerminal, terminalTheme } from './interactive-terminal';
 import { MONO, TOKENS } from './theme';
 
-const fixtures = vi.hoisted(() => ({ input: null as null | ((data: string) => void), output: [] as Uint8Array[], options: [] as Record<string, unknown>[], focused: 0 }));
+const fixtures = vi.hoisted(() => ({ input: null as null | ((data: string) => void), output: [] as Uint8Array[], options: [] as Record<string, unknown>[], focused: 0, keys: null as null | ((event: KeyboardEvent) => boolean) }));
 vi.mock('@xterm/xterm', () => ({ Terminal: class {
   cols = 80; rows = 24;
   options: Record<string, unknown>;
@@ -11,12 +11,13 @@ vi.mock('@xterm/xterm', () => ({ Terminal: class {
   loadAddon() {} open() {} dispose() {} focus() { fixtures.focused += 1; }
   write(value: string | Uint8Array) { if (value instanceof Uint8Array) fixtures.output.push(value); }
   onData(callback: (data: string) => void) { fixtures.input = callback; return { dispose() {} }; }
+  attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) { fixtures.keys = handler; }
 } }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
 
-afterEach(() => { vi.clearAllMocks(); fixtures.output.length = 0; fixtures.options.length = 0; fixtures.focused = 0; fixtures.input = null; vi.unstubAllGlobals(); });
+afterEach(() => { vi.clearAllMocks(); fixtures.output.length = 0; fixtures.options.length = 0; fixtures.focused = 0; fixtures.input = null; fixtures.keys = null; vi.unstubAllGlobals(); });
 
 describe('interactive terminal', () => {
   it('opens a project shell and sends input through the same PTY', async () => {
@@ -74,14 +75,40 @@ describe('an actual terminal', () => {
     });
   };
 
-  it('opens a shell in the project folder by itself when the project has none, and takes the keyboard', async () => {
+  // Sweep T9 (14 Dec): opening the Code tab put the keyboard in the shell, so Ctrl+P recalled shell history instead of
+  // opening Find a file. The shell opens by itself but leaves the keyboard where it was until you click into it or ask for one.
+  it('opens a shell in the project folder by itself when the project has none, without taking the keyboard', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     serveShell([]);
     render(<InteractiveTerminal project="project-1" />);
     await waitFor(() => expect(request).toHaveBeenCalledWith('desktop/shell', expect.objectContaining({ action: 'new' }), { 'x-tiller-desktop': 'shell' }));
     expect(await screen.findByRole('tab', { name: 'Terminal 1' })).toHaveAttribute('aria-selected', 'true');
-    await waitFor(() => expect(fixtures.focused).toBeGreaterThan(0));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('desktop/shell', expect.objectContaining({ action: 'attach' }), expect.anything()));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixtures.focused).toBe(0);
     expect(screen.queryByText(/Open a terminal/)).toBeNull();
+  });
+
+  it('takes the keyboard when you ask for a new terminal', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    serveShell([{ id: 'shell-1', number: 1 }]);
+    render(<InteractiveTerminal project="project-1" />);
+    await screen.findByRole('tab', { name: 'Terminal 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }));
+    await waitFor(() => expect(fixtures.focused).toBeGreaterThan(0));
+  });
+
+  it('lets the app’s own shortcuts through instead of sending them to the shell', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    serveShell([{ id: 'shell-1', number: 1 }]);
+    render(<InteractiveTerminal project="project-1" />);
+    await waitFor(() => expect(fixtures.keys).not.toBeNull());
+    const key = (k: string, ctrlKey = true) => fixtures.keys!(new KeyboardEvent('keydown', { key: k, ctrlKey }));
+    for (const k of ['p', 'P', 'k', 'n', ',', '\\']) expect(key(k)).toBe(false);
+    // Ordinary typing and the shell's own control keys still reach the shell.
+    expect(key('c')).toBe(true);
+    expect(key('r')).toBe(true);
+    expect(key('p', false)).toBe(true);
   });
 
   it('draws in the app’s colours and monospace type, not a black box', async () => {

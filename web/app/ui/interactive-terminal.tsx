@@ -26,6 +26,13 @@ export function terminalTheme(scheme: 'light' | 'dark') {
   return { background: t.raised, foreground: t.ink, cursor: t.teal, cursorAccent: t.raised, selectionBackground: scheme === 'light' ? 'rgba(47,125,116,.22)' : 'rgba(108,192,180,.28)', ...ansi };
 }
 
+/** The app's own shortcuts (Find a file, Ctrl K, New chat, Code, Settings) pass through the shell to the app: sweep T9,
+ *  14 Dec, Ctrl+P in the terminal recalled shell history instead of opening Find a file. Returns false to let the key pass. */
+const APP_KEYS = new Set(['p', 'k', 'n', ',', '\\']);
+export function shellKeeps(event: KeyboardEvent) {
+  return !((event.ctrlKey || event.metaKey) && !event.altKey && APP_KEYS.has(event.key.toLowerCase()));
+}
+
 /** A persistent PTY owned by the desktop service, with output and input exchanged serially. */
 export function InteractiveTerminal({ project, runId = null }: { project: string; runId?: string | null }) {
   const host = useRef<HTMLDivElement>(null);
@@ -38,6 +45,8 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
   const target = { project_id: project, run_id: runId };
   const scheme = useComputedColorScheme('light', { getInitialValueInEffect: false });
   const term = useRef<Terminal | null>(null);
+  // Set when you ask for a terminal, so the new shell takes the keyboard; one that opens by itself leaves it where it was.
+  const wantsFocus = useRef(false);
   useEffect(() => { if (term.current) term.current.options.theme = terminalTheme(scheme); }, [scheme]);
 
   const refresh = async (currentGeneration: number) => {
@@ -78,6 +87,7 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
     term.current = terminal;
     const fit = new FitAddon();
     terminal.loadAddon(fit);
+    terminal.attachCustomKeyEventHandler(shellKeeps);
     terminal.open(host.current);
     fit.fit();
     const receive = (frame: Frame) => {
@@ -112,7 +122,7 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
       receive(frame);
       attached = true;
       if (frame.active) void pump();
-      terminal.focus();
+      if (wantsFocus.current) { wantsFocus.current = false; terminal.focus(); }
     }).catch((problem: unknown) => { if (alive) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { alive = false; if (timer) clearTimeout(timer); observer.disconnect(); input.dispose(); terminal.dispose(); term.current = null; };
   }, [project, runId, selected]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -141,11 +151,11 @@ export function InteractiveTerminal({ project, runId = null }: { project: string
     <div className="c-term-bar">
       <div className="c-term-tabs" role="tablist" aria-label="Terminal tabs">
         {tabs.map((tab) => <span key={tab.id} className="c-term-tab" data-selected={selected === tab.id || undefined}>
-          <button type="button" role="tab" aria-selected={selected === tab.id} onClick={() => setSelected(tab.id)}>Terminal {tab.number}</button>
+          <button type="button" role="tab" aria-selected={selected === tab.id} onClick={() => { if (selected !== tab.id) wantsFocus.current = true; setSelected(tab.id); }}>Terminal {tab.number}</button>
           <button type="button" className="c-term-x" aria-label={`Close terminal ${tab.number}`} onClick={() => setClosing(tab)}>×</button>
         </span>)}
       </div>
-      <Tooltip label="New terminal" openDelay={400}><button type="button" className="c-term-new" aria-label="New terminal" disabled={creating} onClick={() => void add()}><Plus size={14} aria-hidden="true" /></button></Tooltip>
+      <Tooltip label="New terminal" openDelay={400}><button type="button" className="c-term-new" aria-label="New terminal" disabled={creating} onClick={() => { wantsFocus.current = true; void add(); }}><Plus size={14} aria-hidden="true" /></button></Tooltip>
       {/* The shell's working folder as it moves (cd), in full on hover when the bar cuts it short. */}
       {cwd && <Tooltip label={cwd} openDelay={400}><span className="c-term-cwd">{cwd}</span></Tooltip>}
     </div>
