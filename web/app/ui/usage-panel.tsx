@@ -6,6 +6,9 @@ import { Button } from '@mantine/core';
 
 type Usage = { input: number; output: number; cached: number; cacheWrite: number; replies: number; total: number; model?: string; at?: number };
 type Session = { id: string; title: string; usage: Usage | null };
+/** The session used most recently first, as Pi stamped its usage; sessions Pi reported no usage for go last. The engine
+ * lists chats in the order they were made, so the chat just run sat at the bottom (preview 3245ba7). */
+const newestFirst = (sessions: Session[]) => [...sessions].sort((a, b) => (b.usage?.at ?? -Infinity) - (a.usage?.at ?? -Infinity));
 export function UsagePanel() {
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [round, setRound] = useState(0);
@@ -13,7 +16,7 @@ export function UsagePanel() {
   useEffect(() => {
     let active = true;
     setError(null);
-    void request<{ sessions: Session[] }>('v1/command-center').then((value) => { if (active) setSessions(value.sessions); })
+    void request<{ sessions: Session[] }>('v1/command-center').then((value) => { if (active) setSessions(newestFirst(value.sessions)); })
       .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { active = false; };
   }, [round]);
