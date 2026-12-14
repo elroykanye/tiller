@@ -303,7 +303,7 @@ function PaComposer({ chat }: { chat?: PaChat }) {
       <div ref={logRef} className="c-pa-log" role="log" aria-label="PA conversation"
         onScroll={(e) => { const l = e.currentTarget; stick.current = l.scrollHeight - l.scrollTop - l.clientHeight < 24; }}>
         {chat.messages.length === 0 ? <p className="c-meta">Ask PA about your teams, or what to do next.</p>
-          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); return <article key={i} className="c-pa-msg"><b>{paSpeaker(m.speaker)}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<MessageMarkdown text={m.text} /></article>; })}
+          : chat.messages.map((m, i) => { const steps = readSteps(m.steps); const who = paSpeaker(m.speaker); return <article key={i} className={who === 'You' ? 'c-pa-msg c-pa-you' : 'c-pa-msg'}><b className={who === 'Tiller' ? undefined : 'c-sr'}>{who}</b>{steps?.length ? <FoldedSteps steps={steps} /> : null}<MessageMarkdown text={m.text} /></article>; })}
         {wait.stalled ? <Stalled model={chat.modelName} onStop={chat.stop && (() => void chat.stop!().catch((e: unknown) => setProblem(message(e))))}
             onRetry={chat.retry && (() => void chat.retry!().catch((e: unknown) => setProblem(message(e))))} />
           // No model on the working row: the chip under it names the model, and the row stays one line in the panel.

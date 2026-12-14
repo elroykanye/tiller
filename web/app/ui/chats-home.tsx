@@ -85,17 +85,17 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
         {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
       {oversized ? <p id="c-home-size-why" className="c-meta c-home-note" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
         : error && <p className="c-meta c-home-note" role="alert">{error}</p>}
-      {onOpenFiles && <p className="c-home-note"><Button variant="subtle" size="compact-sm" type="button" onClick={onOpenFiles}>Open project files</Button></p>}
+      {onOpenFiles && <p className="c-home-note"><button type="button" className="c-home-link" onClick={onOpenFiles}>Open project files</button></p>}
       <section className="c-home-recent" aria-labelledby="c-home-recent-h">
         <h2 id="c-home-recent-h" className="c-home-h">Recent chats</h2>
         {chats.length === 0 ? <p className="c-meta">No chats yet. Type above to start one.</p> : (
           <ul className="c-home-list">
             {chats.map((t) => (
               <li key={t.id}>
-                <button type="button" className="c-home-row" onClick={() => onOpen(t.id)}>
-                  <StateSymbol state={t.state} />
-                  <span className="c-home-row-title">{t.title}</span>
-                  <span className="c-meta">{t.note}</span>
+                {/* Drawn as the sidebar draws a task, the state under the title (sweep H2). */}
+                <button type="button" className="c-row2" aria-label={t.title} aria-describedby={t.note ? `c-home-chat-${t.id}` : undefined} onClick={() => onOpen(t.id)}>
+                  <span className="c-row2-title"><StateSymbol state={t.state} />{t.title}</span>
+                  {t.note && <span id={`c-home-chat-${t.id}`} className="c-meta c-row2-meta">{t.note}</span>}
                 </button>
               </li>
             ))}

@@ -35,17 +35,22 @@ export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) =>
   };
 
   return (
-    <form onSubmit={(e) => void add(e)}>
+    <form className="c-add-project" onSubmit={(e) => void add(e)}>
       <label className="c-label" htmlFor="c-project-folder">Project folder</label>
       <div className="c-crow">
         <input id="c-project-folder" className="c-field" value={path} placeholder="/home/you/code/project" autoComplete="off"
           onChange={(e) => setPath(e.target.value)} />
         {desktop && <Button variant="default" type="button" disabled={busy !== null} onClick={() => void browse()}>{busy === 'browse' ? 'Choosing…' : 'Browse'}</Button>}
       </div>
-      <label className="c-label" htmlFor="c-project-check">Check command <span className="c-meta">optional, runs after every change</span></label>
-      <input id="c-project-check" className="c-field" value={check} placeholder="npm test" autoComplete="off" onChange={(e) => setCheck(e.target.value)} />
-      <label className="c-label" htmlFor="c-project-setup">Setup command <span className="c-meta">optional, runs once before the check</span></label>
-      <input id="c-project-setup" className="c-field" value={setup} placeholder="npm ci" autoComplete="off" onChange={(e) => setSetup(e.target.value)} />
+      {/* Each note is its field's description, in plain case under the label (sweep D2: it ran into the capitals). */}
+      <label className="c-label" htmlFor="c-project-check">Check command</label>
+      <span id="c-project-check-hint" className="c-hint">Optional. Runs after every change.</span>
+      <input id="c-project-check" className="c-field" value={check} placeholder="npm test" autoComplete="off" aria-describedby="c-project-check-hint"
+        onChange={(e) => setCheck(e.target.value)} />
+      <label className="c-label" htmlFor="c-project-setup">Setup command</label>
+      <span id="c-project-setup-hint" className="c-hint">Optional. Runs once before the check.</span>
+      <input id="c-project-setup" className="c-field" value={setup} placeholder="npm ci" autoComplete="off" aria-describedby="c-project-setup-hint"
+        onChange={(e) => setSetup(e.target.value)} />
       {problem && <p className="c-meta" role="alert">{problem}</p>}
       <div className="c-sheet-foot">
         <Button variant="default" type="button" onClick={onCancel}>Cancel</Button>

@@ -113,7 +113,7 @@ describe('the app home', () => {
     await waitFor(() => expect(c.snapshot).toHaveBeenCalledWith('a'));
     await user.click(await screen.findByRole('button', { name: /^Project / }));
     const menu = screen.getByRole('menu', { name: 'Projects' });
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Project Aopen', 'Project B', 'Add project…']);
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Project A✓ Open', 'Project B', 'Add project…']);
     await user.click(within(menu).getByRole('menuitem', { name: /Project B/ }));
     await waitFor(() => expect(c.snapshot).toHaveBeenCalledWith('b'));
     expect(JSON.parse(localStorage.getItem(SELECTION_KEY) ?? '{}')).toEqual({ project: 'b' });
@@ -166,7 +166,7 @@ describe('the app home', () => {
     }
     expect(message()).toHaveValue(expected);
     if (!accepted) expect(screen.getByRole('alert')).toHaveTextContent('Not sent: Send refused');
-  });
+  }, 15_000); // Three sends and a project switch: 4.0 to 5.9 s alone under load here, before and after the shell sweep (14 Dec).
 
   it('offers Add project and the other projects in the command menu (Ctrl K), and nothing outside the app', async () => {
     const user = userEvent.setup();

@@ -1,6 +1,6 @@
 'use client';
 
-import { NativeSelect } from '@mantine/core';
+import { ChoiceMenu } from './choice-menu';
 import { useCallback, useEffect, useState } from 'react';
 export type WorkspaceKind = 'developer' | 'student' | 'researcher';
 const key = 'tiller.workspace';
@@ -18,8 +18,9 @@ export function useWorkspacePreference(): [WorkspaceKind, (value: WorkspaceKind)
   return [workspace, choose];
 }
 
-// One select at the theme's control height; its accessible name is its aria-label, so no hidden label sits beside it.
+const DESKS: { value: WorkspaceKind; label: string }[] = [{ value: 'developer', label: 'Developer' }, { value: 'student', label: 'Student' }, { value: 'researcher', label: 'Researcher' }];
+
+// A themed menu like the project chip (sweep M1, D6): a native select opened a GTK list, white and blue in the system font.
 export function WorkspaceSwitcher({ value, onChange }: { value: WorkspaceKind; onChange: (value: WorkspaceKind) => void }) {
-  return <NativeSelect aria-label="Workspace" value={value} onChange={(event) => onChange(event.currentTarget.value as WorkspaceKind)}
-    data={[{ value: 'developer', label: 'Developer' }, { value: 'student', label: 'Student' }, { value: 'researcher', label: 'Researcher' }]} />;
+  return <ChoiceMenu label="Workspace" value={value} onChange={onChange} groups={[{ options: DESKS }]} />;
 }

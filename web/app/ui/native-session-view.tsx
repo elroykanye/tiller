@@ -6,15 +6,16 @@ import { Button } from '@mantine/core';
 import { ArrowLeft } from 'lucide-react';
 import type { NativeSessionInspection } from '../../lib/teams-api';
 import { MessageMarkdown } from './message-markdown';
-import { sessionRows } from './native-session-rows';
+import { plainError, sessionRoot, sessionRows, shortPath, toolWords } from './native-session-rows';
 
-type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean; planningStopped?: boolean };
+type Props = { project: string; session: string; title: string; onBack: () => void; active?: boolean; planningStopped?: boolean;
+  /** What the session's lane or manager is doing on the board ("Stopped"), shown instead of Pi's "idle" when no turn runs. */ ownerState?: string };
 type Attempt = { text: string; action: 'send' | 'steer' | 'follow_up'; id: string };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 const reason = (problem: unknown) => problem instanceof Error ? problem.message : String(problem);
 
 /** A Pi-owned session; all input and decisions go through its native owner. */
-export function NativeSessionView({ project, session, title, onBack, active = true, planningStopped = false }: Props) {
+export function NativeSessionView({ project, session, title, onBack, active = true, planningStopped = false, ownerState }: Props) {
   const [data, setData] = useState<NativeSessionInspection | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -74,6 +75,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     return () => { alive = false; clearInterval(timer); };
   }, [endpoint, round, active, session]);
   const rows = sessionRows(data?.entries ?? []);
+  const root = sessionRoot(rows.flatMap((r) => r.kind === 'tool' && !r.failed && r.text ? [r.text] : []));
   const mineWith = (value: string) => rows.filter((r) => r.kind === 'you' && r.text === value).length;
   useEffect(() => { if (pending && mineWith(pending.text) > pending.seen) setPending(null); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -119,20 +121,22 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   };
   const running = data?.state === 'working' || data?.state === 'starting';
   return <section aria-label="Pi session" className="c-controls">
-    <div className="c-crow"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</Button><h1>{title}</h1></div>
+    <div className="c-crow"><Button variant="subtle" size="compact-sm" w="auto" style={{ alignSelf: 'flex-start' }} leftSection={<ArrowLeft size={14} aria-hidden="true" />} disabled={busy} onClick={() => text.trim() ? setConfirmBack(true) : onBack()}>Back to sessions</Button><h1 className="c-session-title">{title}</h1></div>
     {confirmBack && <div role="dialog" aria-modal="true" aria-label="Discard session draft"><p>Discard the unsent message?</p>
       <Button variant="default" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</Button>
       <Button variant="default" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</Button></div>}
-    {data && <p className="c-meta">{planningStopped && !running ? 'Stopped before proposing a plan' : data.state} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
+    {data && <p className="c-meta">{planningStopped && !running ? 'Stopped before proposing a plan' : running ? 'Working' : ownerState ?? (data.state.charAt(0).toUpperCase() + data.state.slice(1))} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
     <div className="c-col" role="log" aria-label="Session">{rows.map((row) => {
       const md = (text: string) => <MessageMarkdown text={text} project={project === 'no-project' ? undefined : project} />;
-      if (row.kind === 'assigned') return <article className="c-you" key={row.id} aria-label={`Task given: ${row.task}`}><b>Task given</b><p><strong>{row.task}</strong></p>{row.text && <p className="c-meta">{row.text}</p>}</article>;
+      if (row.kind === 'assigned') return <article className="c-you c-session-task" key={row.id} aria-label={`Task given: ${row.task}`}><b>Task given</b><p><strong>{row.task}</strong></p>{row.text && <p className="c-meta">{row.text}</p>}</article>;
       if (row.kind === 'you' || row.kind === 'delivered') return <article className="c-you" key={row.id} aria-label={row.kind === 'you' ? 'Your message' : 'Message delivered'}><b>{row.kind === 'you' ? 'You' : 'Delivered'}</b>{md(row.text)}</article>;
       if (row.kind === 'reply') return <article className="c-say" key={row.id} aria-label="Reply"><b>{row.model ?? 'Reply'}</b>{md(row.text)}</article>;
       if (row.kind !== 'tool') return null;
-      return <article className="c-tool c-meta" key={row.id} aria-label={`Tool ${row.tool}`} data-failed={row.failed || undefined}><span>{row.failed ? `${row.tool} failed` : row.tool}</span>{row.text && <> · <code>{row.text}</code></>}</article>;
+      // A tool in words, a path short (inside the session's folder, relative to it), an error as its reason (sweep B13).
+      return <article className="c-tool c-meta" key={row.id} aria-label={`Tool ${row.tool}`} data-failed={row.failed || undefined}><span>{toolWords(row.tool, row.failed)}</span>
+        {row.text && <> · {row.failed ? <span>{plainError(row.text)}</span> : <code>{shortPath(row.text, root)}</code>}</>}</article>;
     })}
     {pending && <article className="c-you" aria-label="Your message" data-pending="true"><b>You</b><p>{pending.text}</p><p className="c-meta"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> Sending…</p></article>}
     {working && !pending && <p className="c-working-line" role="status" aria-label="Pi working"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span><span>{data?.context?.model ?? data?.owner?.model ?? 'Pi'} is working</span></p>}

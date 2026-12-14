@@ -4,6 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { FileTree } from './file-tree';
 import { Button } from '@mantine/core';
+import { ChoiceMenu } from './choice-menu';
+
+const EXPORT_FORMATS = [{ value: 'md', label: 'Markdown' }, { value: 'tex', label: 'LaTeX' }, { value: 'docx', label: 'Word' }, { value: 'pdf', label: 'PDF' },
+  { value: 'bib', label: 'BibTeX' }, { value: 'ris', label: 'RIS' }, { value: 'csl', label: 'CSL JSON' }];
+const ASSESSMENTS = [{ value: 'unverified', label: 'Unverified' }, { value: 'supported', label: 'Supported' }, { value: 'contested', label: 'Contested' }];
 
 type Source = { documentId: string; version: string; title: string; file: string; excerpt: string; locator: { span: string; page?: number }; annotation?: string; tags?: string[] };
 type Claim = { id: string; revision: string; title: string; draft: string; assessment: string; sources: Source[]; citations: Source[] };
@@ -72,27 +77,26 @@ export function ResearchDesk({ project }: { project: string }) {
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening research notebook…</p>}
     <div className="c-crow"><label className="c-desk-row"><span>New claim</span><textarea className="c-field c-desk-claim" rows={2} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-      <Button variant="default" type="button" disabled={busy || !title.trim()} onClick={() => void act({ action: 'claim', title })}>Add claim</Button></div>
-    <div className="c-crow"><label className="c-desk-row"><span>Export format</span><select className="c-field" value={format} onChange={(event) => setFormat(event.target.value)}>{[['md', 'Markdown'], ['tex', 'LaTeX'], ['docx', 'Word'], ['pdf', 'PDF'], ['bib', 'BibTeX'], ['ris', 'RIS'], ['csl', 'CSL JSON']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <Button variant="default" type="button" disabled={!book || busy || book.claims.length === 0} aria-describedby={book && book.claims.length === 0 ? 'c-research-export-why' : undefined} onClick={() => void exportReport()}>Export notebook</Button></div>
+      <Button variant="filled" type="button" disabled={busy || !title.trim()} onClick={() => void act({ action: 'claim', title })}>Add claim</Button></div>
+    <div className="c-crow"><div className="c-desk-row"><span>Export format</span><ChoiceMenu label="Export format" chip value={format} onChange={setFormat} groups={[{ options: EXPORT_FORMATS }]} /></div>
+      <Button variant="filled" type="button" disabled={!book || busy || book.claims.length === 0} aria-describedby={book && book.claims.length === 0 ? 'c-research-export-why' : undefined} onClick={() => void exportReport()}>Export notebook</Button></div>
     {/* The engine saves the notebook with its first claim and refuses an export before it (frame 135). */}
     {book && book.claims.length === 0 && <p id="c-research-export-why" className="c-meta">Add a claim first: the notebook is saved with its first claim.</p>}
     <section aria-label="Claims"><h2>Claims</h2>
-      {book?.claims.length === 0 && <p className="c-meta">No claims yet.</p>}
+      {book?.claims.length === 0 && <p className="c-meta">No claims yet. Write a claim above and add it, then link the passages that support or contest it.</p>}
       <ul>{book?.claims.map((item) => <li key={item.id}><Button variant="default" type="button" onClick={() => setSelected(item.id)}>{item.title}</Button> · {item.assessment || 'unverified'}</li>)}</ul>
     </section>
     {claim && <section aria-label={`Claim ${claim.title}`}><h2>{claim.title}</h2>
       <label className="c-desk-row"><span>Draft</span><textarea className="c-field" value={drafts[claim.id] ?? claim.draft} onChange={(event) => setDrafts((current) => ({ ...current, [claim.id]: event.target.value }))} /></label>
       <Button variant="default" type="button" disabled={busy || (drafts[claim.id] ?? claim.draft) === claim.draft} onClick={() => void act({ action: 'draft', id: claim.id, revision: claim.revision, text: drafts[claim.id] ?? claim.draft })}>Save draft</Button>
-      <label className="c-desk-row"><span>Assessment</span><select className="c-field" value={claim.assessment || 'unverified'} disabled={busy} onChange={(event) => void act({ action: 'assess', id: claim.id, revision: claim.revision, assessment: event.target.value })}>
-        <option value="unverified">Unverified</option><option value="supported">Supported</option><option value="contested">Contested</option>
-      </select></label>
+      <div className="c-desk-row"><span>Assessment</span><ChoiceMenu label="Assessment" chip value={claim.assessment || 'unverified'} disabled={busy}
+        onChange={(assessment) => void act({ action: 'assess', id: claim.id, revision: claim.revision, assessment })} groups={[{ options: ASSESSMENTS }]} /></div>
       <h3>Linked citations</h3>
       {claim.citations.length === 0 ? <p className="c-meta">No evidence linked as a citation yet.</p> : <ul>{claim.citations.map((citation, index) => <li key={`${citation.documentId}:${citation.version}:${index}`}>{citation.title}{citation.locator.page ? ` · Page ${citation.locator.page}` : ''} · {citation.locator.span}</li>)}</ul>}
-      <h3>Evidence</h3><label className="c-desk-row"><span>Source file</span><input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button>
+      <h3>Evidence</h3><div className="c-crow"><label className="c-desk-row"><span>Source file</span><input className="c-field" value={path} placeholder="paper.pdf or notes.md" onChange={(event) => setPath(event.target.value)} /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button></div>
       {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
-      <label className="c-desk-row"><span>First line</span><input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
-      <label className="c-desk-row"><span>Last line</span><input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
+      <label className="c-desk-row"><span>First line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
+      <label className="c-desk-row"><span>Last line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={last} onChange={(event) => setLast(event.target.value)} /></label>
       <Button variant="default" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first)> 49} onClick={() => void act({ action: 'source', id: claim.id, revision: claim.revision, path, first: Number(first), last: Number(last) })}>Add passage</Button>
       <details><summary>Add a reference manually</summary>
         {(['title', 'author', 'year', 'doi'] as const).map((field) => <label key={field}>{field === 'doi' ? 'DOI' : field[0].toUpperCase() + field.slice(1)} <input className="c-field" value={reference[field]} onChange={(event) => setReference((current) => ({ ...current, [field]: event.target.value }))} /></label>)}

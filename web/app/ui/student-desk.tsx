@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
 import { FileTree } from './file-tree';
-import { Button } from '@mantine/core';
+import { Button, Switch } from '@mantine/core';
 
 type Card = { id: string; question: string; expected?: string | null; hint?: string; explanation: string; source?: { file?: string; excerpt?: string; locator?: { span?: string; page?: number } } };
 type Grade = { cardId: string; assessment: string; answer: string; reviewDate: string };
@@ -45,12 +45,12 @@ export function StudentDesk({ project }: { project: string }) {
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening study notes…</p>}
     <section aria-label="Create practice"><h2>Create practice</h2>
-      <label className="c-desk-row"><span>Source file</span><input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button>
+      <div className="c-crow"><label className="c-desk-row"><span>Source file</span><input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button></div>
       {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
-      <label className="c-desk-row"><span>First line</span><input className="c-field" type="number" min="1" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
-      <label className="c-desk-row"><span>Last line</span><input className="c-field" type="number" min="1" value={last} onChange={(event) => setLast(event.target.value)} /></label>
-      <div className="c-crow"><label className="c-check"><input type="checkbox" checked={quiz} onChange={(event) => setQuiz(event.target.checked)} /> Quiz mode</label>
-      <span className="c-crow-fill" /><Button variant="default" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first)> 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</Button></div>
+      <label className="c-desk-row"><span>First line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
+      <label className="c-desk-row"><span>Last line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={last} onChange={(event) => setLast(event.target.value)} /></label>
+      <div className="c-crow"><Switch label="Quiz mode" checked={quiz} onChange={(event) => setQuiz(event.currentTarget.checked)} />
+      <span className="c-crow-fill" /><Button variant="filled" type="button" disabled={busy || !path.trim() || Number(first) < 1 || Number(last) < Number(first) || Number(last) - Number(first)> 49} onClick={() => void act({ action: 'practice', path, first: Number(first), last: Number(last), quiz })}>Create practice</Button></div>
     </section>
     {book?.deck && <section aria-label="Practice cards"><h2>{book.deck.title}</h2>
       {due !== null && <p className="c-meta">{due === 1 ? '1 card is due for review today.' : `${due} cards are due for review today.`}</p>}

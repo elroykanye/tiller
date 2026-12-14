@@ -21,6 +21,9 @@ describe('resizable panes', () => {
   it('has a side panel divider on a task, and on the board only once a panel or lane is picked', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
+    // The chats home opens without a side panel (sweep H5); a task has one.
+    expect(screen.queryByRole('separator', { name: 'Resize the side panel' })).toBeNull();
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Install guide/ }));
     expect(screen.getByRole('separator', { name: 'Resize the side panel' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /^Board/ }));
     expect(screen.queryByRole('separator', { name: 'Resize the side panel' })).toBeNull();
@@ -38,9 +41,10 @@ describe('resizable panes', () => {
 
   // A drag itself needs real geometry, which jsdom does not have; the native smoke drags a divider with the real pointer
   // and restarts the app. Here: a saved layout is what the panes open with.
-  it('opens the panes at the sizes saved by the last session', () => {
+  it('opens the panes at the sizes saved by the last session', async () => {
     localStorage.setItem(`react-resizable-panels:${LAYOUT_KEY}:side:main:right`, JSON.stringify({ side: 31, main: 44, right: 25 }));
     const { container } = render(<CalmFrame workspace={sampleWorkspace} />);
+    await userEvent.setup().click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Install guide/ }));
     const share = (id: string) => Math.round(Number((container.querySelector(`[data-panel][id="${id}"]`) as HTMLElement | null)?.style.flexGrow) * 100);
     expect([share('side'), share('main'), share('right')]).toEqual([31, 44, 25]);
   });

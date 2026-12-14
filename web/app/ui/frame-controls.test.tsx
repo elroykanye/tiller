@@ -8,6 +8,7 @@ import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
 import { workspaceFromSnapshot } from './teams-adapter';
+import { pickModel } from './test-pick';
 
 const teams = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [{ provider: 'openai-codex', id: 'gpt-5-codex' }] };
 // Pi's model list as the engine reports it (get_available_models): a start needs one, never a fixed GPT/Claude pair.
@@ -174,7 +175,7 @@ describe('the chats home (spec row 1)', () => {
     const onStartTask = vi.fn().mockResolvedValue('run-9');
     const { rerender } = render(<CalmFrame workspace={sampleWorkspace} team={noTeams} routes={{ onStartTask, onTeamCommand: vi.fn() }} />);
     expect(screen.getByRole('button', { name: 'Start chat' })).toBeDisabled();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Model' }), 'claude-code-cli/');
+    pickModel('Pi default', 'Claude');
     await user.type(box(), 'Write the release notes{Enter}');
     expect(onStartTask).toHaveBeenCalledWith('Write the release notes', 'Claude');
     await waitFor(() => expect(box()).toHaveValue(''));
@@ -438,4 +439,40 @@ describe('decision popups, the badge and alerts (spec section 4, row 3)', () => 
     expect(shown).toEqual(['Manager asks: Merge the release branch?']);
     vi.unstubAllGlobals();
   });
+});
+
+// Sweep M4 and H6: the bell opens Needs you as a dropdown under it, like the project chip, not a centred dialog behind
+// a dimmed backdrop; the bare icon buttons of the header name themselves in an in-page hint.
+describe('the header icons', () => {
+  it('opens Needs you anchored to the bell, without a backdrop, and closes it with Escape', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} />);
+    const waiting = sampleWorkspace.tasks.filter((t) => t.state === 'needs').length;
+    await user.click(screen.getByRole('button', { name: `${waiting} need you` }));
+    const pop = screen.getByRole('dialog', { name: 'Needs you' });
+    expect(pop.closest('.c-scrim')).toBeNull();
+    expect(pop).not.toHaveAttribute('aria-modal', 'true');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Needs you' })).toBeNull());
+  });
+
+  it.each(['Settings (Ctrl ,)', 'Switch to Dark'])('names the %s icon in an in-page hint on hover', async (name) => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} />);
+    const button = screen.getByRole('button', { name });
+    expect(button).not.toHaveAttribute('title');
+    await user.hover(button);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(name.replace(' (Ctrl ,)', ''));
+  });
+});
+
+// Sweep SE5: Sessions and Board switch the main pane; PA opens in the side panel. Both can be lit at once, so a divider
+// keeps the two kinds apart: Sessions and Board, then the divider, then PA.
+it('groups the main-pane views apart from PA in the header', () => {
+  const client = { overview: vi.fn(async () => ({ teams: [] })) } as never;
+  render(<CalmFrame workspace={sampleWorkspace} client={client} team={{ teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [] }} />);
+  const header = screen.getByRole('banner');
+  const order = [...header.querySelectorAll('button[aria-label="Sessions"], button[aria-label^="Board"], button[aria-label^="PA"], [role="separator"]')]
+    .map((e) => e.getAttribute('aria-label') ?? 'divider');
+  expect(order).toEqual(['Sessions', 'Board: manager and lanes', 'divider', 'PA: oversight of every team']);
 });

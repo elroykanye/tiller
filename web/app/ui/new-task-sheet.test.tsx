@@ -13,6 +13,7 @@ import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
+import { pickModel } from './test-pick';
 
 const teams = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'sonnet' }] };
 const open = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -36,10 +37,10 @@ describe('the team New task sheet (plan 3.10, frame only)', () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand: vi.fn(), onStartTask: vi.fn(), chatModes: true }} />);
     const sheet = await open(user);
-    expect(within(sheet).getByRole('combobox', { name: 'Model' })).toBeInTheDocument();
+    expect(within(sheet).getByRole('button', { name: /^Model:/ })).toBeInTheDocument();
     expect(within(sheet).getByRole('radiogroup', { name: 'Permissions' })).toBeInTheDocument();
     await user.click(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` }));
-    expect(within(sheet).queryByRole('combobox', { name: 'Model' })).toBeNull();
+    expect(within(sheet).queryByRole('button', { name: /^Model:/ })).toBeNull();
     expect(within(sheet).queryByRole('radiogroup', { name: 'Permissions' })).toBeNull();
   });
 
@@ -48,7 +49,7 @@ describe('the team New task sheet (plan 3.10, frame only)', () => {
     const onStartTask = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand: vi.fn(), onStartTask, chatModes: true }} />);
     const sheet = await open(user);
-    await user.selectOptions(within(sheet).getByRole('combobox', { name: 'Model' }), 'claude-code-cli/sonnet');
+    pickModel('sonnet', 'Claude', sheet);
     await user.click(within(sheet).getByRole('radio', { name: 'Plan' }));
     await user.type(within(sheet).getByLabelText('What should the agent do?'), 'Fix the restore{Control>}{Enter}{/Control}');
     expect(onStartTask).toHaveBeenCalledWith('Fix the restore', 'Claude', 'plan_first', 'sonnet');

@@ -80,6 +80,18 @@ body { margin: 0; }
 .c-nt-l > textarea { /* prototype .nt-l textarea: 150px, 14px/1.5, 12px padding */ height: 150px; resize: none; font-size: 14px; line-height: 1.5; padding: 12px; }
 .c-nt-r { /* prototype .nt-r */ display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; min-width: 0; }
 .c-sheet-nt > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
+.c-scrim:has(> .c-sheet > .c-add-project) { /* Add project sits in the middle of the window like the app's other dialogs (sweep D2). */ place-items: center; padding-top: 0; }
+.c-add-project .c-label { margin: 14px 0 4px; }
+.c-add-project .c-label:first-child { margin-top: 0; }
+.c-add-project .c-hint { /* The note under a capitalised label, in plain case. */ display: block; margin: -2px 0 6px; font: 400 12px/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--ink-3); }
+.c-add-project .c-crow { /* Browse stays beside the folder field. */ flex-wrap: nowrap; gap: 8px; }
+.c-add-project .c-crow > .c-field { flex: 1; min-width: 0; }
+.calm .mantine-Button-root[data-variant='filled']:disabled {
+  /* A filled button that cannot be pressed yet still reads as a button (sweep H8, D2): an outline on the surface, not grey text. */
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-3); opacity: 1;
+}
+.c-needs-pop { /* Needs you, under the bell (sweep M4). */ max-height: 70vh; overflow: auto; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 12px; }
+.c-needs-pop > .c-title { margin: 0 0 8px; }
 .c-sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .c-title { margin: 0; font: 600 17px var(--sans); }
 .c-sheet-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
@@ -129,6 +141,13 @@ body { margin: 0; }
 .c-tool { /* prototype .tool: 13px ink-2, a 20px icon tile, the figure on the right. */ display: flex; align-items: center; gap: 9px; min-height: 24px; color: var(--ink-2); font-size: 13px; }
 .c-tool b { font-weight: 600; color: var(--ink); }
 .c-tool code, .c-cmd { font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+/* A Pi session's page (sweep B13): its tabs are the app's tab strip, its title one size with the other pages, and the task
+   it was given a full-width card with its label above, not a cramped two-column bubble. */
+.c-session-tabs { margin: -6px 0 14px; padding: 0; }
+.c-session-title { margin: 0; font: 600 17px/1.35 var(--sans); }
+.c-session-task { align-self: stretch; max-width: none; display: block; white-space: normal; }
+.c-session-task > b { display: block; margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+.c-session-task > p { margin: 0 0 4px; }
 .c-tool-ic { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 6px; background: var(--surface); color: var(--ink-3); }
 .c-tool-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-tool-rt { margin-left: auto; flex: none; font-size: 11.5px; color: var(--ink-3); }
@@ -339,10 +358,26 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home .c-cbox > .c-crow { /* At 900 the folder, subscription and mode choices wrap; Start chat stays inside the pane. */ flex-wrap: wrap; row-gap: 6px; }
 .c-home-box textarea:disabled { cursor: not-allowed; }
 .c-home-note { margin: 8px 2px 0; }
-.c-home .c-model-chip { /* A native select is as wide as its longest model name; capped so folder, model, mode and Start chat share one row of the 760px composer (preview 3245ba7 wrapped Start chat). */ max-width: 180px; }
+.c-home .c-model-chip { /* Capped so folder, model, mode and Start chat share one row of the 760px composer (preview 3245ba7 wrapped Start chat). */ max-width: 180px; }
 .c-model-pick { /* inline like the prototype's model chip, never the whole composer row (native 8344cf4 frame 090) */ width: auto; max-width: 280px; }
+.c-home-link { /* "Open project files": a plain link on the Run options line, flush with it (sweep H1). */
+  padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--teal); cursor: pointer; }
+.c-home-link:hover { text-decoration: underline; }
+.c-home-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 3px; }
 .c-home-run { /* Run options (plan 3.10, solo part): one collapsed line under the composer */ margin: 8px 2px 0; }
 .c-home-run > summary { cursor: pointer; width: max-content; }
+/* Every disclosure opens with a drawn chevron that turns when open, never the browser's text triangle (sweep H1, P2, S14:
+   "▶ Run options", "▶ Every team"). Summaries drawn as buttons, or with their own chevron icon, keep their face. */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details:not(.c-code-browse):not(.c-inb-tf) > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+details:not(.c-code-browse):not(.c-inb-tf) > summary::before { content: ''; flex: none; width: 12px; height: 12px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / 12px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / 12px no-repeat;
+  transition: transform .15s ease; }
+details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: rotate(90deg); }
+/* A menu's divider (TeamMenu '-'): a hairline across the list, so "Add project…" sits apart from the projects (sweep M3). */
+.c-palette-list > li[role='separator'] { list-style: none; height: 1px; margin: 4px 6px; padding: 0; background: var(--line); }
 .c-home-run-body { /* prototype .nt-r: the .fld groups */ display: flex; flex-direction: column; gap: 12px; padding: 10px 0 2px; }
 .c-home-run-body .c-fld { margin: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .c-home-run-body .c-fld > small { /* prototype .fld>small */ font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
@@ -359,6 +394,21 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home-row:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
 .c-home-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-home-row .c-meta { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-row2 { /* A list row as the sidebar draws a task (sweep H2, SE1): the title with its state symbol, the details under it. */
+  display: grid; gap: 1px; width: 100%; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font: 400 13px/1.4 var(--sans); text-align: left; cursor: pointer; }
+.c-row2:hover { background: var(--surface); }
+.c-row2:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.c-row2-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-row2-meta { padding-left: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-sessions { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.c-sessions-find > input { flex: 1; min-width: 0; }
+.c-sessions-h { margin-top: 14px; }
+.c-sessions-ask { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: start; }
+.c-sessions-msg, .c-sessions-send { grid-column: 1 / -1; }
+.c-sessions-send { justify-content: flex-end; }
+.c-sessions .c-fld { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.c-sessions .c-fld > small:first-child { color: var(--ink-2); font-size: 12px; }
+.c-sessions .c-fld .c-field { width: 100%; }
 .c-seg[aria-disabled="true"] { opacity: 0.55; }
 .c-seg[aria-disabled="true"] .c-seg-opt { cursor: not-allowed; }
 .calm .mantine-Button-root[data-block] { /* fullWidth (the sidebar New chat) spans its column: max-content above is for action buttons only. */ max-width: none; }
@@ -417,6 +467,10 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-desk .c-desk-row > textarea { align-self: start; }
 .c-desk .c-desk-claim { /* A claim is a sentence: it wraps over two lines instead of scrolling out of a one-line field at 900px (Manager, frame 299). */ resize: vertical; min-height: 0; }
 .c-desk .c-crow { align-items: center; }
+.c-desk h1 { /* Both desks title and section alike (sweep D5). */ font: 600 20px/1.3 var(--sans); margin: 0; }
+.c-desk h2 { font: 600 15px/1.35 var(--sans); margin: 8px 0 4px; }
+.c-desk h3, .c-desk h4 { font: 600 13.5px/1.4 var(--sans); margin: 6px 0 2px; }
+.c-desk section { display: flex; flex-direction: column; gap: 10px; }
 .c-desk .c-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .c-preview { /* The Preview panel (prototype panel-preview): the address, the page in a framed box, then the reasons. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
 .c-preview-bar { /* The address and Show; in the narrow panel (rail names shown) Show drops under the address rather than squeezing it. */ display: flex; flex-wrap: wrap; gap: 6px; }
@@ -444,6 +498,11 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
   /* The PA conversation (row 4): newest at the bottom, scrolled within the page. */
   display: flex; flex-direction: column; gap: 10px; max-height: 40vh; overflow: auto; margin: 12px 0;
 }
+.c-pa-msg.c-pa-you {
+  /* Your rows are the right-hand bubble of a task's Conversation (sweep P1); PA's replies stay plain text. */
+  align-self: flex-end; max-width: 85%; background: var(--land); border-radius: 12px; padding: 7px 12px;
+}
+.c-pa-msg.c-pa-you p { margin: 0; }
 .c-pa-msg p {
   /* Keeps PA's line breaks, and breaks a long unbroken path or link inside the panel instead of running past it. */
   margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -467,6 +526,10 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-model-chip:hover { background: var(--sunk); }
 .c-model-chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--teal-soft); }
 .c-model-chip:disabled { color: var(--ink-3); cursor: not-allowed; }
+.c-choice { /* A themed choice menu's button (choice-menu.tsx): its words give way with an ellipsis, the chevron stays. */ min-width: 0; max-width: 100%; font-weight: 400; }
+.c-choice .mantine-Button-inner, .c-choice .mantine-Button-label { min-width: 0; }
+.c-choice-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-choice.c-model-chip { height: 24px; padding: 0 8px; background: var(--surface); color: var(--ink-2); border: 1px solid transparent; border-radius: 7px; }
 .c-conn-board-col {
   /* One Jira status category on the ticket board (row 6). */
   margin-top: 12px;

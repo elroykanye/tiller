@@ -1,5 +1,5 @@
 // The sidebar's team block, always visible under the task groups (prototype.html teamSide()): the team's name with
-// Open board / Close board, a row for decisions waiting on you, one row per lane with its state and model, and Add lane.
+// a Board toggle, a row for decisions waiting on you, one row per lane with its state and model, and Add lane.
 // With no team yet it offers to set one up. Every value is read from the engine snapshot; nothing is made up.
 import { UnstyledButton } from '@mantine/core';
 import { Plus } from 'lucide-react';
@@ -35,7 +35,8 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
     <section className={classes.group} aria-labelledby="c-side-team">
       <h2 id="c-side-team" className={classes.groupLabel}>
         <span className={classes.groupName}>Team · {team.name}</span>
-        <UnstyledButton className={classes.groupLink} aria-pressed={onBoard} onClick={onToggleBoard}>{onBoard ? 'Close board' : 'Open board'}</UnstyledButton>
+        {/* One toggle that shows when pressed (sweep B14: "Open board" and "Close board" swapped in the same spot). */}
+        <UnstyledButton className={classes.groupLink} aria-label="Team board" aria-pressed={onBoard} onClick={onToggleBoard}>Board</UnstyledButton>
       </h2>
       {decisions > 0 && (
         <UnstyledButton className={classes.task} onClick={onOpenNeeds}>

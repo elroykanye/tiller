@@ -127,7 +127,8 @@ describe('the Calm frame', () => {
     const { user } = setup();
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
     await user.click(within(strip).getByRole('button', { name: 'Terminal' }));
-    expect(within(strip).getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
+    // The rail moves beside the panel once it opens, so it is found again.
+    expect(within(screen.getByRole('toolbar', { name: 'Panels' })).getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('complementary', { name: 'Side panel' })).toHaveTextContent('Terminal');
   });
 
@@ -136,9 +137,9 @@ describe('the Calm frame', () => {
     const strip = screen.getByRole('toolbar', { name: 'Panels' });
     expect(within(strip).getAllByRole('button').filter((b) => b.hasAttribute('data-panel')).map((b) => b.getAttribute('aria-label')))
       .toEqual(['Files', 'Search', 'Changes', 'Comments', 'History', 'Terminal', 'Context', 'Usage', 'Preview', 'Records']);
-    const side = screen.getByRole('complementary', { name: 'Side panel' });
     for (const name of ['Files', 'Search', 'Terminal']) {
-      await user.click(within(strip).getByRole('button', { name }));
+      await user.click(within(screen.getByRole('toolbar', { name: 'Panels' })).getByRole('button', { name }));
+      const side = screen.getByRole('complementary', { name: 'Side panel' });
       expect(within(side).getByRole('heading', { name })).toBeInTheDocument();
       expect(side).toHaveTextContent('Add a project first.');
     }

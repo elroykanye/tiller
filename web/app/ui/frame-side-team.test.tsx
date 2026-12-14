@@ -29,9 +29,13 @@ describe('the team block in the sidebar', () => {
   it('opens and closes the board from the block', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} />);
-    await user.click(within(block()).getByRole('button', { name: 'Open board' }));
+    // Sweep B14: the link read "Open board" or "Close board" in the same spot; it is one Board toggle that shows when pressed.
+    const toggle = within(block()).getByRole('button', { name: 'Team board' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await user.click(toggle);
     expect(within(screen.getByRole('main')).getByRole('region', { name: 'Lane Platform' })).toBeInTheDocument();
-    await user.click(within(block()).getByRole('button', { name: 'Close board' }));
+    expect(within(block()).getByRole('button', { name: 'Team board' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(block()).getByRole('button', { name: 'Team board' }));
     expect(within(screen.getByRole('main')).queryByRole('region', { name: 'Lane Platform' })).not.toBeInTheDocument();
   });
 
@@ -80,7 +84,7 @@ describe('the board and the side panel', () => {
     await user.click(screen.getByRole('button', { name: 'Spend today $1.20' }));
     const side = () => screen.getByRole('complementary', { name: 'Side panel' });
     expect(side().querySelector('h2')).toHaveTextContent('Usage');
-    await user.click(within(block()).getByRole('button', { name: /Open board/ }));
+    await user.click(within(block()).getByRole('button', { name: 'Team board' }));
     expect(side().querySelector('h2')).toBeNull();
   });
 });

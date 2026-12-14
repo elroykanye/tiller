@@ -222,8 +222,12 @@ describe('the side panel drawer in a narrow window', () => {
     render(<CalmFrame opensOn="task" workspace={ws} projects={{ list: [{ id: 'p1', name: 'p' }], current: 'p1', pick: () => {}, added: () => {} }} />);
     await user.click(within(rail()).getByRole('button', { name: 'Usage' }));
     expect(drawer()).not.toBeNull();
-    await user.click(screen.getByRole('button', { name: /^New chat/ }));
+    // Below 1000px the task list is behind the title bar's Task list button (sweep N1): that one click closes the drawer
+    // and opens the list.
+    await user.click(screen.getByRole('button', { name: 'Task list' }));
     expect(drawer()).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Tasks' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^New chat/ }));
     expect(await screen.findByRole('textbox', { name: 'Start a chat' })).toHaveFocus();
     setWidth(1360);
   });
@@ -250,5 +254,28 @@ describe('Records in the rail (row 5)', () => {
     render(<CalmFrame opensOn="task" workspace={ws} projects={{ list: [{ id: 'p1', name: 'tiller' }], current: 'p1', pick: () => {}, added: () => {} }} />);
     await userEvent.click(within(rail()).getByRole('button', { name: 'Records' }));
     expect(within(side()).getByRole('region', { name: 'Records' })).toBeInTheDocument();
+  });
+});
+
+// Sweep N1: the task list kept about 370px of a 900px window. Below 1000px it folds away; the title bar's Task list button
+// lays it over the window, and picking a task or pressing it again closes it.
+describe('the task list in a narrow window', () => {
+  const setWidth = (w: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: w }); window.dispatchEvent(new Event('resize')); };
+  it('folds away below 1000px and opens as a drawer from the title bar', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    expect(screen.queryByRole('navigation', { name: 'Tasks' })).toBeNull();
+    expect(screen.queryByRole('separator', { name: 'Resize the task list' })).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'Task list' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const nav = screen.getByRole('navigation', { name: 'Tasks' });
+    await user.click(within(nav).getAllByRole('button').find((b) => b.hasAttribute('data-task'))!);
+    expect(screen.queryByRole('navigation', { name: 'Tasks' })).toBeNull();
+    act(() => setWidth(1360));
+    expect(screen.getByRole('navigation', { name: 'Tasks' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Task list' })).toBeNull();
   });
 });

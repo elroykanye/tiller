@@ -1,6 +1,6 @@
 // Step 4 fold-ins (Manager on f2193c1): the task header shows the real chips (lane·model, branch, permission, +/−) and
 // omits any that are unknown; the Changes tab counts files once the session is read; the side panel says why it is
-// empty; the sidebar footer counts running and all tasks with the Pi version; the status bar carries only real values.
+// empty; the sidebar footer counts all tasks with the Pi version; the status bar carries only real values.
 import { afterEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
@@ -90,10 +90,11 @@ describe('the Changes tab count and the side panel reason', () => {
 });
 
 describe('the sidebar footer', () => {
-  it('counts running and all tasks, with the Pi version on the right', () => {
+  it('counts all tasks, with the Pi version on the right; the running count is the status bar\'s alone (sweep H7)', () => {
     render(<CalmFrame opensOn="task" workspace={ws} piVersion="0.74.0" />);
     const foot = within(nav()).getByRole('note', { name: 'Task totals' });
-    expect(foot).toHaveTextContent('1 running · 3 tasks');
+    expect(foot).toHaveTextContent('3 tasks');
+    expect(foot).not.toHaveTextContent('running');
     expect(foot).toHaveTextContent('Pi 0.74.0');
   });
 

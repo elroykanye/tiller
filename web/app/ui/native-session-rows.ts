@@ -57,3 +57,52 @@ export function sessionRows(entries: NativeEntry[]): SessionRow[] {
   }
   return rows;
 }
+
+/** What a tool did, and what it could not do, in words (sweep B13: bare tool names in mono read as a log). */
+const TOOL_WORDS: Record<string, [string, string]> = {
+  read: ['Read', 'Could not read'], write: ['Wrote', 'Could not write'], edit: ['Edited', 'Could not edit'],
+  bash: ['Ran a command', 'Could not run a command'], ls: ['Listed', 'Could not list'], find: ['Searched for files', 'Could not search for files'],
+  grep: ['Searched the text', 'Could not search the text'], git_inspect: ['Checked Git', 'Could not check Git'],
+  project_roots: ['Listed the project folders', 'Could not list the project folders'], team_status: ['Checked the team', 'Could not check the team'],
+  team_handover: ['Read the handover', 'Could not read the handover'], team_finish: ['Reported the result', 'Could not report the result'],
+  team_decide: ['Asked for a decision', 'Could not ask for a decision'], error: ['Error', 'Error'],
+};
+export function toolWords(tool: string, failed: boolean): string {
+  const known = TOOL_WORDS[tool];
+  if (known) return known[failed ? 1 : 0];
+  const words = tool.replaceAll('_', ' ');
+  const name = words.charAt(0).toUpperCase() + words.slice(1);
+  return failed ? `${name} failed` : name;
+}
+
+/** An error in words: a reason wrapped in its error type (`Forbidden("…")`) is shown as the reason alone. */
+export function plainError(text: string): string {
+  return text.replace(/\b[A-Z][A-Za-z]*\("((?:[^"\\]|\\.)*)"\)/g, (_, inner: string) => inner.charAt(0).toLowerCase() + inner.slice(1));
+}
+
+const segments = (path: string) => path.replace(/\/+$/, '').split('/').filter(Boolean);
+
+/** The folder a session works in, read from its tool paths: the folder most of them are in (at least two), or else their
+ *  shared folder when it is deeper than a home folder. Null when the paths do not say. */
+export function sessionRoot(paths: string[]): string | null {
+  const absolute = paths.filter((p) => p.startsWith('/')).map((p) => p.replace(/\/+$/, ''));
+  if (absolute.length < 2) return null;
+  let best: { root: string; count: number } | null = null;
+  for (const root of new Set(absolute)) {
+    const count = absolute.filter((p) => p === root || p.startsWith(`${root}/`)).length;
+    if (count >= 2 && (!best || count > best.count || (count === best.count && root.length > best.root.length))) best = { root, count };
+  }
+  if (best) return best.root;
+  const prefix: string[] = [];
+  for (const [i, s] of segments(absolute[0]).entries()) { if (absolute.some((p) => segments(p)[i] !== s)) break; prefix.push(s); }
+  return prefix.length >= 3 ? `/${prefix.join('/')}` : null;
+}
+
+/** A path as a person reads it: inside the session's folder, relative to it; in a home folder, from ~. */
+export function shortPath(path: string, root: string | null): string {
+  const clean = path.replace(/\/+$/, '');
+  if (root && clean === root) return 'the project folder';
+  if (root && clean.startsWith(`${root}/`)) return clean.slice(root.length + 1);
+  const home = clean.match(/^\/home\/[^/]+\/(.*)$/);
+  return home ? `~/${home[1]}` : path;
+}

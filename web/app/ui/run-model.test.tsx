@@ -10,6 +10,7 @@ import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
 import type { Model } from '../../lib/teams-api';
+import { modelButton, modelGroups, pickModel } from './test-pick';
 
 const both: Model[] = [{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'openai-codex', id: 'gpt-5.1' }, { provider: 'claude-code-cli', id: 'sonnet' }];
 const team = (models: Model[], modelsProblem: string | null = null) => ({ teams: [], templates: mockSnapshot.templates, models, modelsProblem });
@@ -19,19 +20,18 @@ const options = () => screen.getByRole('group', { name: 'Run options' });
 describe('the model comes from Pi', () => {
   it('lists Pi\'s models grouped by Pi\'s provider names, each with Pi\'s default first', () => {
     render(<CalmFrame workspace={sampleWorkspace} team={team(both)} routes={{ onStartTask: vi.fn() }} />);
-    const pick = screen.getByRole('combobox', { name: 'Model' });
-    const groups = [...pick.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
-    expect(groups).toEqual([
-      ['openai-codex', ['Pi default (openai-codex)', 'gpt-5-codex', 'gpt-5.1']],
-      ['claude-code-cli', ['Pi default (claude-code-cli)', 'sonnet']],
+    // Sweep M1/S10: a themed menu with the providers' own names, not a native select of raw provider ids.
+    expect(document.querySelector('select')).toBeNull();
+    expect(modelGroups()).toEqual([
+      ['ChatGPT', ['Pi default', 'gpt-5-codex', 'gpt-5.1']],
+      ['Claude', ['Pi default', 'sonnet']],
     ]);
+    expect(modelButton()).toHaveAccessibleName('Model: ChatGPT · Pi default');
   });
 
   it('labels each model with Pi\'s own name for it, and with its id where Pi gives none', () => {
     render(<CalmFrame workspace={sampleWorkspace} team={{ ...team(both), modelNames: { 'openai-codex/gpt-5.1': 'GPT-5.1' } }} routes={{ onStartTask: vi.fn() }} />);
-    const options = [...screen.getByRole('combobox', { name: 'Model' }).querySelectorAll('option')].map((o) => [o.value, o.textContent]);
-    expect(options).toEqual([['openai-codex/', 'Pi default (openai-codex)'], ['openai-codex/gpt-5-codex', 'gpt-5-codex'], ['openai-codex/gpt-5.1', 'GPT-5.1'],
-      ['claude-code-cli/', 'Pi default (claude-code-cli)'], ['claude-code-cli/sonnet', 'sonnet']]);
+    expect(modelGroups()).toEqual([['ChatGPT', ['Pi default', 'gpt-5-codex', 'GPT-5.1']], ['Claude', ['Pi default', 'sonnet']]]);
   });
 
   it('Enter starts on the first provider\'s Pi default: the family only, no model id', async () => {
@@ -46,7 +46,7 @@ describe('the model comes from Pi', () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={team(both)} routes={{ onStartTask, chatModes: true }} />);
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Model' }), 'claude-code-cli/sonnet');
+    pickModel('sonnet', 'Claude');
     await user.type(box(), 'Fix it{Enter}');
     expect(onStartTask).toHaveBeenCalledWith('Fix it', 'Claude', 'allow_all', 'sonnet');
   });
@@ -55,7 +55,7 @@ describe('the model comes from Pi', () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={team([{ provider: 'claude-code-cli', id: 'sonnet' }])} routes={{ onStartTask }} />);
-    expect([...screen.getByRole('combobox', { name: 'Model' }).querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['claude-code-cli']);
+    expect(modelGroups().map(([g]) => g)).toEqual(['Claude']);
     await user.type(box(), 'Compare');
     await user.click(within(options()).getByText('Run options'));
     const two = within(options()).getByRole('button', { name: 'Run on two models' });
@@ -82,7 +82,7 @@ describe('the model comes from Pi', () => {
     const problem = 'Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.';
     render(<CalmFrame workspace={sampleWorkspace} team={team(both.slice(0, 2), problem)} routes={{ onStartTask }} />);
     expect(screen.getByText(problem)).toBeInTheDocument();
-    expect([...screen.getByRole('combobox', { name: 'Model' }).querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['openai-codex']);
+    expect(modelGroups().map(([g]) => g)).toEqual(['ChatGPT']);
     await user.type(box(), 'Fix it{Enter}');
     expect(onStartTask).toHaveBeenCalledWith('Fix it', 'GPT');
   });
@@ -91,7 +91,7 @@ describe('the model comes from Pi', () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={team([], 'Pi did not report any available models.')} routes={{ onStartTask }} />);
-    expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull();
     expect(screen.getByText(/Pi did not report any available models\./)).toBeInTheDocument();
     await user.type(box(), 'Fix it{Enter}');
     expect(onStartTask).not.toHaveBeenCalled();

@@ -86,6 +86,8 @@ describe('PA in the frame', () => {
   // PA stays closed: the task's side panel shows what it showed before PA.
   it('stays closed after it was closed on the board, and the task’s side panel shows its own panel again', async () => {
     const { user } = setup();
+    // The chats home opens without a side panel (sweep H5), so a task is opened first.
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button').find((b) => b.hasAttribute('data-task'))!);
     const before = within(side()).getByRole('heading', { level: 2 }).textContent;
     await user.click(screen.getByRole('button', { name: 'Board: manager and lanes' }));
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));

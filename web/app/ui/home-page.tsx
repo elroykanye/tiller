@@ -15,6 +15,15 @@ async function readStateProjects(): Promise<Project[]> {
   return ((await reply.json()) as Workspace).projects ?? [];
 }
 
+/** A folder the engine made for a lane (crates/server/src/project.rs agent_worktree), not a project the person added. */
+const LANE_WORKTREE = /(^|\/)tiller-worktree-[^/]+\/?$/;
+
+/** The projects the project menu offers: not archived, and not a lane's own worktree unless it is the one open now (sweep
+ *  M2/D1: "pi-workbench-int · Build" read as a project to switch to). */
+export function menuProjects(projects: Project[], current: string | null): { id: string; name: string }[] {
+  return projects.filter((p) => !p.archived && (p.id === current || !LANE_WORKTREE.test(p.root))).map((p) => ({ id: p.id, name: p.name }));
+}
+
 const NO_PROJECT = { sample: false, project: '', tasks: [], spendToday: '' };
 
 function remember(id: string) {
@@ -38,7 +47,7 @@ export function CalmHome({ readProjects = readStateProjects, search, selection, 
   const choice = useMemo<ProjectChoice | undefined>(() => {
     if (!read || 'error' in read) return undefined;
     return {
-      list: read.projects.filter((p) => !p.archived).map((p) => ({ id: p.id, name: p.name })),
+      list: menuProjects(read.projects, read.project),
       current: read.project,
       pick: (id) => { remember(id); setRead({ ...read, project: id }); },
       added: (id) => { remember(id); load(id); },

@@ -21,10 +21,12 @@
   border-radius: 8px; border: 1px solid var(--line); background: var(--ground); color: var(--ink-3); font-size: 13px; line-height: 1.55;
 }
 .searchLabel { flex: 1; text-align: left; }
+/* The search box's short label for a narrow window; "Ask before edits" stays in the narrow status bar too (sweep N4). */
+.searchShort { display: none; }
 .needsCount { color: var(--orange); margin-left: 4px; }
 .tbLabel { white-space: nowrap; font-size: 12.5px; }
 
-.workspace { display: flex; min-height: 0; }
+.workspace { display: flex; min-height: 0; position: relative; }
 .panes { flex: 1; min-width: 0; }
 .divider { width: 1px; background: var(--line); outline: none; }
 .dividerSide { /* prototype .side's border-right sits inside its 268px: overlap the sidebar's last px. */ margin-left: -1px; position: relative; z-index: 1; }
@@ -52,9 +54,10 @@
 .pm > span:first-child { color: var(--moss); }
 .taskNoteText { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The sidebar's team block (prototype .gh, .ghl, .ls): heading with Open board, lane rows with a quiet state word. */
-.groupName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.groupLink { font-size: 11.5px; text-transform: none; letter-spacing: 0; color: var(--teal); padding: 2px 6px; border-radius: 6px; }
+.groupName { /* The team's whole name, on a second line if it must (sweep H4: "TEAM · BUILDER AN…"). */ flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.groupLink { flex: none; align-self: flex-start; font-size: 11.5px; text-transform: none; letter-spacing: 0; color: var(--teal); padding: 2px 6px; border-radius: 6px; }
 .groupLink:hover { background: var(--teal-soft); }
+.groupLink[aria-pressed='true'] { background: var(--teal-soft); font-weight: 600; }
 .laneState { /* prototype .lrow em.ls: 11px 600, waiting in orange, running in ink. */ margin-left: auto; padding-left: 8px; font-weight: 600; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 .laneState[data-state='waiting'] { color: var(--orange); }
 .laneState[data-state='running'] { color: var(--ink); }
@@ -124,7 +127,8 @@
 
 /* A narrow window (the tour's 900px pass): the title bar keeps its icons and the status bar its counts, so nothing is cut. */
 @media (max-width: 1180px) {
-  .tbLabel, .searchLabel, .statusLow { display: none; }
+  .tbLabel, .searchLabel { display: none; }
+  .searchShort { display: inline; flex: 1; text-align: left; }
   .search { width: auto; }
 }
 
@@ -134,3 +138,13 @@
   background: var(--surface); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-float); }
 .scrim { /* A light scrim over the task pane the drawer covers (run 6 frame 201), not the sidebar (run 7 step 211). */
   position: absolute; inset: 0; z-index: 19; background: rgba(0, 0, 0, .12); }
+
+.tbSep { /* Between the main-pane views (Sessions, Board) and PA's side panel (sweep SE5). */
+  align-self: center; width: 1px; height: 16px; margin: 0 4px; background: var(--line-strong);
+}
+
+.leftDrawer { /* Below 1000px the task list lies over the window from the left (sweep N1). */
+  position: absolute; top: 0; bottom: 0; left: 0; width: min(300px, calc(100vw - 80px)); z-index: 30; display: flex;
+  border-right: 1px solid var(--line-strong); box-shadow: var(--shadow-float); }
+.leftDrawer > .side { flex: 1; min-width: 0; }
+.leftScrim { position: absolute; inset: 0; z-index: 29; background: rgba(0, 0, 0, .12); }

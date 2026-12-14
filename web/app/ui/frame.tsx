@@ -5,9 +5,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, NotebookText, Sparkles,
-  PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
+  PanelLeft, PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
-import { ActionIcon, Badge, Box, Button, Group, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Badge, Box, Button, Group, Popover, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
 import { EmptyState } from './layout-parts';
@@ -17,7 +17,7 @@ import { ChatView, type LiveReply } from './chat';
 import { ChatDraftProvider, useChatDrafts } from './chat-drafts';
 import type { Command, EditPrompt, Model, Team, Template } from '../../lib/teams-api';
 import { TeamBoard, type EditAnswerLabel } from './board';
-import { inboxWho, nextLaneSpec, retryTaskCommand, retryTaskLabel, retryTaskReason, teamDecisions, teamManagerState, type Decision } from './team-model';
+import { inboxWho, laneDisplayState, MANAGER_LABEL, nextLaneSpec, retryTaskCommand, retryTaskLabel, retryTaskReason, STATE_LABEL, teamDecisions, teamManagerState, type Decision } from './team-model';
 import { DecisionCard } from './decision-card';
 import type { InboxItem } from '../../lib/teams-api';
 import { SideTeam } from './side-team';
@@ -114,6 +114,11 @@ function groupTasks(tasks: CalmTask[], by: Grouping, projectName: (id: string) =
   const order: string[] = [];
   for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
   return order.map((k) => ({ key: k, label: label(k), tasks: tasks.filter((t) => key(t) === k) }));
+}
+
+/** A note without the word its status group already says ("Solo · Blocked" under Blocked reads "Solo"; sweep H3). */
+function withoutWord(note: string, group: string): string {
+  return note.split(' · ').filter((part) => part.trim().toLowerCase() !== group.toLowerCase()).join(' · ');
 }
 
 /** The Ctrl K groups, in the prototype palette's order (prototype.html palette()). */
@@ -251,6 +256,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const [taskPanel, setTaskPanel] = useState(true);
   // Below 1000px open panels are drawers. Keep PA open so switching layouts does not interrupt its conversation.
   const [narrow, setNarrow] = useState(false);
+  // The task list as a drawer below 1000px (sweep N1); it closes when the window widens or a task is picked.
+  const [tasksDrawer, setTasksDrawer] = useState(false);
+  useEffect(() => { if (!narrow) setTasksDrawer(false); }, [narrow]);
   const wasNarrow = useRef(false);
   useEffect(() => {
     const fold = () => {
@@ -298,6 +306,8 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // Opening the board brings the team block (TEAM · name, Close board) back into view: a task clicked lower down leaves the list scrolled past it.
   useEffect(() => { if (mainMode === 'board' && sideViewport.current) sideViewport.current.scrollTop = 0; }, [mainMode]);
   const [sessionVisited, setSessionVisited] = useState(false);
+  // Bumped when the header's Sessions button opens the workspace, so it shows the directory (sweep K3).
+  const [sessionsHome, setSessionsHome] = useState(0);
   const [sessionOpen, setSessionOpen] = useState<{ id: string; project: string; title: string; nonce: number } | null>(null);
   const [reviewComments, setReviewComments] = useState<Record<string, ReviewComment[]>>({});
   const [commentStoreReady, setCommentStoreReady] = useState(false);
@@ -492,6 +502,12 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     else { setTeamId(d.teamId); setLaneId(null); setMainMode('board'); }
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
+  // What each lane's and manager's session is doing on the board, by "project:session" (sweep B13: a stopped lane's
+  // session read "idle", Pi's own word for a session with no turn running).
+  const sessionStates = useMemo(() => Object.fromEntries((team?.teams ?? []).flatMap((t) => [
+    ...t.lanes.flatMap((l) => l.session ? [[`${l.session.projectId ?? t.projectId}:${l.session.id}`, STATE_LABEL[laneDisplayState(l, t)]]] : []),
+    ...(t.manager ? [[`${t.manager.projectId ?? t.projectId}:${t.manager.id}`, MANAGER_LABEL[teamManagerState(t)]]] : []),
+  ])), [team]);
   const groups = useMemo(() => groupTasks(workspace.tasks, grouping, (id) => projects?.list.find((p) => p.id === id)?.name ?? null), [workspace.tasks, grouping, projects]);
   // A card's answer (edit, command, plan), from the chat or from Code's agent edit bar: with an engine route the card shows
   // the answer only once the engine accepted it.
@@ -656,24 +672,29 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   useEffect(() => { setCursor(0); }, [query, overlay]);
 
   const onBoard = mainMode === 'board' && team !== null;
-  const panelShown = onBoard ? boardPanel : taskPanel;
+  // The chats home opens without the default Changes panel, which has nothing to show there (sweep H5); a panel picked
+  // from the rail or the status bar still opens.
+  const [panelPicked, setPanelPicked] = useState(false);
+  const homeQuiet = mainMode === 'home' && !current && panel === 'changes' && !panelPicked;
+  const panelShown = onBoard ? boardPanel : taskPanel && !homeQuiet;
   const pickPanel = (key: PanelKey) => {
     chooseDesk('developer');
+    setPanelPicked(true);
     if (key === 'pa' && panel !== 'pa') beforePa.current = panel;
-    if (!onBoard) { if (taskPanel && panel === key) { setTaskPanel(false); leavePa(); return; } setPanel(key); setTaskPanel(true); return; }
+    if (!onBoard) { if (panelShown && panel === key) { setTaskPanel(false); leavePa(); return; } setPanel(key); setTaskPanel(true); return; }
     if (boardPanel && panel === key && !laneId) { setBoardPanel(false); leavePa(); return; }
     setPanel(key); setBoardPanel(true); setLaneId(null);
   };
   const panelLabel = panel === 'pa' ? 'PA' : PANELS.find((p) => p.key === panel)?.label ?? '';
   // Open a panel in the side, also on the board (a status-bar item or the command menu).
   // Opens the panel where you are: on a task its pick does not carry onto the board, which starts without a side panel.
-  const showPanel = (key: PanelKey) => { if (key === 'pa' && panel !== 'pa') beforePa.current = panel; setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
+  const showPanel = (key: PanelKey) => { setPanelPicked(true); if (key === 'pa' && panel !== 'pa') beforePa.current = panel; setPanel(key); if (onBoard) setBoardPanel(true); else setTaskPanel(true); setLaneId(null); };
   // Names beside the rail icons, remembered across restarts.
   const [railNames, setRailNames] = useLocalStorage<boolean>({ key: 'tiller.railNames', defaultValue: false, getInitialValueInEffect: false });
   const lanePanelShown = mainMode === 'board' && !!team && !!shownTeam && !!laneId && shownTeam.lanes.some((l) => l.id === laneId);
   const sideOpen = lanePanelShown || panelShown;
   // Pane sizes are kept per arrangement (with or without the side panel) and survive a restart.
-  const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: sideOpen && !narrow ? ['side', 'main', 'right'] : ['side', 'main'] });
+  const panes = useDefaultLayout({ id: 'tiller.panes', panelIds: narrow ? ['main'] : sideOpen ? ['side', 'main', 'right'] : ['side', 'main'] });
   // What the side panel shows: the lane panel on the board, else the picked panel.
   const sideContent = (<>
               {mainMode === 'board' && team && shownTeam && laneId && shownTeam.lanes.some((l) => l.id === laneId) ? (
@@ -745,6 +766,71 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     document.addEventListener('mousedown', onDown);
     return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown); };
   }, [drawerOpen, closeSide, panel]);
+  // The task list: a column of the panes, or below 1000px a drawer the title bar opens (sweep N1).
+  const sideNav = (
+        <nav className={classes.side} aria-label="Tasks">
+          <div className={classes.sideHead}>
+          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewChat()}
+            leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New chat</Button>
+          {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
+          <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
+            options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
+          </div>
+          <ScrollArea className={classes.sideList} type="scroll" scrollbars="y" scrollbarSize={6} viewportRef={sideViewport}>
+            {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
+            {/* The team block is the Developer desk's: Student and Researcher have no lanes (sweep D4, D5). */}
+            {team && desk === 'developer' && (
+              <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
+                onBoard={mainMode === 'board'} selectedLaneId={laneId}
+                onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
+                onOpenNeeds={() => setOverlay('needs')}
+                onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
+                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
+                onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
+            )}
+            {groups.map((g) => (
+              <section key={g.key} className={classes.group}>
+                <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
+                {g.tasks.map((t) => (
+                  <UnstyledButton key={t.id} data-task={t.id} className={classes.task} aria-current={t.id === current?.id ? 'true' : undefined}
+                    onClick={() => openTask(t.id)}>
+                    <span className={classes.taskTitle}><StateSymbol state={t.state} />{t.title}</span>
+                    <span className={classes.taskNote}>
+                      <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
+                      <span className={classes.taskNoteText}>{grouping === 'status' ? withoutWord(t.note, g.label) : t.note}</span>
+                      {(t.added || t.removed) ? <span className={classes.pm}><span>+{t.added ?? 0}</span> <span>−{t.removed ?? 0}</span></span> : null}
+                    </span>
+                  </UnstyledButton>
+                ))}
+              </section>
+            ))}
+          </ScrollArea>
+          <div className={classes.sideFoot} role="note" aria-label="Task totals">
+            {/* Running work is counted once, in the status bar (sweep H7). */}
+            <span>{workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</span>
+            {piVersion && <span>Pi {piVersion}</span>}
+          </div>
+        </nav>
+  );
+  // What Needs you lists, under the bell.
+  const needsBody = (<>
+          {needs > 0 ? (
+            <ul className="c-palette-list" aria-label="Waiting on you">
+              {cards.map((q) => (
+                <li key={q.key} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
+                  onAnswer={q.answer} onOpen={q.open} /></li>
+              ))}
+              {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`)).map((d) => (
+                <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
+                  <span>{d.title}</span><span className="c-meta">{workspace.tasks.find((t) => t.id === d.taskId)?.title ?? (team?.teams.find((t) => t.id === d.teamId)?.name ?? 'Team')}</span></button></li>
+              ))}
+              {waitingTasks.map((t) => (
+                <li key={t.id}><button type="button" className="c-palette-item" onClick={() => { setOverlay(null); openTask(t.id); }}>
+                  <span>{t.title}</span><span className="c-meta">{t.note}</span></button></li>
+              ))}
+            </ul>
+          ) : <p className="c-meta">Nothing needs you right now.</p>}
+  </>);
   // The icon rail; each hint is drawn in the page by Mantine, never as a native tooltip window.
   const rail = (
     <div className={classes.strip} role="toolbar" aria-label="Panels" aria-orientation="vertical" data-names={railNames ? 'true' : 'false'}>
@@ -775,82 +861,72 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     <Box className={`calm ${classes.frame}`} data-calm-root>
       <header className={classes.titlebar} role="banner">
         <div className={classes.tbLeft}>
+        {narrow && <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Task list" aria-expanded={tasksDrawer}
+          onClick={() => setTasksDrawer((o) => !o)}><PanelLeft size={16} aria-hidden="true" /></ActionIcon>}
         <Group gap={8} wrap="nowrap" className={classes.brand}><TillerMark size={20} />Tiller</Group>
         <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
           onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}
           leftSection={<Folder size={15} aria-hidden="true" />} rightSection={<ChevronDown size={14} aria-hidden="true" />}>{hasProject ? projectName : 'Choose project'}</Button>
         </div>
         <UnstyledButton className={classes.search} onClick={() => { setQuery(''); setOverlay('palette'); }}>
-          <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><Kbd>Ctrl K</Kbd>
+          <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><span className={classes.searchShort} aria-hidden="true">Search</span><Kbd>Ctrl K</Kbd>
         </UnstyledButton>
         <div className={classes.tbRight}>
         <WorkspaceSwitcher value={desk} onChange={chooseDesk} />
         <Group gap={4} wrap="nowrap">
-          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={paOpen} data-side-toggle onClick={() => pickPanel('pa')} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
-          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
+          <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Sessions" aria-pressed={mainMode === 'sessions'} onClick={() => { chooseDesk('developer'); setSessionVisited(true); if (mainMode !== 'sessions') setSessionsHome((n) => n + 1); setMainMode((mode) => mode === 'sessions' ? 'task' : 'sessions'); }} leftSection={<MessageSquare size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Sessions</span></Button>
           <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="Board: manager and lanes" aria-pressed={mainMode === 'board'} disabled={!team}
             aria-describedby={team ? undefined : 'c-board-why'} onClick={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
             leftSection={<Kanban size={15} aria-hidden="true" />}><span className={classes.tbLabel}>Board</span></Button>
           {!team && <Text id="c-board-why" size="xs" c="dimmed">No team yet</Text>}
+          {/* Sessions and Board switch the main pane, PA opens in the side panel: both can be lit at once, so a divider keeps
+              the two kinds apart (sweep SE5). */}
+          {client && <span role="separator" aria-orientation="vertical" className={classes.tbSep} />}
+          {client && <Button variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-label="PA: oversight of every team" aria-pressed={paOpen} data-side-toggle onClick={() => pickPanel('pa')} leftSection={<Sparkles size={15} aria-hidden="true" />}><span className={classes.tbLabel}>PA</span></Button>}
           {/* The day's team budget has one global place, the status bar (Manager, frame 120). */}
-          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" onClick={() => setOverlay('needs')}
-            w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
-            <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}
-          </ActionIcon>
-          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
-            {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-          </ActionIcon>
-          <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></ActionIcon>
+          {/* Needs you opens under the bell like the project chip's menu, not as a centred dialog (sweep M4); the bare icons
+              name themselves in an in-page hint (sweep H6). */}
+          <Popover opened={overlay === 'needs'} onChange={(open) => { if (!open) setOverlay(null); }} onClose={() => setOverlay((o) => (o === 'needs' ? null : o))}
+            position="bottom-end" width={420} shadow="md" trapFocus returnFocus>
+            <Popover.Target>
+              <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" aria-expanded={overlay === 'needs'}
+                onClick={() => setOverlay((o) => (o === 'needs' ? null : 'needs'))} w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
+                <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}
+              </ActionIcon>
+            </Popover.Target>
+            <Popover.Dropdown role="dialog" aria-labelledby="c-needs-title" className="c-needs-pop">
+              <h2 id="c-needs-title" className="c-title">Needs you</h2>
+              {needsBody}
+            </Popover.Dropdown>
+          </Popover>
+          <Tooltip label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} position="bottom">
+            <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'} onClick={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}>
+              {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+            </ActionIcon>
+          </Tooltip>
+          <Tooltip label="Settings · Ctrl ," position="bottom">
+            <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Settings (Ctrl ,)" onClick={() => openSettings()}><SlidersHorizontal size={15} aria-hidden="true" /></ActionIcon>
+          </Tooltip>
         </Group>
         </div>
       </header>
 
       <div className={classes.workspace}>
+        {narrow && tasksDrawer && <>
+          <div className={classes.leftScrim} aria-hidden="true" onMouseDown={() => setTasksDrawer(false)} />
+          <div className={classes.leftDrawer} data-tasks-drawer="true"
+            onClickCapture={(e) => { if ((e.target as HTMLElement).closest('[data-task]')) setTasksDrawer(false); }}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setTasksDrawer(false); } }}>{sideNav}</div>
+        </>}
         <PanelGroup orientation="horizontal" className={classes.panes} defaultLayout={panes.defaultLayout} onLayoutChanged={panes.onLayoutChanged}>
+        {/* Below 1000px the task list folds away so the task keeps the room; the title bar's Task list button lays it over
+            the window as a drawer (sweep N1). */}
+        {!narrow && <>
         <Panel id="side" defaultSize="268px" minSize="200px" maxSize="480px" groupResizeBehavior="preserve-pixel-size">
-        <nav className={classes.side} aria-label="Tasks">
-          <div className={classes.sideHead}>
-          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewChat()}
-            leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New chat</Button>
-          {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
-          <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
-            options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
-          </div>
-          <ScrollArea className={classes.sideList} type="scroll" scrollbars="y" scrollbarSize={6} viewportRef={sideViewport}>
-            {/* The team block comes first, above the task groups (prototype renderSide: teamSide() then the groups). */}
-            {team && (
-              <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
-                onBoard={mainMode === 'board'} selectedLaneId={laneId}
-                onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
-                onOpenNeeds={() => setOverlay('needs')}
-                onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
-                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
-                onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
-            )}
-            {groups.map((g) => (
-              <section key={g.key} className={classes.group}>
-                <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
-                {g.tasks.map((t) => (
-                  <UnstyledButton key={t.id} data-task={t.id} className={classes.task} aria-current={t.id === current?.id ? 'true' : undefined}
-                    onClick={() => openTask(t.id)}>
-                    <span className={classes.taskTitle}><StateSymbol state={t.state} />{t.title}</span>
-                    <span className={classes.taskNote}>
-                      <span data-state-word className="c-sr">{STATE_WORD[t.state]}</span>
-                      <span className={classes.taskNoteText}>{t.note}</span>
-                      {(t.added || t.removed) ? <span className={classes.pm}><span>+{t.added ?? 0}</span> <span>−{t.removed ?? 0}</span></span> : null}
-                    </span>
-                  </UnstyledButton>
-                ))}
-              </section>
-            ))}
-          </ScrollArea>
-          <div className={classes.sideFoot} role="note" aria-label="Task totals">
-            <span>{running} running · {workspace.tasks.length} {workspace.tasks.length === 1 ? 'task' : 'tasks'}</span>
-            {piVersion && <span>Pi {piVersion}</span>}
-          </div>
-        </nav>
+        {sideNav}
         </Panel>
         <Separator className={`${classes.divider} ${classes.dividerSide}`} aria-label="Resize the task list" />
+        </>}
         <Panel id="main" minSize="360px">
           <main className={classes.main}>
             {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
@@ -963,7 +1039,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             )}
             </>)}
           {sessionVisited && <div className={classes.body} hidden={desk !== 'developer' || mainMode !== 'sessions'}>
-            <SessionNavigator open={sessionOpen} active={desk === 'developer' && mainMode === 'sessions'} parkedManagers={team?.teams.flatMap((t) =>
+            <SessionNavigator open={sessionOpen} directory={sessionsHome} ownerStates={sessionStates} active={desk === 'developer' && mainMode === 'sessions'} parkedManagers={team?.teams.flatMap((t) =>
               t.manager && teamManagerState(t) === 'plan_stopped' ? [{ id: t.manager.id, project: t.manager.projectId ?? t.projectId }] : [])} />
           </div>}
           {codeVisited && (projectId || lastCodeProject) && <div className={classes.body} role="tabpanel" aria-label="Code" hidden={desk !== 'developer' || view !== 'code' || !projectId || mainMode === 'sessions' || (mainMode === 'board' && !!team)}>
@@ -999,7 +1075,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <span>Sample data</span>}
         {(notice || localNotice || draftNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice ?? draftNotice}</Text>}
-        {current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
+        {desk === 'developer' && current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> <span className={classes.branchName}>{current.branch}</span></UnstyledButton>}
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}
         {lineCounts && <UnstyledButton className={classes.statusItem} aria-label={`${counted(lineCounts.added + lineCounts.removed, 'line')} changed`} onClick={() => { setView('changes'); setMainMode('task'); }}>
@@ -1115,26 +1191,6 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         </Dialog>
       )}
 
-      {overlay === 'needs' && (
-        <Dialog label="Needs you" onClose={() => setOverlay(null)}>
-          {needs > 0 ? (
-            <ul className="c-palette-list" aria-label="Waiting on you">
-              {cards.map((q) => (
-                <li key={q.key} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
-                  onAnswer={q.answer} onOpen={q.open} /></li>
-              ))}
-              {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`)).map((d) => (
-                <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
-                  <span>{d.title}</span><span className="c-meta">{workspace.tasks.find((t) => t.id === d.taskId)?.title ?? (team?.teams.find((t) => t.id === d.teamId)?.name ?? 'Team')}</span></button></li>
-              ))}
-              {waitingTasks.map((t) => (
-                <li key={t.id}><button type="button" className="c-palette-item" onClick={() => { setOverlay(null); openTask(t.id); }}>
-                  <span>{t.title}</span><span className="c-meta">{t.note}</span></button></li>
-              ))}
-            </ul>
-          ) : <p className="c-meta">Nothing needs you right now.</p>}
-        </Dialog>
-      )}
 
       {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
         <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
@@ -1150,7 +1206,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
 
       {overlay === 'projects' && projects && (
         <TeamMenu label="Projects" anchor={chip.current} onClose={() => setOverlay(null)} items={[
-          ...projects.list.map((p) => ({ label: p.name, sub: p.id === projects.current ? 'open' : undefined, onSelect: () => { if (p.id !== projects.current) projects.pick(p.id); } })),
+          ...projects.list.map((p) => ({ label: p.name, sub: p.id === projects.current ? '✓ Open' : undefined, onSelect: () => { if (p.id !== projects.current) projects.pick(p.id); } })),
           ...(projects.list.length ? ['-' as const] : []),
           { label: 'Add project…', onSelect: () => setOverlay('addproject') },
         ]} />

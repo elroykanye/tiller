@@ -94,3 +94,25 @@ it('reads as a chat: the task an agent was given, its replies and one line per t
   const log = screen.getByRole('log', { name: 'Session' });
   expect(log).not.toHaveTextContent(/null|custom_message|checkpoint|Demo garden/);
 });
+
+// Sweep B13: a stopped lane's session header said "idle · fable" (Pi's word for a session with no turn), its tools were
+// mono names with full /home paths, and a refused command showed `Forbidden("…")`.
+it('says what its lane is doing, and lists tools in words with short paths and plain errors', async () => {
+  const root = '/home/e/Dev/preview/tiller-worktree-mume1z';
+  vi.mocked(request).mockReset().mockImplementation(async () => ({ ...session, state: 'idle', entries: [
+    { entry: 'b', type: 'message', role: 'assistant', text: '', model: 'fable', tool: null, error: false, calls: [
+      { call: 'c1', name: 'ls', path: root }, { call: 'c2', name: 'ls', path: `${root}/web/public` }, { call: 'c3', name: 'bash', path: null }] },
+    { entry: 'c', type: 'message', role: 'toolResult', text: 'Could not authorize bash: Forbidden("Request approval with team_decide for this exact command first")', model: null, tool: 'bash', error: true, calls: [] },
+  ] }) as never);
+  render(<NativeSessionView project="p" session="s" title="Builder and reviewer · Review" ownerState="Stopped" onBack={() => {}} />);
+  const log = await screen.findByRole('log', { name: 'Session' });
+  await waitFor(() => expect(log).toHaveTextContent('Listed'));
+  expect(screen.getByText(/^Stopped ·/)).toBeInTheDocument();
+  expect(screen.queryByText(/^idle ·/)).toBeNull();
+  expect(log).toHaveTextContent('the project folder');
+  expect(log).toHaveTextContent('web/public');
+  expect(log).not.toHaveTextContent('/home/e');
+  expect(log).toHaveTextContent('Could not run a command');
+  expect(log).toHaveTextContent('request approval with team_decide for this exact command first');
+  expect(log).not.toHaveTextContent(/Forbidden\(/);
+});

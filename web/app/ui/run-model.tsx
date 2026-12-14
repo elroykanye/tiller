@@ -8,6 +8,7 @@
 // teams.rs:573-574), not a label shown to anyone.
 import type { Model } from '../../lib/teams-api';
 import type { ChatMode } from './chats-home';
+import { ChoiceMenu } from './choice-menu';
 
 export type Family = 'GPT' | 'Claude';
 const FAMILY: Record<string, Family> = { 'openai-codex': 'GPT', 'claude-code-cli': 'Claude' };
@@ -39,7 +40,13 @@ export function startArgs(pick: RunPick, mode?: ChatMode): [Family, ChatMode?, s
   return mode !== undefined ? [family, mode] : [family];
 }
 
-/** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. */
+/** The name a person knows each provider by (the Accounts page's names), never the provider's wire id. */
+export const PROVIDER_NAME: Record<string, string> = { 'openai-codex': 'ChatGPT', 'claude-code-cli': 'Claude' };
+export const providerName = (provider: string) => PROVIDER_NAME[provider] ?? provider;
+
+/** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. A themed menu (sweep
+ *  M1, P3): a native select drew its list in GTK's white and blue, and its chip cut "Pi default (claude-code-…" short. The
+ *  closed chip names the provider and the model; its hint holds the whole name when the chip is cut. */
 export function ModelPicker({ models, names, problem, pick, onPick, disabled, chip }: {
   models: Model[]; /** Pi's display name per "provider/id"; an id with none shows as itself. */ names?: Record<string, string>; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
   /** Drawn as the chats' model chip (a composer row), which shrinks to its row and cuts a long name short. */ chip?: boolean;
@@ -48,15 +55,14 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
   if (!providers.length || !pick) {
     return <span className="c-meta c-model-empty" role="note">No models: {problem || 'Pi lists none. Sign in to a provider in Settings.'}</span>;
   }
+  const label = (p: string, id: string | null) => id === null ? 'Pi default' : names?.[`${p}/${id}`] ?? id;
+  const groups = providers.map((p) => ({ label: providerName(p), options: [
+    { value: `${p}/`, label: 'Pi default' },
+    ...models.filter((m) => m.provider === p).map((m) => ({ value: `${p}/${m.id}`, label: label(p, m.id) })),
+  ] }));
   return (
-    <select className={chip ? 'c-chip c-model-chip' : 'c-field c-model-pick'} aria-label="Model" disabled={disabled} value={`${pick.provider}/${pick.id ?? ''}`}
-      onChange={(e) => { const [provider, ...id] = e.target.value.split('/'); onPick({ provider, id: id.join('/') || null }); }}>
-      {providers.map((p) => (
-        <optgroup key={p} label={p}>
-          <option value={`${p}/`}>Pi default ({p})</option>
-          {models.filter((m) => m.provider === p).map((m) => <option key={m.id} value={`${p}/${m.id}`}>{names?.[`${p}/${m.id}`] ?? m.id}</option>)}
-        </optgroup>
-      ))}
-    </select>
+    <ChoiceMenu label="Model" value={`${pick.provider}/${pick.id ?? ''}`} groups={groups} disabled={disabled}
+      shown={`${providerName(pick.provider)} · ${label(pick.provider, pick.id)}`} chip={chip} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
+      onChange={(value) => { const [provider, ...id] = value.split('/'); onPick({ provider, id: id.join('/') || null }); }} />
   );
 }

@@ -36,3 +36,34 @@ describe('an agent’s chat as rows (frame 118: raw payloads and entry type name
     ]);
   });
 });
+
+// Sweep B13: a lane's session listed mono tool names with full /home paths and raw errors such as
+// `Forbidden("Request approval with team_decide for this exact command first")`.
+import { plainError, sessionRoot, shortPath, toolWords } from './native-session-rows';
+
+describe('tool lines a person reads (sweep B13)', () => {
+  it('names each tool by what it did, and by what it could not do when it failed', () => {
+    expect(toolWords('read', false)).toBe('Read');
+    expect(toolWords('bash', false)).toBe('Ran a command');
+    expect(toolWords('bash', true)).toBe('Could not run a command');
+    expect(toolWords('git_inspect', true)).toBe('Could not check Git');
+    expect(toolWords('team_handover', false)).toBe('Read the handover');
+    expect(toolWords('some_new_tool', false)).toBe('Some new tool');
+    expect(toolWords('some_new_tool', true)).toBe('Some new tool failed');
+  });
+
+  it('says an error in words, without the error type wrapped around the reason', () => {
+    expect(plainError('Could not authorize bash: Forbidden("Request approval with team_decide for this exact command first")'))
+      .toBe('Could not authorize bash: request approval with team_decide for this exact command first');
+    expect(plainError('No linked Pi checkpoint for this task')).toBe('No linked Pi checkpoint for this task');
+  });
+
+  it('shows paths inside the session’s folder relative to it, and the home folder as ~', () => {
+    const paths = ['/home/e/Dev/preview/tiller-worktree-mume1z', '/home/e/Dev/preview/tiller-worktree-mume1z/fixture', '/home/e/Dev/preview/tiller-worktree-mume1z/web/public', '/home/e/.agents/skills/vince-review/SKILL.md'];
+    const root = sessionRoot(paths);
+    expect(root).toBe('/home/e/Dev/preview/tiller-worktree-mume1z');
+    expect(paths.map((p) => shortPath(p, root))).toEqual(['the project folder', 'fixture', 'web/public', '~/.agents/skills/vince-review/SKILL.md']);
+    expect(shortPath('README.md', root)).toBe('README.md');
+    expect(sessionRoot(['/home/e/a/x'])).toBeNull();
+  });
+});

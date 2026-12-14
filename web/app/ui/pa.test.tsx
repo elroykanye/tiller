@@ -9,6 +9,7 @@ import type { Snapshot, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import { PaScreen, usePaChat, usePaOverview, type PaChat, type PaOverview } from './pa';
 import type { TeamsClient } from './teams-client';
+import { modelButton, modelGroups, pickModel } from './test-pick';
 
 const team = (over: Partial<Team> = {}): Team => ({ ...structuredClone(mockSnapshot.teams[0]), ...over });
 
@@ -112,6 +113,16 @@ describe('the PA screen', () => {
     expect(log).not.toHaveTextContent('openai-codex');
   });
 
+  // One chat style across the app (sweep P1): your rows are the right-hand bubble of a task's Conversation, PA's replies
+  // are plain text with their name kept for screen readers only, and a Tiller service line keeps its visible name.
+  it('draws your rows as bubbles and PA’s replies as plain text, like a task’s Conversation', () => {
+    render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ messages: [
+      { speaker: 'You', text: 'Status?' }, { speaker: 'PA', text: 'Two teams are working.' }, { speaker: 'Tiller', text: 'PA was restarted.' }] })} />);
+    const rows = [...screen.getByRole('log', { name: 'PA conversation' }).querySelectorAll('article')];
+    expect(rows.map((r) => r.classList.contains('c-pa-you'))).toEqual([true, false, false]);
+    expect(rows.map((r) => r.querySelector('b')!.classList.contains('c-sr'))).toEqual([true, true, false]);
+  });
+
   // PA answers in Markdown like every chat (8 Dec sweep: a fenced command showed its ``` marks in the panel).
   it('shows a fenced command as a code block, without the fence marks', () => {
     render(<PaScreen overview={overview([])} onOpenTeam={() => {}} chat={paChat({ messages: [
@@ -211,9 +222,8 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const c = paClient({ model: 'GPT', model_id: 'gpt-5.2' });
     const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
     render(<Screen />);
-    const pick = await screen.findByRole('combobox', { name: 'Model' });
-    await waitFor(() => expect(pick).toHaveValue('openai-codex/gpt-5.2'));
-    expect([...pick.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Pi default (openai-codex)', 'gpt-5.1', 'GPT-5.2', 'Pi default (claude-code-cli)', 'sonnet']);
+    await waitFor(() => expect(modelButton()).toHaveAccessibleName('Model: ChatGPT · GPT-5.2'));
+    expect(modelGroups()).toEqual([['ChatGPT', ['Pi default', 'gpt-5.1', 'GPT-5.2']], ['Claude', ['Pi default', 'sonnet']]]);
   });
 
   // The engine names a chat started on Pi's default by its provider (create_chat: "openai-codex"), not "GPT"; PA showed
@@ -222,8 +232,7 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const c = paClient({ model: 'openai-codex', model_id: 'gpt-5.2' });
     const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
     render(<Screen />);
-    const pick = await screen.findByRole('combobox', { name: 'Model' });
-    await waitFor(() => expect(pick).toHaveValue('openai-codex/gpt-5.2'));
+    await waitFor(() => expect(modelButton()).toHaveAccessibleName('Model: ChatGPT · GPT-5.2'));
   });
 
   // PA uses the composer every chat has (Elroy, 8 Dec: "its message box is bigger than sidebar"): the model as a chip that
@@ -232,7 +241,7 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const c = paClient({ model: 'GPT', model_id: 'gpt-5.2' });
     const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
     render(<Screen />);
-    const pick = await screen.findByRole('combobox', { name: 'Model' });
+    const pick = await screen.findByRole('button', { name: /^Model:/ });
     expect(pick).toHaveClass('c-chip', 'c-model-chip');
     expect(pick).not.toHaveClass('c-field');
     const send = screen.getByRole('button', { name: 'Send' });
@@ -246,11 +255,11 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const user = userEvent.setup();
     const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
     render(<Screen />);
-    const pick = await screen.findByRole('combobox', { name: 'Model' });
-    await waitFor(() => expect(pick).toHaveValue('claude-code-cli/'));
-    await user.selectOptions(pick, 'openai-codex/gpt-5.2');
+    await waitFor(() => expect(modelButton()).toHaveAccessibleName('Model: Claude · Pi default'));
+    pickModel('GPT-5.2', 'ChatGPT');
     expect(c.setChatModel).toHaveBeenCalledWith('pa-1', 'GPT', 'gpt-5.2');
-    await user.selectOptions(pick, 'openai-codex/');
+    await waitFor(() => expect(modelButton()).toBeEnabled());
+    pickModel('Pi default', 'ChatGPT');
     expect(c.setChatModel).toHaveBeenLastCalledWith('pa-1', 'GPT', 'gpt-5.1');
   });
 
@@ -260,7 +269,8 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     const user = userEvent.setup();
     const Screen = () => <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={usePaChat(c, true)} />;
     render(<Screen />);
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Model' }), 'claude-code-cli/sonnet');
+    await screen.findByRole('button', { name: /^Model:/ });
+    pickModel('sonnet', 'Claude');
     expect(await screen.findByRole('alert')).toHaveTextContent('Restore this chat before changing its model.');
   });
 });
@@ -289,7 +299,7 @@ describe('PA while it replies (Elroy, 7 Dec: a sign of life instead of a wall)',
     const row = await screen.findByRole('status', { name: 'Agent working' });
     await waitFor(() => expect(row).toHaveTextContent('Reading team status'));
     expect(row).not.toHaveTextContent('GPT-5.2');
-    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveDisplayValue('GPT-5.2');
+    expect(modelButton()).toHaveAccessibleName('Model: ChatGPT · GPT-5.2');
     expect(row.querySelector('.c-typing')).not.toBeNull();
     replied = true;
     await waitFor(() => expect(screen.queryByRole('status', { name: 'Agent working' })).toBeNull(), { timeout: 4000 });

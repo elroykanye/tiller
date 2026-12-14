@@ -75,7 +75,7 @@ it('keeps Export notebook disabled with the reason until the notebook has a clai
   vi.mocked(request).mockReset().mockResolvedValueOnce({ claims: [] });
   render(<ResearchDesk project="p" />);
   const exportButton = await screen.findByRole('button', { name: 'Export notebook' });
-  await waitFor(() => expect(screen.getByText('No claims yet.')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText(/^No claims yet\./)).toBeInTheDocument());
   expect(exportButton).toBeDisabled();
   expect(exportButton).toHaveAccessibleDescription('Add a claim first: the notebook is saved with its first claim.');
 });
