@@ -5,8 +5,8 @@ import { useEffect, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
-import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, setAuth, type Dispatch } from './team-model';
-import { Button } from '@mantine/core';
+import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, providerName, setAuth, type Dispatch } from './team-model';
+import { Button, Select } from '@mantine/core';
 
 export interface TeamWizardProps {
   mode: 'create' | 'edit';
@@ -174,11 +174,9 @@ export function TeamWizard(props: TeamWizardProps) {
     const opts = [...models];
     if ('provider' in value && !opts.some((m) => mkey(m) === mkey(value))) opts.unshift(value);
     return (
-      <select className="c-field" aria-label={label} value={mkey(value)}
-        onChange={(e) => onChange(e.target.value === 'opposite' ? { strategy: 'opposite_vendor' } : opts.find((m) => mkey(m) === e.target.value)!)}>
-        {opts.map((m) => <option key={mkey(m)} value={mkey(m)}>{modelLabel(m)}</option>)}
-        {opposite && <option value="opposite">Opposite vendor</option>}
-      </select>
+      <WzPick label={label} value={mkey(value)}
+        data={[...opts.map((m) => ({ value: mkey(m), label: modelLabel(m) })), ...(opposite ? [{ value: 'opposite', label: 'Opposite vendor' }] : [])]}
+        onPick={(v) => onChange(v === 'opposite' ? { strategy: 'opposite_vendor' } : opts.find((m) => mkey(m) === v)!)} />
     );
   };
 
@@ -208,7 +206,7 @@ export function TeamWizard(props: TeamWizardProps) {
   const body = () => {
     switch (w.step) {
       case 0: return (<>
-        <h3>Start from</h3><p>A template fills in the lanes. You can change everything on the next steps.</p>
+        <h3>Start from</h3><p>Start now creates the team from a template as it is. Pick a card and press Next to change it first.</p>
         <div className="c-tpl" role="radiogroup" aria-label="Start from">
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
@@ -266,11 +264,11 @@ export function TeamWizard(props: TeamWizardProps) {
             <label><span className="c-label">Model</span>
               {modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', true)}</label>
             <label><span className="c-label">Runs in</span>
-              <select className="c-field" aria-label="Runs in" value={l.environment} onChange={(e) => upLane(n, { environment: e.target.value as LaneSpec['environment'] })}>
-                {ENVS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+              <WzPick label="Runs in" value={l.environment} data={ENVS.map((x) => ({ value: x.id, label: x.label }))}
+                onPick={(v) => upLane(n, { environment: v as LaneSpec['environment'] })} /></label>
             <label><span className="c-label">Permissions</span>
-              <select className="c-field" aria-label="Permissions" value={l.mode} onChange={(e) => upLane(n, { mode: e.target.value as LaneSpec['mode'] })}>
-                {MODES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+              <WzPick label="Permissions" value={l.mode} data={MODES.map((x) => ({ value: x.id, label: x.label }))}
+                onPick={(v) => upLane(n, { mode: v as LaneSpec['mode'] })} /></label>
           </fieldset>
         ))}
         {!w.lanes.length && <div className="c-lnote">No lanes yet. The manager can plan, but nothing runs until you add one.</div>}
@@ -280,10 +278,9 @@ export function TeamWizard(props: TeamWizardProps) {
       default: return (<>
         <h3>Limits</h3>
         <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
-          <select id="wz-budget" className="c-field" aria-label="Daily token budget" value={w.dailyTokens} onChange={(e) => up({ dailyTokens: Number(e.target.value) })}>
-            {!w.dailyTokens && <option value={0} disabled>Choose a budget</option>}
-            {(BUDGETS.includes(w.dailyTokens) || !w.dailyTokens ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => <option key={c} value={c}>{tokens(c)} tokens</option>)}
-          </select></div>
+          <WzPick label="Daily token budget" value={w.dailyTokens ? String(w.dailyTokens) : null} placeholder="Choose a budget"
+            data={(BUDGETS.includes(w.dailyTokens) || !w.dailyTokens ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => ({ value: String(c), label: `${tokens(c)} tokens` }))}
+            onPick={(v) => up({ dailyTokens: Number(v) })} /></div>
         <div className="c-fld"><div className="c-label">When the budget runs out</div>
           <div className="c-opts" role="radiogroup" aria-label="When the budget runs out">
             {([['pause', 'Pause lanes and ask me'], ['smaller', 'Move lanes to a smaller model, and say so']] as const).map(([k, l]) => (
@@ -293,12 +290,10 @@ export function TeamWizard(props: TeamWizardProps) {
         {w.exhaustion === 'smaller' && providersInUse.map((p) => {
           const opts = models.filter((m) => m.provider === p);
           return (
-            <div key={p} className="c-fld"><div className="c-label">Smaller model for {p}</div>
-              <select id={`wz-small-${p}`} className="c-field" aria-label={`Smaller model for ${p}`} value={w.smallerModels[p] ? mkey(w.smallerModels[p]) : ''}
-                onChange={(e) => { const m = opts.find((x) => mkey(x) === e.target.value); setW((x) => { const s = { ...x.smallerModels }; if (m) s[p] = m; else delete s[p]; return { ...x, smallerModels: s }; }); }}>
-                <option value="">Pick a model</option>
-                {opts.map((m) => <option key={mkey(m)} value={mkey(m)}>{modelLabel(m)}</option>)}
-              </select></div>
+            <div key={p} className="c-fld"><div className="c-label">Smaller model for {providerName(p)}</div>
+              <WzPick label={`Smaller model for ${p}`} value={w.smallerModels[p] ? mkey(w.smallerModels[p]) : null} placeholder="Pick a model"
+                data={opts.map((m) => ({ value: mkey(m), label: modelLabel(m) }))}
+                onPick={(v) => { const m = opts.find((x) => mkey(x) === v); setW((x) => { const s = { ...x.smallerModels }; if (m) s[p] = m; else delete s[p]; return { ...x, smallerModels: s }; }); }} /></div>
           );
         })}
         <button type="button" role="checkbox" aria-checked="true" aria-disabled="true" className="c-chk" style={{ cursor: 'default' }}>
@@ -333,10 +328,13 @@ export function TeamWizard(props: TeamWizardProps) {
         </div>
         <div className="c-sheet-foot">
           {edit && <>
-            <Button variant="subtle" type="button" style={{ color: 'var(--red)' }} onClick={() => setConfirmDelete(true)}>Delete team</Button>
+            <Button variant="light" color="red" type="button" onClick={() => setConfirmDelete(true)}>Delete team</Button>
             <Button variant="subtle" type="button" data-tip="Saves this team’s current settings" onClick={() => dispatch({ kind: 'save_template', name: w.name.trim() || team!.name })}>Save as a template</Button>
           </>}
-          <span className="c-wz-sum">Manager + {w.lanes.length} lane{w.lanes.length === 1 ? '' : 's'} · {ask} kinds of action ask you</span>
+          {/* Sweep B19: no "Manager + 0 lanes" before anything is chosen. B18: says what the rules do in words. */}
+          <span className="c-wz-sum">{edit || w.step > 0 || w.tpl
+            ? `Manager and ${w.lanes.length} lane${w.lanes.length === 1 ? '' : 's'} · asks you before ${ask} kind${ask === 1 ? '' : 's'} of action`
+            : ''}</span>
           {w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
           {w.step < 4 && <Button variant={edit ? 'default' : 'filled'} type="button"  onClick={() => go(w.step + 1)}>Next</Button>}
           {(w.step === 4 || edit) && <Button variant="filled" type="button" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
@@ -349,5 +347,15 @@ export function TeamWizard(props: TeamWizardProps) {
         </ConfirmSheet>
       )}
     </div>
+  );
+}
+
+/** A Mantine select named by its aria-label (sweep B18: no native GTK popups in the team sheet). */
+function WzPick({ label, value, data, onPick, placeholder }: {
+  label: string; value: string | null; data: { value: string; label: string }[]; onPick: (v: string) => void; placeholder?: string;
+}) {
+  return (
+    <Select aria-label={label} value={value} data={data} placeholder={placeholder} allowDeselect={false} checkIconPosition="right"
+      comboboxProps={{ withinPortal: true }} onChange={(v) => { if (v !== null && v !== value) onPick(v); }} />
   );
 }

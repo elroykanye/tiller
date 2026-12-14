@@ -22,6 +22,11 @@ function setup(over: Partial<TeamWizardProps> = {}) {
 }
 const sent = (p: TeamWizardProps): Command[] => (p.dispatch as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
 const next = () => userEvent.click(screen.getByRole('button', { name: 'Next' }));
+const box = (label: string, n = 0) => screen.getAllByRole('combobox', { name: label })[n] as HTMLInputElement;
+async function choose(label: string, option: string, n = 0) {
+  await userEvent.click(box(label, n));
+  await userEvent.click(screen.getByRole('option', { name: option }));
+}
 
 describe('New team', () => {
   it('takes the first model as manager when the models arrive after the wizard opened', async () => {
@@ -31,9 +36,9 @@ describe('New team', () => {
     await next();
     expect(screen.getByText(/No models are available/)).toBeTruthy();
     rerender(<TeamWizard {...props} models={models} />);
-    expect((screen.getByLabelText('Manager model') as HTMLSelectElement).value).toBe('openai/gpt-5-codex');
+    expect(box('Manager model').value).toBe('gpt-5-codex');
     for (let i = 0; i < 3; i++) await next();
-    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
+    await choose('Daily token budget', '1M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(sent(props)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openai', id: 'gpt-5-codex' } } });
   });
@@ -43,11 +48,11 @@ describe('New team', () => {
     render(<TeamWizard {...props} />);
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
-    expect((screen.getByLabelText('Daily token budget') as HTMLSelectElement).value).toBe('0');
+    expect(box('Daily token budget').value).toBe('');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(props.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe('Choose a daily token budget for the team.');
-    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '5000000');
+    await choose('Daily token budget', '5M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect((sent(props)[0] as Extract<Command, { kind: 'create' }>).spec.limits.dailyTokens).toBe(5_000_000);
   });
@@ -61,14 +66,14 @@ describe('New team', () => {
     await next();
     const nm = screen.getByLabelText('Team name');
     await userEvent.clear(nm); await userEvent.type(nm, 'Sprint 51');
-    await userEvent.selectOptions(screen.getByLabelText('Manager model'), 'anthropic/claude-sonnet');
+    await choose('Manager model', 'claude-sonnet');
     await userEvent.click(screen.getByRole('radio', { name: 'A goal in words' }));
     await userEvent.type(screen.getByLabelText('Goal'), 'Ship the restore fix');
     await userEvent.click(screen.getByRole('checkbox', { name: /Morning summary/ }));
     await next();
     expect(screen.getByText('No lanes yet. The manager can plan, but nothing runs until you add one.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
-    await userEvent.selectOptions(screen.getByLabelText('Runs in'), 'docker');
+    await choose('Runs in', 'Docker');
     await next();
     const cmd = screen.getByRole('radiogroup', { name: 'Allow a command the lane’s rules don’t cover' });
     await userEvent.click(within(cmd).getByRole('radio', { name: 'Manager' }));
@@ -83,8 +88,8 @@ describe('New team', () => {
     expect(screen.getByText(/Enforced by Tiller, not by the manager’s prompt/)).toBeTruthy();
     await next();
     expect(screen.queryByRole('radiogroup', { name: 'Lanes running at once' })).toBeNull();
-    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
-    expect(screen.getByText('Manager + 1 lane · 5 kinds of action ask you')).toBeTruthy();
+    await choose('Daily token budget', '1M tokens');
+    expect(screen.getByText('Manager and 1 lane · asks you before 5 kinds of action')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(sent(p)).toEqual([{ kind: 'create', spec: {
       name: 'Sprint 51', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship the restore fix' },
@@ -130,7 +135,9 @@ describe('New team', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(p.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe('Lane names must be unique: “Manager” is used twice, or is reserved.');
-  });
+    // Five lanes draw fifteen Mantine comboboxes; jsdom's accessible-name queries over them take about 4.5 s here (0.9 s with
+    // native selects), so this one walk gets a longer limit. The app itself is not slower.
+  }, 15_000);
 
   it('with no models it cannot create and says why', async () => {
     const p = setup({ models: [] });
@@ -145,12 +152,12 @@ describe('New team', () => {
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
     await userEvent.click(screen.getByRole('radio', { name: 'Move lanes to a smaller model, and say so' }));
-    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '1000000');
+    await choose('Daily token budget', '1M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(p.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe('Pick the smaller model for openai, anthropic.');
-    await userEvent.selectOptions(screen.getByLabelText('Smaller model for openai'), 'openai/gpt-5-codex');
-    await userEvent.selectOptions(screen.getByLabelText('Smaller model for anthropic'), 'anthropic/claude-haiku');
+    await choose('Smaller model for openai', 'gpt-5-codex');
+    await choose('Smaller model for anthropic', 'claude-haiku');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     const spec = (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
     expect(spec.limits.exhaustion).toBe('smaller');
@@ -179,7 +186,7 @@ describe('Team settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove Data' }));
     await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
-    await userEvent.selectOptions(screen.getByLabelText('Daily token budget'), '5000000');
+    await choose('Daily token budget', '5M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(sent(p)).toEqual([
       { kind: 'configure', changes: { limits: { ...t.limits, dailyTokens: 5_000_000 } } },
@@ -191,7 +198,7 @@ describe('Team settings', () => {
   it('editing a lane sends edit_lane with only the changed fields', async () => {
     const p = setup({ mode: 'edit', team: team() });
     await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
-    await userEvent.selectOptions(screen.getAllByLabelText('Permissions')[0], 'allow_edits');
+    await choose('Permissions', 'Edit auto', 0);
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(sent(p)).toEqual([{ kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } }]);
   });
@@ -252,5 +259,25 @@ describe('Start from (audit #1 and #17)', () => {
     const empties = screen.getAllByRole('radio', { name: /Start empty/ });
     expect(empties).toHaveLength(1);
     expect(within(empties[0]).queryByRole('button', { name: 'Start now' })).toBeNull();
+  });
+});
+
+describe('sweep B18 and B19', () => {
+  it('New team shows no lane count before a start is chosen, and says what Start now does', async () => {
+    setup();
+    expect(screen.queryByText(/Manager and \d lane/)).toBeNull();
+    expect(screen.getByText(/Start now creates the team from a template as it is/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    expect(screen.getByText(/Manager and 5 lanes · asks you before/)).toBeTruthy();
+  });
+  it('Team settings has no native select and draws Delete team as a red button', async () => {
+    setup({ mode: 'edit', team: team() });
+    for (const n of [0, 1, 2, 3]) {
+      await userEvent.click(within(screen.getByRole('navigation', { name: 'Steps' })).getAllByRole('button')[n]);
+      expect(document.querySelector('.c-sheet select')).toBeNull();
+    }
+    const del = screen.getByRole('button', { name: 'Delete team' });
+    expect(del).toHaveAttribute('data-variant', 'light');
+    expect(del.getAttribute('style') ?? '').not.toContain('color: var(--red)');
   });
 });

@@ -5,7 +5,7 @@ import type { LaneSpec, LocalDockerImage, Model, ModelChoice, Team } from '../..
 import { teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
-import { Button } from '@mantine/core';
+import { Button, Select } from '@mantine/core';
 import {
   ENVS, MODES, budgetHot, budgetSteps, budgetText, laneDisplayState, modelLabel, removable, removeBlockedReason, type Dispatch,
 } from './team-model';
@@ -103,54 +103,45 @@ export function LanePanel({ team, laneId, dispatch, onClose, onMessage, models, 
           <input id="lp-name" type="text" className="c-field" value={name} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter(commitName)} /></div>
         <div className="c-lp-f"><label className="c-label" htmlFor="lp-scope">What it owns</label>
           <textarea id="lp-scope" className="c-field" placeholder="repos, folders or labels" value={scope} onChange={(e) => setScope(e.target.value)} onBlur={commitScope} /></div>
-        <div className="c-lp-f"><label className="c-label" htmlFor="lp-model">Model</label>
-          <select id="lp-model" className="c-field" value={modelKey(lane.model)}
-            onChange={(e) => { const v = e.target.value; edit({ model: v === 'opposite' ? { strategy: 'opposite_vendor' } : modelOptions.find((m) => modelKey(m) === v)! }); }}>
-            {modelOptions.map((m) => <option key={modelKey(m)} value={modelKey(m)}>{modelLabel(m)}</option>)}
-            <option value="opposite">Opposite vendor</option>
-          </select></div>
-        <div className="c-lp-f"><label className="c-label" htmlFor="lp-env">Where it runs</label>
-          <select id="lp-env" className="c-field" value={lane.environment} onChange={(e) => edit({ environment: e.target.value as LaneSpec['environment'] })}>
-            {ENVS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
-          </select></div>
+        <Pick label="Model" value={modelKey(lane.model)}
+          data={[...modelOptions.map((m) => ({ value: modelKey(m), label: modelLabel(m) })), { value: 'opposite', label: 'Opposite vendor' }]}
+          onPick={(v) => edit({ model: v === 'opposite' ? { strategy: 'opposite_vendor' } : modelOptions.find((m) => modelKey(m) === v)! })} />
+        <Pick label="Where it runs" value={lane.environment} data={ENVS.map((x) => ({ value: x.id, label: x.label }))}
+          onPick={(v) => edit({ environment: v as LaneSpec['environment'] })} />
         {lane.environment === 'docker' && (
-          <div className="c-lp-f"><label className="c-label" htmlFor="lp-image">Docker image</label>
-            {dockerImages === undefined ? <div className="c-lnote">Loading local Docker images…</div>
-              : dockerImages.length === 0 ? <div className="c-lnote">No local Docker images found.</div>
-                : <select id="lp-image" className="c-field" value={lane.dockerImage ?? ''} onChange={(e) => edit({ dockerImage: e.target.value || null })}>
-                    <option value="">Pick an image</option>
-                    {dockerImages.map((img) => <option key={img.id} value={img.id}>{img.repository}:{img.tag}</option>)}
-                  </select>}
-          </div>
+          dockerImages === undefined ? <div className="c-lp-f c-lnote">Loading local Docker images…</div>
+            : dockerImages.length === 0 ? <div className="c-lp-f c-lnote">No local Docker images found.</div>
+              : <Pick label="Docker image" value={lane.dockerImage ?? null} placeholder="Pick an image"
+                  data={dockerImages.map((img) => ({ value: img.id, label: `${img.repository}:${img.tag}` }))} onPick={(v) => edit({ dockerImage: v || null })} />
         )}
-        <div className="c-lp-f"><label className="c-label" htmlFor="lp-mode">Permissions</label>
-          <select id="lp-mode" className="c-field" value={lane.mode} onChange={(e) => edit({ mode: e.target.value as LaneSpec['mode'] })}>
-            {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-          </select></div>
+        <Pick label="Permissions" value={lane.mode} data={MODES.map((m) => ({ value: m.id, label: m.label }))}
+          onPick={(v) => edit({ mode: v as LaneSpec['mode'] })} />
         <div className="c-lp-f"><label className="c-label" htmlFor="lp-dl">Deadline today</label>
-          <input id="lp-dl" type="text" className="c-field" placeholder="e.g. 16:00" value={deadline} onChange={(e) => setDeadline(e.target.value)} onBlur={commitDeadline} onKeyDown={enter(commitDeadline)} /></div>
+          <input id="lp-dl" type="text" inputMode="numeric" className="c-field" placeholder="HH:MM, 24-hour" aria-describedby="lp-dl-hint" value={deadline} onChange={(e) => setDeadline(e.target.value)} onBlur={commitDeadline} onKeyDown={enter(commitDeadline)} />
+          <div id="lp-dl-hint" className="c-lnote">Today, {team.limits.timezone} time. Leave empty for no deadline.</div></div>
         <button type="button" role="checkbox" aria-checked={lane.showStatus} className="c-chk" onClick={() => edit({ showStatus: !lane.showStatus })}>
           <i /><span>Status line required at the deadline</span>
         </button>
-        <div className="c-lp-f"><label className="c-label" htmlFor="lp-cap">Daily token cap</label>
-          <select id="lp-cap" className="c-field" value={lane.dailyTokens} onChange={(e) => edit({ dailyTokens: Number(e.target.value) })}>
-            {caps.map((c) => <option key={c} value={c}>{c / 1000}k tokens</option>)}
-          </select></div>
+        <Pick label="Daily token cap" value={String(lane.dailyTokens)} data={caps.map((c) => ({ value: String(c), label: `${c / 1000}k tokens` }))}
+          onPick={(v) => edit({ dailyTokens: Number(v) })} />
         <div className="c-bud" data-hot={budgetHot(lane.budget)} style={{ marginTop: 6 }}>
           {steps && <i className="c-bud-scale" aria-hidden="true">{steps.map((on, k) => <s key={k} data-on={on} />)}</i>}
           <em>{budgetText(lane.budget)}</em>
         </div>
-        <div className="c-lp-ctl">
+        {/* Sweep B12: one row of everyday controls of equal width, then the two that end work, in red. A stopped lane has
+            nothing to hand over or stop, so those two are not offered as dead grey blocks. */}
+        <div className="c-lp-ctl" data-cols={stopped ? 2 : 3}>
           <Button variant="default" type="button" onClick={() => dispatch({ kind: held ? 'resume_lane' : 'pause_lane', laneId: lane.id })}>
             {held ? <><Icon name="play" /> Resume</> : 'Pause'}</Button>
           <Button variant="default" type="button" onClick={() => onMessage(lane.id)}>Message</Button>
-          <Button variant="default" type="button" disabled={stopped} onClick={() => dispatch({ kind: 'handover_lane', laneId: lane.id })}>Hand over</Button>
-          <Button variant="default" data-tone="danger" type="button" className="c-lp-stop" disabled={stopped} onClick={() => setConfirm(true)}>Stop now</Button>
-          <Button variant="default" type="button" className="c-lp-danger" aria-disabled={canRemove ? undefined : 'true'}
- style={canRemove ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
- onClick={() => { if (canRemove) dispatch({ kind: 'remove_lane', laneId: lane.id }); }}>
-            Remove lane{canRemove ? '' : ` · ${removeBlockedReason(team, lane)}`}</Button>
+          {!stopped && <Button variant="default" type="button" onClick={() => dispatch({ kind: 'handover_lane', laneId: lane.id })}>Hand over</Button>}
         </div>
+        <div className="c-lp-ctl c-lp-end">
+          {!stopped && <Button variant="light" color="red" data-tone="danger" type="button" onClick={() => setConfirm(true)}>Stop now</Button>}
+          <Button variant="light" color="red" data-tone="danger" type="button" aria-disabled={canRemove ? undefined : 'true'} data-disabled={canRemove ? undefined : true}
+            onClick={() => { if (canRemove) dispatch({ kind: 'remove_lane', laneId: lane.id }); }}>Remove lane</Button>
+        </div>
+        {!canRemove && <div className="c-lnote">Remove lane: {removeBlockedReason(team, lane)}</div>}
         {!!lane.previousSessions?.length && (
           <div className="c-lp-f">
             <div className="c-label">Earlier conversations</div>
@@ -172,5 +163,15 @@ export function LanePanel({ team, laneId, dispatch, onClose, onMessage, models, 
         </ConfirmSheet>
       )}
     </aside>
+  );
+}
+
+/** A Mantine select with its label (sweep B12: no native GTK popups). */
+function Pick({ label, value, data, onPick, placeholder }: {
+  label: string; value: string | null; data: { value: string; label: string }[]; onPick: (v: string) => void; placeholder?: string;
+}) {
+  return (
+    <Select className="c-lp-f" classNames={{ label: "c-label" }} label={label} value={value} data={data} placeholder={placeholder} allowDeselect={false}
+      checkIconPosition="right" comboboxProps={{ withinPortal: true }} onChange={(v) => { if (v !== null && v !== value) onPick(v); }} />
   );
 }

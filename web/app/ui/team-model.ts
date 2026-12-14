@@ -155,6 +155,19 @@ export const laneModelName = (l: Pick<Lane, 'model' | 'session' | 'previousSessi
   const ran = (l.session ?? l.previousSessions?.at(-1))?.model;
   return ran?.id ? ran.id : modelLabel(l.model);
 };
+/** The Board's lane line: the same model name as every other screen (laneModelName), plus a note when the lane's model
+ *  was picked as the opposite vendor of the manager's. */
+export function laneModelText(l: Pick<Lane, 'model' | 'session' | 'previousSessions'>): string {
+  const name = laneModelName(l);
+  return 'strategy' in l.model && name !== modelLabel(l.model) ? `${name} · opposite vendor` : name;
+}
+const PROVIDER_NAMES: Record<string, string> = { 'openai-codex': 'ChatGPT', 'claude-code-cli': 'Claude' };
+/** A Pi provider id as people know it; ids Tiller does not know are shown as they are. */
+export const providerName = (id: string): string => PROVIDER_NAMES[id] ?? id;
+/** Whole numbers of five digits or more get thousands separators ("511448" reads "511,448"); dates, times, years and
+ *  short ids are left alone. */
+export const readableNumbers = (text: string): string =>
+  text.replace(/(?<![\d.,:\-/])\d{5,}(?![\d.,:\-/]\d)/g, (n) => Number(n).toLocaleString('en-US'));
 export const envLabel = (l: Pick<LaneSpec, 'environment' | 'dockerImage'>): string =>
   ENVS.find((e) => e.id === l.environment)?.label ?? l.environment;
 export const modeLabel = (m: LaneSpec['mode']): string => MODES.find((x) => x.id === m)?.label ?? m;

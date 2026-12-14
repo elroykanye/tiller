@@ -217,19 +217,28 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
                       {m.streaming && <span className="c-typing" aria-hidden="true"><i /><i /><i /></span>}
                     </div>
                   </li>
-                  {thread?.replies.map((r) => (
-                    <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined}>
+                  {thread?.replies.map((r, n) => {
+                    // Sweep B15: a failed run the agent has since got past (a later reply in this thread, or a later letter
+                    // from it in the channel) is history, said quietly, not a red alert hours later.
+                    const since = Date.parse(r.at ?? m.at);
+                    const stale = r.failed && !r.tool && (thread.replies.slice(n + 1).some((x) => !x.failed)
+                      || team.channel.some((l) => l.id !== m.id && Date.parse(l.at) > since && letterAuthor(team, l.from) === thread.target.name));
+                    return (
+                    <li key={r.entry} className="c-msg" data-reply="true" data-failed={r.failed ? 'true' : undefined} data-stale={stale ? 'true' : undefined}>
                       {r.at ? <time dateTime={r.at}>{teamClock(r.at, team.limits.timezone)}</time> : <time />}
                       <span className="c-msg-w">{thread.target.name}</span>
                       {/* A refused team tool is Tiller saying no, not a run that failed: another model would get the same answer. */}
-                      {r.failed && r.tool
+                      {stale
+                        ? <span className="c-msg-note">Earlier run failed: {r.text}</span>
+                        : r.failed && r.tool
                         ? <span className="c-msg-fail" role="alert">Tiller refused {r.tool}: {r.text}</span>
                         : r.failed
                         ? <span className="c-msg-fail" role="alert">Couldn't run: {r.text}
                           {onChangeModel && <button type="button" className="c-ghl" onClick={() => onChangeModel(thread.target.laneId)}>Change model</button>}</span>
                         : <div className="c-msg-body"><ReplyText text={r.text} project={team.projectId} /></div>}
                     </li>
-                  ))}
+                    );
+                  })}
                   {thread?.working && <li className="c-msg c-msg-state" aria-live="polite"><time /><span className="c-msg-w">{thread.target.name}</span>
                     <span><span className="c-typing" aria-hidden="true"><i /><i /><i /></span> working on it</span></li>}
                   {/* A team the engine stopped runs no session, with or without one for the target (native walk, 7 Dec:

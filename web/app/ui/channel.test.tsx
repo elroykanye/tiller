@@ -199,6 +199,18 @@ describe('TeamChannel', () => {
       expect(onChangeModel).toHaveBeenCalledWith(null);
     });
 
+    it('a failed run the manager has since recovered from is kept quiet, without an alert or a model change (sweep B15)', async () => {
+      vi.mocked(request).mockResolvedValue(pi([mail('hello'), said('Request was aborted', true)]));
+      const t = withMine('hello');
+      t.channel.push({ id: 'later', from: 'manager', to: 'team', at: '2026-12-07T10:20:00+01:00', text: 'Build is running again.', taskId: null, entryId: null });
+      render(<TeamChannel team={t} dispatch={vi.fn()} onChangeModel={vi.fn()} />);
+      const old = await screen.findByText(/Request was aborted/);
+      expect(old.closest('li')).toHaveAttribute('data-stale', 'true');
+      expect(old.closest('li')).toHaveTextContent('Earlier run failed: Request was aborted');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Change model' })).toBeNull();
+    });
+
     it("says Tiller refused a team tool and offers no model change, which would not help (Elroy, 9 Dec)", async () => {
       const refused = { entry: 'r', type: 'message', role: 'toolResult', text: 'A plan must answer the current planning request', model: null, tool: 'team_plan', error: true, calls: [] };
       vi.mocked(request).mockResolvedValue(pi([mail('build a portfolio'), refused]));

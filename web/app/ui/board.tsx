@@ -7,10 +7,10 @@ import { StateSymbol } from './frame-parts';
 import { TeamChannel, teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
-import { Button } from '@mantine/core';
+import { Button, TextInput } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, inboxWho, laneDisplayState, modeLabel, laneModelName, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
+  envLabel, inboxWho, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
   nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -52,8 +52,27 @@ export interface TeamBoardProps {
 
 type Overlay =
   | { kind: 'menu'; label: string; items: (MenuItem | '-')[]; anchor: HTMLElement }
-  | { kind: 'confirm'; title: string; body: ReactNode; actions: { label: string; primary?: boolean; onClick: () => void }[] }
+  | { kind: 'confirm'; title: string; body: ReactNode; actions: { label: string; primary?: boolean; danger?: boolean; onClick: () => void }[] }
+  | { kind: 'add_lane' }
   | null;
+
+/** Add lane names the lane first (sweep B1): one misclick must not create a lane. */
+function AddLaneSheet({ team, onAdd, onClose }: { team: Team; onAdd: (name: string) => void; onClose: () => void }) {
+  const spec = nextLaneSpec(team);
+  const [name, setName] = useState(spec.name);
+  const trimmed = name.trim();
+  const taken = team.lanes.some((l) => l.name.toLowerCase() === trimmed.toLowerCase());
+  const ok = !!trimmed && !taken;
+  return (
+    <ConfirmSheet title="Add a lane" onClose={onClose}
+      actions={[{ label: 'Add lane', primary: true, disabled: !ok, onClick: () => onAdd(trimmed) }]}>
+      <p>The new lane starts idle, on {laneModelText({ model: spec.model, session: null })} in its own worktree. Change its model, scope and limits in its settings.</p>
+      <TextInput label="Lane name" value={name} onChange={(e) => setName(e.currentTarget.value)}
+        error={taken ? `A lane is already called ${trimmed}.` : undefined}
+        onKeyDown={(e) => { if (e.key === 'Enter' && ok) { onClose(); onAdd(trimmed); } }} />
+    </ConfirmSheet>
+  );
+}
 
 function Budget({ b, label, className }: { b: Team['budget']; label?: string; className?: string }) {
   const steps = budgetSteps(b);
@@ -132,9 +151,9 @@ export function TeamBoard(props: TeamBoardProps) {
     { label: 'Stop every lane', sub: team.name, onSelect: () => confirmStop(`Stop every lane in ${team.name}?`,
       'Every running turn is cut off. Edits already made stay in their worktrees, uncommitted. Hand over is the gentler choice.',
       'Stop every lane', () => dispatch({ kind: 'stop_team' })) },
-    ...providers.map((p): MenuItem => ({ label: `Stop ${p} lanes`, sub: 'others keep working', onSelect: () => confirmStop(
-      `Stop ${p} lanes in ${team.name}?`, `Lanes on ${p}, and lanes on “Opposite vendor” that run on it, stop now. Lanes on other providers keep working.`,
-      `Stop ${p} lanes`, () => dispatch({ kind: 'stop_provider', provider: p })) })),
+    ...providers.map((p): MenuItem => ({ label: `Stop ${providerName(p)} lanes`, sub: 'others keep working', onSelect: () => confirmStop(
+      `Stop ${providerName(p)} lanes in ${team.name}?`, `Lanes on ${providerName(p)}, and opposite-vendor lanes that run on it, stop now. Lanes on other providers keep working.`,
+      `Stop ${providerName(p)} lanes`, () => dispatch({ kind: 'stop_provider', provider: p })) })),
   ] });
 
   const stopLaneSheet = (l: Lane) => setOverlay({ kind: 'confirm', title: `Stop ${l.name} now?`,
@@ -157,7 +176,7 @@ export function TeamBoard(props: TeamBoardProps) {
       '-',
       { label: 'Hand over and stop', sub: 'gentle', disabled: stopped, onSelect: () => dispatch({ kind: 'handover_lane', laneId: l.id }) },
       { label: 'Stop now', disabled: stopped, onSelect: () => stopLaneSheet(l) },
-      { label: 'Remove lane', disabled: removable(team, l) ? undefined : removeBlockedReason(team, l),
+      { label: 'Remove lane', danger: true, disabled: removable(team, l) ? undefined : removeBlockedReason(team, l),
         onSelect: () => dispatch({ kind: 'remove_lane', laneId: l.id }) },
     ] });
   };
@@ -170,7 +189,13 @@ export function TeamBoard(props: TeamBoardProps) {
     ...(t.laneId ? [{ label: 'Backlog', onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: null }) }] : []),
   ] });
 
-  const addLane = () => dispatch({ kind: 'add_lane', spec: nextLaneSpec(team) });
+  const addLane = () => setOverlay({ kind: 'add_lane' });
+  const working = team.lanes.filter((l) => l.taskId && shown[l.id] !== 'stopped').length;
+  const handOverAll = () => setOverlay({ kind: 'confirm', title: `Hand over and stop every lane in ${team.name}?`,
+    body: <>
+      <p>{working ? `${working} lane${working === 1 ? '' : 's'} with work finish${working === 1 ? 'es' : ''} the current turn, commit, write what is done and what is next, then stop.` : 'No lane has work in progress, so there is nothing to hand over.'}</p>
+      <p>Idle lanes stop straight away. Resume all starts them again.</p></>,
+    actions: [{ label: 'Hand over and stop', primary: true, onClick: () => dispatch({ kind: 'handover_team' }) }] });
 
   const answer = (item: InboxItem, choice: { id: string; label: string }) => {
     const run = () => dispatch({ kind: 'answer', itemId: item.id, choiceId: choice.id });
@@ -186,24 +211,24 @@ export function TeamBoard(props: TeamBoardProps) {
     run();
   };
 
-  const settledText = (i: InboxItem) => i.status === 'expired'
+  const settledText = (i: InboxItem) => readableNumbers(i.status === 'expired'
     ? `Expired${i.expiredReason ? `: ${i.expiredReason}` : ''}`
-    : `Answered: ${i.choices.find((c) => c.id === i.answer)?.label ?? i.answer ?? ''}`;
+    : `Answered: ${i.choices.find((c) => c.id === i.answer)?.label ?? i.answer ?? ''}`);
 
   const inboxCard = (i: InboxItem) => {
     const done = i.status !== 'pending';
     return (
       <article key={i.id} className="c-inb" data-done={done} aria-label={i.title}>
         <div className="c-inb-who"><b>{inboxWho(team, i)}</b> asks<span className="c-rule-tag">{ruleTag(team, i)}</span></div>
-        <b>{i.title}</b>
-        {i.proposed && <p>{i.proposed}</p>}
+        <b>{readableNumbers(i.title)}</b>
+        {i.proposed && <p>{readableNumbers(i.proposed)}</p>}
         {i.approvedCommand && <p className="c-cmd">{i.approvedCommand.command}<span className="c-meta"> · in {i.approvedCommand.cwd}{i.approvedCommand.image ? ` · image ${i.approvedCommand.image}` : ''}</span></p>}
         {done ? <div className="c-inb-tf">{settledText(i)}</div> : <>
           {i.tried && <details className="c-inb-tf"><summary><Icon name="chev" size={11} />What was tried</summary>{i.tried}</details>}
           {i.recommendation && <div className="c-inb-rec">Manager recommends: {i.recommendation}</div>}
           <div className="c-inb-acts">
             {i.choices.map((c, n) => (
-              <Button variant={n === 0 ? 'filled' : 'default'} key={c.id} type="button"  onClick={() => answer(i, c)}>{c.label}</Button>
+              <Button variant={n === 0 ? 'filled' : 'default'} key={c.id} type="button" onClick={() => answer(i, c)}>{readableNumbers(c.label)}</Button>
             ))}
           </div>
         </>}
@@ -266,8 +291,10 @@ export function TeamBoard(props: TeamBoardProps) {
     const waitingN = openInbox(team).filter((i) => i.laneId === l.id).length + edits.filter((e) => e.laneId === l.id).length;
     const capUsed = l.budget.limit > 0 && l.budget.used >= l.budget.limit;
     const empty = ds === 'paused' ? (capUsed ? 'Paused: its daily token cap is used up.' : 'Paused. Resume to continue.')
-      // The handover is the text the engine kept on the lane (written when a turn ends on a stop); none means none was written.
-      : ds === 'stopped' ? (l.handover?.trim() ? `Stopped. Its last handover: ${l.handover.trim()}` : 'Stopped. It wrote no handover.')
+      // The handover is the text the engine kept on the lane (written when a turn ends on a stop). A lane with no work stops
+      // at once (crates/teams/src/commands.rs request_stop), so it has nothing to hand over; one stopped mid-task was cut off.
+      : ds === 'stopped' ? (l.handover?.trim() ? `Stopped. Its last handover: ${l.handover.trim()}`
+        : l.taskId ? 'Stopped mid-task, so it wrote no handover.' : 'Stopped. It had nothing in progress to hand over.')
       : 'Idle. The manager gives it the next backlog item.';
     const status = l.status && l.status.toLowerCase() !== STATE_LABEL[ds] ? l.status : '';
     return (
@@ -290,7 +317,7 @@ export function TeamBoard(props: TeamBoardProps) {
         </div>
         <div className="c-lmeta">
           <div className="c-lmeta-r"><LaneState state={ds} label={STATE_LABEL[ds]} /></div>
-          <div className="c-lmeta-r">{laneModelName(l)} · {envLabel(l)}</div>
+          <div className="c-lmeta-r">{laneModelText(l)} · {envLabel(l)}</div>
           {deadlineRow(l)}
           <Budget b={l.budget} />
         </div>
@@ -326,7 +353,7 @@ export function TeamBoard(props: TeamBoardProps) {
           <div className="c-team-btns">
             <Button variant="default" type="button" disabled={stopping} onClick={() => dispatch({ kind: canResume ? 'resume_team' : 'pause_team' })}>
               {stopping ? 'Stopping lanes…' : canResume ? <><Icon name="play" /> Resume all</> : 'Pause all'}</Button>
-            <Button variant="default" type="button" onClick={() => dispatch({ kind: 'handover_team' })}>Hand over</Button>
+            <Button variant="default" type="button" data-tip="Each lane finishes its turn, writes a handover, then stops" onClick={handOverAll}>Hand over</Button>
             <Button variant="filled" type="button" data-tip="Add a lane" onClick={addLane}><Icon name="plus" /> Add lane</Button>
             <Button variant="default" type="button" data-tip="Team settings: lanes, who decides, limits" aria-label="Team settings" onClick={onTeamSettings}><Icon name="sliders" /> <span className="c-tbtn-label">Team settings</span></Button>
             <Button variant="default" type="button" data-tip="New team" aria-label="New team" onClick={onNewTeam}><Icon name="board" /> <span className="c-tbtn-label">New team</span></Button>
@@ -334,24 +361,28 @@ export function TeamBoard(props: TeamBoardProps) {
           </div>
         </div>
         {props.showHint !== false && (
-          <div className="c-lhint">
-            <button type="button" className="c-ghl" onClick={props.onDismissHint}>Got it</button>
-            Each column is a lane.
+          <div className="c-lhint" role="note" aria-label="Key">
+            <span>Each column is a lane.</span>
             <span className="c-lhint-key">
               <LaneState state="running" label="running" /><LaneState state="waiting" label="needs you" />
               <LaneState state="queued" label="queued" /><LaneState state="paused" label="paused" /><LaneState state="stopped" label="stopped" />
             </span>
-            <span className="c-lhint-key"><Icon name="pause" size={12} /> pause <Icon name="sliders" size={12} /> settings <Icon name="dots" size={12} /> more</span>
+            <span className="c-lhint-key c-lhint-btns" aria-label="Lane buttons: pause, settings, more">Lane buttons:
+              <span><Icon name="pause" size={12} /> pause</span><span><Icon name="sliders" size={12} /> settings</span><span><Icon name="dots" size={12} /> more</span></span>
+            <button type="button" className="c-ghl c-lhint-close" onClick={props.onDismissHint}>Hide key</button>
           </div>
         )}
       </div>
       <div className="c-board-body">
         <div className="c-lanes">
           <section className="c-lane c-lane-mgr" aria-label="Manager">
-            <div className="c-lh"><LaneState state={mst} label={MANAGER_LABEL[mst]} />{team.manager && onOpenChat
+            <div className="c-lh">{team.manager && onOpenChat
               ? <button type="button" className="c-lname" data-tip="Open the manager's chat" onClick={() => onOpenChat(team.manager!.id, `${team.name} · Manager`, team.manager!.projectId ?? team.projectId)}>Manager</button>
               : <span className="c-lname">Manager</span>}</div>
-            <div className="c-lmeta"><div className="c-lmeta-r">{team.managerModel.id} · {sourceLabel(team.source)}</div></div>
+            <div className="c-lmeta">
+              <div className="c-lmeta-r"><LaneState state={mst} label={MANAGER_LABEL[mst]} /></div>
+              <div className="c-lmeta-r">{team.managerModel.id} · {sourceLabel(team.source)}</div>
+            </div>
             <div className="c-sect"><span>Needs you</span><b>{needs}</b></div>
             {planPending && <div className="c-lnote">The plan to approve is in the team channel.</div>}
             {mst === 'plan_stopped' && <div className="c-lnote">The Manager stopped without a plan. Request a new plan in the team channel.</div>}
@@ -366,7 +397,12 @@ export function TeamBoard(props: TeamBoardProps) {
               </article>;
             })}
             {needs === 0 && <div className="c-lnote">Nothing needs you.</div>}
-            {settled.map(inboxCard)}
+            {settled.length > 0 && (
+              <details className="c-answered">
+                <summary><Icon name="chev" size={11} />Answered ({settled.length})</summary>
+                {settled.map(inboxCard)}
+              </details>
+            )}
             <div className="c-sect"><span>Backlog</span><b>{backlog.length}</b></div>
             {backlog.map((t) => (
               <div key={t.id} className="c-bl">
@@ -387,6 +423,8 @@ export function TeamBoard(props: TeamBoardProps) {
           onOpenManager={team.manager && onOpenChat ? () => onOpenChat(team.manager!.id, `${team.name} · Manager`, team.manager!.projectId ?? team.projectId) : undefined} />
       </div>
       {overlay?.kind === 'menu' && <TeamMenu label={overlay.label} items={overlay.items} anchor={overlay.anchor} onClose={close} />}
+      {overlay?.kind === 'add_lane' && <AddLaneSheet team={team} onClose={close}
+        onAdd={(name) => dispatch({ kind: 'add_lane', spec: { ...nextLaneSpec(team), name } })} />}
       {overlay?.kind === 'confirm' && <ConfirmSheet title={overlay.title} actions={overlay.actions} onClose={close}>{overlay.body}</ConfirmSheet>}
     </div>
   );

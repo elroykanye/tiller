@@ -75,12 +75,14 @@ describe('the board in the frame', () => {
     const onTeamCommand = vi.fn();
     const user = await openBoard({ onTeamCommand });
     await user.click(screen.getByRole('button', { name: 'Hand over' }));
+    await user.click(screen.getByRole('button', { name: 'Hand over and stop' }));
     expect(onTeamCommand).toHaveBeenCalledWith(mockSnapshot.teams[0].id, { kind: 'handover_team' });
   });
 
   it('sends nothing on sample data and says so', async () => {
     const user = await openBoard();
     await user.click(screen.getByRole('button', { name: 'Hand over' }));
+    await user.click(screen.getByRole('button', { name: 'Hand over and stop' }));
     expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data: nothing was sent.');
   });
 });

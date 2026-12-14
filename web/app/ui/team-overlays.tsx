@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 're
 import { Icon } from './team-icons';
 import { Button } from '@mantine/core';
 
-export interface MenuItem { label: string; sub?: string; disabled?: string; onSelect: () => void }
+export interface MenuItem { label: string; sub?: string; disabled?: string; /** Destructive: drawn in the danger colour. */ danger?: boolean; onSelect: () => void }
 
 const MENU_WIDTH = 300;
 
@@ -33,7 +33,7 @@ export function TeamMenu({ label, items, onClose, anchor }: { label: string; ite
           {items.map((it, n) => it === '-'
             ? <li key={n} role="separator" className="c-strip-sep" style={{ width: '100%' }} />
             : (
-              <li key={n} role="menuitem" tabIndex={-1} aria-disabled={it.disabled ? 'true' : undefined}
+              <li key={n} role="menuitem" tabIndex={-1} aria-disabled={it.disabled ? 'true' : undefined} data-danger={it.danger ? 'true' : undefined}
                 className={`c-palette-item${it.disabled ? ' c-muted' : ''}`}
                 onClick={() => pick(it)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(it); } }}>
                 <span>{it.label}</span>
@@ -48,7 +48,7 @@ export function TeamMenu({ label, items, onClose, anchor }: { label: string; ite
 
 export function ConfirmSheet({ title, children, actions, onClose }: {
   title: string; children: ReactNode; onClose: () => void;
-  actions: { label: string; primary?: boolean; onClick: () => void }[];
+  actions: { label: string; primary?: boolean; danger?: boolean; disabled?: boolean; onClick: () => void }[];
 }) {
   const id = useId();
   return (
@@ -58,11 +58,11 @@ export function ConfirmSheet({ title, children, actions, onClose }: {
           <h2 className="c-title" id={id}>{title}</h2>
           <button type="button" className="c-ib" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
         </div>
-        <div className="c-muted">{children}</div>
+        <div className="c-muted c-sheet-body">{children}</div>
         <div className="c-sheet-foot">
           <Button variant="default" type="button" autoFocus onClick={onClose}>Cancel</Button>
           {actions.map((a) => (
-            <Button variant={a.primary ? 'filled' : 'default'} key={a.label} type="button" 
+            <Button variant={a.primary ? 'filled' : 'default'} color={a.danger ? 'red' : undefined} key={a.label} type="button" disabled={a.disabled}
               onClick={() => { onClose(); a.onClick(); }}>{a.label}</Button>
           ))}
         </div>

@@ -54,6 +54,7 @@ describe('TeamBoard header', () => {
   it('Hand over, Team settings and New team reach their handlers', async () => {
     const { props } = setup();
     await userEvent.click(screen.getByRole('button', { name: 'Hand over' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hand over and stop' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'handover_team' });
     await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
     expect(props.onTeamSettings).toHaveBeenCalled();
@@ -91,7 +92,7 @@ describe('lanes', () => {
     expect(within(p).getByText('182k / 400k')).toBeTruthy();
     expect(within(p).getByText('Waiting on you: 1 item in Needs you')).toBeTruthy();
     expect(within(col('Data')).getByText('Idle. The manager gives it the next backlog item.')).toBeTruthy();
-    expect(within(col('Review')).getByText('claude-opus · Git worktree')).toBeTruthy(); // an Opposite vendor lane names the model it runs on (sweep T2)
+    expect(within(col('Review')).getByText('claude-opus · opposite vendor · Git worktree')).toBeTruthy();
   });
   it('a passed deadline on a lane with work shows Overdue in the team time zone', () => {
     setup({ now: Date.parse('2026-12-06T16:20:00+01:00') });
@@ -165,6 +166,7 @@ describe('lanes', () => {
   it('Add lane submits add_lane with a unique name and the team’s own values', async () => {
     const { props } = setup();
     await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Add a lane' })).getByRole('button', { name: 'Add lane' }));
     const cmd = (props.dispatch as ReturnType<typeof vi.fn>).mock.lastCall![0];
     expect(cmd.kind).toBe('add_lane');
     expect(cmd.spec.name).toBe('Lane 1');
@@ -360,10 +362,10 @@ describe('a stopped lane says what it handed over (audit #8)', () => {
     expect(lane).not.toHaveTextContent(/in the channel/);
   });
 
-  it('says plainly that no handover was written when there is none', () => {
+  it('says plainly why there is no handover when there is none', () => {
     setup({ team: stoppedLane(null) });
     const lane = screen.getByRole('region', { name: 'Lane Frontend' });
-    expect(lane).toHaveTextContent('Stopped. It wrote no handover.');
+    expect(lane).toHaveTextContent('Stopped. It had nothing in progress to hand over.');
     expect(lane).not.toHaveTextContent(/handover is in the channel/);
   });
 });

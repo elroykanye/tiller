@@ -10,6 +10,12 @@ const team = (): Team => structuredClone(mockSnapshot.teams[0]);
 const models = [{ provider: 'openai', id: 'gpt-5-codex' }, { provider: 'anthropic', id: 'claude-sonnet' }, { provider: 'anthropic', id: 'claude-opus' }];
 const NOW = Date.parse('2026-12-06T15:30:00+01:00');
 
+const box = (label: string) => screen.getByRole('combobox', { name: label }) as HTMLInputElement;
+async function pick(label: string, option: string) {
+  await userEvent.click(box(label));
+  await userEvent.click(screen.getByRole('option', { name: option }));
+}
+
 function setup(over: Partial<LanePanelProps> = {}) {
   const props: LanePanelProps = { team: team(), laneId: 'ln-data', dispatch: vi.fn(), onClose: vi.fn(), onMessage: vi.fn(), models, now: NOW, ...over };
   render(<LanePanel {...props} />);
@@ -22,24 +28,26 @@ describe('LanePanel', () => {
     expect(screen.getByRole('heading').textContent).toBe('Lane · Data');
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Data');
     expect((screen.getByLabelText('What it owns') as HTMLTextAreaElement).value).toBe('storage and migrations');
-    expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('anthropic/claude-sonnet');
-    expect((screen.getByLabelText('Where it runs') as HTMLSelectElement).value).toBe('worktree');
-    expect((screen.getByLabelText('Permissions') as HTMLSelectElement).value).toBe('ask_edits');
+    expect(box('Model').value).toBe('claude-sonnet');
+    expect(box('Where it runs').value).toBe('Git worktree');
+    expect(box('Permissions').value).toBe('Ask before edits');
     expect((screen.getByLabelText('Deadline today') as HTMLInputElement).value).toBe('17:00');
     expect(screen.getByRole('checkbox', { name: 'Status line required at the deadline' }).getAttribute('aria-checked')).toBe('true');
-    expect((screen.getByLabelText('Daily token cap') as HTMLSelectElement).value).toBe('400000');
+    expect(box('Daily token cap').value).toBe('400k tokens');
+    // Sweep B12: Mantine selects, never a native <select> with its GTK popup.
+    expect(document.querySelector('.c-lp select')).toBeNull();
     expect(screen.getByText('41k / 400k')).toBeTruthy();
   });
 
   it('each change submits edit_lane with only that field', async () => {
     const p = setup();
-    await userEvent.selectOptions(screen.getByLabelText('Model'), 'openai/gpt-5-codex');
+    await pick('Model', 'gpt-5-codex');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { model: { provider: 'openai', id: 'gpt-5-codex' } } });
-    await userEvent.selectOptions(screen.getByLabelText('Model'), 'opposite');
+    await pick('Model', 'Opposite vendor');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { model: { strategy: 'opposite_vendor' } } });
-    await userEvent.selectOptions(screen.getByLabelText('Permissions'), 'allow_edits');
+    await pick('Permissions', 'Edit auto');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { mode: 'allow_edits' } });
-    await userEvent.selectOptions(screen.getByLabelText('Daily token cap'), '800000');
+    await pick('Daily token cap', '800k tokens');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { dailyTokens: 800000 } });
     await userEvent.click(screen.getByRole('checkbox', { name: 'Status line required at the deadline' }));
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { showStatus: false } });
@@ -80,13 +88,13 @@ describe('LanePanel', () => {
 
   it('a Docker lane picks a local image by its full ID, and says when none are available', async () => {
     const p = setup({ dockerImages: [{ id: 'sha256:abc', repository: 'node', tag: '22' }] });
-    await userEvent.selectOptions(screen.getByLabelText('Where it runs'), 'docker');
+    await pick('Where it runs', 'Docker');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { environment: 'docker' } });
   });
   it('shows the image picker for a Docker lane', async () => {
     const t = team(); t.lanes[1].environment = 'docker'; t.lanes[1].dockerImage = null;
     const p = setup({ team: t, dockerImages: [{ id: 'sha256:abc', repository: 'node', tag: '22' }] });
-    await userEvent.selectOptions(screen.getByLabelText('Docker image'), 'sha256:abc');
+    await pick('Docker image', 'node:22');
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'edit_lane', laneId: 'ln-data', changes: { dockerImage: 'sha256:abc' } });
   });
   it('with no local images it says so', () => {
@@ -113,12 +121,26 @@ describe('LanePanel', () => {
   it('a busy lane cannot be removed and says why; a paused lane offers Resume', async () => {
     const t = team(); t.lanes[0].state = 'paused';
     const p = setup({ team: t, laneId: 'ln-platform' });
-    const remove = screen.getByRole('button', { name: 'Remove lane · stop its task first' });
+    const remove = screen.getByRole('button', { name: 'Remove lane' });
     expect(remove.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('Remove lane: stop its task first')).toBeTruthy();
     await userEvent.click(remove);
     expect(p.dispatch).not.toHaveBeenCalledWith({ kind: 'remove_lane', laneId: 'ln-platform' });
     await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-platform' });
+  });
+  it('a stopped lane offers no dead Hand over or Stop now, and Remove lane is red', () => {
+    const t = team(); t.lanes[1].state = 'stopped';
+    setup({ team: t });
+    expect(screen.queryByRole('button', { name: 'Hand over' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop now' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove lane' })).toHaveAttribute('data-tone', 'danger');
+  });
+  it('says the deadline is a 24-hour time in the team zone', () => {
+    setup();
+    expect(screen.getByLabelText('Deadline today')).toHaveAttribute('placeholder', 'HH:MM, 24-hour');
+    expect(screen.getByText(/Today, .* time\. Leave empty for no deadline\./)).toBeTruthy();
   });
   it('lists earlier conversations and closes', async () => {
     const t = team();
