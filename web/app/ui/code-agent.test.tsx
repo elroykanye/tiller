@@ -8,7 +8,7 @@ import type { ChatEntry } from './conversation';
 import { CodeAgentEdits, CodeBottomPane } from './code-agent';
 
 // jsdom draws no canvas: the bottom pane's real terminal runs on a stand-in xterm here (native smoke drives the real one).
-vi.mock('@xterm/xterm', () => ({ Terminal: class { cols = 80; rows = 24; options = {}; loadAddon() {} open() {} dispose() {} focus() {} write() {} onData() { return { dispose() {} }; } } }));
+vi.mock('@xterm/xterm', () => ({ Terminal: class { cols = 80; rows = 24; options = {}; loadAddon() {} open() {} dispose() {} focus() {} write() {} onData() { return { dispose() {} }; } attachCustomKeyEventHandler() {} } }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 
 afterEach(() => vi.unstubAllGlobals());
@@ -69,21 +69,50 @@ describe('the bottom pane', () => {
     expect(rows[1]).toHaveTextContent('failed');
   });
 
-  it('shows Problems and Fix all disabled with the reason, never a made-up count', async () => {
+  // Sweep T13/T14 (14 Dec): Problems offered "Fix all with agent" with nothing to fix, and both tabs spoke of "the engine".
+  it('shows an empty Problems tab in plain words, with no count and no button that has nothing to do', async () => {
     const user = userEvent.setup();
     render(<CodeBottomPane project="p1" entries={entries} />);
     expect(screen.getByRole('tab', { name: 'Problems' })).not.toHaveTextContent(/\d/);
     await user.click(screen.getByRole('tab', { name: 'Problems' }));
-    const fix = screen.getByRole('button', { name: 'Fix all with agent' });
-    expect(fix).toBeDisabled();
-    expect(fix).toHaveAccessibleDescription(/engine does not run the project's checks on save yet/);
+    const panel = screen.getByRole('tabpanel', { name: 'Problems' });
+    expect(panel).toHaveTextContent('No problems listed. Tiller does not run the project’s checks (such as cargo check or eslint) on save yet.');
+    expect(within(panel).queryByRole('button')).toBeNull();
+    expect(panel).not.toHaveTextContent(/engine/i);
   });
 
-  it('shows Tasks with the reason it waits', async () => {
+  it('shows Tasks in plain words, pointing at the Terminal', async () => {
     const user = userEvent.setup();
     render(<CodeBottomPane project="p1" entries={entries} />);
     await user.click(screen.getByRole('tab', { name: 'Tasks' }));
-    expect(screen.getByRole('tabpanel', { name: 'Tasks' })).toHaveTextContent(/engine does not list the project's scripts yet/);
+    const panel = screen.getByRole('tabpanel', { name: 'Tasks' });
+    expect(panel).toHaveTextContent('The project’s scripts (build, test, lint) are not listed here yet. Run them in the Terminal.');
+    expect(panel).not.toHaveTextContent(/engine/i);
+  });
+
+  // Sweep T15 (14 Dec): a lane task's tool calls arrive folded into each reply's steps, and the Agent log said "has not run
+  // a tool" for a task whose session lists read, bash and ls calls.
+  it('lists tool calls folded into a reply’s steps, in order, failures marked', async () => {
+    const user = userEvent.setup();
+    const folded: ChatEntry[] = [
+      { kind: 'say', id: 'm1', by: 'Review', text: 'Checked.', steps: [
+        { id: 's1', kind: 'thinking', text: 'Look first' },
+        { id: 's2', kind: 'tool', tool: 'read', summary: 'SKILL.md', status: 'ok' },
+        { id: 's3', kind: 'tool', tool: 'bash', summary: 'git status', status: 'error', output: 'Could not authorize bash\nmore' },
+      ] },
+      { kind: 'tool', id: 't1', tool: 'ls', target: 'web', running: false },
+    ];
+    render(<CodeBottomPane project="p1" entries={folded} />);
+    await user.click(screen.getByRole('tab', { name: 'Agent log' }));
+    const rows = within(screen.getByRole('list', { name: 'Agent log' })).getAllByRole('listitem');
+    expect(rows.map((r) => r.textContent)).toEqual(['Read SKILL.md', 'Run git status · failed: Could not authorize bash', 'ls web']);
+  });
+
+  it('says plainly when the task has run no tool', async () => {
+    const user = userEvent.setup();
+    render(<CodeBottomPane project="p1" entries={[]} />);
+    await user.click(screen.getByRole('tab', { name: 'Agent log' }));
+    expect(screen.getByRole('tabpanel', { name: 'Agent log' })).toHaveTextContent('No tool calls in this task yet.');
   });
 
   it('opens on the Terminal, run in the project folder', async () => {

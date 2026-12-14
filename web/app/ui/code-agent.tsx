@@ -10,6 +10,7 @@ import { useState, type KeyboardEvent } from 'react';
 import { Button } from '@mantine/core';
 import type { ChatEntry, DiffFile } from './conversation';
 import dynamic from 'next/dynamic';
+import { toolName } from './steps';
 
 type PendingEdit = Extract<ChatEntry, { kind: 'ask-edit' }>;
 
@@ -54,7 +55,13 @@ type PaneTab = (typeof TABS)[number];
 
 export function CodeBottomPane({ project, entries }: { project: string; entries: ChatEntry[] }) {
   const [tab, setTab] = useState<PaneTab>('Terminal');
-  const tools = entries.filter((e): e is Extract<ChatEntry, { kind: 'tool' }> => e.kind === 'tool');
+  // Every tool call of the task, in order: the conversation's own tool rows and the ones folded into a reply's steps (a
+  // lane's turns arrive that way; sweep T15, the log said "no tool" for a task whose session lists many).
+  type Row = { id: string; tool: string; target: string; running?: boolean; failed?: boolean; note?: string; meta?: string };
+  const tools: Row[] = entries.flatMap((e): Row[] => e.kind === 'tool' ? [e]
+    : e.kind === 'say' ? (e.steps ?? []).filter((s) => s.kind === 'tool').map((s) => ({ id: `${e.id}:${s.id}`, tool: toolName(s.tool ?? 'tool'),
+      target: s.summary ?? '', running: s.status === 'running', failed: s.status === 'error', note: s.status === 'error' ? s.output?.split('\n')[0] ?? undefined : undefined }))
+    : []);
   const step = (e: KeyboardEvent) => {
     const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
     if (!d) return;
@@ -73,15 +80,14 @@ export function CodeBottomPane({ project, entries }: { project: string; entries:
       <div role="tabpanel" id={id(tab)} aria-labelledby={`${id(tab)}-tab`} className="c-bpane-body">
         {tab === 'Terminal' && <InteractiveTerminal key={project} project={project} />}
         {tab === 'Problems' && (<>
-          <p id="c-bpane-problems-why" className="c-meta">Problems come from the project&apos;s own checks run on save, such as cargo check, vitest or eslint. The engine does not run the project&apos;s checks on save yet, so none are listed.</p>
-          <Button variant="default" size="compact-sm" type="button" disabled aria-describedby="c-bpane-problems-why">Fix all with agent</Button>
+          <p className="c-meta">No problems listed. Tiller does not run the project’s checks (such as cargo check or eslint) on save yet.</p>
         </>)}
-        {tab === 'Tasks' && <p className="c-meta">The project&apos;s scripts (build, test, lint) will be listed here to run. The engine does not list the project&apos;s scripts yet.</p>}
-        {tab === 'Agent log' && (tools.length === 0 ? <p className="c-meta">The agent has not run a tool in this task yet.</p> : (
+        {tab === 'Tasks' && <p className="c-meta">The project’s scripts (build, test, lint) are not listed here yet. Run them in the Terminal.</p>}
+        {tab === 'Agent log' && (tools.length === 0 ? <p className="c-meta">No tool calls in this task yet.</p> : (
           <ul className="c-bpane-log" aria-label="Agent log">
             {tools.map((t) => (
               <li key={t.id} data-failed={t.failed ? 'true' : undefined}>
-                <code>{t.tool} {t.target}</code>
+                <code>{t.target ? `${t.tool} ${t.target}` : t.tool}</code>
                 {t.running ? <span className="c-meta"> · running</span> : t.failed ? <span className="c-meta c-bpane-fail"> · failed{t.note ? `: ${t.note}` : ''}</span> : t.meta ? <span className="c-meta"> · {t.meta}</span> : null}
               </li>
             ))}
