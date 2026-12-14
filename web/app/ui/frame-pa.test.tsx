@@ -96,6 +96,20 @@ describe('PA in the frame', () => {
     expect(within(side()).getByRole('heading', { level: 2 })).toHaveTextContent(before!);
   });
 
+  // Sweep T1 (14 Dec): PA opened once stayed open beside every task opened after it, squeezing each task. Opening another
+  // task closes PA; the task's side panel shows its own panel again.
+  it('closes when you open another task, and the side panel shows that task’s own panel', async () => {
+    const { user } = setup();
+    const before = within(side()).getByRole('heading', { level: 2 }).textContent;
+    await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
+    expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
+    const rows = within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button').filter((b) => b.hasAttribute('data-task'));
+    await user.click(rows[1]);
+    expect(screen.queryByRole('textbox', { name: 'Message PA' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'PA: oversight of every team' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(side()).getByRole('heading', { level: 2 })).toHaveTextContent(before!);
+  });
+
   it('opens from the top bar and lists the teams of every project', async () => {
     const { snapshot, user } = setup();
     expect(snapshot).not.toHaveBeenCalled();

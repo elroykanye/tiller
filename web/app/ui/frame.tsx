@@ -236,6 +236,14 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // (tour 134-136: closed on the board, back on the next task).
   const beforePa = useRef<Exclude<PanelKey, 'pa'>>('changes');
   const leavePa = () => setPanel((p) => (p === 'pa' ? beforePa.current : p));
+  // Opening another task closes PA (sweep T1): PA opened once stayed beside every task after it. The task's side panel
+  // shows its own panel again.
+  const shownTask = useRef(currentId);
+  useEffect(() => {
+    if (shownTask.current === currentId) return;
+    shownTask.current = currentId;
+    setPanel((p) => (p === 'pa' ? beforePa.current : p));
+  }, [currentId]);
   // On the board the lanes get the width: the side panel opens only for a picked lane or a panel picked from the strip.
   const [boardPanel, setBoardPanel] = useState(false);
   // The side panel on a task: open by default; a second click on its rail button closes it (prototype panel(p)). When the
@@ -534,10 +542,12 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
   // The lane's model the way the Board and sidebar name it (sweep T2); a chat's own model for a task with no lane.
   const laneModel = current ? [current.lane, current.laneModel ?? chatNow?.model].filter(Boolean).join(' · ') : '';
+  // Nothing applied reads as nothing applied (sweep T8): no "+0 −0 in 0 files" sentence and no zero chip.
+  const appliedNone = !!current && current.added === 0 && current.removed === 0 && (current.files ?? 0) === 0;
   // Lines changed: the engine's settled counts, else the sum of a read patch when every file in it was counted.
   const patchCounts = changesRead && taskChanges.files.length > 0 && taskChanges.files.every((f) => f.added != null && f.removed != null)
     ? { added: taskChanges.files.reduce((n, f) => n + (f.added ?? 0), 0), removed: taskChanges.files.reduce((n, f) => n + (f.removed ?? 0), 0) } : null;
-  const lineCounts = current && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : patchCounts;
+  const lineCounts = current && !appliedNone && current.added != null && current.removed != null ? { added: current.added, removed: current.removed } : appliedNone ? null : patchCounts;
   const openFile = (path: string) => { setPickedPath(path); setView('changes'); };
   const openEditor = (path: string, line: number | null = null) => { chooseDesk('developer'); setEditorRequest((previous) => ({ path, line, nonce: (previous?.nonce ?? 0) + 1 })); setMainMode('task'); setView('code'); };
   useEffect(() => { setEditorRequest(null); }, [currentId, projectId]);
@@ -565,7 +575,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   } : {};
   const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
-  const applied = current && current.added != null && current.removed != null
+  const applied = current && !appliedNone && current.added != null && current.removed != null
     ? `Applied edits +${current.added} −${current.removed}${current.files != null ? ` in ${current.files} ${current.files === 1 ? 'file' : 'files'}` : ''}` : null;
 
   const openSettings = useCallback((section?: SettingsSection) => {
@@ -878,14 +888,16 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
               <>
                 <div className={classes.mainHead}>
                   <Title order={1} className={classes.headline}>{current.title}</Title>
-                  <Group gap={6} mb={10} role="group" aria-label="Task details">
+                  <Group gap={6} mb={10} wrap="nowrap" role="group" aria-label="Task details" className={classes.taskDetails}>
                     <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
                     {laneModel && <Badge {...CHIP}>{laneModel}</Badge>}
                     {/* A lane branch is tiller/lane-<uuid>: the chip is held to a width (frame.module.css .chipBranch) so the
                         details stay one row (tour 144), and the full name is on hover. */}
                     {(current.where || current.branch) && (() => {
                       const where = [current.where, current.branch].filter(Boolean).join(' · ');
-                      return <Tooltip label={where} openDelay={300}><Badge {...CHIP} className={`${classes.chip} ${classes.chipBranch} c-branch-chip`} leftSection={<GitBranch size={13} aria-hidden="true" />}>{where}</Badge></Tooltip>;
+                      // A lane branch shows the uuid's first block whole (sweep T3); the full name is on hover.
+                      const short = [current.where, current.branch?.replace(/^(tiller\/lane-[0-9a-f]{8})-[0-9a-f-]+$/, '$1')].filter(Boolean).join(' · ');
+                      return <Tooltip label={where} openDelay={300}><Badge {...CHIP} className={`${classes.chip} ${classes.chipBranch} c-branch-chip`} leftSection={<GitBranch size={13} aria-hidden="true" />}>{short}</Badge></Tooltip>;
                     })()}
                     {modeLabel && <Badge {...CHIP} leftSection={<span className={`c-dot c-dot-${chatNow?.policy?.mode}`} aria-hidden="true" />}>{modeLabel}</Badge>}
                     {lineCounts && <Badge {...CHIP} ff="monospace">+{lineCounts.added} −{lineCounts.removed}</Badge>}

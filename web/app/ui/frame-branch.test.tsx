@@ -37,10 +37,17 @@ describe('a long branch in the task details', () => {
     const user = userEvent.setup();
     render(<CalmFrame opensOn="task" workspace={long} />);
     const details = screen.getByRole('group', { name: 'Task details' });
-    const label = within(details).getByText(lane);
+    // Sweep T3 (14 Dec): the chip still cut the name mid-uuid ("tiller/lane-a3690a74-…"). It shows the lane's short id,
+    // the first block of the uuid, whole; the full name is on hover.
+    const label = within(details).getByText('tiller/lane-d4c97d04');
     const chip = label.closest('.mantine-Badge-root') as HTMLElement;
     expect(chip.className).toMatch(/chipBranch/);
     await user.hover(chip);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(lane);
+  });
+
+  it('keeps the details on one row instead of wrapping (sweep N5)', () => {
+    render(<CalmFrame opensOn="task" workspace={long} />);
+    expect(screen.getByRole('group', { name: 'Task details' }).getAttribute('style')).toMatch(/--group-wrap:\s*nowrap/);
   });
 });

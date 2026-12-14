@@ -184,3 +184,17 @@ describe('the composer context ring', () => {
     expect(screen.queryByRole('img', { name: /of context used/ })).toBeNull();
   });
 });
+
+// Sweep T8 (14 Dec): a lane task with no edits said "Applied edits +0 −0 in 0 files. Their diffs have not been read yet."
+// and carried a "+0 −0" chip. Nothing applied reads as nothing applied.
+describe('a task with no applied edits', () => {
+  it('says so in plain words, with no zero counts in the header', async () => {
+    const user = userEvent.setup();
+    const none: CalmWorkspace = { ...ws, tasks: [{ ...ws.tasks[0], added: 0, removed: 0, files: 0 }] };
+    render(<CalmFrame opensOn="task" workspace={none} />);
+    expect(within(head()).queryByText(/^\+0/)).toBeNull();
+    await user.click(tab(/Changes/));
+    expect(screen.getByRole('tabpanel', { name: /Changes/ })).toHaveTextContent('No verified edits in this task yet.');
+    expect(screen.queryByText(/Their diffs have not been read/)).toBeNull();
+  });
+});
