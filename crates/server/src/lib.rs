@@ -1808,7 +1808,7 @@ async fn create_project_run(
     add_message(
         &mut chat,
         "Tiller",
-        format!("Queued a {} run for the project.", input.model),
+        format!("Queued a run on {}.", input.model),
         Some(run_id.clone()),
     );
     data.chats.push(chat);
@@ -4318,7 +4318,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         .await?;
         if direct_edit_paths(&edited).is_empty() {
             return Err(format!(
-                "Pi finished without reporting a successful file edit. Check the run’s file tool activity.\n\n{summary}"
+                "Pi replied without changing any file, so there is nothing to apply.\n\n{summary}"
             ));
         }
         verify_workspace_delivery(app, id, &run, &dir).await?;

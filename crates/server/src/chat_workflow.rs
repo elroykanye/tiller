@@ -105,7 +105,7 @@ pub(super) fn enqueue(
     add_message(
         &mut data.chats[index],
         "Tiller",
-        format!("Queued a {} run for this task.", options.provider),
+        format!("Queued a run on {}.", options.provider),
         Some(run_id.clone()),
     );
     Ok(run_id)
