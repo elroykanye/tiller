@@ -727,6 +727,11 @@ pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> 
                 break;
             }
             if entry.kind == "directory" {
+                // A folder that marks itself a cache (CACHEDIR.TAG: Cargo's target folders, among others) is build
+                // output, never a file the search should offer (preview 3245ba7 listed target-p10/debug first).
+                if dir.join(&entry.path).join("CACHEDIR.TAG").is_file() {
+                    continue;
+                }
                 folders.push_back(entry.path);
             } else if entry.path.to_lowercase().contains(&needle) {
                 if paths.len() == 200 {
@@ -2010,6 +2015,28 @@ mod tests {
         assert_eq!(partial["incomplete"], true);
         assert!(super::tree(root.path(), "../outside").is_err());
         assert!(super::tree(root.path(), "outside").is_err());
+    }
+
+    #[test]
+    fn find_files_skips_build_output_and_dependency_folders() {
+        // Preview 3245ba7: Ctrl K "settings" listed Cargo build output under target-p10/debug before any source file.
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("crates/desktop/tests")).unwrap();
+        fs::write(root.path().join("crates/desktop/tests/pi_settings.rs"), "x").unwrap();
+        fs::create_dir_all(root.path().join("target-p10/debug/deps")).unwrap();
+        fs::write(
+            root.path().join("target-p10/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        fs::write(root.path().join("target-p10/debug/deps/pi_settings-30f9.d"), "x").unwrap();
+        fs::create_dir_all(root.path().join("web/node_modules/pkg")).unwrap();
+        fs::write(root.path().join("web/node_modules/pkg/pi_settings.js"), "x").unwrap();
+        let result = super::find_files(root.path(), "pi_settings").unwrap();
+        assert_eq!(
+            result["paths"],
+            serde_json::json!(["crates/desktop/tests/pi_settings.rs"])
+        );
     }
 
     #[test]

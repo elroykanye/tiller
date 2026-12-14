@@ -627,7 +627,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     }, 200);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [overlay, query, projectId]);
-  const shown = (() => {
+  const { shown, paletteGroups } = (() => {
     const text = query.trim().toLowerCase();
     // As in the prototype, a row matches on its name, its group or its hint.
     const rows = commands.filter((c) => `${c.label} ${c.group} ${c.hint ?? ''}`.toLowerCase().includes(text));
@@ -635,7 +635,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       const cut = path.lastIndexOf('/');
       return { id: `file:${path}`, group: 'Files', label: path.slice(cut + 1), hint: cut > 0 ? path.slice(0, cut) : undefined, run: () => openEditor(path) };
     });
-    return PALETTE_GROUPS.flatMap((g) => (g === 'Files' ? files : rows.filter((r) => r.group === g)));
+    // The prototype order, except that a command named by what was typed comes before the file matches: "settings"
+    // offers Settings first, not eight files above it (preview 3245ba7).
+    const named = text !== '' && rows.some((r) => r.group !== 'Tasks' && r.label.toLowerCase().startsWith(text));
+    const order = named ? [...PALETTE_GROUPS.filter((g) => g !== 'Files'), 'Files' as const] : [...PALETTE_GROUPS];
+    return { shown: order.flatMap((g) => (g === 'Files' ? files : rows.filter((r) => r.group === g))), paletteGroups: order };
   })();
   const [cursor, setCursor] = useState(0);
   useEffect(() => { setCursor(0); }, [query, overlay]);
@@ -696,7 +700,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                   : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
                 : panel === 'preview' ? <PreviewPanel />
                 : panel === 'usage' ? <UsagePanel />
-                : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} teams={team?.teams ?? []} titles={recordTitles} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
+                : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} projectName={projectName} teams={team?.teams ?? []} titles={recordTitles} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
                 : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
