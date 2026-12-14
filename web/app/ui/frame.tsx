@@ -104,14 +104,16 @@ const STATUS_GROUPS: { state: TaskState; label: string }[] = [
 /** A task header chip (DESIGN.md "Chips"): paper surface, 7px radius, meta type. */
 const CHIP = { variant: 'default', radius: 'sm', className: classes.chip } as const;
 
-function groupTasks(tasks: CalmTask[], by: Grouping): { label: string; tasks: CalmTask[] }[] {
+function groupTasks(tasks: CalmTask[], by: Grouping, projectName: (id: string) => string | null = () => null): { key: string; label: string; tasks: CalmTask[] }[] {
   if (by === 'status') {
-    return STATUS_GROUPS.map((g) => ({ label: g.label, tasks: tasks.filter((t) => t.state === g.state) })).filter((g) => g.tasks.length);
+    return STATUS_GROUPS.map((g) => ({ key: g.state, label: g.label, tasks: tasks.filter((t) => t.state === g.state) })).filter((g) => g.tasks.length);
   }
   const key = (t: CalmTask) => (by === 'project' ? t.project : t.lane ?? 'No lane');
+  // A project group is headed by the project's name, never its engine id; chats outside any folder are "No folder".
+  const label = (k: string) => (by !== 'project' ? k : k === '' ? 'No folder' : projectName(k) ?? 'Unknown project');
   const order: string[] = [];
   for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
-  return order.map((label) => ({ label, tasks: tasks.filter((t) => key(t) === label) }));
+  return order.map((k) => ({ key: k, label: label(k), tasks: tasks.filter((t) => key(t) === k) }));
 }
 
 /** The Ctrl K groups, in the prototype palette's order (prototype.html palette()). */
@@ -482,7 +484,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     else { setTeamId(d.teamId); setLaneId(null); setMainMode('board'); }
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;
-  const groups = useMemo(() => groupTasks(workspace.tasks, grouping), [workspace.tasks, grouping]);
+  const groups = useMemo(() => groupTasks(workspace.tasks, grouping, (id) => projects?.list.find((p) => p.id === id)?.name ?? null), [workspace.tasks, grouping, projects]);
   // A card's answer (edit, command, plan), from the chat or from Code's agent edit bar: with an engine route the card shows
   // the answer only once the engine accepted it.
   const answerEntry = (id: string, answer: string) => {
@@ -811,7 +813,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
             )}
             {groups.map((g) => (
-              <section key={g.label} className={classes.group}>
+              <section key={g.key} className={classes.group}>
                 <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
                 {g.tasks.map((t) => (
                   <UnstyledButton key={t.id} data-task={t.id} className={classes.task} aria-current={t.id === current?.id ? 'true' : undefined}
