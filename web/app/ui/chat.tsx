@@ -336,7 +336,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
           </div>
         </div>
         <div className="c-hints" role="note" aria-label="Composer keys">
-          {([['↵', 'send', !!onSend && !sendBlocked], ['Alt ↵', 'queue', !!onQueue && !sendBlocked], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).map(([k, word, ok]) => (
+          {([['↵', 'send', !!onSend && !sendBlocked], ['Alt ↵', 'queue', !!onQueue && !sendBlocked], ['Shift Tab', 'mode', !!policy && !!onModeChange], ['Esc', 'stop', !!onStop]] as const).filter(([, word]) => word !== 'stop' || conversation.running).map(([k, word, ok]) => (
+            // Stop is offered only while the agent runs (sweep T5): a stopped task had "Esc stop" under its box.
             // While the agent runs, the Esc hint is also the pointer's way to stop it (the prototype has no other Stop control).
             word === 'stop' && ok && conversation.running ? (
               <span key={word}><button type="button" className="c-hint-btn" aria-label="Stop the agent (Esc)" onClick={() => onStop?.()}><Kbd>{k}</Kbd> {word}</button></span>

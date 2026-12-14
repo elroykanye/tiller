@@ -219,9 +219,15 @@ describe('the composer', () => {
   });
 
   it('lists its keys under the box', () => {
-    render(<Harness start={base()} />);
+    render(<Harness start={base({ running: true })} />);
     const hints = screen.getByRole('note', { name: 'Composer keys' });
     for (const k of ['send', 'queue', 'mode', 'stop']) expect(hints).toHaveTextContent(k);
+  });
+
+  // Sweep T5 (14 Dec): a stopped task still offered "Esc stop". Stop is offered only while the agent runs.
+  it('offers Esc stop only while the agent runs', () => {
+    render(<Harness start={base({ running: false })} onStop={vi.fn()} />);
+    expect(screen.getByRole('note', { name: 'Composer keys' })).not.toHaveTextContent(/stop/);
   });
 });
 

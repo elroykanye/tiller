@@ -169,6 +169,7 @@ body { margin: 0; }
 .c-diff-removed .c-diff-text { color: var(--ink-2); }
 
 .c-composer { /* prototype .composer: 0 28px 16px. */ padding: 0 28px 16px; container-type: inline-size; }
+.c-composer > .c-meta { /* A notice about the box sits on the box's column, not at the pane's far left (sweep T4). */ max-width: 760px; margin: 0 auto 6px; }
 .c-cbox { max-width: 760px; margin: 0 auto; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-float); padding: 0; /* prototype .cbox: the textarea and the chip row carry the padding */ }
 .c-cbox:focus-within { border-color: var(--teal); box-shadow: var(--shadow-float), 0 0 0 3px var(--teal-soft); }
 .c-cbox textarea { display: block; width: 100%; height: 52px; padding: 12px 14px 4px; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
@@ -201,7 +202,8 @@ body { margin: 0; }
 .c-hint-btn { display: inline-flex; align-items: center; gap: 5px; color: inherit; font: inherit; padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
 .c-hint-btn:hover { color: var(--ink); background: var(--sunk); }
 .c-palette-results { /* The Ctrl K palette (prototype .plist, .pg, .pi, .pfoot): rows under quiet group headings, a file's folder
-     beside its name, key chips at the right, and a footer with the keys and the row count. */ max-height: 380px; overflow-y: auto; }
+     beside its name, key chips at the right, and a footer with the keys and the row count. */ max-height: 380px; overflow-y: auto; scrollbar-gutter: stable; }
+.c-palette-item > kbd { /* A key chip keeps its width beside a long label (sweep D3: "Ctrl ," was cut). */ flex-shrink: 0; white-space: nowrap; }
 .c-palette-group { display: block; padding: 8px 12px 4px; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
 .c-palette-label { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .c-palette-label small { font-size: 11.5px; }
@@ -550,3 +552,4 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-settings-body details > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
 .c-settings-body details[open] > summary::before { transform: rotate(45deg); }
 @media (max-width: 640px) { .c-sfield { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+.c-markdown a, .c-markdown a:visited { /* Markdown links take the accent in both themes, never browser blue or purple (sweep K1). */ color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }

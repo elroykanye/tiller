@@ -383,3 +383,22 @@ describe('the agent row', () => {
     expect(ruleFor(css('look.css'), '.c-working-line')).toMatch(/gap:\s*[1-9]/);
   });
 });
+
+// Sweep K1 (14 Dec): a README preview's links were browser blue in light and purple in dark. Every rendered Markdown link
+// takes the app's accent, in both themes (a token, not a fixed colour).
+describe('Markdown links', () => {
+  it('use the accent token wherever Markdown is rendered', () => {
+    const rule = ruleFor(css('look.css'), '.c-markdown a');
+    expect(rule).toMatch(/color:\s*var\(--teal\)/);
+    expect(ruleFor(css('look.css'), '.c-markdown a:visited')).toMatch(/color:\s*var\(--teal\)/);
+  });
+});
+
+// Sweep D3 (14 Dec): Settings' "Ctrl ," chip in Ctrl K was cut at the right edge, under the list's scrollbar. Key chips keep
+// their width, and the list keeps room for its scrollbar.
+describe('Ctrl K key chips', () => {
+  it('never shrink and never sit under the scrollbar', () => {
+    expect(ruleFor(css('look.css'), '.c-palette-item > kbd')).toMatch(/flex-shrink:\s*0/);
+    expect(ruleFor(css('look.css'), '.c-palette-results')).toMatch(/scrollbar-gutter:\s*stable/);
+  });
+});
