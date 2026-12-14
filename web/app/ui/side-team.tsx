@@ -5,7 +5,7 @@ import { UnstyledButton } from '@mantine/core';
 import { Plus } from 'lucide-react';
 import type { Team } from '../../lib/teams-api';
 import { StateSymbol } from './frame-parts';
-import { envLabel, LANE_SYMBOL, laneDisplayState, modelLabel, STATE_LABEL } from './team-model';
+import { envLabel, LANE_SYMBOL, laneDisplayState, laneModelName, STATE_LABEL } from './team-model';
 import classes from './frame.module.css';
 
 export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoard, onOpenNeeds, onOpenLane, onAddLane, onNewTeam }: {
@@ -52,7 +52,7 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
               <StateSymbol state={LANE_SYMBOL[shown]} /><span className={classes.taskNoteText}>{l.name}</span>
               <span className={classes.laneState} data-state={shown}>{STATE_LABEL[shown]}</span>
             </span>
-            <span className={classes.taskNote}><span className={classes.taskNoteText}>{modelLabel(l.model)} · {envLabel(l)}</span></span>
+            <span className={classes.taskNote}><span className={classes.taskNoteText}>{laneModelName(l)} · {envLabel(l)}</span></span>
           </UnstyledButton>
         );
       })}

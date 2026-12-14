@@ -5,6 +5,7 @@ import { changesFromNative, type TaskChanges } from './changes';
 import { readSteps } from './steps';
 import { conversationFromNative, parseUnifiedDiff, type ChatEntry, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
+import { laneModelName } from './team-model';
 
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}M`;
@@ -20,7 +21,11 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   const lane = task.laneId ? team.lanes.find((l) => l.id === task.laneId) ?? null : null;
   // Applied-edit totals and the branch come from the engine at settlement; absent stays absent (no zero standing in).
   const measured = task.changes ? { added: task.changes.added, removed: task.changes.removed, files: task.changes.files } : {};
-  const base = { id: task.id, title: task.title, project: team.projectId, team: team.id, lane: lane?.name ?? null, branch: task.branch ?? null, where: lane?.environment ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...measured };
+  // Code reads the lane's own worktree, a project of its own named by the lane's session (sweep T10); the last session's
+  // when the lane is stopped. A lane working in the team's project has none, and Code reads the team's project.
+  const laneProject = lane ? (lane.session ?? lane.previousSessions?.at(-1))?.projectId ?? null : null;
+  const codeProject = laneProject && laneProject !== team.projectId ? laneProject : null;
+  const base = { id: task.id, title: task.title, project: team.projectId, team: team.id, lane: lane?.name ?? null, branch: task.branch ?? null, where: lane?.environment ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...(codeProject ? { codeProject } : {}), ...(lane ? { laneModel: laneModelName(lane) } : {}), ...measured };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.

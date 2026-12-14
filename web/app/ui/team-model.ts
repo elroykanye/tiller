@@ -149,6 +149,12 @@ export function teamManagerState(team: Team): ManagerShown {
 }
 
 export const modelLabel = (m: ModelChoice): string => ('strategy' in m ? 'Opposite vendor' : m.id);
+/** A lane's model as every screen names it (sweep T2): the model its session runs on, the last session's once it stopped,
+ *  and the lane's setting only before it ever ran. The setting itself is in Lane settings. */
+export const laneModelName = (l: Pick<Lane, 'model' | 'session' | 'previousSessions'>): string => {
+  const ran = (l.session ?? l.previousSessions?.at(-1))?.model;
+  return ran?.id ? ran.id : modelLabel(l.model);
+};
 export const envLabel = (l: Pick<LaneSpec, 'environment' | 'dockerImage'>): string =>
   ENVS.find((e) => e.id === l.environment)?.label ?? l.environment;
 export const modeLabel = (m: LaneSpec['mode']): string => MODES.find((x) => x.id === m)?.label ?? m;

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Lane, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import {
-  askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, letterAuthor, modelLabel, needsYouCount,
+  askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, laneModelName, letterAuthor, modelLabel, needsYouCount,
   MANAGER_LABEL, openInbox, parseMention, retryTaskCommand, retryTaskReason, ruleTag, sourceLabel, teamManagerState,
 } from './team-model';
 
@@ -46,6 +46,23 @@ describe('lane display state', () => {
     expect(laneDisplayState(lane(t, 'ln-data'), t)).toBe('waiting');
     lane(t, 'ln-data').state = 'paused';
     expect(laneDisplayState(lane(t, 'ln-data'), t)).toBe('paused');
+  });
+});
+
+// Sweep T2 (14 Dec): the Build lane read "gpt-5-codex" on the Board and in the sidebar but "gpt-5.6-luna" in its task, and
+// Review read "Opposite vendor" on the Board but "fable" in its task. One name, the model the lane's session runs on.
+describe('a lane’s model name', () => {
+  it('is the model its session runs on, the last session’s when stopped, and the setting before it ever ran', () => {
+    const t = team();
+    const l = structuredClone(t.lanes[0]);
+    l.model = { strategy: 'opposite_vendor' };
+    l.session = { ...l.session!, model: { provider: 'anthropic', id: 'fable' } };
+    expect(laneModelName(l)).toBe('fable');
+    l.previousSessions = [{ ...l.session, model: { provider: 'openai', id: 'gpt-5.6-luna' } }];
+    l.session = null;
+    expect(laneModelName(l)).toBe('gpt-5.6-luna');
+    l.previousSessions = [];
+    expect(laneModelName(l)).toBe('Opposite vendor');
   });
 });
 

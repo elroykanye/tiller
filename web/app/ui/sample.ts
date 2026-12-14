@@ -21,6 +21,10 @@ export interface CalmTask {
   branch?: string | null;
   /** Where the task's lane runs (its environment's label, e.g. worktree); null when the engine does not say. */
   where?: string | null;
+  /** The lane's model as the Board names it (team-model laneModelName); absent for a task with no lane. */
+  laneModel?: string;
+  /** The project Code reads for this task: a lane's own worktree (sweep T10). Absent means the task's project. */
+  codeProject?: string | null;
   /** The checkpoint entry a review is shown for; review_task passes it so a stale review is refused. */
   checkpointEntry?: string | null;
 }

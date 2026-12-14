@@ -21,7 +21,7 @@ describe('the team block in the sidebar', () => {
     // Lane states come from laneDisplayState over the mock snapshot (teams-mock.ts): Platform needs_you, Data idle, Review running.
     expect(within(b).getByRole('button', { name: 'Platform, waiting on you: open its settings' })).toBeInTheDocument();
     expect(within(b).getByRole('button', { name: 'Data, idle: open its settings' })).toHaveTextContent('claude-sonnet · ');
-    expect(within(b).getByRole('button', { name: 'Review, running: open its settings' })).toHaveTextContent('Opposite vendor');
+    expect(within(b).getByRole('button', { name: 'Review, running: open its settings' })).toHaveTextContent('claude-opus') // the model its session runs on (sweep T2), not the setting;
     const waiting = teamDecisions(mockSnapshot.teams[0], []).length;
     expect(within(b).getByRole('button', { name: new RegExp(`^${waiting} waiting in Needs you`) })).toBeInTheDocument();
   });

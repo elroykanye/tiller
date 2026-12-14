@@ -532,7 +532,8 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const proposed = current ? new Set((chats[current.id]?.entries ?? []).filter((e) => e.kind === 'ask-edit' && !e.answer).map((e) => e.kind === 'ask-edit' ? e.file.path : '')).size : 0;
   const chatNow = current ? chats[current.id] : undefined;
   const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
-  const laneModel = current ? [current.lane, chatNow?.model].filter(Boolean).join(' · ') : '';
+  // The lane's model the way the Board and sidebar name it (sweep T2); a chat's own model for a task with no lane.
+  const laneModel = current ? [current.lane, current.laneModel ?? chatNow?.model].filter(Boolean).join(' · ') : '';
   // Lines changed: the engine's settled counts, else the sum of a read patch when every file in it was counted.
   const patchCounts = changesRead && taskChanges.files.length > 0 && taskChanges.files.every((f) => f.added != null && f.removed != null)
     ? { added: taskChanges.files.reduce((n, f) => n + (f.added ?? 0), 0), removed: taskChanges.files.reduce((n, f) => n + (f.removed ?? 0), 0) } : null;
@@ -957,8 +958,8 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             {/* Code phase 2: the agent's waiting edits above the editor, the bottom pane below it. */}
             {current && chatNow && <CodeAgentEdits entries={chatNow.entries} onAnswer={answerEntry}
               onAsk={(path, text, from, to) => sendSelection('Ask', path, text, from, to)} />}
-            <CodeWorkspace project={(projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} onBack={current ? undefined : () => setView('chat')} />
-            <CodeBottomPane project={(projectId || lastCodeProject)!} entries={chatNow?.entries ?? []} />
+            <CodeWorkspace project={(current?.codeProject || projectId || lastCodeProject)!} initialPath={editorRequest?.path ?? (current ? taskChanges.files.find((file) => file.status !== 'deleted')?.path ?? null : null)} initialLine={editorRequest?.line} navigationKey={editorRequest?.nonce} onSelection={current && chats[current.id] && routes.onSend && !selectionSending ? sendSelection : undefined} onOpenFilesChange={(project, paths) => setOpenEditorFiles((current) => ({ ...current, [project]: paths }))} onBack={current ? undefined : () => setView('chat')} />
+            <CodeBottomPane project={(current?.codeProject || projectId || lastCodeProject)!} entries={chatNow?.entries ?? []} />
           </div>}
           {desk !== 'developer' && !projectId && <div className={classes.body}><p className={classes.empty}>Open a project to use this workspace.</p></div>}
           {visitedDesks.map((item) => <div className={classes.body} key={`${item.kind}:${item.project}`} hidden={desk !== item.kind || projectId !== item.project}>

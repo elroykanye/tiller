@@ -34,6 +34,29 @@ describe('workspaceFromSnapshot', () => {
     expect(task(ws, running.id)).toMatchObject({ state: 'running', lane: lane.name, note: lane.status });
   });
 
+  // Sweep T10: Code for a lane task reads the lane's worktree, which is a project of its own (the lane session's project).
+  it('names the lane worktree as the project Code reads, from the live session or the last one', () => {
+    const t = team();
+    const running = t.tasks.find((x) => x.state === 'running' && x.laneId)!;
+    const lane = t.lanes.find((l) => l.id === running.laneId)!;
+    lane.session = { ...lane.session!, projectId: 'lane-wt' };
+    expect(task(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }), running.id).codeProject).toBe('lane-wt');
+    lane.previousSessions = [{ ...lane.session, projectId: 'lane-old' }];
+    lane.session = null;
+    expect(task(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }), running.id).codeProject).toBe('lane-old');
+    // A lane that runs in the project itself has no worktree project: Code reads the team's project.
+    lane.previousSessions = [];
+    expect(task(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }), running.id).codeProject ?? null).toBeNull();
+  });
+
+  it('names a lane task’s model the way the Board does (sweep T2)', () => {
+    const t = team();
+    const running = t.tasks.find((x) => x.state === 'running' && x.laneId)!;
+    const lane = t.lanes.find((l) => l.id === running.laneId)!;
+    lane.session = { ...lane.session!, model: { provider: 'openai', id: 'gpt-5.6-luna' } };
+    expect(task(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }), running.id).laneModel).toBe('gpt-5.6-luna');
+  });
+
   it('maps every contract task state to a sidebar state', () => {
     const t = team();
     const states = ['backlog', 'queued', 'running', 'blocked', 'complete', 'stopped'] as const;

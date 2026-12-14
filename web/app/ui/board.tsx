@@ -10,7 +10,7 @@ import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import { Button } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, inboxWho, laneDisplayState, modeLabel, modelLabel, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
+  envLabel, inboxWho, laneDisplayState, modeLabel, laneModelName, openInbox, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
   nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -290,7 +290,7 @@ export function TeamBoard(props: TeamBoardProps) {
         </div>
         <div className="c-lmeta">
           <div className="c-lmeta-r"><LaneState state={ds} label={STATE_LABEL[ds]} /></div>
-          <div className="c-lmeta-r">{modelLabel(l.model)} · {envLabel(l)}</div>
+          <div className="c-lmeta-r">{laneModelName(l)} · {envLabel(l)}</div>
           {deadlineRow(l)}
           <Budget b={l.budget} />
         </div>

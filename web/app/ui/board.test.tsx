@@ -91,7 +91,7 @@ describe('lanes', () => {
     expect(within(p).getByText('182k / 400k')).toBeTruthy();
     expect(within(p).getByText('Waiting on you: 1 item in Needs you')).toBeTruthy();
     expect(within(col('Data')).getByText('Idle. The manager gives it the next backlog item.')).toBeTruthy();
-    expect(within(col('Review')).getByText('Opposite vendor · Git worktree')).toBeTruthy();
+    expect(within(col('Review')).getByText('claude-opus · Git worktree')).toBeTruthy(); // an Opposite vendor lane names the model it runs on (sweep T2)
   });
   it('a passed deadline on a lane with work shows Overdue in the team time zone', () => {
     setup({ now: Date.parse('2026-12-06T16:20:00+01:00') });

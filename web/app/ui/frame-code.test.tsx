@@ -225,3 +225,17 @@ describe('the task view tabs (prototype .views, svg.i 16px)', () => {
     for (const tab of tabs) expect(tab.querySelector('svg')).toHaveAttribute('width', '16');
   });
 });
+
+// Sweep T10 (14 Dec): a lane task's Code tab listed the main project's files and opened its terminal there, while the
+// header said the lane works in its own worktree. The lane's worktree is a project of its own; Code reads that one.
+describe('a lane task’s Code tab', () => {
+  it('reads the files of the lane’s worktree, not the main project', async () => {
+    serve();
+    const user = userEvent.setup();
+    const laneTask = { ...task, codeProject: 'lane-wt' };
+    render(<CalmFrame opensOn="task" workspace={{ ...sampleWorkspace, tasks: [laneTask, ...sampleWorkspace.tasks.slice(1)] }} projects={projects} changes={{ [task.id]: edited('src/app.ts') }} />);
+    await user.click(within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name: /Code/ }));
+    await vi.waitFor(() => expect(reads).toContain('/api/projects/lane-wt/editor?path=src%2Fapp.ts'));
+    expect(reads).not.toContain('/api/projects/p1/editor?path=src%2Fapp.ts');
+  });
+});
