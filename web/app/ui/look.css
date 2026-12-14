@@ -393,7 +393,9 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-needs-card { /* A decision inside Needs you: the same card, separated like rows. */ padding: 10px 4px; border-bottom: 1px solid var(--line); }
 .c-records { /* Records in the side panel (spec row 5): the tab choice, then one list that scrolls inside the panel. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
 .c-records > .c-records-list { /* The list scrolls in place, bounded to the window (the panel body is a ScrollArea that grows with its content), so the tabs and Older activity stay in view. 200px is the title bar, panel head, tabs and status bar. */ max-height: calc(100vh - 200px); overflow-y: auto; }
-.c-records .c-seg-opt { /* Four tabs fit the 364px panel on one line. */ flex: 1; padding: 0 6px; white-space: nowrap; }
+.c-records .c-seg { /* A narrow panel wraps the four tabs onto a second row instead of scrolling them sideways (preview 3245ba7 cut Rules off at about 250px). */ flex-wrap: wrap; }
+.c-records .c-seg-opt { /* Four tabs fit the 364px panel on one line. */ flex: 1 1 auto; padding: 0 6px; white-space: nowrap; }
+.c-records-scope { margin: 0; }
 .c-records-list { /* One record per row, with when and what. */ list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
 .c-records-list > li { /* A row keeps its height: in the column list it must not shrink under the next row. */ flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .c-records-row-meta { /* When, and the task the line is about. */ font-size: 11.5px; }

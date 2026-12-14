@@ -24,8 +24,10 @@ const when = (ms: number | string | undefined) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
-export function RecordsPanel({ project, teams, titles = {}, read = readEngine }: {
+export function RecordsPanel({ project, projectName, teams, titles = {}, read = readEngine }: {
   project: string;
+  /** The open project's name, for the line that says whose activity is listed. */
+  projectName?: string;
   /** Task titles by the engine's chat id, so a ledger line names the task it is about rather than a raw id. */
   titles?: Record<string, string>;
   /** The open project's teams, as the engine's snapshot reports them. */
@@ -69,6 +71,7 @@ export function RecordsPanel({ project, teams, titles = {}, read = readEngine }:
         { value: 'handovers', label: 'Handovers' }, { value: 'rules', label: 'Rules' },
       ]} />
       {tab === 'activity' && (<>
+        <p className="c-meta c-records-scope">Activity in {projectName ?? 'this project'}. Chats with no folder are not listed here.</p>
         {error && <p className="c-meta" role="alert">The activity ledger could not be read: {error}</p>}
         {!error && !ledger && <p className="c-meta">Reading the ledger…</p>}
         {ledger && ledger.pending.length > 0 && (

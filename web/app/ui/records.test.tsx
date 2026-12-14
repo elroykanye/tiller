@@ -28,6 +28,15 @@ describe('the activity ledger', () => {
     expect(read).toHaveBeenCalledWith('activity?project=p1');
   });
 
+  it('says whose activity it lists, so a chat with no folder is not taken for a missing record (preview 14 Dec)', async () => {
+    // Preview 3245ba7: a no-folder chat run that morning was in the ledger with project null, and the panel's newest line
+    // was from 9 Dec with nothing saying the list covers the open project only.
+    const read = vi.fn(async () => page([{ at: AT, entity: 'chats', id: 'c1', action: 'updated', project: 'p1', offset: 1 }]));
+    render(<RecordsPanel project="p1" projectName="pi-workbench-int" teams={[]} read={read} />);
+    await screen.findByRole('list', { name: 'Activity' });
+    expect(screen.getByText('Activity in pi-workbench-int. Chats with no folder are not listed here.')).toBeTruthy();
+  });
+
   it('names the task a line is about, never a raw id', async () => {
     const read = vi.fn(async () => page([
       { at: AT, entity: 'chat', id: 'bb1b7b24-5842-4c1e', action: 'created', chat: 'bb1b7b24-5842-4c1e', offset: 3 },

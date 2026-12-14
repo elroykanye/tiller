@@ -1036,7 +1036,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
               else if (e.key === 'Enter' && shown[cursor]) { e.preventDefault(); setOverlay(null); shown[cursor].run(); }
             }} />
           <ul className="c-palette-list c-palette-results" role="listbox" aria-label="Results">
-            {PALETTE_GROUPS.map((g) => {
+            {paletteGroups.map((g) => {
               const rows = shown.filter((c) => c.group === g);
               const failed = g === 'Files' && paletteFiles.error;
               if (!rows.length && !failed) return null;
