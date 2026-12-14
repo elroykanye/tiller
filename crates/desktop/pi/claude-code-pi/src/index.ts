@@ -177,6 +177,10 @@ export function buildClaudeArgs(
     "",
     "--strict-mcp-config",
     "--disable-slash-commands",
+    // Tiller: load none of the person's ~/.claude, project or local settings, so their hooks (a SessionStart hook's
+    // output reached the PA's replies) and permissions never enter a Tiller turn. Sign-in is not a setting and stays.
+    "--setting-sources",
+    "",
   ];
   args.push(...effortArgs(reasoning));
   // Tiller: every turn streams (useStreamJson is kept for callers of the upstream signature). stream-json with
@@ -1220,7 +1224,7 @@ function statusLines(status?: CliStatus): string[] {
   lines.push("Quick test:");
   lines.push(`  pi -p --provider ${PROVIDER_ID} --model ${registeredModels[0]?.id ?? "sonnet"} "Reply with exactly OK"`);
   lines.push("Claude Code smoke test:");
-  lines.push(`  ${shellQuote(claudeBin())} -p --model ${registeredModels[0]?.id ?? "sonnet"} --no-session-persistence --tools "" --strict-mcp-config --disable-slash-commands "Reply with exactly OK"`);
+  lines.push(`  ${shellQuote(claudeBin())} -p --model ${registeredModels[0]?.id ?? "sonnet"} --no-session-persistence --tools "" --strict-mcp-config --disable-slash-commands --setting-sources "" "Reply with exactly OK"`);
   return lines;
 }
 
@@ -1285,7 +1289,7 @@ export default function claudeCodePiExtension(pi: ExtensionAPI) {
         report(
           [
             `Run: pi -p --provider ${PROVIDER_ID} --model ${registeredModels[0]?.id ?? "sonnet"} "Reply with exactly OK"`,
-            `Strict transport check: ${shellQuote(claudeBin())} -p --model ${registeredModels[0]?.id ?? "sonnet"} --no-session-persistence --tools "" --strict-mcp-config --disable-slash-commands "Reply with exactly OK"`,
+            `Strict transport check: ${shellQuote(claudeBin())} -p --model ${registeredModels[0]?.id ?? "sonnet"} --no-session-persistence --tools "" --strict-mcp-config --disable-slash-commands --setting-sources "" "Reply with exactly OK"`,
           ].join("\n"),
           "info",
         );
