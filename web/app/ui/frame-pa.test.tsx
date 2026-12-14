@@ -102,6 +102,8 @@ describe('PA in the frame', () => {
   // task closes PA; the task's side panel shows its own panel again.
   it('closes when you open another task, and the side panel shows that task’s own panel', async () => {
     const { user } = setup();
+    // The chats home opens without a side panel (sweep H5), so a task is opened first.
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getAllByRole('button').find((b) => b.hasAttribute('data-task'))!);
     const before = within(side()).getByRole('heading', { level: 2 }).textContent;
     await user.click(screen.getByRole('button', { name: 'PA: oversight of every team' }));
     expect(within(side()).getByRole('textbox', { name: 'Message PA' })).toBeInTheDocument();
