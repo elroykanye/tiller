@@ -35,7 +35,7 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
           else setExpanded((current) => open ? current.filter((item) => item !== entry.path) : [...current, entry.path]);
         }}>
           {entry.kind === 'directory' ? <>{open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}{open ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}</> : <File size={15} aria-hidden="true" />}
-          <span>{name}</span>{statuses[entry.path] && <span className={statuses[entry.path] === 'deleted' || statuses[entry.path] === 'conflict' ? 'c-failed' : statuses[entry.path] === 'modified' ? 'c-status-needs' : 'c-add'} aria-label={`Git status: ${statuses[entry.path]}`}>{statuses[entry.path] === 'untracked' ? 'U' : statuses[entry.path] === 'added' ? 'A' : statuses[entry.path] === 'conflict' ? '!' : statuses[entry.path] === 'deleted' ? 'D' : 'M'}</span>}
+          <span>{name}</span>{statuses[entry.path] && <span className={statuses[entry.path] === 'deleted' || statuses[entry.path] === 'conflict' ? 'c-failed' : statuses[entry.path] === 'modified' ? 'c-status-needs' : 'c-add'} aria-label={`Git status: ${statuses[entry.path]}`} data-tip={GIT_WORDS[statuses[entry.path]] ?? statuses[entry.path]}>{statuses[entry.path] === 'untracked' ? 'U' : statuses[entry.path] === 'added' ? 'A' : statuses[entry.path] === 'conflict' ? '!' : statuses[entry.path] === 'deleted' ? 'D' : 'M'}</span>}
         </button>
         {entry.kind === 'directory' && open && <FolderContents project={project} folder={entry.path} onOpen={onOpen} onSelect={onSelect} statuses={statuses} />}
       </li>;
@@ -43,6 +43,12 @@ function FolderContents({ project, folder, onOpen, onSelect, statuses }: { proje
     {entries.length > shown && <li><Button variant="default" type="button" onClick={() => setShown((count) => count + 100)}>Show more ({entries.length - shown} remaining)</Button> <Button variant="default" type="button" onClick={() => setShown(entries.length)}>Show all</Button></li>}
   </ul>;
 }
+/** What each Git letter means, on hover (sweep T11 replaced a standing line over the tree with these). */
+const GIT_WORDS: Record<string, string> = {
+  modified: 'Changed since the last commit', added: 'Added, not yet committed', untracked: 'New file Git does not track yet',
+  deleted: 'Deleted since the last commit', conflict: 'Has a merge conflict',
+};
+
 export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChanged, readOnly = false }: { project: string; onOpen: (path: string) => void; beforeRename?: (source: string) => string | null; statuses?: Statuses; onChanged?: () => void; readOnly?: boolean }) {
   const [round, setRound] = useState(0);
   const [selected, setSelected] = useState<Entry | null>(null);
@@ -74,8 +80,8 @@ export function FileTree({ project, onOpen, beforeRename, statuses = {}, onChang
       <button className="c-ib" type="button" aria-label="Refresh files" data-tip="Refresh files" onClick={() => { setRound((value) => value + 1); onChanged?.(); }}><RefreshCw size={14} aria-hidden="true" /></button>
       {!readOnly && <><button className="c-ib" type="button" aria-label="New file" data-tip="New file" onClick={() => begin('create_file')}><FilePlus size={14} aria-hidden="true" /></button>
       <button className="c-ib" type="button" aria-label="New folder" data-tip="New folder" onClick={() => begin('create_directory')}><FolderPlus size={14} aria-hidden="true" /></button>
-      <button className="c-ib" type="button" aria-label="Rename" data-tip="Rename" disabled={!selected} onClick={() => begin('rename')}><Pencil size={14} aria-hidden="true" /></button>
-      <button className="c-ib" type="button" aria-label="Delete" data-tip="Delete" disabled={!selected} onClick={() => begin('delete')}><Trash2 size={14} aria-hidden="true" /></button></>}
+      <button className="c-ib" type="button" aria-label="Rename" data-tip={selected ? 'Rename' : 'Rename: pick a file or folder first'} disabled={!selected} onClick={() => begin('rename')}><Pencil size={14} aria-hidden="true" /></button>
+      <button className="c-ib" type="button" aria-label="Delete" data-tip={selected ? 'Delete' : 'Delete: pick a file or folder first'} disabled={!selected} onClick={() => begin('delete')}><Trash2 size={14} aria-hidden="true" /></button></>}
     </div>
     {selected && <p className="c-meta">Selected: {selected.path}</p>}
     {action && <div role="group" aria-label={label}>
@@ -101,7 +107,7 @@ export function ProjectFileTree({ project, onOpen, beforeRename, readOnly = fals
       .catch(() => { if (active) setUnavailable(true); });
     return () => { active = false; };
   }, [project, revision]);
-  return <><p className="c-meta">Git indicators show working-tree changes.{unavailable && ' Git status is unavailable for this project.'}</p>
+  return <>{unavailable && <p className="c-meta">Git status is unavailable for this project.</p>}
     <FileTree project={project} onOpen={onOpen} beforeRename={beforeRename} readOnly={readOnly} statuses={statuses} onChanged={() => setRevision((value) => value + 1)} />
   </>;
 }

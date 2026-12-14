@@ -71,8 +71,22 @@ it('loads and explains project working-tree indicators', async () => {
     ? { entries: { 'note.txt': 'modified' } } as never
     : { entries: [{ path: 'note.txt', kind: 'file' }] } as never);
   render(<ProjectFileTree project="p" onOpen={() => {}} />);
-  expect(await screen.findByLabelText('Git status: modified')).toBeInTheDocument();
-  expect(screen.getByText(/Git indicators show working-tree changes/)).toBeInTheDocument();
+  // Sweep T11 (14 Dec): a standing line "Git indicators show working-tree changes." sat over every tree. Each letter
+  // explains itself on hover instead, and a line appears only when Git status cannot be read.
+  const letter = await screen.findByLabelText('Git status: modified');
+  expect(letter).toHaveAttribute('data-tip', 'Changed since the last commit');
+  expect(screen.queryByText(/Git indicators show/)).toBeNull();
+});
+
+it('says when Git status cannot be read, and why Rename and Delete wait', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => {
+    if (path.endsWith('/tree-status')) throw new Error('not a repository');
+    return { entries: [{ path: 'note.txt', kind: 'file' }] } as never;
+  });
+  render(<ProjectFileTree project="p" onOpen={() => {}} />);
+  expect(await screen.findByText('Git status is unavailable for this project.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Rename' })).toHaveAttribute('data-tip', 'Rename: pick a file or folder first');
+  expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute('data-tip', 'Delete: pick a file or folder first');
 });
 
 // Run 5 frame 181 (900px): five worded buttons wrapped onto two rows. They are one row of 28px icon buttons that keep their
@@ -87,7 +101,7 @@ it('puts the file actions on one row of named icon buttons', async () => {
     expect(b).toHaveClass('c-ib');
     expect(b.textContent).toBe(''); // an icon, no worded label to wrap
     expect(b.querySelector('svg')).not.toBeNull();
-    expect(b.getAttribute('data-tip')).toBe(b.getAttribute('aria-label'));
+    expect(b.getAttribute('data-tip')).toMatch(new RegExp(`^${b.getAttribute('aria-label')}`)); // its name, and why when it waits (sweep T11)
   }
   expect(bar.getAttribute('style') ?? '').not.toMatch(/wrap/);
 });
