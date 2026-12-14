@@ -71,7 +71,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           {onWhere && folder
             ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
             : <span className="c-chip" aria-label={folder ? `Folder ${folder}` : 'No folder'}>{folder || 'No folder'}</span>}
-          <ModelPicker models={models} names={modelNames} problem={modelsProblem} pick={pick} onPick={onPick} />
+          <ModelPicker chip models={models} names={modelNames} problem={modelsProblem} pick={pick} onPick={onPick} />
           <Segmented label="Mode" value={mode} onChange={onMode} options={CHAT_MODES} disabled={!modeAvailable}
             describedBy={modeAvailable ? undefined : 'c-home-mode-why'} />
           <span className="c-crow-fill" />
