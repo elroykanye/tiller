@@ -17,3 +17,13 @@ it('names the routing provider ChatGPT, not GPT (sweep S10)', async () => {
   render(<HarnessSettings />);
   expect(await screen.findByLabelText('Routing provider', { selector: 'input' })).toHaveValue('ChatGPT');
 });
+
+// Elroy, 15 Dec: Settings looked poor. Each set of instructions was cut to two lines in the narrow control column.
+it('gives each set of instructions the full width under its name and a box that grows with the text', async () => {
+  const values = { routing_mode: 'conversation', routing_provider: 'GPT', system_prompt: 'One.\nTwo.\nThree.\nFour.' };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: values, defaults: values });
+  render(<HarnessSettings />);
+  const box = await screen.findByRole('textbox', { name: 'System instructions' });
+  expect(screen.getByRole('group', { name: 'System instructions' })).toHaveClass('c-sfield-wide');
+  expect(box).toHaveAttribute('data-autosize', 'true');
+});

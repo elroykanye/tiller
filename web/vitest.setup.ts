@@ -26,3 +26,8 @@ afterEach(() => {
   cleanup();
   try { localStorage.clear(); } catch { /* storage may be unavailable */ }
 });
+
+// jsdom has no FontFaceSet; WebKit does. Mantine's autosizing Textarea listens on document.fonts for loaded fonts.
+if (typeof document !== 'undefined' && !('fonts' in document)) {
+  Object.defineProperty(document, 'fonts', { configurable: true, value: { addEventListener() {}, removeEventListener() {}, ready: Promise.resolve() } });
+}

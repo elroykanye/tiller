@@ -6,11 +6,21 @@ import { Button } from '@mantine/core';
 import { Actions, Field, Toggle } from './settings-parts';
 
 type Settings = Record<string, unknown>;
+// What each switch does when Pi starts (crates/providers/src/lib.rs, the Pi command line it builds).
 const flags = [
-  ['context_files', 'Instruction files'], ['project_resources', 'Project resources'], ['extensions', 'Extensions'],
-  ['native_mcp', 'Native MCP'], ['skills', 'Skills'], ['prompt_templates', 'Prompt templates'], ['themes', 'Themes'],
-  ['offline_catalog', 'Offline catalog'], ['long_cache', 'Long cache'], ['capture_requests', 'Capture requests'],
-  ['directory_listing', 'Directory listing'], ['file_search', 'File search'], ['native_tool_search', 'Native tool search'],
+  ['context_files', 'Instruction files', 'Pi reads AGENTS.md and the project\'s other instruction files.'],
+  ['project_resources', 'Project resources', 'Pi loads the skills, prompts and extensions a project keeps in its own folder.'],
+  ['extensions', 'Extensions', 'Pi loads installed extensions. Off starts it without any.'],
+  ['native_mcp', 'Native MCP', 'Pi talks to MCP servers itself, so chats can use their tools.'],
+  ['skills', 'Skills', 'Pi can read installed skills when a task matches one.'],
+  ['prompt_templates', 'Prompt templates', 'Saved prompt templates are available as commands.'],
+  ['themes', 'Themes', 'Pi loads installed colour themes.'],
+  ['offline_catalog', 'Offline catalog', 'Pi uses its saved model list without checking online for new models.'],
+  ['long_cache', 'Long cache', 'Asks providers to keep the prompt cache longer, so long chats cost less to resume.'],
+  ['capture_requests', 'Capture requests', 'Records what Pi sends to the model, for the context view and diagnostics.'],
+  ['directory_listing', 'Directory listing', 'Read-only work can list folders.'],
+  ['file_search', 'File search', 'Read-only work can search file contents.'],
+  ['native_tool_search', 'Native tool search', 'Pi finds MCP tools by searching instead of loading every tool up front.'],
 ] as const;
 export function PiLaunchSettings() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -36,7 +46,7 @@ export function PiLaunchSettings() {
   return <section className="c-controls" aria-label="Pi launch settings">
     {version && <Field label="Pi version">{version}</Field>}
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
-      {flags.filter(([key]) => typeof settings[key] === 'boolean').map(([key, label]) => <Field key={key} label={label}>
+      {flags.filter(([key]) => typeof settings[key] === 'boolean').map(([key, label, hint]) => <Field key={key} label={label} hint={hint}>
         <Toggle label={label} checked={settings[key] === true} disabled={busy} onChange={(on) => { setSaved(false); setSettings({ ...settings, [key]: on }); }} />
       </Field>)}
     </fieldset>

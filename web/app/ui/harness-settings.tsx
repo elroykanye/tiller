@@ -39,7 +39,7 @@ export function HarnessSettings() {
         data={[{ value: 'conversation', label: 'Conversation' }, { value: 'separate', label: 'Separate router' }, { value: 'manual', label: 'Manual' }]} /></Field>
       <Field label="Routing provider"><Choice label="Routing provider" value={String(data.settings.routing_provider ?? 'GPT')} disabled={busy} onChange={(v) => change('routing_provider', v)}
         data={(['GPT', 'Claude'] as const).map((p) => ({ value: p, label: providerName(p) }))} /></Field>
-      {prompts.map(([key, label]) => <Field key={key} label={label}>
+      {prompts.map(([key, label]) => <Field key={key} label={label} wide>
         <LongText label={label} value={String(data.settings[key] ?? '')} maxLength={12000} disabled={busy} onChange={(v) => change(key, v)} />
         <Actions><Button variant="subtle" size="compact-sm" type="button" onClick={() => change(key, String(data.defaults[key] ?? ''))}>Reset {label}</Button></Actions>
       </Field>)}

@@ -88,7 +88,7 @@ export function ConnectorsSection() {
         )}
         {/* The services this build cannot connect share one line instead of a row each saying the same thing. */}
         {status && tools.some(([tool]) => !status[tool].available) && (
-          <p className="c-meta" aria-label="Not available in this build">Not available in this build: {tools.filter(([tool]) => !status[tool].available).map(([, name]) => name).join(', ')}.</p>
+          <p className="c-meta" aria-label="Not available in this build">Not built in yet: {tools.filter(([tool]) => !status[tool].available).map(([, name]) => name).join(', ')}. Use them through MCP servers.</p>
         )}
         {tools.map(([tool, name]) => status?.[tool]?.pending && status[tool].url && (
           <p key={tool} className="c-meta"><a href={status[tool].url!} target="_blank" rel="noreferrer">Continue connecting {name} in your browser</a></p>

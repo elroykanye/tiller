@@ -9,9 +9,10 @@
 import { Button, Group, NumberInput, Select, Switch, Textarea, TextInput } from '@mantine/core';
 import type { ReactNode } from 'react';
 
-export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+/** A setting row: name (and hint) left, control right. `wide` puts the control under the name at full width, for long text. */
+export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <div className="c-sfield" role="group" aria-label={label}>
+    <div className={wide ? 'c-sfield c-sfield-wide' : 'c-sfield'} role="group" aria-label={label}>
       <div className="c-sfield-l"><span className="c-sfield-name">{label}</span>{hint && <span className="c-meta">{hint}</span>}</div>
       <div className="c-sfield-c">{children}</div>
     </div>
@@ -59,7 +60,7 @@ export function Text({ label, value, onChange, placeholder, disabled, type, maxL
 export function LongText({ label, value, onChange, placeholder, disabled, maxLength }: {
   label: string; value: string; onChange: (value: string) => void; placeholder?: string; disabled?: boolean; maxLength?: number;
 }) {
-  return <Textarea aria-label={label} value={value} placeholder={placeholder} disabled={disabled} maxLength={maxLength} minRows={3} onChange={(event) => onChange(event.currentTarget.value)} />;
+  return <Textarea aria-label={label} value={value} placeholder={placeholder} disabled={disabled} maxLength={maxLength} autosize data-autosize="true" minRows={3} maxRows={14} onChange={(event) => onChange(event.currentTarget.value)} />;
 }
 
 /** A destructive action in the prototype's danger tone (.btn.danger: red text on the normal button), so it never

@@ -572,7 +572,7 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-term-tab button:focus-visible, .c-term-new:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; border-radius: 6px; }
 .c-term-new { all: unset; cursor: pointer; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--ink-3); }
 .c-term-new:hover { background: var(--sunk); color: var(--ink); }
-.c-term-cwd { /* The folder gives way first (ellipsis, full path on hover), so the tabs keep their width and do not scroll (tour 068). */ flex: 1 1 0; text-align: right; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px var(--mono); color: var(--ink-3); }
+.c-term-cwd { /* The folder gives way first (ellipsis, full path as its hint), so the tabs keep their width and do not scroll (tour 068). */ flex: 1 1 0; text-align: right; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px var(--mono); color: var(--ink-3); }
 .c-term-confirm { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
 .c-term-screen { /* The screen fills what is left; xterm fits its rows and columns to it on every resize. */ flex: 1; min-height: 0; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 
@@ -602,6 +602,8 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-sfield-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .c-sfield-name { font-size: 13px; color: var(--ink); }
 .c-sfield-c { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; min-width: 0; max-width: 380px; }
+.c-sfield-wide { /* long text: the control sits under its name at the row's full width */ grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; }
+.c-sfield-wide .c-sfield-c { max-width: none; align-items: stretch; }
 .c-sfield-c > .mantine-Select-root, .c-sfield-c > .mantine-NumberInput-root, .c-sfield-c > .mantine-TextInput-root, .c-sfield-c > .mantine-Textarea-root, .c-sfield-c > .c-sinline { align-self: stretch; }
 .c-sactions { margin-top: 12px; }
 .c-sfield-c .c-sactions { margin-top: 0; }
@@ -623,3 +625,9 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-settings-body details[open] > summary::before { transform: rotate(45deg); }
 @media (max-width: 640px) { .c-sfield { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .c-markdown a, .c-markdown a:visited { /* Markdown links take the accent in both themes, never browser blue or purple (sweep K1). */ color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Project resources: one compact row per resource, the path as a short muted line (full path as its hint). */
+.c-res-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.c-res-list > li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.c-res-list > li:last-child { border-bottom: 0; }
+.c-res-path { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

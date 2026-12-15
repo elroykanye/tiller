@@ -12,6 +12,9 @@ type Inventory = { resources: Resource[]; diagnostics: Resource[]; active_tools:
 type Cache = { model?: string | null; provider?: string | null; status?: { state?: string; decision?: string; reason?: string } | null; activity?: { requests: number; completed: number; unconfirmed: number; with_cache_reads: number; without_cache_reads: number; usage: { input: number; output: number; cacheRead: number; cacheWrite: number } } | null };
 type Project = { id: string; name: string; archived?: boolean };
 
+/** The last two parts of a path (folder/file); the full path stays in the row's title. */
+const shortPath = (path: string) => path.split('/').filter(Boolean).slice(-2).join('/');
+
 export function PiResources({ project: given }: { project?: string } = {}) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [own, setOwn] = useState('');
@@ -68,9 +71,9 @@ export function PiResources({ project: given }: { project?: string } = {}) {
       <Field label="Filter resources"><Text label="Filter resources" type="search" value={filter} onChange={setFilter} /></Field>
       <Sub>Loaded and discovered</Sub>
       {inventory.resources.filter(matches).length === 0 && <p className="c-meta">No matching resources reported.</p>}
-      <ul>{inventory.resources.filter(matches).map((item, index) => <li key={`${item.path ?? item.name}:${index}`}>
+      <ul className="c-res-list">{inventory.resources.filter(matches).map((item, index) => <li key={`${item.path ?? item.name}:${index}`}>
         <b>{item.name ?? item.kind}</b> · {item.kind} · <span>{item.status}</span>{item.scope && <> · {item.scope}</>}
-        {item.path && <div><code>{item.path}</code></div>}
+        {item.path && <div className="c-res-path" data-tip={item.path} aria-label={item.path}>{shortPath(item.path)}</div>}
         {item.path && item.status === 'loaded' && (item.kind === 'skill' || item.kind === 'prompt') && <Button variant="default" type="button" onClick={() => { void request<{ path: string; content: string; truncated: boolean }>(`projects/${encodeURIComponent(project)}/pi/resources/preview`, { kind: item.kind, path: item.path }).then((result) => { if (currentProject.current === project) setPreview(result); }).catch((problem: unknown) => { if (currentProject.current === project) setError(problem instanceof Error ? problem.message : String(problem)); }); }}>Preview</Button>}
         {item.description && <p className="c-meta">{item.description}</p>}
       </li>)}</ul>

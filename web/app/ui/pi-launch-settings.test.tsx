@@ -19,3 +19,16 @@ it('lays each flag out as a label with a themed switch, not a native checkbox at
   expect(screen.getByRole('switch', { name: 'Skills' })).toBeChecked();
   expect(screen.getByRole('group', { name: 'Pi version' })).toHaveTextContent('1.4.0');
 });
+
+// Elroy, 15 Dec: Settings looked poor. Thirteen bare switches ("Offline catalog", "Long cache") said nothing about what they do.
+it('explains every launch switch in a line under its name', async () => {
+  const all = ['context_files', 'project_resources', 'extensions', 'native_mcp', 'skills', 'prompt_templates', 'themes',
+    'offline_catalog', 'long_cache', 'capture_requests', 'directory_listing', 'file_search', 'native_tool_search'];
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: Object.fromEntries(all.map((k) => [k, true])), version: '1.4.0' });
+  render(<PiLaunchSettings />);
+  await screen.findByRole('switch', { name: 'Skills' });
+  const rows = screen.getAllByRole('group').filter((g) => g.classList.contains('c-sfield') && g.querySelector('[role="switch"]'));
+  expect(rows).toHaveLength(13);
+  for (const row of rows) expect(row.querySelector('.c-meta')?.textContent?.length ?? 0).toBeGreaterThan(20);
+  expect(screen.getByRole('group', { name: 'Offline catalog' })).toHaveTextContent(/without checking online/);
+});

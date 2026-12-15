@@ -45,8 +45,8 @@ describe('accounts', () => {
     serve((url) => (url === '/api/integrations' ? { ...all, slack: { ...off, available: false } } : undefined));
     render(<ConnectorsSection />);
     const line = await screen.findByLabelText('Not available in this build');
-    expect(line).toHaveTextContent('Not available in this build: Slack, Gmail.');
-    expect(screen.getAllByText(/Not available in this build/)).toHaveLength(1);
+    expect(line).toHaveTextContent('Not built in yet: Slack, Gmail. Use them through MCP servers.');
+    expect(screen.getAllByText(/Not built in yet/)).toHaveLength(1);
     expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull();
   });
 
