@@ -7902,6 +7902,8 @@ async fn connect(
         } else {
             json!({"error":"Sign-in did not finish. Try again."})
         };
+        // A new sign-in can bring new models: read the catalog again next time.
+        app.engine.forget_models();
         app.auth.lock().await.insert(provider, state);
     });
     Ok(Json(json!({"pending":true})))

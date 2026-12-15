@@ -29,6 +29,9 @@ use tokio::{
     process::Command,
 };
 
+/// How long a model catalog read from Pi is reused before it is read again.
+const MODEL_CATALOG_FRESH: Duration = Duration::from_secs(60);
+
 pub struct Engine {
     sessions: PathBuf,
     assets: PathBuf,
@@ -44,6 +47,8 @@ pub struct Engine {
     live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
     pi_package_jobs: tokio::sync::Mutex<()>,
     model_cache: std::sync::Mutex<Option<(std::time::Instant, SubscriptionModels)>>,
+    /// One catalog read at a time; callers arriving meanwhile wait for it and share its result.
+    model_refresh: tokio::sync::Mutex<()>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -663,6 +668,7 @@ impl Engine {
             live_pi: std::sync::Mutex::default(),
             pi_package_jobs: tokio::sync::Mutex::default(),
             model_cache: std::sync::Mutex::default(),
+            model_refresh: tokio::sync::Mutex::new(()),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -710,7 +716,7 @@ impl Engine {
             .unwrap_or_else(|error| error.into_inner());
         pi_settings::save(&self.assets, &settings)?;
         *saved = settings;
-        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget_models();
         self.stop_idle_pi();
         Ok(())
     }
@@ -775,8 +781,35 @@ impl Engine {
         command
     }
 
-    /// Ask Pi for configured models, including provider extensions, without starting a session.
+    /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
+    pub fn forget_models(&self) {
+        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn cached_models(&self, fresh_for: Duration) -> Option<SubscriptionModels> {
+        self.model_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < fresh_for)
+            .map(|(_, models)| models.clone())
+    }
+
+    /// Pi's configured models, including provider extensions. Read from Pi at most once per MODEL_CATALOG_FRESH and
+    /// shared by every caller in the meantime; a sign-in or a settings change clears it (forget_models).
     pub async fn subscription_models(&self) -> Result<SubscriptionModels, String> {
+        if let Some(models) = self.cached_models(MODEL_CATALOG_FRESH) {
+            return Ok(models);
+        }
+        let _reading = self.model_refresh.lock().await;
+        if let Some(models) = self.cached_models(MODEL_CATALOG_FRESH) {
+            return Ok(models);
+        }
+        self.read_models().await
+    }
+
+    /// Ask Pi for configured models without starting a session.
+    async fn read_models(&self) -> Result<SubscriptionModels, String> {
         let command = self.model_query();
         let mut rpc = PiRpc::spawn(command)?;
         let response = rpc
@@ -864,17 +897,7 @@ impl Engine {
         requested: Option<&str>,
         recommended: Option<&str>,
     ) -> Result<String, String> {
-        let cached = self
-            .model_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(30))
-            .map(|(_, models)| models.clone());
-        let models = match cached {
-            Some(models) => models,
-            None => self.subscription_models().await?,
-        };
+        let models = self.subscription_models().await?;
         models.resolve(provider, requested, recommended).ok_or_else(|| {
             if matches!(provider, "Claude" | "claude-code-cli")
                 && let Some(problem) = models.claude_problem
@@ -2800,6 +2823,31 @@ mod tests {
         ContextUsage, PiEvents, ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity,
     };
     use std::path::Path;
+
+    // Elroy, 15 Dec: Settings "didn't load". Every open started a fresh Pi to list models (about 2 s each), once per
+    // section that asked. The catalog is now read once and shared until it is cleared or goes stale.
+    #[tokio::test]
+    async fn the_model_catalog_is_read_once_for_callers_at_the_same_time_and_again_after_it_is_cleared() {
+        let state = tempfile::tempdir().unwrap();
+        let script = state.path().join("fake-pi.sh");
+        let count = state.path().join("starts");
+        std::fs::write(&script, format!(r#"#!/bin/sh
+echo started >> '{}'
+read -r request
+sleep 0.3
+printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"openai-codex","id":"gpt-a"}}]}}}}'
+"#, count.display())).unwrap();
+        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
+        let starts = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
+        let (a, b, c) = tokio::join!(engine.subscription_models(), engine.subscription_models(), engine.subscription_models());
+        assert_eq!((a.unwrap().gpt, b.unwrap().gpt, c.unwrap().gpt), (vec!["gpt-a".to_string()], vec!["gpt-a".to_string()], vec!["gpt-a".to_string()]));
+        engine.subscription_models().await.unwrap();
+        assert_eq!(starts(), 1, "one Pi for every caller while the catalog is fresh");
+        engine.forget_models();
+        engine.subscription_models().await.unwrap();
+        assert_eq!(starts(), 2, "a cleared catalog is read again");
+    }
 
     #[tokio::test]
     async fn model_catalog_comes_from_pi_rpc_and_retains_extension_providers() {
