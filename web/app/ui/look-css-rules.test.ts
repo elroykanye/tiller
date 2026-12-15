@@ -33,6 +33,13 @@ describe('Needs you rows (frame 119: "CHANGELOG.mdWrite the demo…" ran togethe
   });
 });
 
+describe('thinking Markdown code blocks', () => {
+  it('preserves indentation inside code while keeping prose line breaks', () => {
+    expect(ruleFor(css('look.css'), '.c-step-think .c-markdown > *')).toMatch(/white-space:\s*pre-line/);
+    expect(ruleFor(css('look.css'), '.c-step-think .c-markdown pre')).toMatch(/white-space:\s*pre-wrap/);
+  });
+});
+
 describe('the status bar at 900 (frame 152)', () => {
   it('keeps every item whole and lets the long branch name give way with an ellipsis', () => {
     expect(ruleFor(css('frame.module.css'), '.status > *')).toMatch(/flex-shrink:\s*0/);
