@@ -4316,10 +4316,10 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
             saved.checks = "Verification skipped. This project has no test command.".into();
         })
         .await?;
-        if direct_edit_paths(&edited).is_empty() {
-            return Err(format!(
-                "Pi replied without changing any file, so there is nothing to apply.\n\n{summary}"
-            ));
+        match direct_edit_outcome(&edited, &summary) {
+            DirectEdit::Answered(reply) => return Ok(reply),
+            DirectEdit::Failed(problem) => return Err(problem),
+            DirectEdit::Changed => {}
         }
         verify_workspace_delivery(app, id, &run, &dir).await?;
         if let Some(reviewer) = &run.review_model {
@@ -4829,6 +4829,26 @@ fn record_tool_activity(
     }
 }
 
+/// What a direct-edit Build turn produced. A turn that only read and answered (a question about the project) finishes with
+/// its answer instead of failing (Elroy, 15 Dec); a turn whose every edit failed is still a failure.
+#[derive(Debug, PartialEq, Eq)]
+enum DirectEdit {
+    Changed,
+    Answered(String),
+    Failed(String),
+}
+
+fn direct_edit_outcome(run: &Run, summary: &str) -> DirectEdit {
+    if !direct_edit_paths(run).is_empty() {
+        return DirectEdit::Changed;
+    }
+    let tried = run.tool_activity.values().any(|event| matches!(event.tool.as_str(), "edit" | "write"));
+    if tried {
+        return DirectEdit::Failed(format!("Pi could not change any file, so there is nothing to apply.\n\n{summary}"));
+    }
+    DirectEdit::Answered(summary.to_owned())
+}
+
 fn direct_edit_paths(run: &Run) -> Vec<String> {
     run.tool_activity
         .values()
@@ -4839,6 +4859,43 @@ fn direct_edit_paths(run: &Run) -> Vec<String> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod no_edit_turns {
+    use super::*;
+
+    fn run_with(tools: &[(&str, bool)]) -> Run {
+        let mut run = Run::default();
+        for (i, (tool, failed)) in tools.iter().enumerate() {
+            run.tool_activity.insert(i, RunToolActivity {
+                tool: (*tool).into(),
+                path: Some(format!("src/file{i}.rs")),
+                failed: Some(*failed),
+                ..Default::default()
+            });
+        }
+        run
+    }
+
+    #[test]
+    fn a_turn_that_only_reads_finishes_with_its_answer() {
+        // Elroy, 15 Dec: "what is this project about?" was answered and then recorded as a failed run.
+        let run = run_with(&[("read", false), ("bash", false)]);
+        assert_eq!(direct_edit_outcome(&run, "Barme is an object store."), DirectEdit::Answered("Barme is an object store.".into()));
+    }
+
+    #[test]
+    fn a_turn_that_changed_a_file_goes_on_to_verification() {
+        let run = run_with(&[("read", false), ("edit", false)]);
+        assert_eq!(direct_edit_outcome(&run, "Done."), DirectEdit::Changed);
+    }
+
+    #[test]
+    fn a_turn_whose_every_edit_failed_still_fails() {
+        let run = run_with(&[("edit", true), ("write", true)]);
+        assert!(matches!(direct_edit_outcome(&run, "Tried."), DirectEdit::Failed(message) if message.contains("could not change")));
+    }
 }
 
 fn recover_run_activity(engine: &Engine, runtime: &FsPath, runs: &mut [Run]) {
