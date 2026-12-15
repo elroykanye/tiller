@@ -288,6 +288,13 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const lastYou = conversation.entries.map((e) => e.kind).lastIndexOf('you');
   const visibleEntries = liveSteps ? conversation.entries.filter((e, i) => !(e.kind === 'tool' && i > lastYou)) : conversation.entries;
   const project = conversation.nativeSession?.projectId;
+  // The streamed text stays on screen after the turn stops until the finished reply has arrived, so it is swapped in
+  // place instead of vanishing and printing again (Elroy, 15 Dec). It belongs to the turn after the last message you sent.
+  const streamed = useRef<{ base: number; text: string } | null>(null);
+  if (live?.text && !isToolPlaceholder(live.text)) streamed.current = { base: lastYou, text: live.text };
+  const repliedSince = (base: number) => conversation.entries.slice(base + 1).some((e) => e.kind !== 'you' && e.kind !== 'tool');
+  if (streamed.current && (streamed.current.base !== lastYou || repliedSince(streamed.current.base))) streamed.current = null;
+  const held = !conversation.running && !live?.text && streamed.current ? streamed.current.text : null;
 
   return (
     <div className="c-chat">
@@ -296,7 +303,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
           {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} project={project} />)}
           {sendingTurn ? <Working model={conversation.model} live={{ text: null, activity: 'Sending' }} seconds={null} />
             : wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
-            : (wait.waiting || liveSteps) && <Working model={conversation.model} live={live} seconds={wait.seconds} project={project} />}
+            : (wait.waiting || liveSteps) ? <Working model={conversation.model} live={live} seconds={wait.seconds} project={project} />
+            : held && <div className="c-working" role="status" aria-label="Agent finishing"><div className="c-msg-body"><ReplyText text={held} project={project} /></div></div>}
         </div>
       </div>
       <div className="c-composer">
