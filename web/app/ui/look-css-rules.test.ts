@@ -402,3 +402,23 @@ describe('Ctrl K key chips', () => {
     expect(ruleFor(css('look.css'), '.c-palette-results')).toMatch(/scrollbar-gutter:\s*stable/);
   });
 });
+
+describe('PA in the side panel (Elroy, 15 Dec: "PA section looks very weird")', () => {
+  it('holds its hidden speaker names inside the conversation, so they never stretch the side panel into a second scrollbar', () => {
+    // Each message carries a screen-reader name (.c-sr, position absolute). Without a positioned conversation they were placed
+    // against the side panel at their unscrolled spot, far below it, and the whole panel and rail scrolled over empty space.
+    expect(ruleFor(css('look.css'), '.c-pa-log')).toMatch(/position:\s*relative/);
+  });
+  it('keeps the words clear of the conversation scrollbar', () => {
+    const rule = ruleFor(css('look.css'), '.c-pa-side .c-pa-log');
+    expect(rule).toMatch(/scrollbar-gutter:\s*stable/);
+    expect(rule).toMatch(/padding-right:\s*\d+px/);
+  });
+  it('lets the message box span the panel, flat like the panel, instead of a centred floating card', () => {
+    // .c-cbox's "margin: 0 auto" in a column flex box shrinks it to its content and centres it.
+    const rule = ruleFor(css('look.css'), '.c-pa-side .c-pa-box');
+    expect(rule).toMatch(/margin:\s*auto 0 0/);
+    expect(rule).toMatch(/width:\s*100%/);
+    expect(rule).toMatch(/box-shadow:\s*none/);
+  });
+});

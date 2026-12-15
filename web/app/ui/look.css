@@ -496,6 +496,9 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-pa-log {
   /* The PA conversation (row 4): newest at the bottom, scrolled within the page. */
   display: flex; flex-direction: column; gap: 10px; max-height: 40vh; overflow: auto; margin: 12px 0;
+  /* Holds each message's hidden speaker name (.c-sr is absolute): without it they were placed against the side panel,
+     below it, and the whole panel scrolled over empty space (Elroy, 15 Dec). */
+  position: relative;
 }
 .c-pa-msg.c-pa-you {
   /* Your rows are the right-hand bubble of a task's Conversation (sweep P1); PA's replies stay plain text. */
@@ -577,11 +580,13 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-pa-teams[open] { max-height: 40%; overflow: auto; }
 .c-pa-side .c-pa-row { grid-template-columns: 1fr; padding: 8px 4px; }
 .c-pa-side .c-pa-row > .mantine-Button-root { grid-row: auto; grid-column: 1; justify-self: start; }
-.c-pa-side .c-pa-log { /* Fills the panel down to the composer: the 40vh cap is for PA's own page, not the side panel. */ flex: 1; min-height: 0; max-height: none; overflow: auto; margin: 0; }
+.c-pa-side .c-pa-log { /* Fills the panel down to the composer: the 40vh cap is for PA's own page, not the side panel. The
+   gutter and padding keep the words and your bubbles clear of its scrollbar. */ flex: 1; min-height: 0; max-height: none; overflow: auto; margin: 0; padding-right: 6px; scrollbar-gutter: stable; }
 .c-pa-side .c-working-line { /* One line in the panel: what PA is doing and the wait, cut short with an ellipsis if it must be. */ min-width: 0; white-space: nowrap; overflow: hidden; }
 .c-pa-side .c-working-line > span:not(.c-typing) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-pa-side .c-working-line > .c-typing { flex: none; }
-.c-pa-side .c-pa-box { flex: none; margin-top: auto; }
+.c-pa-side .c-pa-box { /* Spans the panel and sits flat on it: .c-cbox's centring margin shrank it to a floating card. */ flex: none; margin: auto 0 0; width: 100%; max-width: none; box-shadow: none; }
+.c-pa-side .c-pa-box:focus-within { box-shadow: 0 0 0 3px var(--teal-soft); }
 .c-pa-side .c-pa-box .c-crow { /* One row like every chat's composer: the model chip shrinks and cuts its name short, the send stays beside it. */ flex-wrap: nowrap; }
 .c-pa-side .c-pa-box .c-send { flex: none; }
 
