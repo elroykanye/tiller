@@ -2860,7 +2860,7 @@ fn launch_chat(
         let mcp = if delegated {
             Ok(None)
         } else {
-            connectors::operation(&app, project.as_deref(), &job_id, "chat")
+            connectors::operation(&app, project.as_deref(), &job_id, "chat").await
         };
         let used_dedicated_router = routed.is_some();
         let response = if let Some((router, reply)) = routed {
@@ -2879,7 +2879,7 @@ fn launch_chat(
                         } else {
                             access
                         },
-                        connectors::session(&app, operation.as_ref().map(|lease| lease.path())),
+                        connectors::session(&app, operation.as_ref()),
                         &images,
                         workflow
                             .as_ref()
@@ -4655,7 +4655,7 @@ async fn observed_turn(
     };
     run_inputs::record(&app.runtime, id, model, &stage, dir, prompt)
         .map_err(|_| "Could not save the prepared run input.")?;
-    let operation = connectors::operation(app, project.as_deref(), id, "run")?;
+    let operation = connectors::operation(app, project.as_deref(), id, "run").await?;
     let harness = app.engine.harness_settings();
     let workflow = if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
         && harness.cross_chat
@@ -4675,7 +4675,7 @@ async fn observed_turn(
         transcript,
         prompt,
         access,
-        connectors::session(app, operation.as_ref().map(|lease| lease.path())),
+        connectors::session(app, operation.as_ref()),
         images,
         workflow
             .as_ref()
@@ -8220,6 +8220,8 @@ impl Runner {
                     "/api/connectors",
                     get(connectors::list).post(connectors::add),
                 )
+                .route("/api/connectors/pi", get(connectors::pi_list))
+                .route("/api/connectors/pi/adopt", post(connectors::pi_adopt))
                 .route("/api/connectors/server/{name}", post(connectors::action))
                 .route("/api/connectors/history", get(connectors::history))
                 .route("/api/connectors/approvals", get(connectors::approvals))

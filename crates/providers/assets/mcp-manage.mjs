@@ -1,6 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
+import { configSecretValues, guardMcpTransport, isolatedTransport, readKeyBundle, redactKeyValues, resolveKeyRefs, trackOAuthCredentials } from "./mcp-secrets.mjs";
+import { resolvePiReference } from "./mcp-discovery.mjs";
 
 if (process.env.TILLER_MCP_CANCELLABLE === "1") {
   delete process.env.TILLER_MCP_CANCELLABLE;
@@ -21,6 +23,59 @@ delete process.env.TILLER_MCP_HOME;
 delete process.env.TILLER_MCP_OPERATION;
 const configPath = join(agentDir, "mcp.json");
 const config = JSON.parse(await readFile(configPath, "utf-8"));
+const piRoot = process.env.TILLER_PI_PROJECT_ROOT;
+const piTrusted = process.env.TILLER_PI_PROJECT_TRUST === "allow";
+delete process.env.TILLER_PI_PROJECT_ROOT;
+delete process.env.TILLER_PI_PROJECT_TRUST;
+const piEntries = Object.entries(config.mcpServers).filter(([,entry]) => entry.type === "pi");
+const socket = process.env.TILLER_MCP_KEY_SOCKET;
+const nonce = process.env.TILLER_MCP_KEY_NONCE;
+delete process.env.TILLER_MCP_KEY_SOCKET;
+delete process.env.TILLER_MCP_KEY_NONCE;
+const hasKeyRefs = Object.values(config.mcpServers).some(entry =>
+  Object.keys(entry.headerKeyRefs ?? {}).length || Object.keys(entry.envKeyRefs ?? {}).length);
+if (args[0] === "list") {
+  // Pi's CLI persists mcp.json. Use Pi's connection primitive with an in-memory
+  // config instead, so resolved values never enter that file.
+  try {
+    const keys = hasKeyRefs ? await readKeyBundle(socket, nonce) : {};
+    const secrets = Object.values(keys);
+    if (piEntries.length) {
+      if (!piRoot) throw new Error("Pi connector project unavailable.");
+      const [{getAgentDir}, {loadMcpConfig}] = await Promise.all([
+        import(new URL("config.js", sdk)), import(new URL("extensions/mcp/config.js", sdk)),
+      ]);
+      const loaded = loadMcpConfig({agentDir:getAgentDir(),cwd:piRoot,projectTrusted:piTrusted});
+      for (const [name, reference] of piEntries) {
+        const resolved = resolvePiReference(reference, loaded, reference.project, piTrusted);
+        secrets.push(...configSecretValues(resolved));
+        config.mcpServers[name] = resolved;
+      }
+    }
+    const { McpServerConnection, createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
+    const reports = [];
+    for (const [name, original] of Object.entries(config.mcpServers)) {
+      let resolved = await resolveKeyRefs(original, async key => keys[key]);
+      useAccount(name, resolved);
+      resolved = sandboxStdio(name, resolved, root, resolved.mounts);
+      const connection = new McpServerConnection({ entry:{name,config:resolved,source:"Tiller",scope:"extension"},
+        cwd:join(root,"stdio"), createTransport:(entry,cwd,auth) => guardMcpTransport(isolatedTransport(createDefaultTransport,entry,cwd,auth), secrets), credentials:trackOAuthCredentials(credentials,secrets),
+        onTools:()=>{}, onChange:()=>{} });
+      try {
+        await connection.getClient();
+        reports.push({name, state:connection.state, tools:redactKeyValues(connection.tools.map(tool => tool.name), secrets)});
+      } catch {
+        reports.push({name, state:"error", tools:[], error:"Could not inspect the connector."});
+      } finally { await connection.close(); }
+    }
+    for (const name of Object.keys(keys)) delete keys[name];
+    console.log(JSON.stringify({servers:reports, errors:[]}));
+  } catch {
+    console.log(JSON.stringify({setup_error:"Could not prepare the connector keys."}));
+    process.exitCode = 1;
+  }
+  process.exit();
+}
 try {
   for (const [name, entry] of Object.entries(config.mcpServers)) {
     useAccount(name, entry);

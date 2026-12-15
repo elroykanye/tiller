@@ -3,16 +3,45 @@ import { open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
+import { configSecretValues, guardMcpToolDefinition, guardMcpTransport, isolatedTransport, readKeyBundle, redactKeyValues, resolveKeyRefs, safeToolDefinition, trackOAuthCredentials } from "./mcp-secrets.mjs";
+import { resolvePiReference } from "./mcp-discovery.mjs";
 
 const directory = process.env.TILLER_MCP_OPERATION;
 const { sdk, credentials, root, useAccount } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
+const { createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
 const { servers, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
+const piRoot = process.env.TILLER_PI_PROJECT_ROOT;
+const piTrusted = process.env.TILLER_PI_PROJECT_TRUST === "allow";
+delete process.env.TILLER_PI_PROJECT_ROOT;
+delete process.env.TILLER_PI_PROJECT_TRUST;
+const piServers = servers.filter(server => server.config.type === "pi");
+const piSecretValues = [];
+if (piServers.length) {
+  if (!piRoot) throw new Error("The Pi connector project is unavailable.");
+  const [{getAgentDir}, {loadMcpConfig}] = await Promise.all([
+    import(new URL("config.js", sdk)), import(new URL("extensions/mcp/config.js", sdk)),
+  ]);
+  const loaded = loadMcpConfig({agentDir:getAgentDir(), cwd:piRoot, projectTrusted:piTrusted});
+  for (const server of piServers) {
+    server.config = resolvePiReference(server.config, loaded, project, piTrusted);
+    piSecretValues.push(...configSecretValues(server.config));
+  }
+}
+const socket = process.env.TILLER_MCP_KEY_SOCKET;
+const nonce = process.env.TILLER_MCP_KEY_NONCE;
+delete process.env.TILLER_MCP_KEY_SOCKET;
+delete process.env.TILLER_MCP_KEY_NONCE;
+const hasKeyRefs = servers.some(server => Object.keys(server.config.headerKeyRefs ?? {}).length || Object.keys(server.config.envKeyRefs ?? {}).length);
+const keys = hasKeyRefs ? await readKeyBundle(socket, nonce) : {};
+const secretValues = [...Object.values(keys), ...piSecretValues];
 const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
 for (const server of servers) {
+  server.config = await resolveKeyRefs(server.config, async name => keys[name]);
   useAccount(server.name, server.config);
   server.config = sandboxStdio(server.name, server.config, root, server.config.mounts);
 }
+for (const name of Object.keys(keys)) delete keys[name];
 delete process.env.TILLER_MCP_HOME;
 delete process.env.TILLER_MCP_OPERATION;
 const request = join(directory, "request.json");
@@ -50,12 +79,15 @@ async function approve(tool, input, connector) {
 export default function configure(pi) {
   const identities = new Map();
   createMcpExtension({
-    credentials,
+    credentials: trackOAuthCredentials(credentials, secretValues),
+    createTransport: (entry, cwd, auth) => guardMcpTransport(isolatedTransport(createDefaultTransport, entry, cwd, auth), secretValues),
     loadConfig: () => ({ servers, autoEnableCodemode: false, errors: [] }),
-    logPath: join(root, "mcp.log"),
+    // Provider notifications can echo credentials; do not persist them.
+    logPath: "/dev/null",
     updateConfig: () => { throw new Error("Manage connectors in Tiller."); },
   })({ ...pi, registerTool(definition) {
-    pi.registerTool(definition);
+    if (!safeToolDefinition(definition, secretValues)) return;
+    pi.registerTool(guardMcpToolDefinition(definition, secretValues));
     // Pi supplies the exact server alias and server/action label on the registered definition.
     // The model-facing name alone can be shortened or ambiguous after normalization.
     const server = definition.namespace?.aliases?.find(alias => grants.has(alias));
@@ -66,6 +98,14 @@ export default function configure(pi) {
   } });
   let previous = Promise.resolve();
   const approved = new Map();
+  pi.on("tool_result", event => {
+    if (!event.toolName.startsWith("mcp__")) return;
+    return {
+      content: redactKeyValues(event.content, secretValues),
+      structuredContent: redactKeyValues(event.structuredContent, secretValues),
+      details: null,
+    };
+  });
   pi.on("tool_result", async ({ toolCallId, isError }) => {
     const nonce = approved.get(toolCallId);
     if (!nonce) return;

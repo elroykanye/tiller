@@ -31,13 +31,32 @@ pub enum Transport {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         oauth: Option<OAuth>,
+        #[serde(default, rename = "headerKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        header_key_refs: BTreeMap<String, HeaderKeyRef>,
     },
     Stdio {
         command: String,
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mounts: Vec<String>,
+        #[serde(default, rename = "envKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        env_key_refs: BTreeMap<String, String>,
     },
+    Pi {
+        project: String,
+        #[serde(rename = "piName")]
+        pi_name: String,
+        scope: String,
+        kind: String,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderKeyRef {
+    pub key: String,
+    #[serde(default)]
+    pub prefix: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,7 +93,16 @@ impl Server {
             return Err("Use 1–48 letters, numbers, hyphens or underscores for the name.");
         }
         match &self.transport {
-            Transport::Http { url, oauth, .. } => {
+            Transport::Pi { project, pi_name, scope, kind } => {
+                let valid = |value: &str| !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+                if !valid(project) || !valid(pi_name) || !matches!(scope.as_str(), "global" | "project") || !matches!(kind.as_str(), "http" | "stdio") { return Err("Invalid Pi connector reference."); }
+                Ok(())
+            }
+            Transport::Http { url, oauth, header_key_refs, .. } => {
+                if header_key_refs.len() > 32 || header_key_refs.iter().any(|(header, reference)| {
+                    header.is_empty() || header.len() > 128 || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        || !safe_key(&reference.key) || !matches!(reference.prefix.as_str(), "" | "Bearer ")
+                }) { return Err("Use valid header names and named keys."); }
                 if !browser_url(url) || url.len() > 2048 {
                     return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
                 }
@@ -107,6 +135,7 @@ impl Server {
                 command,
                 args,
                 mounts,
+                env_key_refs,
             } if command.trim().is_empty()
                 || command.contains(char::is_control)
                 || command.len() > 512
@@ -119,7 +148,9 @@ impl Server {
                 || args.len() > 32
                 || args
                     .iter()
-                    .any(|arg| arg.contains('\0') || arg.len() > 2048) =>
+                    .any(|arg| arg.contains('\0') || arg.len() > 2048)
+                || env_key_refs.len() > 32
+                || env_key_refs.iter().any(|(name, key)| !safe_key(name) || !safe_key(key)) =>
             {
                 Err("Enter one executable and its arguments separately.")
             }
@@ -130,6 +161,14 @@ impl Server {
     fn config(&self) -> Value {
         serde_json::to_value(&self.transport).expect("serializable transport")
     }
+}
+
+fn safe_key(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_uppercase() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        && !matches!(name, "PATH" | "HOME" | "SHELL" | "ENV" | "BASH_ENV" | "SHELLOPTS" | "NODE_OPTIONS" | "PYTHONPATH" | "PYTHONHOME" | "RUSTUP_HOME" | "CARGO_HOME")
+        && !name.starts_with("LD_") && !name.starts_with("DYLD_") && !name.starts_with("GIT_")
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -166,6 +205,7 @@ impl Catalog {
     pub fn session_config(&self, project: &str) -> Vec<Value> {
         self.projects.get(project).into_iter().flatten().filter_map(|(name, tools)| {
             let server = self.servers.get(name)?;
+            if matches!(&server.transport, Transport::Pi { project: source, .. } if source != project) { return None; }
             if tools.is_empty() { return None; }
             let mut config = server.config();
             config["exposure"] = json!("hidden");
@@ -539,6 +579,7 @@ mod tests {
                     pi_account: false,
                     url: "https://example.test/mcp".into(),
                     oauth: None,
+                    header_key_refs: BTreeMap::new(),
                 },
             })
             .unwrap();
@@ -572,6 +613,7 @@ mod tests {
                     command: "fixture".into(),
                     args: vec![],
                     mounts: vec![],
+                    env_key_refs: BTreeMap::new(),
                 },
             })
             .unwrap();
