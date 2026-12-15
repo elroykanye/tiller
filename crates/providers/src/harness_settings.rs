@@ -106,3 +106,15 @@ pub(super) fn save(directory: &Path, value: &HarnessSettings) -> io::Result<()> 
     fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
     fs::rename(temporary, path)
 }
+
+#[cfg(test)]
+mod default_prompt {
+    // Elroy, 15 Dec: asked "do you have access to the github?", Pi said it had no authenticated access without checking,
+    // then found the remote one message later. The default prompt makes it check before answering about its access.
+    #[test]
+    fn the_chat_prompt_says_to_check_access_before_denying_it() {
+        let prompt = super::HarnessSettings::default().system_prompt;
+        assert!(prompt.contains("Before saying you cannot reach or do something, check with your tools"));
+        assert!(prompt.contains("gh auth status"));
+    }
+}
