@@ -5,6 +5,7 @@
 // Shown on this machine only (TILLER-SPEC amendment): nothing here is written to the activity ledger or synced.
 import { useEffect, useState } from 'react';
 import { Check, ChevronRight, X } from 'lucide-react';
+import { MessageMarkdown } from './message-markdown';
 
 /** One step of a turn as the engine reports it (GET /api/chats/{id}/live "steps"; a saved message's "steps"). */
 export type TurnStep = {
@@ -89,7 +90,7 @@ export function StepList({ steps }: { steps: TurnStep[] }) {
   return (
     <ol className="c-steps" aria-label="Agent steps">
       {steps.map((s) => s.kind === 'thinking'
-        ? <li key={s.id} className="c-step"><p className="c-step-think">{s.text}</p></li>
+        ? <li key={s.id} className="c-step"><div className="c-step-think"><MessageMarkdown text={s.text ?? ''} /></div></li>
         : <ToolStep key={s.id} s={s} now={now} />)}
     </ol>
   );

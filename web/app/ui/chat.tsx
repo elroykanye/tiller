@@ -12,6 +12,7 @@ import { RingProgress, Button } from '@mantine/core';
 import { Kbd } from './frame-parts';
 import { FoldedSteps, StepList, stepsKey, type TurnStep } from './steps';
 import { isToolPlaceholder, ReplyText } from './channel-text';
+import { MessageMarkdown } from './message-markdown';
 
 type Answer = { label: string; answer: string; primary?: boolean; ghost?: boolean; scope?: string };
 // Allowing every later edit changes the lane's permission, so it names the lane and appears only when the lane is known.
@@ -87,7 +88,7 @@ function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: 
     case 'say':
       return <>
         {e.steps && e.steps.length > 0 && <FoldedSteps steps={e.steps} />}
-        {e.by === 'Tiller' ? <div className="c-say"><p>{e.text}</p></div>
+        {e.by === 'Tiller' ? <div className="c-say c-msg-body"><MessageMarkdown text={e.text} project={project} /></div>
           : !isToolPlaceholder(e.text) && <div className="c-msg-body"><ReplyText text={e.text} project={project} /></div>}
       </>;
     case 'tool': {

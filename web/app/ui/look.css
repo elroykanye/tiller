@@ -542,7 +542,10 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 }
 .c-steps { /* A turn's steps above its reply (steps.tsx): thinking, then tool rows, in the engine's order. */ list-style: none; margin: 4px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .c-step { /* One step; a tool row opens to its output below it. */ min-width: 0; }
-.c-step-think { /* Thinking as it streams: muted, smaller than the reply, kept to its own lines. */ margin: 0; padding-left: 29px; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.c-step-think { /* Thinking as it streams: muted, smaller than the reply, kept to its own lines. */ margin: 0; padding-left: 29px; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); overflow-wrap: anywhere; }
+.c-step-think .c-markdown > * { /* Pi's thinking is markdown: its bold headings read as headings, its paragraphs keep their line breaks. */ margin: 0; white-space: pre-line; }
+.c-step-think .c-markdown > * + * { margin-top: 4px; }
+.c-step-think strong { color: var(--ink-2); font-weight: 600; }
 .c-step-row { /* A tool row that opens: the .c-tool line as a full-width button. */ width: 100%; padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
 .c-step-row:hover .c-tool-what b { /* The row reads as openable on hover. */ text-decoration: underline; }
 .c-step-chev { /* Turns down when its row or the folded line is open. */ flex: none; color: var(--ink-3); transition: transform .12s; }
