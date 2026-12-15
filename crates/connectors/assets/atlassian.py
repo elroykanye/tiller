@@ -57,9 +57,20 @@ def settings() -> tuple[str, str, str]:
         raise Problem(f"Missing key: {', '.join(missing)}. Save it in Tiller under Connectors, then try again.")
     site = values["ATLASSIAN_SITE"].rstrip("/")
     parsed = urllib.parse.urlparse(site)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.username or parsed.password:
-        raise Problem("ATLASSIAN_SITE must be a site address such as https://your-site.atlassian.net.")
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        raise Problem("ATLASSIAN_SITE must be an https site address such as https://your-site.atlassian.net.")
     return site, values["ATLASSIAN_EMAIL"], values["ATLASSIAN_API_TOKEN"]
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib would follow a redirect and copy the Authorization header onto it, even to another host or to plain http.
+    Atlassian's REST API answers in place, so any redirect is refused before the token can travel."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Problem(f"Redirected: HTTP {code} pointed elsewhere, and Tiller does not follow it with your token.")
+
+
+OPENER = urllib.request.build_opener(NoRedirects)
 
 
 def call(method: str, path: str, body: dict | None = None, params: dict | None = None) -> dict:
@@ -74,7 +85,7 @@ def call(method: str, path: str, body: dict | None = None, params: dict | None =
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with OPENER.open(request, timeout=60) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
         raise Problem(f"HTTPError: HTTP {error.code} on {method} {path}") from None

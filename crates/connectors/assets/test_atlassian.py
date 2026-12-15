@@ -6,7 +6,9 @@ Run: python3 -I -m unittest discover -s crates/connectors/assets -p 'test_*.py'
 import base64
 import json
 import os
+import ssl
 import subprocess
+import tempfile
 import sys
 import threading
 import unittest
@@ -48,9 +50,19 @@ class Stub(BaseHTTPRequestHandler):
             return self.answer(200, {"id": "42", "title": "Notes", "version": {"number": 3}, "parentId": "7", "spaceId": "9",
                                      "status": "current", "_links": {"base": "https://site.example.test/wiki", "webui": "/x/42"},
                                      "body": {"storage": {"value": "<p>" + LEAK + "</p>"}}})
+        if path == "/rest/api/3/issue/redirect-away":
+            return self.go(Stub.away + "/rest/api/3/myself")
+        if path == "/rest/api/3/issue/redirect-down":
+            return self.go(Stub.down + "/rest/api/3/myself")
         if path == "/rest/api/3/search/jql":
             return self.answer(200, {"issues": [{"key": "ABC-1", "fields": {"summary": "Fix the thing", "status": {"name": "To Do"}, "priority": {"name": "High"}}}]})
         return self.answer(404, {"errorMessages": [LEAK, FAKE_TOKEN]})
+
+    def go(self, url):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self):
         self.route("GET")
@@ -62,23 +74,59 @@ class Stub(BaseHTTPRequestHandler):
         self.route("PUT")
 
 
+class Elsewhere(BaseHTTPRequestHandler):
+    """Another origin. Whatever reaches it is recorded, so a test can prove no token arrived."""
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        Elsewhere.seen.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+
+def serve(handler, context=None):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 class AtlassianScript(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.site = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        # A throwaway certificate for 127.0.0.1, trusted only by the script runs below through SSL_CERT_FILE.
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.cert, key = os.path.join(cls.dir.name, "cert.pem"), os.path.join(cls.dir.name, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cls.cert, "-days", "1",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cls.cert, key)
+        cls.server = serve(Stub, context)
+        cls.away = serve(Elsewhere, context)
+        cls.down = serve(Elsewhere)
+        cls.site = f"https://127.0.0.1:{cls.server.server_address[1]}"
+        Stub.away = f"https://127.0.0.1:{cls.away.server_address[1]}"
+        Stub.down = f"http://127.0.0.1:{cls.down.server_address[1]}"
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
+        for server in (cls.server, cls.away, cls.down):
+            server.shutdown()
+            server.server_close()
+        cls.dir.cleanup()
 
     def setUp(self):
         Stub.seen.clear()
+        Elsewhere.seen.clear()
 
     def run_script(self, *args, keys=True):
-        env = {"PATH": os.environ.get("PATH", ""), "NO_PROXY": "*", "no_proxy": "*"}
+        env = {"PATH": os.environ.get("PATH", ""), "NO_PROXY": "*", "no_proxy": "*", "SSL_CERT_FILE": self.cert}
         if keys:
             env.update(ATLASSIAN_SITE=self.site, ATLASSIAN_EMAIL=FAKE_EMAIL, ATLASSIAN_API_TOKEN=FAKE_TOKEN)
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
@@ -133,12 +181,35 @@ class AtlassianScript(unittest.TestCase):
         self.assertIn("looks like markdown", markdown.stderr)
         self.assertEqual(Stub.seen, [])
 
+    def site_run(self, site, *args):
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True, timeout=30,
+                              env={"PATH": os.environ.get("PATH", ""), "SSL_CERT_FILE": self.cert, "NO_PROXY": "*",
+                                   "ATLASSIAN_SITE": site, "ATLASSIAN_EMAIL": FAKE_EMAIL, "ATLASSIAN_API_TOKEN": FAKE_TOKEN})
+
+    def test_a_plain_http_site_is_refused_before_any_call(self):
+        result = self.site_run(self.site.replace("https://", "http://"), "whoami")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must be an https site address", result.stderr)
+        self.assertEqual(Stub.seen, [])
+
+    def test_a_redirect_to_another_origin_is_refused_and_no_token_arrives_there(self):
+        result = self.run_script("issue", "redirect-away")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Redirected: HTTP 302", result.stderr)
+        self.assertEqual(Elsewhere.seen, [])
+
+    def test_a_redirect_down_to_plain_http_is_refused(self):
+        result = self.run_script("issue", "redirect-down")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Redirected: HTTP 302", result.stderr)
+        self.assertEqual(Elsewhere.seen, [])
+
     def test_a_site_with_credentials_in_it_is_refused(self):
-        env_site = self.site.replace("http://", "http://user:pw@")
+        env_site = self.site.replace("https://", "https://user:pw@")
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), "whoami"], capture_output=True, text=True, timeout=30,
                                 env={"PATH": os.environ.get("PATH", ""), "ATLASSIAN_SITE": env_site, "ATLASSIAN_EMAIL": FAKE_EMAIL, "ATLASSIAN_API_TOKEN": FAKE_TOKEN})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("must be a site address", result.stderr)
+        self.assertIn("must be an https site address", result.stderr)
         self.assertNotIn("pw", result.stderr)
 
 
