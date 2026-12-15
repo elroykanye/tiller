@@ -41,6 +41,7 @@ mod routing;
 mod run_inputs;
 mod run_queue;
 mod script_connectors;
+mod workspace_change;
 mod session_schedules;
 mod shell;
 mod team_links;
@@ -4279,6 +4280,12 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         run.evidence.begin(RunPhase::Model, evidence_now())
     })
     .await?;
+    let before_turn = if native_workspace_edit {
+        let root = dir.clone();
+        tokio::task::spawn_blocking(move || workspace_change::digest(&root)).await.ok().flatten()
+    } else {
+        None
+    };
     let (answer, answering_model) = turn_with_instructions(app, id, &dir, &prompt, access).await?;
     let summary: String = answer.text.chars().take(4000).collect();
     let is_plan = if run.permission.is_some() {
@@ -4312,12 +4319,28 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     })
     .await?;
     if native_workspace_edit {
+        let root = dir.clone();
+        let after_turn = tokio::task::spawn_blocking(move || workspace_change::digest(&root)).await.ok().flatten();
+        let workspace_changed = workspace_change::changed(&before_turn, &after_turn);
+        let test = run.verification_plan.as_ref().map(|plan| plan.test.trim().to_owned()).filter(|t| !t.is_empty());
         let edited = update_run(app, id, |saved| {
-            saved.checks = "Verification skipped. This project has no test command.".into();
+            if test.is_none() {
+                saved.checks = "Verification skipped. This project has no test command.".into();
+            }
         })
         .await?;
-        match direct_edit_outcome(&edited, &summary) {
-            DirectEdit::Answered(reply) => return Ok(reply),
+        match direct_edit_outcome(&edited, &summary, workspace_changed) {
+            DirectEdit::Answered(reply) => {
+                // The true reason, with the project's real test command kept on the receipt.
+                update_run(app, id, |saved| {
+                    saved.checks = "No files changed, so verification was skipped.".into();
+                    if let Some(test) = &test {
+                        saved.test_command = Some(test.clone());
+                    }
+                })
+                .await?;
+                return Ok(reply);
+            }
             DirectEdit::Failed(problem) => return Err(problem),
             DirectEdit::Changed => {}
         }
@@ -4838,8 +4861,9 @@ enum DirectEdit {
     Failed(String),
 }
 
-fn direct_edit_outcome(run: &Run, summary: &str) -> DirectEdit {
-    if !direct_edit_paths(run).is_empty() {
+fn direct_edit_outcome(run: &Run, summary: &str, workspace_changed: bool) -> DirectEdit {
+    // A file changed by any means (an edit, or a shell command) goes on to verification.
+    if workspace_changed || !direct_edit_paths(run).is_empty() {
         return DirectEdit::Changed;
     }
     let tried = run.tool_activity.values().any(|event| matches!(event.tool.as_str(), "edit" | "write"));
@@ -4882,19 +4906,26 @@ mod no_edit_turns {
     fn a_turn_that_only_reads_finishes_with_its_answer() {
         // Elroy, 15 Dec: "what is this project about?" was answered and then recorded as a failed run.
         let run = run_with(&[("read", false), ("bash", false)]);
-        assert_eq!(direct_edit_outcome(&run, "Barme is an object store."), DirectEdit::Answered("Barme is an object store.".into()));
+        assert_eq!(direct_edit_outcome(&run, "Barme is an object store.", false), DirectEdit::Answered("Barme is an object store.".into()));
     }
 
     #[test]
     fn a_turn_that_changed_a_file_goes_on_to_verification() {
         let run = run_with(&[("read", false), ("edit", false)]);
-        assert_eq!(direct_edit_outcome(&run, "Done."), DirectEdit::Changed);
+        assert_eq!(direct_edit_outcome(&run, "Done.", true), DirectEdit::Changed);
+    }
+
+    #[test]
+    fn a_file_written_by_a_shell_command_goes_on_to_verification() {
+        // No edit or write event, but the workspace changed (sed -i, echo >): it must verify, not finish as an answer.
+        let run = run_with(&[("bash", false)]);
+        assert_eq!(direct_edit_outcome(&run, "Updated the config.", true), DirectEdit::Changed);
     }
 
     #[test]
     fn a_turn_whose_every_edit_failed_still_fails() {
         let run = run_with(&[("edit", true), ("write", true)]);
-        assert!(matches!(direct_edit_outcome(&run, "Tried."), DirectEdit::Failed(message) if message.contains("could not change")));
+        assert!(matches!(direct_edit_outcome(&run, "Tried.", false), DirectEdit::Failed(message) if message.contains("could not change")));
     }
 }
 
