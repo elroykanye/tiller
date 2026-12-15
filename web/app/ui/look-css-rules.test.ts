@@ -422,3 +422,25 @@ describe('PA in the side panel (Elroy, 15 Dec: "PA section looks very weird")', 
     expect(rule).toMatch(/box-shadow:\s*none/);
   });
 });
+
+// Elroy, 15 Dec: "I can't differentiate between headings, sub headings and content." h3 to h6 were the body size and
+// h1/h2 only 1.15x, all in the body's colour.
+describe('reply headings', () => {
+  const t = () => css('look-team.css');
+  // ruleFor splits selectors on commas, which breaks :is(...) lists: find those rules by their whole selector text.
+  const whole = (sel: string) => t().split('}').find((r) => r.split('{')[0].trim().endsWith(sel)) ?? '';
+  const size = (sel: string) => Number(ruleFor(t(), sel).match(/font-size:\s*([\d.]+)em/)?.[1] ?? 0);
+  it('steps down in size from h1 to h3, each above the body text, and the small levels read as labels', () => {
+    const [h1, h2, h3] = ['.c-msg-body .c-markdown h1', '.c-msg-body .c-markdown h2', '.c-msg-body .c-markdown h3'].map(size);
+    expect(h1).toBeGreaterThanOrEqual(1.35);
+    expect(h2).toBeGreaterThanOrEqual(1.18);
+    expect(h3).toBeGreaterThanOrEqual(1.05);
+    expect(h1 > h2 && h2 > h3).toBe(true);
+    expect(whole('.c-msg-body .c-markdown :is(h4, h5, h6)')).toMatch(/text-transform:\s*uppercase/);
+  });
+  it('sets body text a step quieter than headings and bold, with room above each heading', () => {
+    expect(ruleFor(t(), '.c-msg-body')).toMatch(/color:\s*var\(--ink-2\)/);
+    expect(ruleFor(t(), '.c-msg-body .c-markdown strong')).toMatch(/color:\s*var\(--ink\)/);
+    expect(whole('.c-msg-body .c-markdown > :is(h1, h2, h3, h4, h5, h6):not(:first-child)')).toMatch(/margin-top:\s*1/);
+  });
+});

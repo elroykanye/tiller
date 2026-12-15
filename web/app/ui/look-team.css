@@ -138,13 +138,20 @@ button.c-lname:hover { color: var(--teal); }
 .c-chan-h > button { margin-left: auto; }
 .c-msgs { overflow: auto; padding: 8px 16px; display: flex; flex-direction: column; gap: 5px; background: var(--surface); }
 .c-msg { display: grid; grid-template-columns: 38px minmax(84px, 104px) minmax(0, 1fr); gap: 8px; font-size: 13px; color: var(--ink-2); padding: 4px 0; }
-.c-msg-body { min-width: 0; max-inline-size: 92ch; color: var(--ink); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.c-msg-body { min-width: 0; max-inline-size: 92ch; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
 .c-msg-body .c-markdown > * { margin: 0; }
 .c-msg-body .c-markdown > * + *, .c-msg-body > * + * { margin-top: .65em; }
 .c-msg-body .c-markdown p { white-space: pre-line; }
-.c-msg-body .c-markdown strong, .c-msg-body .c-markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--ink); }
-.c-msg-body .c-markdown :is(h1, h2) { font-size: 1.15em; }
-.c-msg-body .c-markdown :is(h3, h4, h5, h6) { font-size: 1em; }
+/* Headings stand apart from the text by size, weight, colour and space (Elroy, 15 Dec: "I can't differentiate between
+   headings, sub headings and content"). The text is a step quieter than headings and bold. */
+.c-msg-body .c-markdown strong { color: var(--ink); font-weight: 600; }
+.c-msg-body .c-markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--ink); font-weight: 600; line-height: 1.3; }
+.c-msg-body .c-markdown h1 { font-size: 1.4em; padding-bottom: .25em; border-bottom: 1px solid var(--line); }
+.c-msg-body .c-markdown h2 { font-size: 1.2em; padding-bottom: .2em; border-bottom: 1px solid var(--line); }
+.c-msg-body .c-markdown h3 { font-size: 1.07em; }
+.c-msg-body .c-markdown :is(h4, h5, h6) { font-size: .8em; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+.c-msg-body .c-markdown > :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: 1.3em; }
+.c-msg-body .c-markdown > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: .4em; }
 .c-msg-body .c-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 .c-msg-body .c-markdown li + li { margin-top: .2em; }
 .c-msg-body .c-markdown a { color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
