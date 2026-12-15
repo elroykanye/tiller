@@ -4,14 +4,31 @@ use rustix::{
     fs::{self as fd_fs, Mode, OFlags, ResolveFlags},
 };
 use tiller_core::ProjectRoot;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Counts every change to any project's folder grants. A Build turn reads it before and after: a grant added, changed
-/// or revoked in between (even one gone again by the end) moves it, and the turn counts as changed (ChatGPT review, 15 Dec).
-static GRANT_CHANGES: AtomicU64 = AtomicU64::new(0);
+/// Each project's grant epoch: it moves on every real change to that project's folder grants. A Build turn reads its
+/// own project's epoch before and after, so a grant added, changed or revoked in between (even one gone again by the
+/// end) marks the turn changed, while another project's grant change does not (ChatGPT review, 15 and 16 Dec). Kept in
+/// memory only: no Build turn outlives the process. Entries of deleted projects stay until exit, which is cheaper and
+/// safer than racing a running turn.
+static GRANT_EPOCHS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> =
+    std::sync::LazyLock::new(Default::default);
 
-pub(super) fn grant_changes() -> u64 {
-    GRANT_CHANGES.load(Ordering::SeqCst)
+/// The grant epoch of a project. A turn with no project has no grants, so its epoch never moves.
+pub(super) fn grant_epoch(project_id: Option<&str>) -> u64 {
+    let Some(id) = project_id else { return 0 };
+    GRANT_EPOCHS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(id)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn record_grant_change(project_id: &str) {
+    let mut epochs = GRANT_EPOCHS.lock().unwrap_or_else(|error| error.into_inner());
+    let epoch = epochs.entry(project_id.to_owned()).or_insert(0);
+    // A u64 moved once per user grant change cannot wrap within a process lifetime; saturate anyway.
+    *epoch = epoch.saturating_add(1);
 }
 
 /// What the grants are: a change to any field of any grant changes it.
@@ -19,22 +36,22 @@ fn shape(grants: &[ProjectRoot]) -> Vec<String> {
     grants.iter().map(|grant| format!("{grant:?}")).collect()
 }
 
-/// Count a change only when the grants actually differ, so a no-op save costs no extra verification. Returns whether
-/// it counted.
-fn note_change(before: &[String], grants: &[ProjectRoot]) -> bool {
+/// Count a change of this project's grants only when they actually differ, so a no-op save costs no extra
+/// verification. Returns whether it counted.
+fn note_change(project_id: &str, before: &[String], grants: &[ProjectRoot]) -> bool {
     let changed = before != shape(grants).as_slice();
     if changed {
-        GRANT_CHANGES.fetch_add(1, Ordering::SeqCst);
+        record_grant_change(project_id);
     }
     changed
 }
 
 /// Remove every folder grant of a live project, counting the change when there was something to remove. Grants of a
 /// live project change only here and in update().
-pub(super) fn clear(grants: &mut Vec<ProjectRoot>) -> bool {
+pub(super) fn clear(project_id: &str, grants: &mut Vec<ProjectRoot>) -> bool {
     let before = shape(grants);
     grants.clear();
-    note_change(&before, grants)
+    note_change(project_id, &before, grants)
 }
 
 /// Remove the grants from a copy that is not a live project (a backup export, a new project derived from one): nothing
@@ -259,7 +276,7 @@ pub(super) fn update(
 ) -> Result<(), String> {
     let before = shape(&project.extra_roots);
     let result = update_grants(app, project, path, read, edit, command);
-    note_change(&before, &project.extra_roots);
+    note_change(&project.id, &before, &project.extra_roots);
     result
 }
 
@@ -367,23 +384,69 @@ mod grant_counting {
         ProjectRoot { id: id.into(), path: "/srv/code".into(), device: "1".into(), inode: "2".into(), read: true, edit, command: false }
     }
 
+    // Each test uses its own project ids: the epochs are process-wide state shared by parallel tests.
     #[test]
     fn clearing_grants_counts_only_when_something_was_granted() {
+        let before = grant_epoch(Some("clear-p"));
         let mut empty: Vec<ProjectRoot> = Vec::new();
-        assert!(!clear(&mut empty), "clearing nothing is not a change");
+        assert!(!clear("clear-p", &mut empty), "clearing nothing is not a change");
+        assert_eq!(grant_epoch(Some("clear-p")), before);
         let mut granted = vec![grant("a", false)];
-        assert!(clear(&mut granted));
+        assert!(clear("clear-p", &mut granted));
         assert!(granted.is_empty());
+        assert_eq!(grant_epoch(Some("clear-p")), before + 1);
     }
 
     // ChatGPT review, 16 Dec: a no-op or unrelated grant save must not send a turn to verification.
     #[test]
     fn a_grant_save_that_changes_nothing_is_not_counted() {
         let grants = vec![grant("a", false)];
-        assert!(!note_change(&shape(&grants), &grants));
+        let before = grant_epoch(Some("noop-p"));
+        assert!(!note_change("noop-p", &shape(&grants), &grants));
+        assert_eq!(grant_epoch(Some("noop-p")), before);
         let mut edited = grants.clone();
         edited[0] = grant("b", true);
-        assert!(note_change(&shape(&grants), &edited), "a changed grant counts");
+        assert!(note_change("noop-p", &shape(&grants), &edited), "a changed grant counts");
+        assert_eq!(grant_epoch(Some("noop-p")), before + 1);
+    }
+
+    // Per-project epoch design (ChatGPT, 15 Dec): another project's grant change must not mark this project's turn
+    // changed.
+    #[test]
+    fn another_projects_grant_change_leaves_this_turn_unchanged() {
+        let start = grant_epoch(Some("iso-b"));
+        let mut a = vec![grant("a", false)];
+        assert!(clear("iso-a", &mut a));
+        let a_grants = vec![grant("a2", true)];
+        assert!(note_change("iso-a", &shape(&[]), &a_grants));
+        assert_eq!(grant_epoch(Some("iso-b")), start, "project A's grant changes moved project B's epoch");
+        assert!(!crate::workspace_change::turn_changed(
+            &(Some("same".into()), start),
+            &(Some("same".into()), grant_epoch(Some("iso-b")))
+        ));
+    }
+
+    #[test]
+    fn adding_then_revoking_a_grant_in_one_turn_still_counts() {
+        let start = grant_epoch(Some("addrev-b"));
+        let empty: Vec<ProjectRoot> = Vec::new();
+        let added = vec![grant("x", true)];
+        assert!(note_change("addrev-b", &shape(&empty), &added));
+        assert!(note_change("addrev-b", &shape(&added), &empty));
+        assert!(crate::workspace_change::turn_changed(
+            &(Some("same".into()), start),
+            &(Some("same".into()), grant_epoch(Some("addrev-b")))
+        ));
+    }
+
+    #[test]
+    fn a_copy_cleared_for_a_backup_moves_no_epoch() {
+        let before = grant_epoch(Some("copy-p"));
+        let mut copy = vec![grant("a", false)];
+        clear_copy(&mut copy);
+        assert!(copy.is_empty());
+        assert_eq!(grant_epoch(Some("copy-p")), before);
+        assert_eq!(grant_epoch(None), 0, "a turn without a project never changes epoch");
     }
 
     // Grants may change only through update() and clear(), so no change escapes the count.

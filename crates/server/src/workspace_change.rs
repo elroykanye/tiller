@@ -42,7 +42,7 @@ pub(super) fn digest_roots(roots: &[std::path::PathBuf]) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
-/// Did a Build turn change anything? `grants` is project_roots::grant_changes() at each end: a grant added, changed or
+/// Did a Build turn change anything? `grants` is the project's project_roots::grant_epoch() at each end: a grant added, changed or
 /// revoked during the turn counts, even when the folder set is the same again by the end.
 pub(super) fn turn_changed(before: &(Option<String>, u64), after: &(Option<String>, u64)) -> bool {
     before.1 != after.1 || changed(&before.0, &after.0)

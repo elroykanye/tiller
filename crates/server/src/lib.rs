@@ -4281,7 +4281,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     })
     .await?;
     let before_turn = if native_workspace_edit {
-        let grants = project_roots::grant_changes();
+        let grants = project_roots::grant_epoch(run.project_id.as_deref());
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
         (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(), grants)
     } else {
@@ -4323,7 +4323,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
         let after_turn = (
             tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(),
-            project_roots::grant_changes(),
+            project_roots::grant_epoch(run.project_id.as_deref()),
         );
         let workspace_changed = workspace_change::turn_changed(&before_turn, &after_turn);
         let test = run.verification_plan.as_ref().map(|plan| plan.test.trim().to_owned()).filter(|t| !t.is_empty());
@@ -5465,7 +5465,8 @@ async fn manage_project(
                 ));
             }
             data.projects[index].root = root;
-            project_roots::clear(&mut data.projects[index].extra_roots);
+            let project = &mut data.projects[index];
+            project_roots::clear(&project.id, &mut project.extra_roots);
             if data.projects[index].backup_folder.take().is_some() {
                 data.projects[index].archived = false;
             }
