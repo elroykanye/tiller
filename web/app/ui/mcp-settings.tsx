@@ -6,24 +6,24 @@ import { McpApprovals } from './mcp-approvals';
 import { McpHistory } from './mcp-history';
 import { Button, Checkbox } from '@mantine/core';
 import { Actions, Choice, Danger, Field, LongText, Sub, Text, Toggle } from './settings-parts';
+import { READY_SERVERS, addBody, keptKeys, type ReadyServer } from './mcp-catalog';
+import { KeyField } from './ready-connectors';
 
-type Server = { name: string; type: 'http' | 'stdio'; url?: string; command?: string };
+type Server = { name: string; type: 'http' | 'stdio'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown };
+/** A server already set up in Pi (GET /api/connectors/pi), with its secrets removed by the engine. */
+type PiServer = { name: string; transport: string; url?: string; command?: string; args?: string[]; adopted: boolean };
+/** What a Pi server row may show: its transport, an HTTP server's host, a local server's executable name, and whether it is
+ *  added. Never arguments, a URL path or query, or environment, where Pi configs often carry tokens (ChatGPT review, 15 Dec). */
+export function piLabel(server: PiServer): string {
+  let where = '';
+  if (server.transport === 'http' && server.url) { try { where = new URL(server.url).host; } catch { where = ''; } }
+  else if (server.command) where = server.command.split(/[\\/]/).pop() ?? '';
+  return [server.transport === 'http' ? 'Remote' : 'Local', where, server.adopted ? 'added' : ''].filter(Boolean).join(' · ');
+}
 type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; error?: string };
 type Catalog = { servers: Record<string, Server>; sign_in: Record<string, SignIn>; projects?: Record<string, Record<string, string[]>> };
 type Project = { id: string; name: string; archived?: boolean };
 type Inspection = { state: string; tools: string[]; error?: string | null };
-// Endpoints from each provider's published MCP setup documentation.
-const presets = [
-  { name: 'slack', label: 'Slack', url: 'https://mcp.slack.com/mcp' },
-  { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/' },
-  { name: 'atlassian', label: 'Jira and Confluence', url: 'https://mcp.atlassian.com/v2/mcp' },
-  { name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp' },
-  { name: 'figma', label: 'Figma', url: 'https://mcp.figma.com/mcp' },
-  { name: 'cloudflare', label: 'Cloudflare', url: 'https://mcp.cloudflare.com/mcp' },
-  { name: 'notion', label: 'Notion', url: 'https://mcp.notion.com/mcp' },
-  { name: 'stripe', label: 'Stripe', url: 'https://mcp.stripe.com' },
-  { name: 'vercel', label: 'Vercel', url: 'https://mcp.vercel.com' },
-] as const;
 
 export function McpSettings() {
   const [showHistory, setShowHistory] = useState(false);
@@ -43,6 +43,26 @@ export function McpSettings() {
   const [project, setProject] = useState('');
   const [grants, setGrants] = useState<string[]>([]);
   const [grantServer, setGrantServer] = useState<string | null>(null);
+  const [stored, setStored] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [piRoots, setPiRoots] = useState<Project[]>([]);
+  const [piRoot, setPiRoot] = useState('');
+  const [piServers, setPiServers] = useState<PiServer[] | null>(null);
+  const readKeys = useCallback(async () => { setStored((await request<{ keys: { name: string }[] }>('keys')).keys.map((k) => k.name)); }, []);
+  useEffect(() => { void readKeys().catch(() => setStored([])); }, [readKeys]);
+  // Pi's own servers for one project. A build without the route shows no list rather than an error.
+  useEffect(() => {
+    void request<{ projects: (Project & { root?: string })[] }>('state').then((s) => {
+      const open = (s.projects ?? []).filter((p) => !p.archived && (p as { root?: string }).root);
+      setPiRoots(open); setPiRoot((current) => current || ((open[0] as { root?: string } | undefined)?.root ?? ''));
+    }, () => setPiRoots([]));
+  }, []);
+  const readPi = useCallback(async (root: string) => {
+    if (!root) { setPiServers(null); return; }
+    try { setPiServers((await request<{ servers: PiServer[] }>(`connectors/pi?project=${encodeURIComponent(root)}`)).servers); }
+    catch { setPiServers(null); }
+  }, []);
+  useEffect(() => { void readPi(piRoot); }, [piRoot, readPi]);
   const read = useCallback(async () => { setCatalog(await request<Catalog>('connectors')); }, []);
   useEffect(() => { void read().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e))); }, [read]);
   const pending = Object.values(catalog?.sign_in ?? {}).some((item) => item.pending);
@@ -86,6 +106,24 @@ export function McpSettings() {
     catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(null); }
   };
+  const switchOn = async (ready: ReadyServer) => {
+    setBusy(ready.name); setProblem(null); setNotice(null);
+    try {
+      await request('connectors', addBody(ready));
+      const next = await request<Catalog>('connectors');
+      if (!keptKeys(ready, next.servers[ready.name] as Record<string, unknown> | undefined)) {
+        // An engine without key references drops them silently; a server added that way would run without its token.
+        await request(`connectors/server/${encodeURIComponent(ready.name)}`, { action: 'remove' });
+        setNotice(`This Tiller build cannot pass keys to MCP servers yet, so ${ready.label} was not added.`);
+        await read();
+      } else setCatalog(next);
+    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  };
+  const adopt = async (server: PiServer) => {
+    setBusy(server.name); setProblem(null);
+    try { await request('connectors/pi/adopt', { project: piRoot, name: server.name }); await read(); await readPi(piRoot); }
+    catch (e) { setProblem(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem ?? 'Reading MCP servers…'}</p>;
   // Each server's actions as one group with a gap; adding a server fills from a provider chosen in one select instead
   // of nine "Use …" buttons wrapping over two rows (sweep c5363ff S6, S15); themed fields and switches throughout.
@@ -94,6 +132,32 @@ export function McpSettings() {
     <Actions><Button variant="default" type="button" onClick={() => setShowHistory((value) => !value)}>{showHistory ? 'Hide approval history' : 'Show approval history'}</Button></Actions>
     {showHistory && <McpHistory />}
     {problem && <p className="c-meta" role="alert">{problem}</p>}
+    {notice && <p className="c-meta" role="status">{notice}</p>}
+    <Sub>Ready servers</Sub>
+    <p className="c-meta">Servers that already exist, set up the way their makers publish them. Turn one on, then choose which tools each project may use.</p>
+    {READY_SERVERS.map((ready) => {
+      const on = ready.name in catalog.servers;
+      const missing = ready.keys.filter((k) => !stored.includes(k.name));
+      const reason = !on && missing.length ? `Save the ${missing.map((k) => k.label).join(', ')} first.` : null;
+      return <section key={ready.name} aria-label={ready.label} className="c-sgroup">
+        <Field label={ready.label} hint={<>{ready.about}{ready.server.type === 'stdio' && <> Runs <code>{[ready.server.command, ...ready.server.args].join(' ')}</code> on this computer.</>}</>}>
+          <Toggle label={`Use ${ready.label}`} checked={on} disabled={busy !== null || !!reason} onChange={(next) => { if (next) void switchOn(ready); else setRemove(ready.name); }} />
+        </Field>
+        {reason && <p className="c-meta">{reason}</p>}
+        {ready.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void readKeys()} />)}
+      </section>;
+    })}
+    {piServers && <>
+      <Sub>From Pi</Sub>
+      <p className="c-meta">Servers already set up in Pi for this project. Turn one on to give it to lanes and chats here.</p>
+      {piRoots.length > 1 && <Field label="Pi project"><Choice label="Pi project" value={piRoot} onChange={setPiRoot}
+        data={piRoots.map((p) => ({ value: (p as { root?: string }).root ?? '', label: p.name }))} /></Field>}
+      {piServers.length === 0 && <p className="c-meta">Pi has no MCP servers set up for this project.</p>}
+      {piServers.map((server) => <Field key={server.name} label={server.name} hint={piLabel(server)}>
+        <Toggle label={`Use ${server.name} from Pi`} checked={server.adopted || server.name in catalog.servers} disabled={busy !== null || server.adopted}
+          onChange={(next) => { if (next) void adopt(server); }} />
+      </Field>)}
+    </>}
     <Sub>Servers</Sub>
     {Object.values(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added.</p>}
     {Object.values(catalog.servers).map((server) => {
@@ -133,12 +197,6 @@ export function McpSettings() {
       <Actions><Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
       <Danger onClick={() => void action(remove, 'remove')}>Remove server</Danger></Actions></div>}
     <Sub>Add server</Sub>
-    <Field label="Provider" hint="Fills the server details. Slack sign-in may need an app registration.">
-      <Choice label="Provider" value={presets.find((p) => p.name === name && p.url === url)?.name ?? '__custom__'} onChange={(value) => {
-        const preset = presets.find((p) => p.name === value);
-        if (preset) { setKind('http'); setName(preset.name); setUrl(preset.url); } else { setName(''); setUrl(''); }
-      }} data={[{ value: '__custom__', label: 'Your own server' }, ...presets.map((p) => ({ value: p.name, label: p.label }))]} />
-    </Field>
     <Field label="Transport"><Choice label="Transport" value={kind} onChange={(v) => setKind(v as 'http' | 'stdio')} data={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local executable' }]} /></Field>
     <Field label="Name"><Text label="Name" value={name} onChange={setName} /></Field>
     {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} onChange={setUrl} /></Field> : <>

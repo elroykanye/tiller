@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from './test-render';
+import { fireEvent, render, screen, waitFor, within } from './test-render';
 import { choose } from './settings-pick';
 import { expect, it, vi } from 'vitest';
 import { McpSettings } from './mcp-settings';
@@ -52,12 +52,109 @@ it('saves the selected tools for a chosen project', async () => {
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/demo', { action: 'tools', project: 'p1', tools: ['read', 'search'] }));
 });
 
-it('fills the official Slack server details from the preset', async () => {
-  vi.mocked(request).mockReset().mockImplementation(async (path) => path === 'connectors' ? { servers: {}, sign_in: {} } as never : { approvals: [] } as never);
+type Routes = { servers?: Record<string, object>; keys?: string[]; pi?: object | Error; projects?: object[] };
+function engine({ servers = {}, keys = [], pi = new Error('Not found'), projects = [{ id: 'p1', name: 'barme', root: '/home/u/barme' }] }: Routes) {
+  const catalog = { servers: { ...servers } as Record<string, object>, sign_in: {} };
+  vi.mocked(request).mockReset().mockImplementation(async (path, body) => {
+    if (path === 'connectors' && body) { const b = body as { name: string; headerKeyRefs?: unknown; envKeyRefs?: unknown }; catalog.servers[b.name] = { ...b }; return {} as never; }
+    if (path === 'connectors') return catalog as never;
+    if (path === 'keys') return { keys: keys.map((name) => ({ name, usedBy: [] })) } as never;
+    if (path === 'state') return { projects } as never;
+    if (String(path).startsWith('connectors/pi?')) { if (pi instanceof Error) throw pi; return pi as never; }
+    if (path === 'connectors/pi/adopt') return {} as never;
+    if (path === 'connectors/approvals') return { approvals: [] } as never;
+    return {} as never;
+  });
+  return catalog;
+}
+
+it('turns an existing server on with one switch, signing in through Pi’s own account', async () => {
+  engine({});
   render(<McpSettings />);
-  await screen.findByRole('region', { name: 'MCP servers' });
-  expect(screen.queryByRole('button', { name: /^Use / })).toBeNull();
-  choose('Provider', 'Slack');
-  expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('slack');
-  expect(screen.getByRole('textbox', { name: 'Server URL' })).toHaveValue('https://mcp.slack.com/mcp');
+  fireEvent.click(await screen.findByRole('switch', { name: 'Use Slack' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', { name: 'slack', type: 'http', url: 'https://mcp.slack.com/mcp', piAccount: true }));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Use Slack' })).toBeChecked());
+  expect(screen.queryByRole('textbox', { name: 'Provider' })).toBeNull();
+});
+
+it('asks for a token server’s keys first, then passes them by keyring name, never by value', async () => {
+  engine({ keys: ['ATLASSIAN_EMAIL'] });
+  render(<McpSettings />);
+  const row = await screen.findByRole('region', { name: 'Bitbucket with a token' });
+  expect(within(row).getByRole('switch', { name: 'Use Bitbucket with a token' })).toBeDisabled();
+  expect(within(row).getByText(/Save the Bitbucket API token first/)).toBeInTheDocument();
+  expect(within(row).getByText(/npx -y @aashari\/mcp-server-atlassian-bitbucket/)).toBeInTheDocument();
+  expect(within(row).getByLabelText('Bitbucket API token', { selector: 'input' })).toHaveAttribute('type', 'password');
+});
+
+it('adds a token server with envKeyRefs once its keys are saved', async () => {
+  engine({ keys: ['ATLASSIAN_EMAIL', 'BITBUCKET_API_TOKEN'] });
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('switch', { name: 'Use Bitbucket with a token' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', {
+    name: 'bitbucket', type: 'stdio', command: 'npx', args: ['-y', '@aashari/mcp-server-atlassian-bitbucket'],
+    envKeyRefs: { ATLASSIAN_USER_EMAIL: 'ATLASSIAN_EMAIL', ATLASSIAN_API_TOKEN: 'BITBUCKET_API_TOKEN' }, trusted: true,
+  }));
+});
+
+it('sends a token as a header reference for a remote server', async () => {
+  engine({ keys: ['GITHUB_TOKEN'] });
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('switch', { name: 'Use GitHub with a token' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', {
+    name: 'github-token', type: 'http', url: 'https://api.githubcopilot.com/mcp/', headerKeyRefs: { Authorization: { key: 'GITHUB_TOKEN', prefix: 'Bearer ' } },
+  }));
+});
+
+it('takes a token server back out when the engine drops its key references, and says why', async () => {
+  const catalog = engine({ keys: ['GITHUB_TOKEN'] });
+  vi.mocked(request).mockImplementation(async (path, body) => {
+    if (path === 'connectors' && body) { const { headerKeyRefs: _dropped, ...kept } = body as Record<string, unknown>; catalog.servers[kept.name as string] = kept; return {} as never; }
+    if (path === 'connectors') return catalog as never;
+    if (path === 'keys') return { keys: [{ name: 'GITHUB_TOKEN', usedBy: [] }] } as never;
+    if (path === 'state') return { projects: [] } as never;
+    if (String(path).startsWith('connectors/pi?')) throw new Error('Not found');
+    return { approvals: [] } as never;
+  });
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('switch', { name: 'Use GitHub with a token' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/github-token', { action: 'remove' }));
+  expect(await screen.findByText(/This Tiller build cannot pass keys to MCP servers yet/)).toBeInTheDocument();
+});
+
+it('switching a server off asks before removing it', async () => {
+  engine({ servers: { slack: { name: 'slack', type: 'http', url: 'https://mcp.slack.com/mcp' } } });
+  render(<McpSettings />);
+  const toggle = await screen.findByRole('switch', { name: 'Use Slack' });
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  expect(await screen.findByRole('dialog', { name: 'Remove MCP server' })).toBeInTheDocument();
+});
+
+it('lists the servers already set up in Pi and adopts one with its switch', async () => {
+  engine({ pi: { servers: [{ name: 'context7', transport: 'stdio', command: 'npx', args: ['-y', '@upstash/context7-mcp'], adopted: false }] } });
+  render(<McpSettings />);
+  const toggle = await screen.findByRole('switch', { name: 'Use context7 from Pi' });
+  expect(request).toHaveBeenCalledWith('connectors/pi?project=%2Fhome%2Fu%2Fbarme');
+  fireEvent.click(toggle);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/pi/adopt', { project: '/home/u/barme', name: 'context7' }));
+});
+
+it('shows no Pi list on a build without the route', async () => {
+  engine({});
+  render(<McpSettings />);
+  await screen.findByRole('switch', { name: 'Use Slack' });
+  expect(screen.queryByRole('heading', { name: 'From Pi' })).toBeNull();
+});
+
+it('never shows the arguments, path or query of a server from Pi, where tokens often sit', async () => {
+  engine({ pi: { servers: [
+    { name: 'remote', transport: 'http', url: 'https://mcp.example.test/v1/tok_FAKE123/mcp?key=tok_FAKE123', adopted: false },
+    { name: 'local', transport: 'stdio', command: '/opt/tools/bin/server-tool', args: ['--token', 'tok_FAKE123'], adopted: true },
+  ] } });
+  render(<McpSettings />);
+  await screen.findByRole('switch', { name: 'Use remote from Pi' });
+  expect(screen.getByText('Remote · mcp.example.test')).toBeInTheDocument();
+  expect(screen.getByText('Local · server-tool · added')).toBeInTheDocument();
+  expect(document.body.innerHTML).not.toContain('tok_FAKE123');
 });
