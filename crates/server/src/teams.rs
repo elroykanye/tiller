@@ -1345,7 +1345,7 @@ async fn bind(
                 lane.unwrap()["name"].as_str().unwrap_or("Lane")
             );
             child.version_reservations.clear();
-            child.extra_roots.clear();
+            crate::project_roots::clear(&mut child.extra_roots);
             next.projects.push(child);
         }
         if !next.chats.iter().any(|c| c.id == id) {

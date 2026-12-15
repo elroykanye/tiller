@@ -4281,10 +4281,11 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     })
     .await?;
     let before_turn = if native_workspace_edit {
+        let grants = project_roots::grant_changes();
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
-        tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten()
+        (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(), grants)
     } else {
-        None
+        (None, 0)
     };
     let (answer, answering_model) = turn_with_instructions(app, id, &dir, &prompt, access).await?;
     let summary: String = answer.text.chars().take(4000).collect();
@@ -4320,8 +4321,11 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     .await?;
     if native_workspace_edit {
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
-        let after_turn = tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten();
-        let workspace_changed = workspace_change::changed(&before_turn, &after_turn);
+        let after_turn = (
+            tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(),
+            project_roots::grant_changes(),
+        );
+        let workspace_changed = workspace_change::turn_changed(&before_turn, &after_turn);
         let test = run.verification_plan.as_ref().map(|plan| plan.test.trim().to_owned()).filter(|t| !t.is_empty());
         let edited = update_run(app, id, |saved| {
             if test.is_none() {
@@ -5461,7 +5465,7 @@ async fn manage_project(
                 ));
             }
             data.projects[index].root = root;
-            data.projects[index].extra_roots.clear();
+            project_roots::clear(&mut data.projects[index].extra_roots);
             if data.projects[index].backup_folder.take().is_some() {
                 data.projects[index].archived = false;
             }

@@ -4,6 +4,25 @@ use rustix::{
     fs::{self as fd_fs, Mode, OFlags, ResolveFlags},
 };
 use tiller_core::ProjectRoot;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Counts every change to any project's folder grants. A Build turn reads it before and after: a grant added, changed
+/// or revoked in between (even one gone again by the end) moves it, and the turn counts as changed (ChatGPT review, 15 Dec).
+static GRANT_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn grant_changes() -> u64 {
+    GRANT_CHANGES.load(Ordering::SeqCst)
+}
+
+fn granted_or_revoked() {
+    GRANT_CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Remove every folder grant of a project. Grants change only here and in update(), so each change is counted.
+pub(super) fn clear(grants: &mut Vec<ProjectRoot>) {
+    grants.clear();
+    granted_or_revoked();
+}
 
 fn disjoint(a: &FsPath, b: &FsPath) -> bool {
     !a.starts_with(b) && !b.starts_with(a)
@@ -219,6 +238,7 @@ pub(super) fn update(
     edit: bool,
     command: bool,
 ) -> Result<(), String> {
+    granted_or_revoked();
     let path = path.trim();
     if !read {
         if edit || command {
@@ -305,4 +325,33 @@ pub(super) fn find<'a>(
                     && grant_folder(grant).is_some_and(|root| beneath(&root, relative))
             })
     })
+}
+
+#[cfg(test)]
+mod grant_counting {
+    use super::*;
+
+    #[test]
+    fn clearing_grants_is_counted() {
+        let mut grants: Vec<ProjectRoot> = Vec::new();
+        let before = grant_changes();
+        clear(&mut grants);
+        assert!(grant_changes() > before);
+    }
+
+    // Grants may change only through update() and clear(), so no change escapes the count.
+    #[test]
+    fn no_other_code_changes_folder_grants_directly() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("project_roots.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for pattern in ["extra_roots.clear(", "extra_roots.retain(", "extra_roots.push(", "extra_roots.iter_mut(", "extra_roots = "] {
+                assert!(!text.contains(pattern), "{} changes grants directly ({pattern}); use project_roots", path.display());
+            }
+        }
+    }
 }

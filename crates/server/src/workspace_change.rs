@@ -42,6 +42,12 @@ pub(super) fn digest_roots(roots: &[std::path::PathBuf]) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
+/// Did a Build turn change anything? `grants` is project_roots::grant_changes() at each end: a grant added, changed or
+/// revoked during the turn counts, even when the folder set is the same again by the end.
+pub(super) fn turn_changed(before: &(Option<String>, u64), after: &(Option<String>, u64)) -> bool {
+    before.1 != after.1 || changed(&before.0, &after.0)
+}
+
 /// Did the workspace change between two digests? Unknown on either side counts as changed.
 pub(super) fn changed(before: &Option<String>, after: &Option<String>) -> bool {
     match (before, after) {
@@ -246,6 +252,18 @@ mod tests {
         assert!(changed(&digest_roots(&only), &digest_roots(&both)));
         assert!(changed(&digest_roots(&both), &digest_roots(&only)));
         assert!(!changed(&digest_roots(&only), &digest_roots(&only)), "a primary-only turn with no change stays unchanged");
+    }
+
+    #[test]
+    fn a_folder_granted_changed_and_revoked_inside_one_turn_still_counts() {
+        let primary = tempfile::tempdir().unwrap();
+        let roots = vec![primary.path().to_path_buf()];
+        let before = (digest_roots(&roots), 7);
+        // Mid-turn: a folder is granted (count 8), written to, and revoked (count 9). It is in neither snapshot.
+        let after = (digest_roots(&roots), 9);
+        assert_eq!(before.0, after.0, "the folder sets and contents look the same at both ends");
+        assert!(turn_changed(&before, &after));
+        assert!(!turn_changed(&before, &(digest_roots(&roots), 7)), "no grant change and no edit stays unchanged");
     }
 
     #[test]
