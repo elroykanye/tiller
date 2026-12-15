@@ -104,7 +104,9 @@ describe('New team', () => {
     const p = setup();
     const tpl = screen.getByRole('radio', { name: /My lanes/ });
     expect(within(tpl).getAllByText(/Manager|Platform|Data|Frontend|Docs|Test/).map((x) => x.textContent)).toEqual(['Manager', 'Platform', 'Data', 'Frontend', 'Docs', 'Test']);
-    await userEvent.click(within(tpl).getByRole('button', { name: 'Start now' }));
+    expect(within(tpl).queryByRole('button', { name: 'Start now' })).toBeNull();
+    await userEvent.click(tpl);
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
     expect(sent(p)).toEqual([{ kind: 'create', spec: five.spec }]);
   });
 
@@ -112,7 +114,8 @@ describe('New team', () => {
     const problem = 'Claude Code is unavailable. Install Claude Code, then restart Tiller.';
     const props = setup({ models: [models[0]], modelsProblem: problem });
     const template = screen.getByRole('radio', { name: /My lanes/ });
-    await userEvent.click(within(template).getByRole('button', { name: 'Start now' }));
+    await userEvent.click(template);
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
     expect(props.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(problem);
     expect(props.onClose).not.toHaveBeenCalled();
@@ -225,11 +228,12 @@ describe('Team settings', () => {
 });
 
 describe('one primary button per sheet', () => {
-  it('in Team settings, Save changes is the primary and Next is a plain button', () => {
+  it('in Team settings, Save changes is the primary and the only step action (sweep B18)', () => {
     setup({ mode: 'edit', team: team() });
     const primaries = screen.getAllByRole('button').filter((b) => b.getAttribute('data-variant') === 'filled');
     expect(primaries.map((b) => b.textContent)).toEqual(['Save changes']);
-    expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('mantine-Button-root');
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
   });
 
   it('in New team, Next is the primary until the last step', () => {
@@ -260,13 +264,22 @@ describe('Start from (audit #1 and #17)', () => {
     expect(empties).toHaveLength(1);
     expect(within(empties[0]).queryByRole('button', { name: 'Start now' })).toBeNull();
   });
+
+  it('shows one Start now, in the footer, only once a template with lanes is picked (sweep B19)', async () => {
+    setup({ templates: [...engine, five] });
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /Manager and two lanes/ }));
+    expect(screen.getAllByRole('button', { name: 'Start now' })).toHaveLength(1);
+  });
 });
 
 describe('sweep B18 and B19', () => {
   it('New team shows no lane count before a start is chosen, and says what Start now does', async () => {
     setup();
     expect(screen.queryByText(/Manager and \d lane/)).toBeNull();
-    expect(screen.getByText(/Start now creates the team from a template as it is/)).toBeTruthy();
+    expect(screen.getByText(/Start now creates the team from it as it is/)).toBeTruthy();
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     expect(screen.getByText(/Manager and 5 lanes · asks you before/)).toBeTruthy();
   });

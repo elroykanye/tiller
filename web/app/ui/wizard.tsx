@@ -132,6 +132,8 @@ export function TeamWizard(props: TeamWizardProps) {
     onClose();
   };
 
+  const picked = templates.find((t) => t.id === w.tpl && t.spec.lanes.length > 0) ?? null;
+
   const create = () => {
     if (check()) start(spec());
   };
@@ -206,7 +208,7 @@ export function TeamWizard(props: TeamWizardProps) {
   const body = () => {
     switch (w.step) {
       case 0: return (<>
-        <h3>Start from</h3><p>Start now creates the team from a template as it is. Pick a card and press Next to change it first.</p>
+        <h3>Start from</h3><p>Pick a card. Start now creates the team from it as it is; Next lets you change it first.</p>
         <div className="c-tpl" role="radiogroup" aria-label="Start from">
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
@@ -214,10 +216,6 @@ export function TeamWizard(props: TeamWizardProps) {
               onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: x.dailyTokens, tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
-              <span role="button" tabIndex={0} className="c-wz-start"
-                onClick={(e) => { e.stopPropagation(); start(t.spec); }}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); start(t.spec); } }}>
-                <Icon name="play" />Start now</span>
             </button>
           ))}
           <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); up({ tpl: 'empty', lanes: [] }); }}>
@@ -335,8 +333,11 @@ export function TeamWizard(props: TeamWizardProps) {
           <span className="c-wz-sum">{edit || w.step > 0 || w.tpl
             ? `Manager and ${w.lanes.length} lane${w.lanes.length === 1 ? '' : 's'} · asks you before ${ask} kind${ask === 1 ? '' : 's'} of action`
             : ''}</span>
-          {w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
-          {w.step < 4 && <Button variant={edit ? 'default' : 'filled'} type="button"  onClick={() => go(w.step + 1)}>Next</Button>}
+          {/* Sweep B18: Team settings moves between pages with the step list, so its only footer action is Save changes.
+              B19: New team has one Start now, here, for the picked template, beside Next to change it first. */}
+          {!edit && w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
+          {!edit && w.step === 0 && picked && <Button variant="default" type="button" leftSection={<Icon name="play" />} onClick={() => start(picked.spec)}>Start now</Button>}
+          {!edit && w.step < 4 && <Button variant="filled" type="button" onClick={() => go(w.step + 1)}>Next</Button>}
           {(w.step === 4 || edit) && <Button variant="filled" type="button" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
         </div>
       </div>

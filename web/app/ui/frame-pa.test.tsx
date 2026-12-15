@@ -25,7 +25,7 @@ const side = () => screen.getByRole('complementary', { name: 'Side panel' });
 const openTeams = async (user: ReturnType<typeof userEvent.setup>) => user.click(await within(side()).findByText(/^Every team/, { selector: 'summary' }));
 
 describe('PA in the frame', () => {
-  it.each(['home', 'board'] as const)('keeps open PA in a drawer when the %s view narrows', async (view) => {
+  it.each(['home', 'board'] as const)('keeps open PA beside the page, sharing the width, when the %s view narrows (sweep N2)', async (view) => {
     const originalWidth = window.innerWidth;
     const resize = (width: number) => act(() => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -42,7 +42,8 @@ describe('PA in the frame', () => {
 
       resize(900);
       expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      expect(within(side()).getByRole('textbox', { name: 'Message PA' }).closest('[data-drawer]')).not.toBeNull();
+      expect(within(side()).getByRole('textbox', { name: 'Message PA' }).closest('[data-drawer]')).toBeNull();
+      expect(document.querySelector('[data-scrim]')).toBeNull();
 
       resize(1920);
       expect(toggle).toHaveAttribute('aria-pressed', 'true');

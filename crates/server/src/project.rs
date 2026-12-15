@@ -650,12 +650,63 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
             });
         }
     }
+    let ignored = ignored_folders(
+        dir,
+        entries
+            .iter()
+            .filter(|entry| entry.kind == "directory")
+            .map(|entry| entry.path.as_str()),
+    );
+    entries.retain(|entry| entry.kind != "directory" || !ignored.contains(&entry.path));
     entries.sort_by(|left, right| {
         (left.kind != "directory")
             .cmp(&(right.kind != "directory"))
             .then_with(|| left.path.cmp(&right.path))
     });
     Ok(entries)
+}
+
+/// The listed folders Git ignores, such as build output (target/, .next/, dist/), so the file tree leaves them out.
+/// Outside a Git repository, or when Git cannot answer, nothing is left out.
+fn ignored_folders<'a>(
+    dir: &Path,
+    folders: impl Iterator<Item = &'a str>,
+) -> std::collections::HashSet<String> {
+    use std::io::Write;
+    let input: Vec<u8> = folders.flat_map(|f| f.bytes().chain([0])).collect();
+    if input.is_empty() {
+        return Default::default();
+    }
+    let mut command = std::process::Command::new("git");
+    command.env_clear();
+    if let Some(path) = env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    let child = command
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--no-pager", "check-ignore", "-z", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Default::default();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&input);
+    }
+    match child.wait_with_output() {
+        // 0: some are ignored; 1: none are; anything else (not a repository) leaves the tree as it is.
+        Ok(output) if output.status.code() == Some(0) => output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect(),
+        _ => Default::default(),
+    }
 }
 
 /// Returns Git working-tree status for display; this is not a per-agent attribution.
@@ -1964,6 +2015,40 @@ mod tests {
         assert!(super::tree_create(root.path(), "link/escape.txt", false).is_err());
         assert!(super::tree_rename(root.path(), "folder/renamed.txt", "../escape.txt").is_err());
         assert!(!outside.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn tree_leaves_out_folders_git_ignores() {
+        let root = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root.path())
+                    .args(args)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        run(&["init", "-q"]);
+        fs::write(root.path().join(".gitignore"), "target/\n.next/\n*.log\n").unwrap();
+        for folder in ["target", ".next", "src", "src/target"] {
+            fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        fs::write(root.path().join("run.log"), "x").unwrap();
+        let names = |folder: &str| {
+            super::tree(root.path(), folder)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>()
+        };
+        // Ignored folders (build output) are left out; an ignored file stays, since it may be a local setting you open.
+        assert_eq!(names(""), vec!["src", ".gitignore", "run.log"]);
+        assert!(names("src").is_empty());
     }
 
     #[test]

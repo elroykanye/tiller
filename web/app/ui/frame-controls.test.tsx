@@ -25,6 +25,11 @@ const deadButtons = () => [...document.querySelectorAll('button')].filter((b) =>
 }).map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
 describe('the bell', () => {
+  it('names itself on hover (sweep: the bare bell had no hint)', () => {
+    render(<CalmFrame workspace={sampleWorkspace} />);
+    expect(screen.getByRole('button', { name: /need you$/ })).toHaveAttribute('data-tip', 'Needs you');
+  });
+
   it('opens the tasks that need you, and picking one opens it', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} />);

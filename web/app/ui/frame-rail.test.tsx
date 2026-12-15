@@ -278,4 +278,17 @@ describe('the task list in a narrow window', () => {
     expect(screen.getByRole('navigation', { name: 'Tasks' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Task list' })).toBeNull();
   });
+
+  it('closes the drawer when New chat is pressed in it', async () => {
+    setWidth(900);
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={ws} />);
+    await user.click(screen.getByRole('button', { name: 'Task list' }));
+    const newChat = within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /New chat/ });
+    expect(newChat).toBeEnabled();
+    await user.click(newChat);
+    expect(screen.queryByRole('navigation', { name: 'Tasks' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Task list' })).toHaveAttribute('aria-expanded', 'false');
+    act(() => setWidth(1360));
+  });
 });

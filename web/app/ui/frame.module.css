@@ -44,6 +44,7 @@
   display: flex; align-items: center; justify-content: space-between; margin: 6px 0 0; padding: 10px 8px 4px; /* prototype .gh (data-look) */
   font: 400 11px/1.55 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3);
 }
+.groupLabel[data-name] { /* a project or lane name is shown as written, as the header shows it (sweep T16) */ text-transform: none; letter-spacing: normal; font-weight: 600; }
 .task { /* prototype .task: 8px 10px, 1px apart, 8px corners. */ display: flex; flex-direction: column; gap: 2px; width: 100%; margin: 1px 0; padding: 8px 10px; border-radius: 8px; line-height: 1.55; text-align: left; color: var(--ink-2); }
 .task:hover { background: var(--raised); }
 .task[aria-current='true'] { background: var(--row-selected); color: var(--ink); box-shadow: var(--shadow-row); }

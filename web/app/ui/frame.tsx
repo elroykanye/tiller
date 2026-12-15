@@ -49,7 +49,7 @@ import { SessionNavigator } from './session-navigator';
 import { WorkspaceSwitcher, useWorkspacePreference, type WorkspaceKind } from './workspace-switcher';
 import { StudentDesk } from './student-desk';
 import { ResearchDesk } from './research-desk';
-import { PERMISSION_MODES, type Conversation, type PermissionMode } from './conversation';
+import { type Conversation, type PermissionMode } from './conversation';
 const InteractiveTerminal = dynamic(() => import('./interactive-terminal').then((module) => module.InteractiveTerminal), { ssr: false, loading: () => <p className="c-meta">Opening terminal…</p> });
 
 export { Kbd, StateSymbol, TillerMark };
@@ -108,8 +108,9 @@ function groupTasks(tasks: CalmTask[], by: Grouping, projectName: (id: string) =
   if (by === 'status') {
     return STATUS_GROUPS.map((g) => ({ key: g.state, label: g.label, tasks: tasks.filter((t) => t.state === g.state) })).filter((g) => g.tasks.length);
   }
-  const key = (t: CalmTask) => (by === 'project' ? t.project : t.lane ?? 'No lane');
+  const key = (t: CalmTask) => (by === 'project' ? t.project : t.lane ?? 'Solo chats');
   // A project group is headed by the project's name, never its engine id; chats outside any folder are "No folder".
+  // Chats outside any lane are "Solo chats". Project and lane names keep their own case (sweep T16).
   const label = (k: string) => (by !== 'project' ? k : k === '' ? 'No folder' : projectName(k) ?? 'Unknown project');
   const order: string[] = [];
   for (const t of tasks) if (!order.includes(key(t))) order.push(key(t));
@@ -555,7 +556,6 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // tab and the card agree without counting an unapplied edit as a change (Manager on c1fe362).
   const proposed = current ? new Set((chats[current.id]?.entries ?? []).filter((e) => e.kind === 'ask-edit' && !e.answer).map((e) => e.kind === 'ask-edit' ? e.file.path : '')).size : 0;
   const chatNow = current ? chats[current.id] : undefined;
-  const modeLabel = chatNow?.policy ? PERMISSION_MODES.find((m) => m.value === chatNow.policy!.mode)?.label ?? null : null;
   // The lane's model the way the Board and sidebar name it (sweep T2); a chat's own model for a task with no lane.
   const laneModel = current ? [current.lane, current.laneModel ?? chatNow?.model].filter(Boolean).join(' · ') : '';
   // Nothing applied reads as nothing applied (sweep T8): no "+0 −0 in 0 files" sentence and no zero chip.
@@ -746,7 +746,10 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // The drawer closes on Esc (focus back to its rail button), on a click outside it and the rail, or on its rail button.
   const sideRef = useRef<HTMLElement>(null);
   const closeSide = useCallback(() => { setLaneId(null); setBoardPanel(false); setTaskPanel(false); setPanel((p) => (p === 'pa' ? beforePa.current : p)); }, []);
-  const drawerOpen = narrow && sideOpen;
+  // Below 1000px PA shares the width as a column (sweep N2): the task list has folded away there (N1), so the page beside
+  // it keeps about 490px instead of being covered. The other panels stay drawers that get out of the way once used.
+  const sideColumn = sideOpen && (!narrow || panel === 'pa');
+  const drawerOpen = narrow && sideOpen && !sideColumn;
   // A drawer that opened something in the task pane gets out of its way (run 6, 202/206 at 900); a wide column stays.
   function leaveDrawer() { if (narrow) closeSide(); }
   useEffect(() => {
@@ -770,7 +773,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const sideNav = (
         <nav className={classes.side} aria-label="Tasks">
           <div className={classes.sideHead}>
-          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => openNewChat()}
+          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => { setTasksDrawer(false); openNewChat(); }}
             leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New chat</Button>
           {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
@@ -790,7 +793,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             )}
             {groups.map((g) => (
               <section key={g.key} className={classes.group}>
-                <Title order={2} className={classes.groupLabel}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
+                <Title order={2} className={classes.groupLabel} data-name={grouping !== 'status' || undefined}><span>{g.label}</span> <span>{g.tasks.length}</span></Title>
                 {g.tasks.map((t) => (
                   <UnstyledButton key={t.id} data-task={t.id} className={classes.task} aria-current={t.id === current?.id ? 'true' : undefined}
                     onClick={() => openTask(t.id)}>
@@ -889,7 +892,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
           <Popover opened={overlay === 'needs'} onChange={(open) => { if (!open) setOverlay(null); }} onClose={() => setOverlay((o) => (o === 'needs' ? null : o))}
             position="bottom-end" width={420} shadow="md" trapFocus returnFocus>
             <Popover.Target>
-              <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} aria-haspopup="dialog" aria-expanded={overlay === 'needs'}
+              <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label={`${needs} need you`} data-tip="Needs you" aria-haspopup="dialog" aria-expanded={overlay === 'needs'}
                 onClick={() => setOverlay((o) => (o === 'needs' ? null : 'needs'))} w={needs > 0 ? 'auto' : undefined} px={needs > 0 ? 6 : undefined}>
                 <Bell size={15} aria-hidden="true" />{needs > 0 && <Text span size="xs" fw={600} className={classes.needsCount}>{needs}</Text>}
               </ActionIcon>
@@ -975,7 +978,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                       const short = [current.where, current.branch?.replace(/^(tiller\/lane-[0-9a-f]{8})-[0-9a-f-]+$/, '$1')].filter(Boolean).join(' · ');
                       return <Tooltip label={where} openDelay={300}><Badge {...CHIP} className={`${classes.chip} ${classes.chipBranch} c-branch-chip`} leftSection={<GitBranch size={13} aria-hidden="true" />}>{short}</Badge></Tooltip>;
                     })()}
-                    {modeLabel && <Badge {...CHIP} leftSection={<span className={`c-dot c-dot-${chatNow?.policy?.mode}`} aria-hidden="true" />}>{modeLabel}</Badge>}
+                    {/* Sweep T7: the permission mode is shown once, on the composer chip you click to change it. */}
                     {lineCounts && <Badge {...CHIP} ff="monospace">+{lineCounts.added} −{lineCounts.removed}</Badge>}
                   </Group>
                   <Tabs id="task-views" value={view} onChange={(v) => v && setView(v as View)} variant="default" classNames={{ list: classes.tabs, tab: classes.tab }}>
@@ -1055,7 +1058,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
           </div>)}
           </main>
         </Panel>
-        {sideOpen && !narrow && <>
+        {sideColumn && <>
         <Separator className={`${classes.divider} ${classes.dividerRail}`} aria-label="Resize the side panel" />
         <Panel id="right" defaultSize="365px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
           <aside className={classes.right} aria-label="Side panel">
@@ -1065,7 +1068,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         </Panel>
         </>}
         </PanelGroup>
-        {(!sideOpen || narrow) && <aside ref={sideRef} className={classes.right} aria-label="Side panel">
+        {!sideColumn && <aside ref={sideRef} className={classes.right} aria-label="Side panel">
           {sideOpen && <div className={classes.drawer} data-drawer="true">{sideContent}</div>}
           {rail}
         </aside>}
@@ -1085,7 +1088,6 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
           <span>{running} running</span>
           {chatNow?.contextPercent != null && <UnstyledButton className={classes.statusItem} aria-label={`Context ${chatNow.contextPercent}%`} onClick={() => showPanel('context')}>Context {chatNow.contextPercent}%</UnstyledButton>}
           {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
-          {modeLabel && <span className={classes.statusLow}>{modeLabel}</span>}
         </span>
       </footer>
       {popups.length > 0 && overlay !== 'needs' && (

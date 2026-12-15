@@ -23,12 +23,13 @@ const nav = () => screen.getByRole('navigation', { name: 'Tasks' });
 const tab = (name: RegExp) => within(screen.getByRole('tablist', { name: 'Task views' })).getByRole('tab', { name });
 
 describe('the task header chips', () => {
-  it('shows lane and model, branch, permission and the line counts the engine reported', () => {
+  it('shows lane and model, branch and the line counts the engine reported; the permission mode only on the composer chip', () => {
     render(<CalmFrame opensOn="task" workspace={ws} conversations={{ a: chat }} />);
     const h = head();
     expect(within(h).getByText('Platform · gpt-5.5')).toBeInTheDocument();
     expect(within(h).getByText('task/a')).toBeInTheDocument();
-    expect(within(h).getByText('Ask before edits')).toBeInTheDocument();
+    expect(within(h).queryByText('Ask before edits')).toBeNull();
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Ask before edits');
     expect(within(h).getByText('+12 −3')).toBeInTheDocument();
   });
 
@@ -107,7 +108,7 @@ describe('the sidebar footer', () => {
 });
 
 describe('the status bar', () => {
-  it('carries branch, lines changed, needs, running, context, spend and permission from real values', () => {
+  it('carries branch, lines changed, needs, running, context and spend from real values, and not the permission mode', () => {
     render(<CalmFrame opensOn="task" workspace={{ ...ws, spendToday: '$1.20' }} conversations={{ a: chat }} />);
     const s = status();
     expect(within(s).getByLabelText('Branch task/a')).toHaveTextContent('task/a');
@@ -116,7 +117,7 @@ describe('the status bar', () => {
     expect(s).toHaveTextContent('1 running');
     expect(within(s).getByText('Context 42%')).toBeInTheDocument();
     expect(within(s).getByText('Today $1.20')).toBeInTheDocument();
-    expect(within(s).getByText('Ask before edits')).toBeInTheDocument();
+    expect(within(s).queryByText('Ask before edits')).toBeNull();
   });
 
   it('opens the Changes tab from the lines changed item', async () => {

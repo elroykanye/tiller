@@ -4,10 +4,13 @@ import { StudentDesk } from './student-desk';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
 it('creates a quiz from a chosen project passage', async () => {
-  vi.mocked(request).mockReset().mockResolvedValueOnce({ deck: null, attempt: '', grades: [] })
-    .mockResolvedValueOnce({ deck: { title: 'notes.pdf', cards: [{ id: 'card', question: 'The sky is ____', explanation: 'The sky is blue.', source: { file: 'notes.pdf' } }] }, attempt: 'attempt', grades: [] });
+  const deck = { deck: { title: 'notes.pdf', cards: [{ id: 'card', question: 'The sky is ____', explanation: 'The sky is blue.', source: { file: 'notes.pdf' } }] }, attempt: 'attempt', grades: [] };
+  vi.mocked(request).mockReset().mockImplementation(async (path, body) => path.includes('/tree?')
+    ? { entries: [{ path: 'notes.pdf', kind: 'file' }] } as never
+    : ((body as { action?: string })?.action === 'practice' ? deck : { deck: null, attempt: '', grades: [] }) as never);
   render(<StudentDesk project="p" />);
-  fireEvent.change(await screen.findByLabelText('Source file'), { target: { value: 'notes.pdf' } });
+  fireEvent.click(await screen.findByLabelText('Source file'));
+  fireEvent.click(await screen.findByRole('button', { name: 'notes.pdf' }));
   fireEvent.click(screen.getByRole('switch', { name: 'Quiz mode' }));
   fireEvent.click(screen.getByRole('button', { name: 'Create practice' }));
   expect(await screen.findByText('The sky is ____')).toBeInTheDocument();
@@ -62,4 +65,12 @@ it('chooses a source from the project without exposing file edits', async () => 
   expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: 'notes.pdf' }));
   expect(screen.getByLabelText('Source file')).toHaveValue('notes.pdf');
+});
+
+it('shows the picked source in a field that cannot be typed into, so a file is chosen one way (sweep D4)', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue({ deck: null, attempt: '', grades: [] } as never);
+  render(<StudentDesk project="p" />);
+  const field = await screen.findByLabelText('Source file');
+  expect(field).toHaveAttribute('readonly');
+  expect(field).toHaveAttribute('placeholder', 'No file chosen');
 });

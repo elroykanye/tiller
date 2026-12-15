@@ -44,8 +44,9 @@ export function StudentDesk({ project }: { project: string }) {
     <h1>Study</h1><p className="c-meta">Create practice cards from a passage in your project, then review your answers and sources.</p>
     {error && <p role="alert" className="c-meta">{error}</p>}
     {!book && !error && <p className="c-meta">Opening study notes…</p>}
+    {/* Sweep D4: the source is picked one way, from the project; the field only shows the pick. */}
     <section aria-label="Create practice"><h2>Create practice</h2>
-      <div className="c-crow"><label className="c-desk-row"><span>Source file</span><input className="c-field" value={path} onChange={(event) => setPath(event.target.value)} placeholder="notes.pdf or notes.md" /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button></div>
+      <div className="c-crow"><label className="c-desk-row"><span>Source file</span><input className="c-field" readOnly value={path} placeholder="No file chosen" onClick={() => setChoosingFile(true)} /></label><Button variant="default" type="button" onClick={() => setChoosingFile((value) => !value)}>{choosingFile ? 'Close file picker' : 'Choose from project'}</Button></div>
       {choosingFile && <FileTree project={project} readOnly onOpen={(file) => { setPath(file); setChoosingFile(false); }} />}
       <label className="c-desk-row"><span>First line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={first} onChange={(event) => setFirst(event.target.value)} /></label>
       <label className="c-desk-row"><span>Last line</span><input className="c-field" inputMode="numeric" pattern="[0-9]*" value={last} onChange={(event) => setLast(event.target.value)} /></label>
