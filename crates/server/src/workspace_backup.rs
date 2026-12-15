@@ -48,7 +48,7 @@ pub(super) async fn export(
     origin(&app, &headers)?;
     let mut workspace = app.data.lock().await.clone();
     for project in &mut workspace.projects {
-        crate::project_roots::clear(&mut project.extra_roots);
+        crate::project_roots::clear_copy(&mut project.extra_roots);
     }
     let bytes = workspace_backup::encode(&workspace)
         .map_err(|problem| error(StatusCode::UNPROCESSABLE_ENTITY, problem.to_string()))?;
@@ -137,7 +137,7 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
     let mut project_ids = HashMap::new();
     let mut unlocated = 0;
     for mut project in incoming.projects {
-        crate::project_roots::clear(&mut project.extra_roots);
+        crate::project_roots::clear_copy(&mut project.extra_roots);
         let destination = if project.backup_folder.is_none() && !project.root.is_empty() {
             data.projects
                 .iter()

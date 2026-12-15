@@ -965,7 +965,7 @@ async fn spawn_agent(
         project.root = checkout.path.to_string_lossy().into_owned();
         pending_worktree = Some(checkout);
         project.version_reservations.clear();
-        crate::project_roots::clear(&mut project.extra_roots);
+        crate::project_roots::clear_copy(&mut project.extra_roots);
         Some(project)
     } else {
         None

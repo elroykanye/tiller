@@ -14,14 +14,33 @@ pub(super) fn grant_changes() -> u64 {
     GRANT_CHANGES.load(Ordering::SeqCst)
 }
 
-fn granted_or_revoked() {
-    GRANT_CHANGES.fetch_add(1, Ordering::SeqCst);
+/// What the grants are: a change to any field of any grant changes it.
+fn shape(grants: &[ProjectRoot]) -> Vec<String> {
+    grants.iter().map(|grant| format!("{grant:?}")).collect()
 }
 
-/// Remove every folder grant of a project. Grants change only here and in update(), so each change is counted.
-pub(super) fn clear(grants: &mut Vec<ProjectRoot>) {
+/// Count a change only when the grants actually differ, so a no-op save costs no extra verification. Returns whether
+/// it counted.
+fn note_change(before: &[String], grants: &[ProjectRoot]) -> bool {
+    let changed = before != shape(grants).as_slice();
+    if changed {
+        GRANT_CHANGES.fetch_add(1, Ordering::SeqCst);
+    }
+    changed
+}
+
+/// Remove every folder grant of a live project, counting the change when there was something to remove. Grants of a
+/// live project change only here and in update().
+pub(super) fn clear(grants: &mut Vec<ProjectRoot>) -> bool {
+    let before = shape(grants);
     grants.clear();
-    granted_or_revoked();
+    note_change(&before, grants)
+}
+
+/// Remove the grants from a copy that is not a live project (a backup export, a new project derived from one): nothing
+/// a running turn reads changes, so nothing is counted.
+pub(super) fn clear_copy(grants: &mut Vec<ProjectRoot>) {
+    grants.clear();
 }
 
 fn disjoint(a: &FsPath, b: &FsPath) -> bool {
@@ -238,7 +257,20 @@ pub(super) fn update(
     edit: bool,
     command: bool,
 ) -> Result<(), String> {
-    granted_or_revoked();
+    let before = shape(&project.extra_roots);
+    let result = update_grants(app, project, path, read, edit, command);
+    note_change(&before, &project.extra_roots);
+    result
+}
+
+fn update_grants(
+    app: &App,
+    project: &mut Project,
+    path: &str,
+    read: bool,
+    edit: bool,
+    command: bool,
+) -> Result<(), String> {
     let path = path.trim();
     if !read {
         if edit || command {
@@ -331,12 +363,27 @@ pub(super) fn find<'a>(
 mod grant_counting {
     use super::*;
 
+    fn grant(id: &str, edit: bool) -> ProjectRoot {
+        ProjectRoot { id: id.into(), path: "/srv/code".into(), device: "1".into(), inode: "2".into(), read: true, edit, command: false }
+    }
+
     #[test]
-    fn clearing_grants_is_counted() {
-        let mut grants: Vec<ProjectRoot> = Vec::new();
-        let before = grant_changes();
-        clear(&mut grants);
-        assert!(grant_changes() > before);
+    fn clearing_grants_counts_only_when_something_was_granted() {
+        let mut empty: Vec<ProjectRoot> = Vec::new();
+        assert!(!clear(&mut empty), "clearing nothing is not a change");
+        let mut granted = vec![grant("a", false)];
+        assert!(clear(&mut granted));
+        assert!(granted.is_empty());
+    }
+
+    // ChatGPT review, 16 Dec: a no-op or unrelated grant save must not send a turn to verification.
+    #[test]
+    fn a_grant_save_that_changes_nothing_is_not_counted() {
+        let grants = vec![grant("a", false)];
+        assert!(!note_change(&shape(&grants), &grants));
+        let mut edited = grants.clone();
+        edited[0] = grant("b", true);
+        assert!(note_change(&shape(&grants), &edited), "a changed grant counts");
     }
 
     // Grants may change only through update() and clear(), so no change escapes the count.
