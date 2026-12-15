@@ -49,6 +49,8 @@ pub struct Engine {
     model_cache: std::sync::Mutex<Option<(std::time::Instant, SubscriptionModels)>>,
     /// One catalog read at a time; callers arriving meanwhile wait for it and share its result.
     model_refresh: tokio::sync::Mutex<()>,
+    /// Moved by every forget_models: a read that began under an older value does not store its result.
+    model_generation: std::sync::atomic::AtomicU64,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -669,6 +671,7 @@ impl Engine {
             pi_package_jobs: tokio::sync::Mutex::default(),
             model_cache: std::sync::Mutex::default(),
             model_refresh: tokio::sync::Mutex::new(()),
+            model_generation: std::sync::atomic::AtomicU64::new(0),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -783,7 +786,9 @@ impl Engine {
 
     /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
     pub fn forget_models(&self) {
-        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.model_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *cache = None;
     }
 
     fn cached_models(&self, fresh_for: Duration) -> Option<SubscriptionModels> {
@@ -810,6 +815,7 @@ impl Engine {
 
     /// Ask Pi for configured models without starting a session.
     async fn read_models(&self) -> Result<SubscriptionModels, String> {
+        let generation = self.model_generation.load(std::sync::atomic::Ordering::SeqCst);
         let command = self.model_query();
         let mut rpc = PiRpc::spawn(command)?;
         let response = rpc
@@ -886,8 +892,13 @@ impl Engine {
         };
         models.default_gpt = default(settings.gpt_model, &models.gpt);
         models.default_claude = default(settings.claude_model, &models.claude);
-        *self.model_cache.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((std::time::Instant::now(), models.clone()));
+        // Keep the result only if the catalog was not cleared while Pi was asked; checked under the cache lock, which
+        // forget_models also holds while it moves the generation.
+        let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if self.model_generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            *cache = Some((std::time::Instant::now(), models.clone()));
+        }
+        drop(cache);
         Ok(models)
     }
 
@@ -2847,6 +2858,32 @@ printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","su
         engine.forget_models();
         engine.subscription_models().await.unwrap();
         assert_eq!(starts(), 2, "a cleared catalog is read again");
+    }
+
+    // ChatGPT review, 15 Dec: a sign-in that clears the catalog while a read is running must not leave that read's
+    // older result cached.
+    #[tokio::test]
+    async fn a_read_running_when_the_catalog_is_cleared_is_not_cached() {
+        let state = tempfile::tempdir().unwrap();
+        let script = state.path().join("fake-pi.sh");
+        let count = state.path().join("starts");
+        let release = state.path().join("release");
+        std::fs::write(&script, format!(r#"#!/bin/sh
+echo started >> '{count}'
+read -r request
+while [ ! -f '{release}' ]; do sleep 0.02; done
+printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"openai-codex","id":"gpt-a"}}]}}}}'
+"#, count = count.display(), release = release.display())).unwrap();
+        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
+        let engine = std::sync::Arc::new(super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi));
+        let starts = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
+        let reading = tokio::spawn({ let engine = engine.clone(); async move { engine.subscription_models().await } });
+        while starts() == 0 { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        engine.forget_models();
+        std::fs::write(&release, "").unwrap();
+        reading.await.unwrap().unwrap();
+        engine.subscription_models().await.unwrap();
+        assert_eq!(starts(), 2, "the read that began before the clear was not kept");
     }
 
     #[tokio::test]
