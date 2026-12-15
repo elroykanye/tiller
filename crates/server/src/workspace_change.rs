@@ -2,15 +2,27 @@
 //! file written by a shell command (sed -i, echo >) is a change even though no edit or write event reports it
 //! (ChatGPT review of 646d515, 15 Dec).
 use sha2::{Digest, Sha256};
-use std::{fs, io, os::unix::fs::MetadataExt, path::Path, process::Command};
+use std::{
+    fs, io,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    path::Path,
+};
 
-/// Files walked in a folder that is not a git repository before the digest gives up; a larger tree counts as changed.
+/// Entries walked before the digest gives up; a larger tree counts as changed.
 const WALK_LIMIT: usize = 200_000;
+/// Folder depth walked before the digest gives up; a deeper tree counts as changed.
+const DEPTH_LIMIT: usize = 64;
+/// Files up to this size have their contents hashed, while the total stays under HASH_BUDGET; every other file is
+/// measured by size, modification time and status-change time (ctime, which a restored mtime cannot restore).
+const HASH_FILE_LIMIT: u64 = 1 << 20;
+const HASH_BUDGET: u64 = 64 << 20;
+/// Folders that are rebuilt or owned by tools, never project changes Pi makes on purpose.
+const SKIPPED: [&str; 3] = [".git", "node_modules", "target"];
 
 /// A digest of the workspace's state, or None when it could not be measured. Callers treat None as "changed", so a
-/// failure to measure never skips verification.
+/// failure to measure never skips verification. Ignored files count: a change to one is still a change.
 pub(super) fn digest(root: &Path) -> Option<String> {
-    git_digest(root).or_else(|| walk_digest(root).ok().flatten())
+    walk_digest(root).ok().flatten()
 }
 
 /// Did the workspace change between two digests? Unknown on either side counts as changed.
@@ -21,67 +33,60 @@ pub(super) fn changed(before: &Option<String>, after: &Option<String>) -> bool {
     }
 }
 
-fn stamp(hash: &mut Sha256, root: &Path, relative: &[u8]) {
-    use std::os::unix::ffi::OsStrExt;
-    hash.update(relative);
-    match fs::symlink_metadata(root.join(std::ffi::OsStr::from_bytes(relative))) {
-        Ok(meta) => hash.update(format!("\0{}\0{}\0{}\0", meta.len(), meta.mtime(), meta.mtime_nsec()).as_bytes()),
-        Err(_) => hash.update(b"\0gone\0"),
-    }
-}
-
-/// In a git repository: the porcelain status (every changed, staged and untracked path) and each listed path's size and
-/// modification time, so a file already modified and changed again still moves the digest. Ignored files do not count.
-fn git_digest(root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["--no-pager", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut hash = Sha256::new();
-    hash.update(b"git\0");
-    hash.update(&output.stdout);
-    for entry in output.stdout.split(|b| *b == 0).filter(|e| e.len() > 3) {
-        stamp(&mut hash, root, &entry[3..]);
-    }
-    Some(format!("{:x}", hash.finalize()))
-}
-
-/// Outside git: every file's relative path, size and modification time, in sorted order, without following links.
+/// Every entry's relative path, in sorted order. Links are recorded by their target text and never followed, so the
+/// walk cannot leave the workspace.
 fn walk_digest(root: &Path) -> io::Result<Option<String>> {
-    let mut files = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
+    let mut entries = Vec::new();
+    let mut folders = vec![(root.to_path_buf(), 0usize)];
+    while let Some((folder, depth)) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                if entry.file_name() != ".git" {
-                    folders.push(entry.path());
+                if SKIPPED.iter().any(|name| entry.file_name() == *name) {
+                    continue;
                 }
-            } else {
-                files.push(entry.path());
-                if files.len() > WALK_LIMIT {
+                if depth + 1 > DEPTH_LIMIT {
                     return Ok(None);
                 }
+                folders.push((entry.path(), depth + 1));
+            }
+            entries.push(entry.path());
+            if entries.len() > WALK_LIMIT {
+                return Ok(None);
             }
         }
     }
-    files.sort();
+    entries.sort();
     let mut hash = Sha256::new();
-    hash.update(b"walk\0");
-    for file in files {
-        use std::os::unix::ffi::OsStrExt;
-        let relative = file.strip_prefix(root).unwrap_or(&file);
-        stamp(&mut hash, root, relative.as_os_str().as_bytes());
+    let mut budget = HASH_BUDGET;
+    for path in entries {
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        hash.update(relative.as_os_str().as_bytes());
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            hash.update(b"\0gone\0");
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).unwrap_or_default();
+            hash.update(b"\0link\0");
+            hash.update(target.as_os_str().as_bytes());
+        } else if meta.is_file() {
+            hash.update(
+                format!("\0{}\0{}.{}\0{}.{}\0", meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+                    .as_bytes(),
+            );
+            if meta.len() <= HASH_FILE_LIMIT && meta.len() <= budget {
+                budget -= meta.len();
+                match fs::read(&path) {
+                    Ok(bytes) => hash.update(Sha256::digest(&bytes)),
+                    Err(_) => hash.update(b"\0unreadable\0"),
+                }
+            }
+        } else {
+            hash.update(b"\0dir\0");
+        }
+        hash.update(b"\n");
     }
     Ok(Some(format!("{:x}", hash.finalize())))
 }
@@ -89,6 +94,7 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn git(root: &Path, args: &[&str]) {
         let ok = Command::new("git").args(args).current_dir(root)
@@ -127,6 +133,62 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(dir.path().join("lib.rs"), "fn c() { let _ = 1; }\n").unwrap();
         assert!(changed(&modified, &digest(dir.path())));
+    }
+
+    #[test]
+    fn a_same_size_edit_with_its_time_put_back_is_still_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "level = 1\n").unwrap();
+        let mtime = fs::metadata(&file).unwrap().modified().unwrap();
+        let before = digest(dir.path());
+        fs::write(&file, "level = 2\n").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(mtime).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+        assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[test]
+    fn an_ignored_file_in_a_repository_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        fs::write(dir.path().join(".gitignore"), ".env.local\n").unwrap();
+        fs::write(dir.path().join(".env.local"), "A=1\n").unwrap();
+        let before = digest(dir.path());
+        fs::write(dir.path().join(".env.local"), "A=2\n").unwrap();
+        assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[test]
+    fn tool_folders_are_skipped_and_links_are_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("big.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("big.txt"), dir.path().join("out.txt")).unwrap();
+        fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+        let before = digest(dir.path());
+        // A change behind the link or inside a tool folder is not a project change.
+        fs::write(outside.path().join("big.txt"), "changed outside").unwrap();
+        fs::write(dir.path().join("node_modules/pkg/index.js"), "x").unwrap();
+        fs::write(dir.path().join("target/debug/out"), "x").unwrap();
+        assert!(!changed(&before, &digest(dir.path())));
+        // Pointing the link somewhere else is.
+        fs::remove_file(dir.path().join("out")).unwrap();
+        std::os::unix::fs::symlink("/tmp", dir.path().join("out")).unwrap();
+        assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_limit_counts_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for _ in 0..=DEPTH_LIMIT {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        assert!(digest(dir.path()).is_none());
     }
 
     #[test]
