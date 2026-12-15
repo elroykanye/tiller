@@ -4281,8 +4281,8 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     })
     .await?;
     let before_turn = if native_workspace_edit {
-        let root = dir.clone();
-        tokio::task::spawn_blocking(move || workspace_change::digest(&root)).await.ok().flatten()
+        let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
+        tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten()
     } else {
         None
     };
@@ -4319,8 +4319,8 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     })
     .await?;
     if native_workspace_edit {
-        let root = dir.clone();
-        let after_turn = tokio::task::spawn_blocking(move || workspace_change::digest(&root)).await.ok().flatten();
+        let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
+        let after_turn = tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten();
         let workspace_changed = workspace_change::changed(&before_turn, &after_turn);
         let test = run.verification_plan.as_ref().map(|plan| plan.test.trim().to_owned()).filter(|t| !t.is_empty());
         let edited = update_run(app, id, |saved| {
@@ -4859,6 +4859,19 @@ enum DirectEdit {
     Changed,
     Answered(String),
     Failed(String),
+}
+
+/// The folders a Build turn can change: its workspace and every folder granted to its project at this moment. Read
+/// before and after the turn, so a grant added or revoked meanwhile shows as a change.
+async fn turn_roots(app: &Arc<App>, dir: &FsPath, project_id: Option<&str>) -> Vec<PathBuf> {
+    let mut roots = vec![dir.to_path_buf()];
+    if let Some(project_id) = project_id {
+        let data = app.data.lock().await;
+        if let Some(project) = data.projects.iter().find(|project| project.id == project_id) {
+            roots.extend(project_roots::current(app, project).map(|grant| PathBuf::from(&grant.path)));
+        }
+    }
+    roots
 }
 
 fn direct_edit_outcome(run: &Run, summary: &str, workspace_changed: bool) -> DirectEdit {

@@ -25,6 +25,23 @@ pub(super) fn digest(root: &Path) -> Option<String> {
     walk_digest(root).ok().flatten()
 }
 
+/// One digest over the primary workspace and every folder granted to the run, each recorded with its path, so a
+/// change in any root, or a root granted or revoked during the turn, moves it. Any root that cannot be measured makes
+/// the whole digest None (counted as changed).
+pub(super) fn digest_roots(roots: &[std::path::PathBuf]) -> Option<String> {
+    let mut sorted: Vec<_> = roots.iter().collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut hash = Sha256::new();
+    for root in sorted {
+        hash.update(root.as_os_str().as_bytes());
+        hash.update(b"\0");
+        hash.update(digest(root)?.as_bytes());
+        hash.update(b"\n");
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
 /// Did the workspace change between two digests? Unknown on either side counts as changed.
 pub(super) fn changed(before: &Option<String>, after: &Option<String>) -> bool {
     match (before, after) {
@@ -34,7 +51,10 @@ pub(super) fn changed(before: &Option<String>, after: &Option<String>) -> bool {
 }
 
 /// Every entry's relative path, in sorted order. Links are recorded by their target text and never followed, so the
-/// walk cannot leave the workspace.
+/// walk cannot leave the workspace. Scope: content behind a link is not measured, because Pi's file tools refuse any
+/// path through a link (guard.ts checks each component with lstat) and its shell mounts project files read-only
+/// (ChatGPT review, 15 Dec, tiller-symlink-write-2026-12-15). A folder outside the workspace is measured only when it
+/// is granted to the run, through digest_roots.
 fn walk_digest(root: &Path) -> io::Result<Option<String>> {
     let mut entries = Vec::new();
     let mut folders = vec![(root.to_path_buf(), 0usize)];
@@ -68,7 +88,10 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
             continue;
         };
         if meta.file_type().is_symlink() {
-            let target = fs::read_link(&path).unwrap_or_default();
+            // A link that cannot be read is unmeasured: count the workspace as changed.
+            let Ok(target) = fs::read_link(&path) else {
+                return Ok(None);
+            };
             hash.update(b"\0link\0");
             hash.update(target.as_os_str().as_bytes());
         } else if meta.is_file() {
@@ -189,6 +212,47 @@ mod tests {
         }
         fs::create_dir_all(&deep).unwrap();
         assert!(digest(dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_change_in_a_granted_folder_outside_the_workspace_counts() {
+        let primary = tempfile::tempdir().unwrap();
+        let granted = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        fs::write(granted.path().join("app.py"), "x = 1\n").unwrap();
+        let roots = vec![primary.path().to_path_buf(), granted.path().to_path_buf(), second.path().to_path_buf()];
+        let before = digest_roots(&roots);
+        assert!(!changed(&before, &digest_roots(&roots)), "an unchanged turn stays unchanged");
+        // Edit, add, rename and delete in the granted folders.
+        fs::write(granted.path().join("app.py"), "x = 2\n").unwrap();
+        let edited = digest_roots(&roots);
+        assert!(changed(&before, &edited));
+        fs::write(second.path().join("new.txt"), "n").unwrap();
+        let added = digest_roots(&roots);
+        assert!(changed(&edited, &added));
+        fs::rename(second.path().join("new.txt"), second.path().join("moved.txt")).unwrap();
+        let renamed = digest_roots(&roots);
+        assert!(changed(&added, &renamed));
+        fs::remove_file(second.path().join("moved.txt")).unwrap();
+        assert!(changed(&renamed, &digest_roots(&roots)));
+    }
+
+    #[test]
+    fn a_grant_added_or_revoked_during_the_turn_counts_as_a_change() {
+        let primary = tempfile::tempdir().unwrap();
+        let granted = tempfile::tempdir().unwrap();
+        let only = vec![primary.path().to_path_buf()];
+        let both = vec![primary.path().to_path_buf(), granted.path().to_path_buf()];
+        assert!(changed(&digest_roots(&only), &digest_roots(&both)));
+        assert!(changed(&digest_roots(&both), &digest_roots(&only)));
+        assert!(!changed(&digest_roots(&only), &digest_roots(&only)), "a primary-only turn with no change stays unchanged");
+    }
+
+    #[test]
+    fn a_granted_folder_that_cannot_be_measured_fails_closed() {
+        let primary = tempfile::tempdir().unwrap();
+        let roots = vec![primary.path().to_path_buf(), "/nonexistent/tiller-granted".into()];
+        assert!(digest_roots(&roots).is_none());
     }
 
     #[test]
