@@ -652,8 +652,25 @@ pub fn webview<'a>(
         })
 }
 
+/// The WebKit setting the window starts with. WebKitGTK's DMA-BUF renderer glitches on NVIDIA under X11 while a reply
+/// streams in (Elroy, 15 Dec), so it is off unless the person set WEBKIT_DISABLE_DMABUF_RENDERER themselves.
+pub fn webkit_render_env(current: Option<std::ffi::OsString>) -> Option<(&'static str, &'static str)> {
+    current.is_none().then_some(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn turns_off_the_dmabuf_renderer_unless_the_person_chose() {
+        // WebKitGTK's DMA-BUF renderer glitches on NVIDIA under X11 while a reply streams (Elroy, 15 Dec).
+        assert_eq!(
+            super::webkit_render_env(None),
+            Some(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"))
+        );
+        assert_eq!(super::webkit_render_env(Some("0".into())), None);
+        assert_eq!(super::webkit_render_env(Some("1".into())), None);
+    }
+
     use super::*;
 
     #[test]

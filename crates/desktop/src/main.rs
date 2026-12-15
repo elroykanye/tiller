@@ -54,6 +54,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argument.as_deref() == Some(OsStr::new("pi")) {
         return managed_pi();
     }
+    if let Some((name, value)) =
+        tiller_desktop::webkit_render_env(env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER"))
+    {
+        // SAFETY: set before GTK and WebKit start, while this process has one thread.
+        unsafe { env::set_var(name, value) };
+    }
     gtk::init()?;
     let result = show_window();
     if let Err(error) = &result {
