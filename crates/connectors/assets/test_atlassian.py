@@ -1,0 +1,146 @@
+"""Tests for atlassian.py against a local stub HTTP server. Fake values only; no call leaves this machine.
+
+Run: python3 -I -m unittest discover -s crates/connectors/assets -p 'test_*.py'
+"""
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("atlassian.py")
+FAKE_TOKEN = "fake-token-not-real-0000"
+FAKE_EMAIL = "lane@example.test"
+LEAK = "BODY-MUST-NOT-PRINT"
+
+
+class Stub(BaseHTTPRequestHandler):
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, payload):
+        raw = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def route(self, method):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        Stub.seen.append((method, self.path, self.headers.get("Authorization"), body))
+        path = self.path.split("?")[0]
+        if path == "/rest/api/3/issue/ABC-1":
+            return self.answer(200, {"key": "ABC-1", "fields": {"summary": "Fix the thing", "status": {"name": "To Do"}}})
+        if path == "/rest/api/3/issue/ABC-1/transitions" and method == "GET":
+            return self.answer(200, {"transitions": [{"id": "31", "name": "In Progress", "to": {"name": "In Progress"}}]})
+        if path == "/rest/api/3/issue/ABC-1/transitions" and method == "POST":
+            return self.answer(204, {})
+        if path == "/wiki/api/v2/pages/42":
+            return self.answer(200, {"id": "42", "title": "Notes", "version": {"number": 3}, "parentId": "7", "spaceId": "9",
+                                     "status": "current", "_links": {"base": "https://site.example.test/wiki", "webui": "/x/42"},
+                                     "body": {"storage": {"value": "<p>" + LEAK + "</p>"}}})
+        if path == "/rest/api/3/search/jql":
+            return self.answer(200, {"issues": [{"key": "ABC-1", "fields": {"summary": "Fix the thing", "status": {"name": "To Do"}, "priority": {"name": "High"}}}]})
+        return self.answer(404, {"errorMessages": [LEAK, FAKE_TOKEN]})
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_PUT(self):
+        self.route("PUT")
+
+
+class AtlassianScript(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.site = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        Stub.seen.clear()
+
+    def run_script(self, *args, keys=True):
+        env = {"PATH": os.environ.get("PATH", ""), "NO_PROXY": "*", "no_proxy": "*"}
+        if keys:
+            env.update(ATLASSIAN_SITE=self.site, ATLASSIAN_EMAIL=FAKE_EMAIL, ATLASSIAN_API_TOKEN=FAKE_TOKEN)
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
+        self.assertNotIn(FAKE_TOKEN, result.stdout + result.stderr)
+        return result
+
+    def test_missing_keys_name_the_keys_and_call_nothing(self):
+        result = self.run_script("whoami", keys=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Missing key: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN", result.stderr)
+        self.assertEqual(Stub.seen, [])
+
+    def test_issue_prints_short_lines_and_signs_with_basic_auth(self):
+        result = self.run_script("issue", "ABC-1", "--fields", "summary,status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["ABC-1", "  summary      Fix the thing", "  status       To Do"])
+        expected = "Basic " + base64.b64encode(f"{FAKE_EMAIL}:{FAKE_TOKEN}".encode()).decode()
+        self.assertEqual(Stub.seen[0][2], expected)
+
+    def test_an_http_error_prints_its_type_and_status_only(self):
+        result = self.run_script("issue", "NOPE-9")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(), "HTTPError: HTTP 404 on GET /rest/api/3/issue/NOPE-9")
+        self.assertNotIn(LEAK, result.stdout + result.stderr)
+
+    def test_a_page_body_is_printed_only_when_asked(self):
+        quiet = self.run_script("page-get", "42")
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertNotIn(LEAK, quiet.stdout)
+        self.assertIn("https://site.example.test/wiki/x/42", quiet.stdout)
+        loud = self.run_script("page-get", "42", "--body")
+        self.assertIn(LEAK, loud.stdout)
+
+    def test_transition_finds_the_named_step(self):
+        result = self.run_script("transition", "ABC-1", "--to", "in progress")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "ABC-1 -> In Progress")
+        self.assertEqual(Stub.seen[-1][3], {"transition": {"id": "31"}})
+
+    def test_jql_lists_one_line_per_issue(self):
+        result = self.run_script("jql", "project = ABC")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "1 issue(s)")
+        self.assertIn("ABC-1", result.stdout.splitlines()[1])
+
+    def test_page_bodies_must_be_storage_format(self):
+        escaped = self.run_script("page-create", "--space", "9", "--parent", "7", "--title", "T", "--text", "&lt;p&gt;hi")
+        self.assertEqual(escaped.returncode, 1)
+        self.assertIn("entity-escaped", escaped.stderr)
+        markdown = self.run_script("page-create", "--space", "9", "--parent", "7", "--title", "T", "--text", "## Heading\n\ntext")
+        self.assertEqual(markdown.returncode, 1)
+        self.assertIn("looks like markdown", markdown.stderr)
+        self.assertEqual(Stub.seen, [])
+
+    def test_a_site_with_credentials_in_it_is_refused(self):
+        env_site = self.site.replace("http://", "http://user:pw@")
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "whoami"], capture_output=True, text=True, timeout=30,
+                                env={"PATH": os.environ.get("PATH", ""), "ATLASSIAN_SITE": env_site, "ATLASSIAN_EMAIL": FAKE_EMAIL, "ATLASSIAN_API_TOKEN": FAKE_TOKEN})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must be a site address", result.stderr)
+        self.assertNotIn("pw", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

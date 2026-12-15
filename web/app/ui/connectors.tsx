@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@mantine/core';
 import { Actions, Field, Sub, Text } from './settings-parts';
 import { request } from '../../lib/runner';
+import { ReadyConnectors } from './ready-connectors';
 
 type Status = { available: boolean; connected: boolean; pending: boolean; restoring?: boolean; url?: string | null; error?: string | null; storage_warning?: string | null };
 type Statuses = Record<string, Status>;
@@ -95,6 +96,7 @@ export function ConnectorsSection() {
         {problem && <p className="c-meta" role="alert">{problem}</p>}
       </section>
 
+      <ReadyConnectors />
       <ScriptConnectors />
       <Keys />
       <TicketBoard connected={!!jira?.connected} />
