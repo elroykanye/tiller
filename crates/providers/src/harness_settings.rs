@@ -114,7 +114,9 @@ mod default_prompt {
     #[test]
     fn the_chat_prompt_says_to_check_access_before_denying_it() {
         let prompt = super::HarnessSettings::default().system_prompt;
-        assert!(prompt.contains("Before saying you cannot reach or do something, check with your tools"));
+        assert!(prompt.contains("Before saying you cannot reach or do something, check with a read-only, non-interactive probe"));
+        assert!(prompt.contains("must not write, change state, prompt for input"));
+        assert!(prompt.contains("Anything consequential still needs approval first."));
         assert!(prompt.contains("gh auth status"));
     }
 }
