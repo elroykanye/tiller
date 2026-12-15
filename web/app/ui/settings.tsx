@@ -19,11 +19,12 @@ import { PiDiagnostics } from './pi-diagnostics';
 import { PiPackages } from './pi-packages';
 import { SchedulesSettings } from './schedules-settings';
 import { PiProjectOptions } from './pi-project-options';
+import { ProjectFolders } from './project-folders';
 import { BackgroundSettings } from './background-settings';
 import { PiLaunchSettings } from './pi-launch-settings';
 import { WorkspaceOperations } from './workspace-operations';
 import { Button } from '@mantine/core';
-import { Choice, Field, providerName, modelName, type Catalog } from './settings-parts';
+import { Choice, Field, Sub, providerName, modelName, type Catalog } from './settings-parts';
 
 export const SETTINGS_GROUPS = [
   { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
@@ -39,7 +40,7 @@ const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
   Models: 'model gpt claude chat build review thinking', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
-  'Project overrides': 'project compaction retry transport', 'Project resources': 'rules skills extensions prompts tools cache inventory',
+  'Project overrides': 'project compaction retry transport folders access outside directory read edit commands', 'Project resources': 'rules skills extensions prompts tools cache inventory',
   Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export update install upgrade',
   'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
   Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
@@ -66,7 +67,7 @@ export const INTRO: Record<SettingsSection, string> = {
   'Phone access': 'Read and reply in your chats and answer decisions from your phone, over your private tailnet only.',
   'Pi launch': 'What Pi loads when Tiller starts it.',
   'Compaction and retries': 'How Pi trims a long conversation and retries a failed request. Empty fields keep Pi’s default.',
-  'Project overrides': 'Settings stored in one project’s Pi settings. An empty value inherits Pi’s other settings.',
+  'Project overrides': 'Settings stored in one project’s Pi settings, and the folders outside it that Pi may use. An empty value inherits Pi’s other settings.',
   Diagnostics: 'What is running, and a report to attach when something goes wrong.',
   'Project resources': 'The rules, skills, prompts and tools Pi found in a project.',
   Packages: 'Pi packages installed in a project.',
@@ -215,7 +216,8 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Accounts' && <AccountsSection />}
         {section === 'Pi launch' && <PiLaunchSettings />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
-        {section === 'Project overrides' && scope.state && <PiProjectOptions project={scope.project} />}
+        {section === 'Project overrides' && scope.state && <><PiProjectOptions project={scope.project} />
+          {scope.project && <><Sub>Folders outside the project</Sub><ProjectFolders project={scope.project} /></>}</>}
         {section === 'Project resources' && scope.state && <PiResources project={scope.project} />}
         {section === 'Packages' && scope.state && <PiPackages project={scope.project} />}
         {section === 'Diagnostics' && <><PiDiagnostics /><Updates /></>}

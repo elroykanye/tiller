@@ -24,6 +24,12 @@ const open = (section: string) => {
 const body = () => screen.getByRole('tabpanel');
 
 describe('Settings sections', () => {
+  it('puts the folders outside a project on its Project overrides page (Elroy, 15 Dec: Pi had no access beside barme)', async () => {
+    serve({ '/api/state': { projects: [{ id: 'p1', name: 'barme', root: '/home/u/barme/workspace', check: '', extra_roots: [] }], chats: [] } });
+    open('Project overrides');
+    expect(await within(body()).findByRole('heading', { name: 'Folders outside the project' })).toBeInTheDocument();
+    expect(await within(body()).findByRole('button', { name: 'Choose a folder' })).toBeInTheDocument();
+  });
   it('groups the sections under five short headings, as the prototype groups its nav', () => {
     expect(SETTINGS_GROUPS).toEqual([
       { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
