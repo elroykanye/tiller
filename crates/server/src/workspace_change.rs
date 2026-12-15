@@ -57,10 +57,13 @@ pub(super) fn changed(before: &Option<String>, after: &Option<String>) -> bool {
 }
 
 /// Every entry's relative path, in sorted order. Links are recorded by their target text and never followed, so the
-/// walk cannot leave the workspace. Scope: content behind a link is not measured, because Pi's file tools refuse any
-/// path through a link (guard.ts checks each component with lstat) and its shell mounts project files read-only
-/// (ChatGPT review, 15 Dec, tiller-symlink-write-2026-12-15). A folder outside the workspace is measured only when it
-/// is granted to the run, through digest_roots.
+/// walk cannot leave the workspace. Guarantee for a link (owner decision, 16 Dec, TILLER-LEDGER.md): its target text and
+/// the target's own size, modification time and status-change time, read through the link, are measured, so any write
+/// to the file a link points at (inside or outside every root) is a change; a missing target is recorded as missing;
+/// any other error reading the target counts as changed. Content deeper inside a linked folder is not walked: Pi's
+/// file tools refuse any path through a link (guard.ts, lstat per component) and its shell mounts project files
+/// read-only (tiller-symlink-write-2026-12-15). A folder outside the workspace is walked only when granted, through
+/// digest_roots.
 fn walk_digest(root: &Path) -> io::Result<Option<String>> {
     let mut entries = Vec::new();
     let mut folders = vec![(root.to_path_buf(), 0usize)];
@@ -100,6 +103,14 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
             };
             hash.update(b"\0link\0");
             hash.update(target.as_os_str().as_bytes());
+            match fs::metadata(&path) {
+                Ok(seen) => hash.update(
+                    format!("\0{}\0{}.{}\0{}.{}\0", seen.len(), seen.mtime(), seen.mtime_nsec(), seen.ctime(), seen.ctime_nsec())
+                        .as_bytes(),
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => hash.update(b"\0missing\0"),
+                Err(_) => return Ok(None),
+            }
         } else if meta.is_file() {
             hash.update(
                 format!("\0{}\0{}.{}\0{}.{}\0", meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
@@ -197,9 +208,10 @@ mod tests {
         std::os::unix::fs::symlink(outside.path().join("big.txt"), dir.path().join("out.txt")).unwrap();
         fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
         fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+        // A change inside a tool folder is not a project change, and the walk never enters a linked folder.
+        fs::create_dir_all(outside.path().join("deep/er")).unwrap();
         let before = digest(dir.path());
-        // A change behind the link or inside a tool folder is not a project change.
-        fs::write(outside.path().join("big.txt"), "changed outside").unwrap();
+        fs::write(outside.path().join("deep/er/inner.txt"), "x").unwrap();
         fs::write(dir.path().join("node_modules/pkg/index.js"), "x").unwrap();
         fs::write(dir.path().join("target/debug/out"), "x").unwrap();
         assert!(!changed(&before, &digest(dir.path())));
@@ -207,6 +219,44 @@ mod tests {
         fs::remove_file(dir.path().join("out")).unwrap();
         std::os::unix::fs::symlink("/tmp", dir.path().join("out")).unwrap();
         assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[test]
+    fn a_write_to_a_file_a_link_points_at_outside_every_root_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("shared.env"), "A=1\n").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("shared.env"), dir.path().join("shared.env")).unwrap();
+        let before = digest(dir.path());
+        assert!(!changed(&before, &digest(dir.path())));
+        fs::write(outside.path().join("shared.env"), "A=2\n").unwrap();
+        assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[test]
+    fn a_link_whose_target_goes_missing_or_appears_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("later.txt"), dir.path().join("later.txt")).unwrap();
+        let dangling = digest(dir.path());
+        assert!(dangling.is_some(), "a missing target is measured, not an error");
+        fs::write(outside.path().join("later.txt"), "x").unwrap();
+        assert!(changed(&dangling, &digest(dir.path())));
+    }
+
+    #[test]
+    fn a_link_target_that_cannot_be_read_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let locked = outside.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("f"), "x").unwrap();
+        std::os::unix::fs::symlink(locked.join("f"), dir.path().join("f")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let measured = digest(dir.path());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(measured.is_none());
     }
 
     #[test]
