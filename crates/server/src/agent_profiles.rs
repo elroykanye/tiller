@@ -101,13 +101,10 @@ pub(super) async fn edit(
                 .model
                 .as_deref()
                 .is_some_and(|provider| !super::model(provider))
-                || profile.exact_model.as_deref().is_some_and(|model| {
-                    model.is_empty()
-                        || model.len() > 160
-                        || !model
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
-                })
+                || profile
+                    .exact_model
+                    .as_deref()
+                    .is_some_and(|model| !tiller_providers::valid_model_id(model))
                 || profile.tools.as_ref().is_some_and(|tools| {
                     tools.len() > 128
                         || tools.iter().any(|name| {

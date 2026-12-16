@@ -219,6 +219,25 @@ struct Parked {
     task: AbortHandle,
 }
 
+impl Parked {
+    /// Take the process back from its idle task. `None` means it already ended or did not answer.
+    async fn claim(mut self) -> Option<(WorkerKey, WorkerSources, ClaimedWorker)> {
+        let (return_worker, worker) = oneshot::channel();
+        self.claim.take()?.send(return_worker).ok()?;
+        let worker = tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .ok()?
+            .ok()?;
+        let key = self.key.clone();
+        let sources = std::mem::replace(&mut self.sources, WorkerSources(BTreeMap::new()));
+        Some((key, sources, worker))
+    }
+}
+
+async fn stop(mut worker: PiWorker) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), worker.child.kill()).await;
+}
+
 impl Drop for Parked {
     fn drop(&mut self) {
         if self.claim.is_some() {
@@ -281,31 +300,32 @@ impl Engine {
         })
     }
 
+    /// Workers are filed by transcript, because the process holds that history's write lock: a chat's run and its
+    /// next message have different operation ids but the same history. A worker that cannot be reused is stopped
+    /// and waited for, so the process started in its place finds the lock free.
     pub(super) async fn take_parked_pi(
         &self,
         lease: &SessionLease<'_>,
+        transcript: &str,
         config: Option<&WorkerKey>,
     ) -> Option<PiWorker> {
-        let mut entry = {
+        let entry = {
             let mut pool = self
                 .pi_workers
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            pool.parked.remove(lease.session)?
+            pool.parked.remove(transcript)?
         };
-        if config != Some(&entry.key) {
-            return None;
-        }
-        let (return_worker, worker) = oneshot::channel();
-        entry.claim.take()?.send(return_worker).ok()?;
-        let (mut runtime, cache) = tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
-            .ok()?
-            .ok()?;
-        if runtime.child.try_wait().ok()?.is_some()
+        let (key, sources, worker) = entry.claim().await?;
+        let (mut runtime, cache) = worker;
+        if config != Some(&key)
+            || runtime
+                .child
+                .try_wait()
+                .map_or(true, |status| status.is_some())
             || !loaded_sources_are_current(&runtime.loaded_sources)
-            || WorkerSources::capture(&entry.key.dir, runtime.inventory.as_ref()).as_ref()
-                != Some(&entry.sources)
+            || WorkerSources::capture(&key.dir, runtime.inventory.as_ref()).as_ref()
+                != Some(&sources)
             || self
                 .pi_workers
                 .lock()
@@ -313,6 +333,7 @@ impl Engine {
                 .generation
                 != lease.epoch.generation
         {
+            stop(runtime).await;
             return None;
         }
         if let Some(cache) = cache {
@@ -324,6 +345,7 @@ impl Engine {
     pub(super) fn park_pi(
         &self,
         lease: &SessionLease<'_>,
+        transcript: &str,
         key: WorkerKey,
         mut worker: PiWorker,
         cache: Option<PiInventoryLease>,
@@ -385,7 +407,7 @@ impl Engine {
             pool.parked.remove(&session);
         }
         pool.parked.insert(
-            lease.session.to_owned(),
+            transcript.to_owned(),
             Parked {
                 key,
                 sources,
@@ -404,12 +426,19 @@ impl Engine {
         pool.parked.clear();
     }
 
-    pub(super) fn discard_parked_pi(&self, lease: &SessionLease<'_>) {
-        self.pi_workers
+    /// Stop this transcript's idle worker and wait until it has let go of the history.
+    pub(super) async fn discard_parked_pi(&self, transcript: &str) {
+        let entry = self
+            .pi_workers
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .parked
-            .remove(lease.session);
+            .remove(transcript);
+        if let Some(entry) = entry
+            && let Some((_, _, (worker, _))) = entry.claim().await
+        {
+            stop(worker).await;
+        }
     }
 
     pub fn parked_pi_workers(&self) -> usize {

@@ -24,9 +24,7 @@ fn location(change: &Change) -> Result<Vec<String>, String> {
             "compaction.reserveTokens" | "compaction.keepRecentTokens"
         ) || model.len() > 200
             || !model.contains('/')
-            || !model
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/_-.:".contains(&c))
+            || !model.bytes().all(tiller_providers::model_id_byte)
         {
             return Err(
                 "Choose a model-specific compaction budget and a provider/model ID.".into(),

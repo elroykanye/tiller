@@ -113,9 +113,7 @@ impl RuntimeOptions {
                         !provider.is_empty()
                             && !model.is_empty()
                             && name.len() <= 200
-                            && name.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || b"/_-.:".contains(&byte)
-                            })
+                            && name.bytes().all(super::model_id_byte)
                             && !matches!(provider, "__proto__" | "constructor" | "prototype")
                     }) || !valid(value.keep_recent_tokens)
                         || !valid(value.reserve_tokens)
@@ -548,8 +546,8 @@ impl Engine {
             .pi_history_file(directory, session)
             .ok_or("This chat has no matching saved Pi session.")?;
 
-        if let Some(lease) = &lease {
-            self.discard_parked_pi(lease);
+        if lease.is_some() {
+            self.discard_parked_pi(session).await;
         }
         let mut cmd = self.command(&pi.node);
         if let Some(target) = worktree {
@@ -647,7 +645,7 @@ impl Engine {
         if !self.has_native_runtime() {
             return Err("Native compaction requires the bundled Pi runtime.".into());
         }
-        let lease = self.start_pi_session(session)?;
+        let _lease = self.start_pi_session(session)?;
         let directory = dir
             .canonicalize()
             .map_err(|_| "Could not open the project folder.")?;
@@ -660,7 +658,7 @@ impl Engine {
             // Every other provider has a key rather than a sign-in; Pi says so if it is refused.
             _ => {}
         }
-        self.discard_parked_pi(&lease);
+        self.discard_parked_pi(session).await;
         let settings = self.settings();
         let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;

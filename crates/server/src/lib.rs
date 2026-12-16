@@ -42,7 +42,6 @@ mod routing;
 mod run_inputs;
 mod run_queue;
 mod script_connectors;
-mod workspace_change;
 mod session_schedules;
 mod shell;
 mod team_links;
@@ -53,6 +52,7 @@ mod teams;
 mod verification;
 mod watchers;
 mod workspace_backup;
+mod workspace_change;
 mod workspace_sync;
 
 use axum::{
@@ -240,8 +240,7 @@ fn model(value: &str) -> bool {
 /// Whether a chat can run on this provider as it stands: a subscription has Pi's own default, every other provider only
 /// the exact model already chosen for the chat.
 fn runs_on(chat: &Chat, provider: &str) -> bool {
-    model(provider)
-        || (pi_provider(provider) && chat.model == provider && chat.model_id.is_some())
+    model(provider) || (pi_provider(provider) && chat.model == provider && chat.model_id.is_some())
 }
 fn pi_provider(value: &str) -> bool {
     !value.is_empty()
@@ -1449,11 +1448,16 @@ fn validate_open_project(app: &App, root: &FsPath) -> Result<(), String> {
     if root.starts_with(&app.runtime)
         || project::open_folder(root.to_str().unwrap_or_default()).as_deref() != Ok(root)
     {
-        return Err(
-            "The working folder changed or cannot be opened. Locate it again in Tiller.".into(),
-        );
+        return Err(folder_unavailable(root));
     }
     Ok(())
+}
+
+fn folder_unavailable(root: &FsPath) -> String {
+    format!(
+        "Tiller cannot open {}. If it was moved, renamed or deleted, put it back or add the project again.",
+        root.display()
+    )
 }
 
 fn verification_settings(
@@ -2045,13 +2049,7 @@ async fn validate_pi_model(
     provider: &str,
     model_id: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if !pi_provider(provider)
-        || model_id.is_empty()
-        || model_id.len() > 160
-        || !model_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte))
-    {
+    if !pi_provider(provider) || !tiller_providers::valid_model_id(model_id) {
         return Err(error(StatusCode::BAD_REQUEST, "Choose a valid Pi model."));
     }
     let catalog = app
@@ -2451,9 +2449,7 @@ async fn deliver_message(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
     if [&input.chat_model, &input.run_model]
         .iter()
-        .any(|provider| {
-            !runs_on(&data.chats[chat], provider)
-        })
+        .any(|provider| !runs_on(&data.chats[chat], provider))
     {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -4299,7 +4295,13 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     let before_turn = if native_workspace_edit {
         let grants = project_roots::grant_epoch(run.project_id.as_deref());
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
-        (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(), grants)
+        (
+            tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots))
+                .await
+                .ok()
+                .flatten(),
+            grants,
+        )
     } else {
         (None, 0)
     };
@@ -4338,11 +4340,18 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     if native_workspace_edit {
         let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
         let after_turn = (
-            tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots)).await.ok().flatten(),
+            tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots))
+                .await
+                .ok()
+                .flatten(),
             project_roots::grant_epoch(run.project_id.as_deref()),
         );
         let workspace_changed = workspace_change::turn_changed(&before_turn, &after_turn);
-        let test = run.verification_plan.as_ref().map(|plan| plan.test.trim().to_owned()).filter(|t| !t.is_empty());
+        let test = run
+            .verification_plan
+            .as_ref()
+            .map(|plan| plan.test.trim().to_owned())
+            .filter(|t| !t.is_empty());
         let edited = update_run(app, id, |saved| {
             if test.is_none() {
                 saved.checks = "Verification skipped. This project has no test command.".into();
@@ -4887,8 +4896,14 @@ async fn turn_roots(app: &Arc<App>, dir: &FsPath, project_id: Option<&str>) -> V
     let mut roots = vec![dir.to_path_buf()];
     if let Some(project_id) = project_id {
         let data = app.data.lock().await;
-        if let Some(project) = data.projects.iter().find(|project| project.id == project_id) {
-            roots.extend(project_roots::current(app, project).map(|grant| PathBuf::from(&grant.path)));
+        if let Some(project) = data
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+        {
+            roots.extend(
+                project_roots::current(app, project).map(|grant| PathBuf::from(&grant.path)),
+            );
         }
     }
     roots
@@ -4899,9 +4914,14 @@ fn direct_edit_outcome(run: &Run, summary: &str, workspace_changed: bool) -> Dir
     if workspace_changed || !direct_edit_paths(run).is_empty() {
         return DirectEdit::Changed;
     }
-    let tried = run.tool_activity.values().any(|event| matches!(event.tool.as_str(), "edit" | "write"));
+    let tried = run
+        .tool_activity
+        .values()
+        .any(|event| matches!(event.tool.as_str(), "edit" | "write"));
     if tried {
-        return DirectEdit::Failed(format!("Pi could not change any file, so there is nothing to apply.\n\n{summary}"));
+        return DirectEdit::Failed(format!(
+            "Pi could not change any file, so there is nothing to apply.\n\n{summary}"
+        ));
     }
     DirectEdit::Answered(summary.to_owned())
 }
@@ -4925,12 +4945,15 @@ mod no_edit_turns {
     fn run_with(tools: &[(&str, bool)]) -> Run {
         let mut run = Run::default();
         for (i, (tool, failed)) in tools.iter().enumerate() {
-            run.tool_activity.insert(i, RunToolActivity {
-                tool: (*tool).into(),
-                path: Some(format!("src/file{i}.rs")),
-                failed: Some(*failed),
-                ..Default::default()
-            });
+            run.tool_activity.insert(
+                i,
+                RunToolActivity {
+                    tool: (*tool).into(),
+                    path: Some(format!("src/file{i}.rs")),
+                    failed: Some(*failed),
+                    ..Default::default()
+                },
+            );
         }
         run
     }
@@ -4939,26 +4962,37 @@ mod no_edit_turns {
     fn a_turn_that_only_reads_finishes_with_its_answer() {
         // Elroy, 15 Dec: "what is this project about?" was answered and then recorded as a failed run.
         let run = run_with(&[("read", false), ("bash", false)]);
-        assert_eq!(direct_edit_outcome(&run, "Barme is an object store.", false), DirectEdit::Answered("Barme is an object store.".into()));
+        assert_eq!(
+            direct_edit_outcome(&run, "Barme is an object store.", false),
+            DirectEdit::Answered("Barme is an object store.".into())
+        );
     }
 
     #[test]
     fn a_turn_that_changed_a_file_goes_on_to_verification() {
         let run = run_with(&[("read", false), ("edit", false)]);
-        assert_eq!(direct_edit_outcome(&run, "Done.", true), DirectEdit::Changed);
+        assert_eq!(
+            direct_edit_outcome(&run, "Done.", true),
+            DirectEdit::Changed
+        );
     }
 
     #[test]
     fn a_file_written_by_a_shell_command_goes_on_to_verification() {
         // No edit or write event, but the workspace changed (sed -i, echo >): it must verify, not finish as an answer.
         let run = run_with(&[("bash", false)]);
-        assert_eq!(direct_edit_outcome(&run, "Updated the config.", true), DirectEdit::Changed);
+        assert_eq!(
+            direct_edit_outcome(&run, "Updated the config.", true),
+            DirectEdit::Changed
+        );
     }
 
     #[test]
     fn a_turn_whose_every_edit_failed_still_fails() {
         let run = run_with(&[("edit", true), ("write", true)]);
-        assert!(matches!(direct_edit_outcome(&run, "Tried.", false), DirectEdit::Failed(message) if message.contains("could not change")));
+        assert!(
+            matches!(direct_edit_outcome(&run, "Tried.", false), DirectEdit::Failed(message) if message.contains("could not change"))
+        );
     }
 }
 

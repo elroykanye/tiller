@@ -7146,11 +7146,15 @@ printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":
         Some(json!({"model":"GPT", "task":"No edit fixture", "delivery":"direct"})),
     )
     .await;
-    let blocked = wait_run(&router, no_edit["runId"].as_str().unwrap(), "Blocked").await;
+    // A turn that tries no edit is an answer, not a failure.
+    let answered = wait_run(&router, no_edit["runId"].as_str().unwrap(), "Completed").await;
     assert!(
-        blocked["events"]
-            .to_string()
-            .contains("without reporting a successful file edit")
+        answered["patch"].as_str().unwrap_or("").is_empty(),
+        "{answered}"
+    );
+    assert!(
+        answered.to_string().contains("No file tool was used."),
+        "{answered}"
     );
 }
 

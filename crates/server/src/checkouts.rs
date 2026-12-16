@@ -401,6 +401,17 @@ mod tests {
         )])
     }
 
+    #[test]
+    fn a_missing_project_folder_is_named_with_steps_the_app_offers() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = workspace(runtime.path(), "Completed", vec![]);
+        let gone = FsPath::new("/no-such-folder/demo");
+        assert_eq!(
+            crate::validate_open_project(&runner.app, gone).unwrap_err(),
+            "Tiller cannot open /no-such-folder/demo. If it was moved, renamed or deleted, put it back or add the project again."
+        );
+    }
+
     async fn reopen(runtime: &FsPath) -> Runner {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {

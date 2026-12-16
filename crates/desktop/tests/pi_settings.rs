@@ -864,6 +864,114 @@ export default pi => {
     job.abort();
 }
 
+/// The run that answers a chat's first message has its own operation id but writes the chat's history. Its idle
+/// process keeps that history's write lock, so the chat's next message must find it and stop it.
+#[tokio::test]
+async fn a_chat_message_after_its_run_is_not_refused_by_the_runs_idle_process() {
+    use axum::routing::post;
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use tiller_providers::{ChatTools, Engine, PiSettings, ToolAccess};
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime");
+    let project = root.path().join("repo");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let mut pi = install_pi(&runtime).unwrap();
+    let claude = root.path().join("fixture-auth");
+    fs::write(
+        &claude,
+        "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let chunk = |delta: Value, reason: Value| {
+                json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-chat",
+                    "choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
+            };
+            let first = chunk(json!({"role":"assistant","content":"Fixture reply"}), Value::Null);
+            let done = chunk(json!({}), json!("stop"));
+            (
+                [("content-type", "text/event-stream")],
+                format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+            )
+        }),
+    );
+    let job = tokio::spawn(async move {
+        axum::serve(listener, server).await.unwrap();
+    });
+    let provider = root.path().join("fixture-provider.mjs");
+    fs::write(
+        &provider,
+        format!(
+            "export default pi => pi.registerProvider('claude-code-cli',{{baseUrl:'http://127.0.0.1:{port}/v1',apiKey:'loopback-fixture',api:'openai-completions',models:[{{id:'fixture-chat',name:'Fixture chat',reasoning:false,input:['text'],cost:{{input:0,output:0,cacheRead:0,cacheWrite:0}},contextWindow:16000,maxTokens:2048}}]}});"
+        ),
+    )
+    .unwrap();
+    pi.claude_bridge = provider.clone();
+    let engine = Engine::new(runtime, claude, provider).unwrap().with_pi(pi);
+    engine
+        .save_settings(PiSettings {
+            claude_model: Some("fixture-chat".into()),
+            skills: false,
+            native_mcp: false,
+            extensions: false,
+            project_resources: false,
+            prompt_templates: false,
+            themes: false,
+            offline_catalog: true,
+            ..PiSettings::default()
+        })
+        .unwrap();
+    let chat = "22345678-1234-4234-8234-123456789012";
+    engine
+        .native_registry()
+        .ensure_session(chat, &project)
+        .unwrap();
+    let socket = root.path().join("chat.sock");
+    let turn = |operation: &'static str, access: ToolAccess, run_consultation: bool| {
+        let (engine, project, socket) = (&engine, &project, &socket);
+        async move {
+            let call = engine.call_with_transcript(
+                "Claude",
+                project,
+                operation,
+                chat,
+                "Fixture message",
+                access,
+                None,
+                &[],
+                Some(ChatTools {
+                    socket,
+                    can_ask: true,
+                    can_assign: false,
+                    run_consultation,
+                    review_edits: false,
+                    can_start: false,
+                    system_prompt: "Fixture chat system prompt.",
+                    model: None,
+                }),
+                |_, _| {},
+                |_| {},
+            );
+            tokio::time::timeout(Duration::from_secs(45), call)
+                .await
+                .expect("Bundled Pi should complete the fixture turn.")
+        }
+    };
+    turn("the-run", ToolAccess::Project, true).await.unwrap();
+    assert_eq!(engine.parked_pi_workers(), 1);
+    let next = turn(chat, ToolAccess::ReadOnly, false).await;
+    assert_eq!(next.map(|reply| reply.text).unwrap(), "Fixture reply");
+    assert_eq!(engine.parked_pi_workers(), 1, "one process per history");
+    job.abort();
+}
+
 /// Use a subprocess so the missing installation cannot change other tests' HOME or PATH.
 #[tokio::test]
 async fn missing_claude_installation_is_unavailable_before_a_turn() {

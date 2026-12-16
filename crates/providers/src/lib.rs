@@ -483,6 +483,14 @@ fn display_path(root: &Path, raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A byte Pi's model ids use. "@" and "~" occur in real ones: "@cf/google/gemma-4-26b-a4b-it", "~google/gemini-pro-latest".
+pub fn model_id_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"._-/:@~".contains(&byte)
+}
+pub fn valid_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 160 && id.bytes().all(model_id_byte)
+}
+
 fn agent_model(directory: &Path, provider: &str) -> Result<Option<String>, String> {
     let bytes = match std::fs::read(directory.join("agent-model.json")) {
         Ok(bytes) => bytes,
@@ -494,12 +502,7 @@ fn agent_model(directory: &Path, provider: &str) -> Result<Option<String>, Strin
     if saved_provider != provider {
         return Ok(None);
     }
-    if model.is_empty()
-        || model.len() > 160
-        || !model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
-    {
+    if !valid_model_id(&model) {
         return Err("Invalid saved agent model".into());
     }
     Ok(Some(model))
@@ -2129,7 +2132,9 @@ impl Engine {
         let initial_sources = worker_key
             .as_ref()
             .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
-        let parked = self.take_parked_pi(&lease, worker_key.as_ref()).await;
+        let parked = self
+            .take_parked_pi(&lease, transcript, worker_key.as_ref())
+            .await;
         let reused = parked.is_some();
         let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources) =
             if let Some(mut worker) = parked {
@@ -2694,6 +2699,7 @@ impl Engine {
             {
                 self.park_pi(
                     &lease,
+                    transcript,
                     key,
                     PiWorker {
                         child,
@@ -2981,7 +2987,7 @@ impl PiEvents {
                 } else if self.claude_safety_rejection {
                     "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
                 } else {
-                    "Pi did not complete the provider turn. Check the subscription connection and configured model."
+                    "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
                 }.into(),
                 metered_tokens,
             });
@@ -3739,6 +3745,21 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
     }
 
     #[test]
+    fn every_kind_of_model_id_pi_lists_is_accepted() {
+        for id in [
+            "gpt-5.6-luna",
+            "~google/gemini-pro-latest",
+            "workers-ai/@cf/google/gemma-4-26b-a4b-it",
+            "vendor/model:free",
+        ] {
+            assert!(super::valid_model_id(id), "{id}");
+        }
+        for id in ["", "two words", "line\nbreak", "$(x)", &"a".repeat(161)] {
+            assert!(!super::valid_model_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
     fn saved_tool_logs_recover_only_matching_session_metadata() {
         let lines = br#"{"type":"session","id":"one","cwd":"/tmp/tiller-checkout"}
 {"type":"message","message":{"role":"assistant","provider":"openai-codex","content":[{"type":"toolCall","id":"a","name":"read","arguments":{"path":"src/main.rs","offset":4}}]}}
@@ -3838,6 +3859,15 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert_eq!(
             events.finish(true, None).err().unwrap().to_string(),
             "Tiller could not reach the provider. Check your network connection and retry from this chat."
+        );
+    }
+
+    #[test]
+    fn an_unexplained_failure_names_the_key_as_well_as_the_sign_in() {
+        let problem = PiEvents::default().finish(false, None).err().unwrap();
+        assert_eq!(
+            problem.to_string(),
+            "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
         );
     }
 

@@ -1,8 +1,8 @@
-import { watch, linkSync, unlinkSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, renameSync, lstatSync } from 'node:fs';
+import { linkSync, unlinkSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, renameSync, lstatSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
-import {assignmentHeader,installMail,notificationHeader,reviewHeader,service} from './native-mail.mjs';
+import {assignmentHeader,installMail,notificationHeader,reviewHeader,service,watchFolder} from './native-mail.mjs';
 import {clean} from './redact-text.mjs';
 import {authorizePath,currentRootGrant} from './guard.ts';
 import {registerProjectShell} from './native-shell.mjs';
@@ -40,7 +40,7 @@ function waitForAnswer(folder,payload,signal){
       catch(e){if(e.code!=='ENOENT')finish('denied');}
     };
     const abort=()=>finish('interrupted');
-    const watcher=watch(folder,(_,name)=>{if(name===payload.id+'.answer.json')inspect();});
+    const watcher=watchFolder(folder,name=>{if(!name||name===payload.id+'.answer.json')inspect();});
     const timer=setTimeout(()=>finish('expired'),Math.max(0,payload.expires_ms-Date.now()));
     signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted)abort();else inspect();

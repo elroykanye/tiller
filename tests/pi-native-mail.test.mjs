@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
-import {installMail,service} from '../crates/providers/assets/native-mail.mjs';
+import {installMail,service,watchFolder} from '../crates/providers/assets/native-mail.mjs';
 
 test('an independent review gets its durable receipt after a slow project check',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-review-receipt-'));
@@ -194,4 +194,30 @@ test('a closing headless owner leaves new mail for its successor',async()=>{
     await new Promise(resolve=>server.close(resolve));
     await rm(root,{recursive:true,force:true});
   }
+});
+
+test('a folder is still followed when Linux has no file watcher left',async()=>{
+  const full=Object.assign(Error('EMFILE: too many open files, watch'),{code:'EMFILE'});
+  let looks=0;
+  const follow=watchFolder('/fixture',name=>{assert.equal(name,null);looks++;},()=>{throw full;},10);
+  await delay(60);
+  follow.close();
+  assert.ok(looks>=2,`looked ${looks} times`);
+  const closed=looks;
+  await delay(40);
+  assert.equal(looks,closed,'closing stops the timer');
+  const missing=Object.assign(Error('no such folder'),{code:'ENOENT'});
+  assert.throws(()=>watchFolder('/fixture',()=>{},()=>{throw missing;}),/no such folder/);
+});
+
+test('a file watcher that fails later hands over to the timer',async()=>{
+  let fail,closes=0,looks=0;
+  const start=()=>({on:(_,listener)=>{fail=listener;},close:()=>{closes++;}});
+  const follow=watchFolder('/fixture',()=>{looks++;},start,10);
+  await delay(30);
+  assert.equal(looks,0);
+  fail(Error('lost'));
+  await delay(50);
+  follow.close();
+  assert.ok(looks>=2&&closes>=1);
 });
