@@ -28,16 +28,27 @@ pub(super) async fn ensure(app: &App) -> Option<String> {
 
 async fn read(app: &App) -> Result<(), String> {
     let store = NamedKeys::providers(&app.runtime);
-    let (mut keys, mut unread) = (BTreeMap::new(), vec![]);
+    let mut found = vec![];
     for provider in store.list().await? {
-        match store.load(&provider).await {
+        let key = store.load(&provider).await;
+        found.push((provider, key));
+    }
+    hand_over(app, found)
+}
+
+/// Gives the engine exactly the keys that could be read.
+fn hand_over(app: &App, found: Vec<(String, Result<String, String>)>) -> Result<(), String> {
+    let (mut keys, mut unread) = (BTreeMap::new(), vec![]);
+    for (provider, key) in found {
+        match key {
             Ok(key) => {
                 keys.insert(provider, key);
             }
             Err(_) => unread.push(provider),
         }
     }
-    if !keys.is_empty() {
+    // An empty set is handed over too, or keys that are gone would stay in use.
+    if !(keys.is_empty() && app.engine.keyed_providers().is_empty()) {
         app.engine.set_provider_keys(keys)?;
     }
     if unread.is_empty() {
@@ -137,6 +148,23 @@ pub(super) async fn delete_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Reviewer, 16 Dec: a second read that finds nothing readable must not leave the first read's keys in use.
+    #[test]
+    fn a_key_that_can_no_longer_be_read_is_no_longer_used() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let ok = |id: &str| (id.to_string(), Ok("fixture-key".to_string()));
+        let bad = |id: &str| (id.to_string(), Err("unreadable".to_string()));
+        assert!(hand_over(app, vec![ok("openrouter"), bad("groq")]).is_err_and(|problem| problem.contains("groq")));
+        assert_eq!(app.engine.keyed_providers(), ["openrouter"]);
+        assert!(hand_over(app, vec![bad("openrouter"), bad("groq")]).is_err_and(|problem| problem.contains("openrouter")));
+        assert!(app.engine.keyed_providers().is_empty(), "every key is unreadable, yet an old one is still in use");
+        hand_over(app, vec![ok("openrouter")]).unwrap();
+        hand_over(app, vec![]).unwrap();
+        assert!(app.engine.keyed_providers().is_empty(), "no key is saved, yet an old one is still in use");
+    }
 
     fn bundled_pi() -> PiRuntime {
         let modules = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/pi/node_modules");
