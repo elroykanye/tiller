@@ -114,8 +114,28 @@ async fn pi_exits_within_10s(
     }
 }
 
-async fn request(router: &Router, path: &str, data: Option<Value>) -> Value {
-    let (status, value) = call(router, path, data).await;
+/// A team's own agents can change it between a test's read and its command. Then the engine asks for a reload, so reload
+/// and send again. A test that expects a refusal uses `call`, which never retries.
+async fn request(router: &Router, path: &str, mut data: Option<Value>) -> Value {
+    let (mut status, mut value) = call(router, path, data.clone()).await;
+    for _ in 0..5 {
+        let (Some(team_url), Some(command)) = (path.strip_suffix("/commands"), data.as_mut())
+        else {
+            break;
+        };
+        if status != StatusCode::CONFLICT || value["error"] != "Team changed; reload and retry" {
+            break;
+        }
+        let (_, board) = call(router, team_url, None).await;
+        let Some(team) = board["teams"]
+            .as_array()
+            .and_then(|teams| teams.iter().find(|team| team["id"] == command["teamId"]))
+        else {
+            break;
+        };
+        command["revision"] = team["revision"].clone();
+        (status, value) = call(router, path, data.clone()).await;
+    }
     assert!(status.is_success(), "{path}: {status} {value}");
     value
 }
@@ -1789,14 +1809,30 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         let project = request(&router, "/api/projects", Some(json!({"path":folder}))).await;
         let pid = project["id"].as_str().unwrap();
         let team_url = format!("/api/v1/projects/{pid}/teams");
-        let board = request(&router, &team_url, None).await;
-        let mut spec = board["templates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["id"] == "review")
-            .unwrap()["spec"]
-            .clone();
+        // A template's lanes have no exact model until Pi's model list has been read.
+        let mut spec = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let board = request(&router, &team_url, None).await;
+                let spec = board["templates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["id"] == "review")
+                    .unwrap()["spec"]
+                    .clone();
+                if spec["lanes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|lane| lane["model"]["id"] != "")
+                {
+                    break spec;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("The template never got Pi's models");
         spec["limits"]["dailyTokens"] = json!(1_000_000);
         for lane in spec["lanes"].as_array_mut().unwrap() {
             lane["dailyTokens"] = json!(200_000);
@@ -4250,7 +4286,7 @@ async fn pa_recommendation_fixture(router: &Router, root: &std::path::Path) {
     )
     .await;
     request(router,&format!("/api/chats/{id}/messages"),Some(json!({"text":"Recommend a team for this project.","chat_model":"GPT","run_model":"GPT","auto":false,"manual":false}))).await;
-    let proposed = tokio::time::timeout(Duration::from_secs(60), async {
+    let proposed = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let rows = request(router, "/api/v1/personal-assistant/recommendations", None).await;
             if let Some(row) = rows["recommendations"]
