@@ -41,6 +41,15 @@ describe('accounts', () => {
     expect(rows[7]).toHaveTextContent('Connected');
   });
 
+  it('does not call Jira and Confluence missing, or ask to connect Jira where no button does', async () => {
+    const gone = { ...off, available: false };
+    serve((url) => (url === '/api/integrations' ? { ...all, slack: gone, jira: gone, confluence: gone } : undefined));
+    render(<ConnectorsSection />);
+    expect(await screen.findByLabelText('Not available in this build')).toHaveTextContent('Not built in yet: Slack, Gmail. Use them');
+    expect(screen.getByText(/This build cannot show a Jira board yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/Connect Jira above/)).toBeNull();
+  });
+
   it('puts every service this build cannot connect on one line, not a row each (sweep S9)', async () => {
     serve((url) => (url === '/api/integrations' ? { ...all, slack: { ...off, available: false } } : undefined));
     render(<ConnectorsSection />);
@@ -153,6 +162,24 @@ describe('your own connectors and keys', () => {
 
 const issue = (key: string, statusCategory: string, status: string) =>
   ({ key, title: `Fix ${key}`, status, statusCategory, priority: 'High', assignee: 'Elroy', url: `https://x.atlassian.net/browse/${key}` });
+
+describe('a key and the script that uses it', () => {
+  it('says which script uses a key as soon as the script is added', async () => {
+    let used: string[] = [];
+    serve((url, method) => {
+      if (url === '/api/integrations') return all;
+      if (url === '/api/keys') return { keys: [{ name: 'DEMO_TOKEN', usedBy: used }] };
+      if (url === '/api/connectors/scripts') { if (method === 'POST') used = ['demo']; return { scripts: used.map((name) => ({ name, command: '/opt/demo', keys: ['DEMO_TOKEN'] })) }; }
+      return undefined;
+    });
+    render(<ConnectorsSection />);
+    expect(await screen.findByText('Not used by any script')).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'demo');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Command' }), '/opt/demo');
+    await userEvent.click(screen.getByRole('button', { name: 'Add connector' }));
+    expect(await screen.findByText('Used by demo')).toBeInTheDocument();
+  });
+});
 
 describe('the ticket board', () => {
   it('asks for Jira first while Jira is not connected, and reads no board', async () => {

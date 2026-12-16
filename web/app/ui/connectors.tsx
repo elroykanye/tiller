@@ -64,6 +64,9 @@ export function ConnectorsSection() {
   // Known accounts first in the engine's order, then any the engine adds later under its own key.
   const tools = status ? [...NAMES.filter(([t]) => t in status), ...Object.keys(status).filter((t) => !NAMES.some(([k]) => k === t)).map((t) => [t, t] as [string, string])] : [];
   const jira = status?.jira;
+  const [scriptsAt, setScriptsAt] = useState(0);
+  // Jira and Confluence come as a ready connector further down this page, so they are not missing (walk, 17 Dec).
+  const unbuilt = tools.filter(([tool]) => !status![tool].available && tool !== 'jira' && tool !== 'confluence').map(([, name]) => name);
 
   return (
     <div className="c-connectors">
@@ -89,8 +92,8 @@ export function ConnectorsSection() {
           </ul>
         )}
         {/* The services this build cannot connect share one line instead of a row each saying the same thing. */}
-        {status && tools.some(([tool]) => !status[tool].available) && (
-          <p className="c-meta" aria-label="Not available in this build">Not built in yet: {tools.filter(([tool]) => !status[tool].available).map(([, name]) => name).join(', ')}. Use them through MCP servers.</p>
+        {unbuilt.length > 0 && (
+          <p className="c-meta" aria-label="Not available in this build">Not built in yet: {unbuilt.join(', ')}. Use them through MCP servers.</p>
         )}
         {tools.map(([tool, name]) => status?.[tool]?.pending && status[tool].url && (
           <p key={tool} className="c-meta"><a href={status[tool].url!} target="_blank" rel="noreferrer">Continue connecting {name} in your browser</a></p>
@@ -99,14 +102,14 @@ export function ConnectorsSection() {
       </section>
 
       <ReadyConnectors />
-      <ScriptConnectors />
-      <Keys />
-      <TicketBoard connected={!!jira?.connected} />
+      <ScriptConnectors onChange={() => setScriptsAt((n) => n + 1)} />
+      <Keys scriptsAt={scriptsAt} />
+      <TicketBoard connected={!!jira?.connected} unbuilt={jira?.available === false} />
     </div>
   );
 }
 
-function ScriptConnectors() {
+function ScriptConnectors({ onChange }: { onChange: () => void }) {
   const [scripts, setScripts] = useState<Script[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: '', command: '', keys: '' });
@@ -118,11 +121,11 @@ function ScriptConnectors() {
     try {
       const keys = draft.keys.split(/[\s,]+/).filter(Boolean);
       const r = await request<{ scripts: Script[] }>('connectors/scripts', { name: draft.name.trim(), command: draft.command.trim(), keys });
-      setScripts(own(r.scripts)); setDraft({ name: '', command: '', keys: '' }); setProblem(null);
+      setScripts(own(r.scripts)); setDraft({ name: '', command: '', keys: '' }); setProblem(null); onChange();
     } catch (err) { setProblem(message(err)); } finally { setBusy(false); }
   };
   const remove = async (name: string) => {
-    try { await send('DELETE', `connectors/scripts/${encodeURIComponent(name)}`); setScripts((l) => (l ?? []).filter((x) => x.name !== name)); setProblem(null); }
+    try { await send('DELETE', `connectors/scripts/${encodeURIComponent(name)}`); setScripts((l) => (l ?? []).filter((x) => x.name !== name)); setProblem(null); onChange(); }
     catch (err) { setProblem(message(err)); }
   };
   return (
@@ -151,14 +154,15 @@ function ScriptConnectors() {
   );
 }
 
-function Keys() {
+/** `scriptsAt` changes when a script is added or removed, so "Used by" is read again (walk, 17 Dec). */
+function Keys({ scriptsAt }: { scriptsAt: number }) {
   const [keys, setKeys] = useState<StoredKey[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const read = useCallback(() => request<{ keys: StoredKey[] }>('keys').then((r) => { setKeys(r.keys); }, (e: unknown) => setProblem(message(e))), []);
-  useEffect(() => { void read(); }, [read]);
+  useEffect(() => { void read(); }, [read, scriptsAt]);
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -193,7 +197,7 @@ function Keys() {
   );
 }
 
-function TicketBoard({ connected }: { connected: boolean }) {
+function TicketBoard({ connected, unbuilt }: { connected: boolean; unbuilt: boolean }) {
   const [jql, setJql] = useState(DEFAULT_JQL);
   const [board, setBoard] = useState<{ query: string; issues: Issue[]; next: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -209,7 +213,7 @@ function TicketBoard({ connected }: { connected: boolean }) {
   if (!connected) return (
     <section aria-labelledby="c-conn-board-h">
       <Sub id="c-conn-board-h">Ticket board</Sub>
-      <p className="c-meta">Jira is not connected, so there is no board to show. Connect Jira above to see your sprint or ticket board here.</p>
+      <p className="c-meta">{unbuilt ? 'This build cannot show a Jira board yet. Chats and lanes can still read and change Jira tickets through Jira and Confluence above.' : 'Jira is not connected, so there is no board to show. Connect Jira above to see your sprint or ticket board here.'}</p>
     </section>
   );
   const groups = board ? [...CATEGORIES, ...[...new Set(board.issues.map((i) => i.statusCategory ?? 'none'))].filter((k) => !CATEGORIES.some(([c]) => c === k)).map((k) => [k, k === 'none' ? 'No status category' : k] as [string, string])]

@@ -73,7 +73,7 @@ export function ReadyConnectors() {
         <p className="c-meta">{r.about}</p>
         <p className="c-meta">{!script ? 'This Tiller build does not include the connector yet. Keys you save now are used once it does.'
           : script.unavailable ? script.unavailable
-          : missing.length ? `Save ${missing.map((k) => k.label.toLowerCase()).join(', ')} to use it.` : 'Ready. Lanes and chats can use it.'}</p>
+          : missing.length ? `Save the ${missing.map((k) => k.label === 'API token' ? k.label : k.label.toLowerCase()).join(', ').replace(/, ([^,]*)$/, ' and $1')} to use it.` : 'Ready. Lanes and chats can use it.'}</p>
         {r.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void read()} />)}
       </div>;
     })}
