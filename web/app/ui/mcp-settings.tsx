@@ -32,6 +32,10 @@ function receives(ready: ReadyServer): string {
 
 const STATE: Record<string, string> = { connected: 'Connected', failed: 'Failed', unavailable: 'Not available', 'needs-auth': 'Needs sign-in' };
 
+// Runs once when a message or question appears. The end of the page is often the edge of the window, so being beside the
+// button is not enough to be seen (walk, 17 Dec).
+const showIt = (node: HTMLElement | null) => { node?.scrollIntoView?.({ block: 'nearest' }); };
+
 export function McpSettings() {
   const [showHistory, setShowHistory] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -40,7 +44,7 @@ export function McpSettings() {
   // from the form at its end (walk, 17 Dec).
   const [problem, setProblem] = useState<{ at: string; text: string } | null>(null);
   const failed = (at: string) => (e: unknown) => setProblem({ at, text: e instanceof Error ? e.message : String(e) });
-  const problemAt = (at: string) => problem?.at === at && <p className="c-meta" role="alert">{problem.text}</p>;
+  const problemAt = (at: string) => problem?.at === at && <p ref={showIt} className="c-meta" role="alert">{problem.text}</p>;
   const [busy, setBusy] = useState<string | null>(null);
   const [remove, setRemove] = useState<{ name: string; at: string } | null>(null);
   const [logout, setLogout] = useState<string | null>(null);
@@ -137,7 +141,7 @@ export function McpSettings() {
   };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem?.text ?? 'Reading MCP servers…'}</p>;
   // Asked where Remove was pressed, for the same reason as problemAt.
-  const confirmAt = (at: string) => remove?.at === at && <div role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove.name}?</p>
+  const confirmAt = (at: string) => remove?.at === at && <div ref={showIt} role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove.name}?</p>
     <Actions><Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
     <Danger onClick={() => void action(remove.name, 'remove', at)}>Remove server</Danger></Actions></div>;
   // Each server's actions as one group with a gap; adding a server fills from a provider chosen in one select instead
@@ -217,7 +221,7 @@ export function McpSettings() {
         </div>}
       </section>;
     })}
-    {logout && <div role="dialog" aria-modal="true" aria-label="Sign out of MCP server"><p>Sign out of {logout}?</p>
+    {logout && <div ref={showIt} role="dialog" aria-modal="true" aria-label="Sign out of MCP server"><p>Sign out of {logout}?</p>
       <Actions><Button variant="default" type="button" onClick={() => setLogout(null)}>Cancel</Button>
       <Button variant="filled" type="button" onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</Button></Actions></div>}
     <Sub>Add server</Sub>
@@ -228,7 +232,7 @@ export function McpSettings() {
       <Field label="Arguments" hint="One per line."><LongText label="Arguments, one per line" value={args} onChange={setArgs} /></Field>
       <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings, and no other variables. If it needs a key or a proxy address, set it up in Pi and turn it on under From Pi."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
     </>}
-    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
     {problemAt('new')}
+    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
   </section>;
 }

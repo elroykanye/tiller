@@ -198,6 +198,8 @@ it('shows why a server was not added beside the Add server button, and keeps wha
     if (path === 'connectors' && body) throw new Error('Pin the package for npx.');
     return answer(path, body);
   });
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
   render(<McpSettings />);
   await screen.findByRole('region', { name: 'MCP servers' });
   fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'loose' } });
@@ -206,7 +208,8 @@ it('shows why a server was not added beside the Add server button, and keeps wha
   fireEvent.click(button);
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('Pin the package for npx.');
-  expect(after(alert, button)).toBe(true);
+  expect(after(alert, screen.getByRole('textbox', { name: 'Server URL' })) && after(button, alert)).toBe(true);
+  expect(scrolled.mock.contexts).toContain(alert);
   expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('loose');
 });
 
