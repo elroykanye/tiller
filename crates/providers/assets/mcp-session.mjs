@@ -10,7 +10,7 @@ const { sdk, credentials, root, useAccount } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
 const { createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
 const { servers: saved, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
-const { servers, secrets: secretValues, unavailable } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
+const { servers, secrets: secretValues, unavailable, keyless } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
 export { unavailable };
 const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
 const revocable = new Set(saved.filter(({config}) => config.type === "pi" && config.scope === "project").map(server => server.name));
@@ -19,6 +19,8 @@ delete process.env.TILLER_MCP_OPERATION;
 const approve = approver(directory, revocable);
 
 export default function configure(pi) {
+  if (keyless.length) pi.on("session_start", (_event, ctx) => ctx.ui.notify(
+    `Not available in this terminal session: ${keyless.join(", ")}. ${keyless.length === 1 ? "It needs" : "They need"} a saved key, which only the Tiller window can use. Open this chat in Tiller to use ${keyless.length === 1 ? "it" : "them"}.`, "warning"));
   const identities = new Map();
   createMcpExtension({
     credentials: trackOAuthCredentials(credentials, secretValues),

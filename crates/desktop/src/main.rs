@@ -302,7 +302,8 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     let mcp = connector.as_ref().map(|dir| tiller_providers::McpSession {
         home: store.root(),
         operation: dir.path(),
-        // Saved keys are handed over by the running app only, so a server that needs one is left out of a terminal session.
+        // Only the running app hands over saved keys. With no handoff, mcp-discovery.mjs leaves out just the servers that
+        // need one, and mcp-session.mjs names them in the terminal when the session starts.
         key_socket: None,
         key_nonce: None,
         pi_root: Some(cwd.as_path()),

@@ -65,8 +65,12 @@ const take = name => { const value = process.env[name]; delete process.env[name]
 export async function prepareServers({sdk, root, servers, project, useAccount, sandboxStdio}) {
   const cwd = take('TILLER_PI_PROJECT_ROOT'), trusted = take('TILLER_PI_PROJECT_TRUST') === 'allow';
   const socket = take('TILLER_MCP_KEY_SOCKET'), nonce = take('TILLER_MCP_KEY_NONCE');
-  const refs = servers.some(({config}) => Object.keys(config.headerKeyRefs ?? {}).length || Object.keys(config.envKeyRefs ?? {}).length);
-  const keys = refs ? await readKeyBundle(socket, nonce) : {};
+  const needsKey = ({config}) => Object.keys(config.headerKeyRefs ?? {}).length || Object.keys(config.envKeyRefs ?? {}).length;
+  // Only the running app hands over saved keys. A terminal session gets no handoff at all, so the servers that need one
+  // are left out by name there. A handoff that was promised and fails still stops the start.
+  const handoff = socket !== undefined || nonce !== undefined;
+  const keyless = handoff ? [] : servers.filter(needsKey).map(({name}) => name);
+  const keys = handoff && servers.some(needsKey) ? await readKeyBundle(socket, nonce) : {};
   const secrets = Object.entries(keys).map(([name, value]) => ({name, value}));
   let pi;
   const openPi = async () => {
@@ -78,6 +82,7 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
   };
   const ready = [], unavailable = [];
   for (const server of servers) {
+    if (keyless.includes(server.name)) { unavailable.push(server.name); continue; }
     try {
       let config = server.config;
       if (config.type === 'pi') {
@@ -93,7 +98,7 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
     } catch { unavailable.push(server.name); }
   }
   for (const name of Object.keys(keys)) delete keys[name];
-  return {servers:ready, secrets, unavailable};
+  return {servers:ready, secrets, unavailable, keyless};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
