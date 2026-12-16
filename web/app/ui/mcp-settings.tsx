@@ -141,7 +141,7 @@ export function McpSettings() {
   };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem?.text ?? 'Reading MCP servers…'}</p>;
   // Asked where Remove was pressed, for the same reason as problemAt.
-  const confirmAt = (at: string) => remove?.at === at && <div ref={showIt} role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove.name}?</p>
+  const confirmAt = (at: string) => remove?.at === at && <div ref={showIt} role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove the server {remove.name}?</p>
     <Actions><Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
     <Danger onClick={() => void action(remove.name, 'remove', at)}>Remove server</Danger></Actions></div>;
   // Each server's actions as one group with a gap; adding a server fills from a provider chosen in one select instead
