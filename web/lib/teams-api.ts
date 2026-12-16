@@ -6,7 +6,7 @@ export type Authority = 'manager' | 'ask' | 'never';
 export type Rule = 'routine' | 'next' | 'move' | 'cmd' | 'pr' | 'merge' | 'live' | 'msg' | 'product' | 'ticket' | 'secret';
 export type Rules = Record<Rule, Authority>;
 export type Job = 'hourly' | 'idle' | 'morning' | 'handover';
-export type Source = { kind: 'jira'; query: string } | { kind: 'goal'; text: string } | { kind: 'picked'; taskIds: Id[] };
+export type Source = { kind: 'conversation' } | { kind: 'jira'; query: string } | { kind: 'goal'; text: string } | { kind: 'picked'; taskIds: Id[] };
 export interface Limits {
   /** No longer a limit (373ee7c: lanes all run at once); the engine still accepts and stores it. */
   slots?: number;
@@ -36,7 +36,12 @@ export interface TeamSpec {
   lanes: LaneSpec[];
 }
 /** builtin marks the engine's own starters; a template a user saved has none. */
-export interface Template { id: Id; name: string; builtin?: boolean; spec: TeamSpec }
+export interface Template { id: Id; name: string; builtin?: boolean; spec: TemplateSpec }
+/** A team spec whose token budgets may be unset: the engine's starters never carry one (templates.rs), so the user picks it. */
+export type TemplateSpec = Omit<TeamSpec, 'limits' | 'lanes'> & {
+  limits: Omit<Limits, 'dailyTokens'> & { dailyTokens?: number };
+  lanes: (Omit<LaneSpec, 'dailyTokens'> & { dailyTokens?: number })[];
+};
 export interface Session {
   projectId?: Id; id: Id; model: Model; cwd: string; status: 'starting' | 'idle' | 'working' | 'stopping' | 'stopped' | 'interrupted';
   entryId: Id | null; lastError: string | null;

@@ -166,7 +166,8 @@ export type ChatRoutes = {
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
   onAnswer?: (taskId: string, cardId: string, answer: string) => Done;
   /** One team command; null team for create. The owner sends them in order, each against the latest revision. */
-  onTeamCommand?: (teamId: string | null, command: Command) => Done;
+  /** Resolves to the team the engine acted on, so a new team can be shown. */
+  onTeamCommand?: (teamId: string | null, command: Command) => void | Promise<string | void>;
   /** Answers a pending edit from the board card, with the chat card's answers. */
   onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
   /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
@@ -187,7 +188,7 @@ export type TeamData = { teams: Team[]; templates: Template[]; models: Model[]; 
   /** Pi's display name per "provider/id" (live-teams.ts); an id with none shows as itself. */
   modelNames?: Record<string, string> };
 
-const quiet = (d: Done) => { void Promise.resolve(d).catch(() => {}); };
+const quiet = (d: void | Promise<unknown>) => { void Promise.resolve(d).catch(() => {}); };
 
 const NO_CONVERSATIONS: Record<string, Conversation> = {};
 const NO_CHANGES: Record<string, TaskChanges> = {};
@@ -364,7 +365,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
   // The promise goes back to the caller (the channel keeps its draft on a rejection); it is marked handled here so a
   // caller that does not wait for it never leaves an unhandled rejection.
-  const sendTeam = (id: string | null) => (command: Command): Promise<void> | void => {
+  const sendTeam = (id: string | null) => (command: Command): Promise<string | void> | void => {
     if (!routes.onTeamCommand) { setLocalNotice('Sample data: nothing was sent.'); return; }
     setLocalNotice(null);
     const sent = Promise.resolve(routes.onTeamCommand(id, command));
@@ -1197,7 +1198,10 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
         <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
           templates={team.templates} models={team.models} modelsProblem={team.modelsProblem} onClose={() => setOverlay(null)}
-          dispatch={sendTeam(overlay === 'newteam' ? null : shownTeam?.id ?? null)} />
+          dispatch={overlay === 'newteam' ? async (command) => {
+            const made = await sendTeam(null)(command);
+            if (made) { setTeamId(made); setLaneId(null); }
+          } : sendTeam(shownTeam?.id ?? null)} />
       )}
 
       {overlay === 'addproject' && projects && (

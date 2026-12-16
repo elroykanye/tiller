@@ -737,6 +737,25 @@ pub(super) async fn command(
                 .map_err(|reason| error(StatusCode::CONFLICT, reason))?;
         }
     }
+    // A manager cannot start in a folder that is gone, so the team is refused here with the reason, not created idle.
+    if request.command["kind"] == "create" {
+        access(&app, &project).await?;
+        let root = app
+            .data
+            .lock()
+            .await
+            .projects
+            .iter()
+            .find(|item| item.id == project)
+            .map(|item| item.root.clone())
+            .unwrap_or_default();
+        validate_open_project(&app, FsPath::new(&root)).map_err(|_| {
+            error(
+                StatusCode::CONFLICT,
+                format!("This project's folder, {root}, is missing or cannot be opened. Add the project again from where it is now."),
+            )
+        })?;
+    }
     if (request.command["kind"] == "create" && request.command.get("chatSession").is_some())
         || (request.command["kind"] == "add_lane"
             && request.command.get("managerSession").is_some())
@@ -4767,6 +4786,59 @@ mod manager_defect_tests {
                 .iter()
                 .any(|item| item["id"] == "review")
         );
+    }
+
+    #[tokio::test]
+    async fn every_built_in_starter_creates_a_team_once_it_has_a_budget_and_models() {
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = |id: &str, root: &FsPath| {
+            serde_json::from_value(json!({"id":id,"name":id,"root":root})).unwrap()
+        };
+        app.data.lock().await.projects.extend([
+            project("here", &folder.path().canonicalize().unwrap()),
+            project("gone", FsPath::new("/nonexistent/tiller-project")),
+        ]);
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let Json(mut board) = read(app, "here", |store| store.snapshot("here"))
+            .await
+            .unwrap();
+        resolve_starter_models(
+            &mut board,
+            &json!({"default_gpt":"a-gpt","default_claude":"a-claude"}),
+        );
+        let send = |project: &str, request: &str, spec: Value| {
+            command(
+                State(app.clone()),
+                Path(project.to_owned()),
+                headers.clone(),
+                Json(serde_json::from_value(json!({"requestId":request,"teamId":null,"revision":null,"command":{"kind":"create","spec":spec}})).unwrap()),
+            )
+        };
+        let starters = board["templates"].as_array().unwrap().clone();
+        assert_eq!(starters.len(), 3);
+        for (n, starter) in starters.iter().enumerate() {
+            let mut spec = starter["spec"].clone();
+            assert!(send("here", &format!("unset-{n}"), spec.clone()).await.is_err());
+            spec["limits"]["dailyTokens"] = json!(1_000_000);
+            let Json(receipt) = send("here", &format!("create-{n}"), spec.clone())
+                .await
+                .unwrap_or_else(|(_, Json(e))| panic!("{}: {e}", starter["name"]));
+            assert!(receipt["teamId"].is_string());
+            // A team whose folder is gone could never start its manager, so it is refused instead of created.
+            let (status, Json(problem)) = send("gone", &format!("gone-{n}"), spec)
+                .await
+                .unwrap_err();
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert!(problem["error"].as_str().unwrap().contains("/nonexistent/tiller-project, is missing"));
+        }
+        let Json(gone) = read(app, "gone", |store| store.snapshot("gone"))
+            .await
+            .unwrap();
+        assert_eq!(gone["teams"], json!([]));
     }
 
     #[tokio::test]

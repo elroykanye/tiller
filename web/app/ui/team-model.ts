@@ -172,7 +172,8 @@ export const envLabel = (l: Pick<LaneSpec, 'environment' | 'dockerImage'>): stri
   ENVS.find((e) => e.id === l.environment)?.label ?? l.environment;
 export const modeLabel = (m: LaneSpec['mode']): string => MODES.find((x) => x.id === m)?.label ?? m;
 export function sourceLabel(s: Source): string {
-  return s.kind === 'jira' ? 'reads Jira' : s.kind === 'goal' ? 'works from your goal' : 'your picked tasks';
+  return s.kind === 'jira' ? 'reads Jira' : s.kind === 'goal' ? 'works from your goal'
+    : s.kind === 'conversation' ? 'works from your chat' : 'your picked tasks';
 }
 
 export function budgetText(b: Budget, label?: string): string {

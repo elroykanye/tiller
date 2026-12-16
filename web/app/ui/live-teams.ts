@@ -174,7 +174,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         try {
           const receipt = await client.command(project, { requestId: newRequestId(), teamId, revision: revision === -Infinity ? null : revision, command: cmd });
           if (receipt?.teamId) revisions.current[receipt.teamId] = receipt.revision;
-          return;
+          return receipt?.teamId;
         } catch (err) {
           const moved = err instanceof Error && /^Team changed/.test(err.message);
           if (!moved || !teamId || !RESENT_ON_MOVE.has(cmd.kind) || attempt >= 4) throw err;
@@ -188,7 +188,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     queue.current = run;
     return run;
   };
-  const command = (team: Team, cmd: Command) => sendOne(team.id, cmd);
+  const command = async (team: Team, cmd: Command): Promise<void> => { await sendOne(team.id, cmd); };
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
   // action, so a later successful read does not wipe it from the status line.
   const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), (err: unknown) => {

@@ -1,8 +1,8 @@
 // New team and Team settings (prototype.html: newTeam, saveTeam, authTable, deleteTeam). The sheet collects a TeamSpec and
 // submits `create`; in settings it submits only what changed (configure, remove_lane, add_lane, edit_lane). Templates
 // come from the engine snapshot, its own starters marked built in; Start empty is offered once, so nothing here is sample data.
-import { useEffect, useState } from 'react';
-import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template } from '../../lib/teams-api';
+import { useEffect, useRef, useState } from 'react';
+import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template, TemplateSpec } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
 import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, providerName, setAuth, type Dispatch } from './team-model';
@@ -36,6 +36,8 @@ interface WState {
 const STEPS = ['Start from', 'Manager', 'Lanes', 'Who decides', 'Limits'];
 const BUDGETS = [500_000, 1_000_000, 2_000_000, 5_000_000];
 const mkey = (m: ModelChoice) => ('strategy' in m ? 'opposite' : `${m.provider}/${m.id}`);
+/** The engine leaves a starter's model id blank when it cannot name one; a blank is never a choice. */
+const blank = (m: ModelChoice) => 'provider' in m && !m.id;
 const tokens = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1000}k`);
 const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
@@ -50,12 +52,12 @@ const laneSpec = (l: WLane): LaneSpec => ({
   mode: l.mode, dailyTokens: l.dailyTokens, deadline: l.deadline, showStatus: l.showStatus,
 });
 
-function fromSpec(spec: TeamSpec): Partial<WState> {
+function fromSpec(spec: TemplateSpec): Partial<WState> {
   return {
     name: spec.name, managerModel: spec.managerModel, source: spec.source.kind,
     query: spec.source.kind === 'jira' ? spec.source.query : '', goal: spec.source.kind === 'goal' ? spec.source.text : '',
     picked: spec.source.kind === 'picked' ? spec.source.taskIds : [], jobs: [...spec.jobs], rules: { ...spec.rules },
-    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens,
+    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null, dailyTokens: l.dailyTokens ?? 0 })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens ?? 0,
     exhaustion: spec.limits.exhaustion, smallerModels: { ...spec.limits.smallerModels }, timezone: spec.limits.timezone,
   };
 }
@@ -80,11 +82,14 @@ export function TeamWizard(props: TeamWizardProps) {
   const edit = mode === 'edit' && !!team;
   const [w, setW] = useState<WState>(() => initial(props));
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Lanes this sheet already added, so a retry after a later refusal does not add them again.
+  const added = useRef(new Set<string>());
   const [confirmDelete, setConfirmDelete] = useState(false);
   const up = (patch: Partial<WState>) => setW((x) => ({ ...x, ...patch }));
   // The models load after the sheet can open: until one is chosen, the manager takes the first that arrives.
   const firstModel = props.models[0];
-  useEffect(() => { if (firstModel) setW((x) => (x.managerModel ? x : { ...x, managerModel: firstModel })); }, [firstModel]);
+  useEffect(() => { if (firstModel) setW((x) => (x.managerModel && !blank(x.managerModel) ? x : { ...x, managerModel: firstModel })); }, [firstModel, w.managerModel]);
   const upLane = (n: number, patch: Partial<WLane>) => setW((x) => ({ ...x, lanes: x.lanes.map((l, i) => (i === n ? { ...l, ...patch } : l)) }));
   const go = (step: number) => { setError(null); up({ step }); };
   const ask = Object.values(w.rules).filter((v) => v === 'ask').length;
@@ -92,7 +97,8 @@ export function TeamWizard(props: TeamWizardProps) {
     .flatMap((l) => ('provider' in l.model ? [l.model.provider] : [])))];
 
   const source = (): Source => w.source === 'jira' ? { kind: 'jira', query: w.query }
-    : w.source === 'goal' ? { kind: 'goal', text: w.goal } : { kind: 'picked', taskIds: w.picked };
+    : w.source === 'goal' ? { kind: 'goal', text: w.goal }
+    : w.source === 'conversation' ? { kind: 'conversation' } : { kind: 'picked', taskIds: w.picked };
   const limits = () => ({
     // Every lane runs at once (spec: no slot limits); an existing team keeps its stored value so a save changes nothing else.
     ...(edit && w.slots !== undefined ? { slots: w.slots } : {}), dailyTokens: w.dailyTokens, exhaustion: w.exhaustion,
@@ -100,8 +106,23 @@ export function TeamWizard(props: TeamWizardProps) {
     timezone: w.timezone,
   });
 
-  const check = (): boolean => {
-    if (!w.managerModel) { setError(modelsProblem ?? 'Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
+  /** Sends the commands in order and closes only once the engine took them all; a refusal stays here, with its reason. */
+  const submit = async (commands: Command[]) => {
+    setError(null); setBusy(true);
+    try {
+      for (const c of commands) {
+        await dispatch(c);
+        if (c.kind === 'add_lane') added.current.add(c.spec.name);
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally { setBusy(false); }
+  };
+
+  // The budget is asked for on the page you are on when it has the picker: the first page of a starter without one, or Limits.
+  const check = (budgetStep = 4): boolean => {
+    if (!w.managerModel || blank(w.managerModel)) { setError(modelsProblem ?? 'Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
     const names = w.lanes.map((l) => l.name.trim());
     const low = names.map((n) => n.toLowerCase());
     const dup = names.find((n, i) => !n || low.indexOf(n.toLowerCase()) !== i || n.toLowerCase() === 'manager');
@@ -109,7 +130,9 @@ export function TeamWizard(props: TeamWizardProps) {
       setError(dup ? `Lane names must be unique: “${dup}” is used twice, or is reserved.` : 'Lane names must be unique: one lane has no name.');
       up({ step: 2 }); return false;
     }
-    if (!w.dailyTokens) { setError('Choose a daily token budget for the team.'); up({ step: 4 }); return false; }
+    const unnamed = w.lanes.filter((l) => blank(l.model)).map((l) => l.name);
+    if (unnamed.length) { setError(`Pick a model for ${unnamed.join(', ')}.`); up({ step: 2 }); return false; }
+    if (!w.dailyTokens) { setError('Choose a daily token budget for the team.'); up({ step: budgetStep }); return false; }
     if (w.exhaustion === 'smaller') {
       const missing = providersInUse.filter((p) => !w.smallerModels[p]);
       if (missing.length) { setError(`Pick the smaller model for ${missing.join(', ')}.`); up({ step: 4 }); return false; }
@@ -119,7 +142,8 @@ export function TeamWizard(props: TeamWizardProps) {
 
   const spec = (): TeamSpec => ({
     name: w.name.trim() || 'New team', managerModel: w.managerModel!, source: source(), jobs: w.jobs, rules: w.rules,
-    limits: limits(), lanes: w.lanes.map(laneSpec),
+    // A lane with no limit of its own gets the team's, as the engine does (inherit_lane_budgets).
+    limits: limits(), lanes: w.lanes.map((l) => ({ ...laneSpec(l), dailyTokens: l.dailyTokens || w.dailyTokens })),
   });
 
   const start = (next: TeamSpec) => {
@@ -128,11 +152,19 @@ export function TeamWizard(props: TeamWizardProps) {
       setError(modelsProblem);
       return;
     }
-    dispatch({ kind: 'create', spec: next });
-    onClose();
+    void submit([{ kind: 'create', spec: next }]);
   };
 
   const picked = templates.find((t) => t.id === w.tpl && t.spec.lanes.length > 0) ?? null;
+
+  // A complete saved template is sent exactly as saved; a starter without a budget takes the one picked beside it.
+  const complete = (t: TemplateSpec): t is TeamSpec => !!t.limits.dailyTokens && t.lanes.every((l) => !!l.dailyTokens)
+    && ![t.managerModel, ...t.lanes.map((l) => l.model)].some(blank);
+  const startNow = () => {
+    if (!picked) return;
+    if (complete(picked.spec)) start(picked.spec);
+    else if (check(0)) start(spec());
+  };
 
   const create = () => {
     if (check()) start(spec());
@@ -140,7 +172,9 @@ export function TeamWizard(props: TeamWizardProps) {
 
   const save = () => {
     if (!team || !check()) return;
-    const gone = team.lanes.filter((l) => !w.lanes.some((x) => x.id === l.id));
+    const lanes = w.lanes.map((l) => (l.id || !added.current.has(l.name.trim()) ? l
+      : { ...l, id: team.lanes.find((x) => x.name === l.name.trim())?.id }));
+    const gone = team.lanes.filter((l) => !lanes.some((x) => x.id === l.id));
     const blocked = gone.filter((l) => l.taskId || l.mailSlot || openInbox(team).some((i) => i.laneId === l.id)
       || team.tasks.some((t) => t.laneId === l.id && t.state === 'running'));
     if (blocked.length) {
@@ -152,15 +186,14 @@ export function TeamWizard(props: TeamWizardProps) {
     const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) => !same(v, (team as unknown as Record<string, unknown>)[k])));
     if (Object.keys(changes).length) out.push({ kind: 'configure', changes });
     for (const l of gone) out.push({ kind: 'remove_lane', laneId: l.id });
-    for (const l of w.lanes.filter((x) => !x.id)) out.push({ kind: 'add_lane', spec: laneSpec(l) });
-    for (const l of w.lanes.filter((x) => x.id)) {
+    for (const l of lanes.filter((x) => !x.id)) out.push({ kind: 'add_lane', spec: laneSpec(l) });
+    for (const l of lanes.filter((x) => x.id)) {
       const old = team.lanes.find((x) => x.id === l.id)!;
       const now = laneSpec(l);
       const diff = Object.fromEntries(LANE_FIELDS.filter((f) => !same(now[f], old[f])).map((f) => [f, now[f]])) as Partial<LaneSpec>;
       if (Object.keys(diff).length) out.push({ kind: 'edit_lane', laneId: l.id!, changes: diff });
     }
-    out.forEach(dispatch);
-    onClose();
+    void submit(out);
   };
 
   const addLane = () => setW((x) => {
@@ -174,9 +207,9 @@ export function TeamWizard(props: TeamWizardProps) {
 
   const modelSelect = (value: ModelChoice, onChange: (m: ModelChoice) => void, label: string, opposite: boolean) => {
     const opts = [...models];
-    if ('provider' in value && !opts.some((m) => mkey(m) === mkey(value))) opts.unshift(value);
+    if ('provider' in value && !blank(value) && !opts.some((m) => mkey(m) === mkey(value))) opts.unshift(value);
     return (
-      <WzPick label={label} value={mkey(value)}
+      <WzPick label={label} value={blank(value) ? null : mkey(value)} placeholder="Pick a model"
         data={[...opts.map((m) => ({ value: mkey(m), label: modelLabel(m) })), ...(opposite ? [{ value: 'opposite', label: 'Opposite vendor' }] : [])]}
         onPick={(v) => onChange(v === 'opposite' ? { strategy: 'opposite_vendor' } : opts.find((m) => mkey(m) === v)!)} />
     );
@@ -205,6 +238,13 @@ export function TeamWizard(props: TeamWizardProps) {
     </>
   );
 
+  const budgetPick = () => (
+    <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
+      <WzPick label="Daily token budget" value={w.dailyTokens ? String(w.dailyTokens) : null} placeholder="Choose a budget"
+        data={(BUDGETS.includes(w.dailyTokens) || !w.dailyTokens ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => ({ value: String(c), label: `${tokens(c)} tokens` }))}
+        onPick={(v) => up({ dailyTokens: Number(v) })} /></div>
+  );
+
   const body = () => {
     switch (w.step) {
       case 0: return (<>
@@ -213,7 +253,8 @@ export function TeamWizard(props: TeamWizardProps) {
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
-              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: x.dailyTokens, tpl: t.id })); }}>
+              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: x.dailyTokens,
+                ...(t.builtin ? { timezone: x.timezone } : {}), tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
             </button>
@@ -223,6 +264,7 @@ export function TeamWizard(props: TeamWizardProps) {
             <span className="c-pills"><span data-manager="true">Manager</span></span>
           </button>
         </div>
+        {picked && !picked.spec.limits.dailyTokens && <div style={{ marginTop: 16 }}>{budgetPick()}</div>}
       </>);
       case 1: return (<>
         <h3>Manager</h3><p>The manager plans, hands out work, answers lanes and comes to you for what you keep.</p>
@@ -235,7 +277,7 @@ export function TeamWizard(props: TeamWizardProps) {
           {(modelsProblem || !w.managerModel) && <div className="c-lnote" role="note">{modelsProblem ?? 'No models are available until a provider is signed in.'}</div>}</div>
         <div className="c-fld"><div className="c-label">Where the work comes from</div>
           <div className="c-opts" role="radiogroup" aria-label="Where the work comes from">
-            {([['jira', 'A Jira query'], ['goal', 'A goal in words'], ['picked', 'Tasks I pick']] as const).map(([k, l]) => (
+            {([['conversation', 'What I tell it in chat'], ['jira', 'A Jira query'], ['goal', 'A goal in words'], ['picked', 'Tasks I pick']] as const).map(([k, l]) => (
               <button key={k} type="button" role="radio" className="c-opt" aria-checked={w.source === k} onClick={() => up({ source: k })}>{l}</button>
             ))}
           </div></div>
@@ -275,10 +317,7 @@ export function TeamWizard(props: TeamWizardProps) {
       case 3: return (<><h3>Who decides</h3><p>For each kind of action: the manager decides, it asks you, or nobody may do it.</p>{authTable()}</>);
       default: return (<>
         <h3>Limits</h3>
-        <div className="c-fld"><div className="c-label">Daily token budget for the team</div>
-          <WzPick label="Daily token budget" value={w.dailyTokens ? String(w.dailyTokens) : null} placeholder="Choose a budget"
-            data={(BUDGETS.includes(w.dailyTokens) || !w.dailyTokens ? BUDGETS : [...BUDGETS, w.dailyTokens].sort((a, b) => a - b)).map((c) => ({ value: String(c), label: `${tokens(c)} tokens` }))}
-            onPick={(v) => up({ dailyTokens: Number(v) })} /></div>
+        {budgetPick()}
         <div className="c-fld"><div className="c-label">When the budget runs out</div>
           <div className="c-opts" role="radiogroup" aria-label="When the budget runs out">
             {([['pause', 'Pause lanes and ask me'], ['smaller', 'Move lanes to a smaller model, and say so']] as const).map(([k, l]) => (
@@ -336,14 +375,14 @@ export function TeamWizard(props: TeamWizardProps) {
           {/* Sweep B18: Team settings moves between pages with the step list, so its only footer action is Save changes.
               B19: New team has one Start now, here, for the picked template, beside Next to change it first. */}
           {!edit && w.step > first && <Button variant="default" type="button" onClick={() => go(w.step - 1)}>Back</Button>}
-          {!edit && w.step === 0 && picked && <Button variant="default" type="button" leftSection={<Icon name="play" />} onClick={() => start(picked.spec)}>Start now</Button>}
+          {!edit && w.step === 0 && picked && <Button variant="default" type="button" leftSection={<Icon name="play" />} disabled={busy} onClick={startNow}>Start now</Button>}
           {!edit && w.step < 4 && <Button variant="filled" type="button" onClick={() => go(w.step + 1)}>Next</Button>}
-          {(w.step === 4 || edit) && <Button variant="filled" type="button" onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
+          {(w.step === 4 || edit) && <Button variant="filled" type="button" disabled={busy} onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
         </div>
       </div>
       {confirmDelete && team && (
         <ConfirmSheet title={`Delete ${team.name}?`} onClose={() => setConfirmDelete(false)}
-          actions={[{ label: 'Delete team', primary: true, onClick: () => { dispatch({ kind: 'delete_team' }); onClose(); } }]}>
+          actions={[{ label: 'Delete team', primary: true, onClick: () => void submit([{ kind: 'delete_team' }]) }]}>
           The manager and its {team.lanes.length} lane sessions end{running ? `, and ${running} running task${running === 1 ? ' is' : 's are'} stopped` : ''}. Tasks, branches and worktrees stay in the sidebar as ordinary tasks.
         </ConfirmSheet>
       )}

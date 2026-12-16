@@ -301,6 +301,24 @@ describe('adding a task to a team (Ctrl K)', () => {
   });
 });
 
+describe('a new team', () => {
+  it('is the one the board shows once the engine has created it', async () => {
+    const user = userEvent.setup();
+    const made = { ...structuredClone(teams.teams[0]), id: 'team-new', name: 'Fresh team' };
+    const own = { id: 'own', name: 'My start', spec: { ...made, lanes: [] as never[] } };
+    const withLane = { ...own, spec: { ...own.spec, lanes: [teams.teams[0].lanes[0]] } };
+    const props = { workspace: sampleWorkspace, routes: { onTeamCommand: vi.fn().mockResolvedValue('team-new') } };
+    const { rerender } = render(<CalmFrame {...props} team={{ ...teams, models: [made.managerModel], templates: [withLane as never] }} />);
+    await user.click(screen.getByRole('button', { name: /^Board/ }));
+    await user.click(screen.getAllByRole('button', { name: 'New team' })[0]);
+    await user.click(screen.getByRole('radio', { name: /My start/ }));
+    await user.click(screen.getByRole('button', { name: 'Start now' }));
+    rerender(<CalmFrame {...props} team={{ ...teams, teams: [...teams.teams, made], templates: [] }} />);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Team' })).toHaveDisplayValue('Fresh team'));
+    expect(screen.queryByRole('dialog', { name: 'New team' })).not.toBeInTheDocument();
+  });
+});
+
 describe('no dead buttons', () => {
   it.each([
     ['sample data', { workspace: sampleWorkspace }],

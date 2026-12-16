@@ -275,6 +275,112 @@ describe('Start from (audit #1 and #17)', () => {
   });
 });
 
+// 16 Dec: "create team DOES NOT WORK". The engine's starters carry no token budget (templates.rs) and their work comes
+// from the conversation; the fixtures above gave them both, so Start now passed here and was refused by the engine.
+describe('a built-in starter exactly as the engine sends it', () => {
+  const noBudget = (id: string, name: string, gpt = 'gpt-6', claude = 'claude-opus'): Template => ({ id, name, builtin: true, spec: {
+    name, managerModel: { provider: 'openai-codex', id: gpt }, source: { kind: 'conversation' }, jobs: ['idle', 'handover'], rules: team().rules,
+    limits: { exhaustion: 'pause', smallerModels: {}, timezone: 'UTC' },
+    lanes: [
+      { name: 'Lane A', scope: '', model: { provider: 'openai-codex', id: gpt }, environment: 'worktree', mode: 'ask_edits', deadline: null, showStatus: true },
+      { name: 'Lane B', scope: '', model: { provider: 'claude-code-cli', id: claude }, environment: 'worktree', mode: 'ask_edits', deadline: null, showStatus: true },
+    ] } });
+  const signedIn = [{ provider: 'openai-codex', id: 'gpt-6' }, { provider: 'claude-code-cli', id: 'claude-opus' }];
+  const pick = () => userEvent.click(screen.getByRole('radio', { name: /Manager and two lanes/ }));
+  const startNow = () => userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+  const created = (p: TeamWizardProps) => (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
+
+  it('Start now asks for the missing budget on the same page, then creates the team with it', async () => {
+    const p = setup({ templates: [noBudget('two', 'Manager and two lanes')], models: signedIn });
+    await pick();
+    await startNow();
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a daily token budget for the team.');
+    await choose('Daily token budget', '1M tokens');
+    await startNow();
+    expect(created(p)).toMatchObject({ source: { kind: 'conversation' }, managerModel: signedIn[0],
+      limits: { dailyTokens: 1_000_000, timezone: 'Africa/Lagos' } });
+    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([1_000_000, 1_000_000]);
+    expect(p.onClose).toHaveBeenCalled();
+  });
+
+  it('walking all the steps keeps the starter’s own source of work', async () => {
+    const p = setup({ templates: [noBudget('two', 'Manager and two lanes')], models: signedIn });
+    await pick();
+    await next();
+    expect(screen.getByRole('radio', { name: 'What I tell it in chat' })).toHaveAttribute('aria-checked', 'true');
+    for (let i = 0; i < 3; i++) await next();
+    await choose('Daily token budget', '1M tokens');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(created(p).source).toEqual({ kind: 'conversation' });
+    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([1_000_000, 1_000_000]);
+  });
+
+  it('a lane whose model the engine could not name is asked for, not sent blank', async () => {
+    const p = setup({ templates: [noBudget('two', 'Manager and two lanes', 'gpt-6', '')], models: [signedIn[0]] });
+    await pick();
+    await choose('Daily token budget', '1M tokens');
+    await startNow();
+    expect(p.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick a model for Lane B.');
+    expect(screen.getByRole('heading', { name: 'Lanes' })).toBeTruthy();
+  });
+});
+
+describe('when the engine refuses', () => {
+  const refuse = () => vi.fn().mockRejectedValue(new Error('The working folder changed or cannot be opened.'));
+
+  it('New team stays open with what you entered and says why', async () => {
+    const p = setup({ dispatch: refuse() });
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The working folder changed or cannot be opened.');
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('radio', { name: /My lanes/ })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('cannot be sent twice while the engine is answering', async () => {
+    let answer = () => {};
+    const p = setup({ dispatch: vi.fn(() => new Promise<void>((r) => { answer = r; })) });
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Start now' })).toBeDisabled();
+    answer();
+    await vi.waitFor(() => expect(p.onClose).toHaveBeenCalled());
+    expect(p.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('Team settings stops at the first refused change and stays open', async () => {
+    const p = setup({ mode: 'edit', team: team(), dispatch: refuse() });
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Data' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The working folder changed');
+    expect(p.dispatch).toHaveBeenCalledTimes(1);
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it('a retry after a later change failed does not add the same lane again', async () => {
+    const t = team();
+    const dispatch = vi.fn((c: Command) => (c.kind === 'edit_lane' ? Promise.reject(new Error('Team changed')) : Promise.resolve()));
+    const props: TeamWizardProps = { mode: 'edit', team: t, templates: [], models, dispatch, onClose: vi.fn() };
+    const { rerender } = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
+    await choose('Permissions', 'Edit auto', 0);
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByRole('alert');
+    const added = { ...structuredClone(t.lanes[0]), ...(dispatch.mock.calls[0][0] as Extract<Command, { kind: 'add_lane' }>).spec, id: 'ln-new', taskId: null };
+    rerender(<TeamWizard {...props} team={{ ...t, lanes: [...t.lanes, added] }} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(3));
+    expect(dispatch.mock.calls.map(([c]) => c.kind)).toEqual(['add_lane', 'edit_lane', 'edit_lane']);
+  });
+});
+
 describe('sweep B18 and B19', () => {
   it('New team shows no lane count before a start is chosen, and says what Start now does', async () => {
     setup();
