@@ -302,6 +302,11 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     let mcp = connector.as_ref().map(|dir| tiller_providers::McpSession {
         home: store.root(),
         operation: dir.path(),
+        // Saved keys are handed over by the running app only, so a server that needs one is left out of a terminal session.
+        key_socket: None,
+        key_nonce: None,
+        pi_root: Some(cwd.as_path()),
+        pi_trusted: engine.project_trust(&cwd) == tiller_providers::ProjectTrust::Allow,
     });
     let command = runtime.block_on(engine.terminal_session_resolved(
         &cwd,
