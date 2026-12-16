@@ -8506,6 +8506,11 @@ impl Runner {
                 axum::routing::put(script_connectors::save_key)
                     .delete(script_connectors::delete_key),
             )
+            .route("/api/providers", get(provider_keys::list))
+            .route(
+                "/api/providers/{id}/key",
+                axum::routing::put(provider_keys::save_key).delete(provider_keys::delete_key),
+            )
             .route("/api/integrations/{tool}", post(integration_action))
             .route("/api/connections", get(connections))
             .route("/api/readiness", get(readiness))

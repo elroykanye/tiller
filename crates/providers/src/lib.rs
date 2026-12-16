@@ -82,6 +82,16 @@ pub enum ToolAccess {
     Routing,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PiProvider {
+    pub id: String,
+    pub name: String,
+    pub accepts_key: bool,
+    pub models: usize,
+    pub available: usize,
+}
+
 #[derive(Clone, Serialize)]
 pub struct SubscriptionModels {
     pub gpt: Vec<String>,
@@ -629,6 +639,10 @@ impl Engine {
                 "provider-keys.mjs",
                 include_str!("../assets/provider-keys.mjs"),
             ),
+            (
+                "provider-list.mjs",
+                include_str!("../assets/provider-list.mjs"),
+            ),
             ("live-input.mjs", include_str!("../assets/live-input.mjs")),
             ("native-live.mjs", include_str!("../assets/native-live.mjs")),
             (
@@ -837,7 +851,66 @@ impl Engine {
         }
         *self.provider_keys.lock().unwrap_or_else(|e| e.into_inner()) = keys;
         self.forget_models();
+        // A parked Pi was started with the old keys; the next turn starts one with these.
+        self.stop_idle_pi();
         Ok(())
+    }
+
+    /// Set or remove one provider's key, leaving the others. Returns the key it replaced, so a failed save can be undone.
+    pub fn replace_provider_key(
+        &self,
+        provider: &str,
+        key: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let mut keys = self
+            .provider_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let before = match key {
+            Some(key) => keys.insert(provider.to_owned(), key),
+            None => keys.remove(provider),
+        };
+        self.set_provider_keys(keys)?;
+        Ok(before)
+    }
+
+    /// The providers with a key in memory. Names only.
+    pub fn keyed_providers(&self) -> Vec<String> {
+        self.provider_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    fn provider_query(&self) -> Result<Command, String> {
+        let pi = self.pi.as_ref().ok_or(KEYS_NEED_BUNDLED_PI)?;
+        let mut command = self.command(&pi.node);
+        self.attach_provider_keys(&mut command)?;
+        command
+            .arg(self.assets.join("provider-list.mjs"))
+            .current_dir(&self.assets)
+            .env("WORKBENCH_PI_SDK", &pi.sdk)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        Ok(command)
+    }
+
+    /// Every provider in Pi's registry, signed in or not, with how many models it has and how many are usable now.
+    pub async fn pi_providers(&self) -> Result<Vec<PiProvider>, String> {
+        const UNREADABLE: &str = "Pi could not list its providers.";
+        let output = tokio::time::timeout(Duration::from_secs(20), self.provider_query()?.output())
+            .await
+            .map_err(|_| "Pi took too long to list its providers.")?
+            .map_err(|_| UNREADABLE)?;
+        if !output.status.success() {
+            return Err(UNREADABLE.into());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| UNREADABLE.into())
     }
 
     fn has_provider_keys(&self) -> bool {
@@ -3293,6 +3366,56 @@ printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","su
             }
         }
         assert!(leaked.is_empty(), "Pi wrote the key to {leaked:?}");
+    }
+
+    #[tokio::test]
+    async fn pi_lists_every_provider_and_a_key_makes_its_models_usable() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(bundled_pi());
+        let key = "sk-or-tiller-fixture-list";
+        let read = async || {
+            let mut command = engine.provider_query().unwrap();
+            command
+                .env("HOME", state.path())
+                .env("PI_CODING_AGENT_DIR", state.path().join("agent"))
+                .env("PI_OFFLINE", "1");
+            let output = command.output().await.unwrap();
+            assert!(!String::from_utf8_lossy(&output.stdout).contains(key));
+            serde_json::from_slice::<Vec<super::PiProvider>>(&output.stdout).unwrap()
+        };
+        let find = |rows: &[super::PiProvider], id: &str| {
+            rows.iter().find(|row| row.id == id).cloned().unwrap()
+        };
+        let before = read().await;
+        let router = find(&before, "openrouter");
+        assert!(router.accepts_key && router.models > 0 && router.available == 0);
+        assert!(find(&before, "google").accepts_key);
+        // A ChatGPT subscription signs in; it has no key to paste.
+        assert!(!find(&before, "openai-codex").accepts_key);
+
+        assert_eq!(
+            engine
+                .replace_provider_key("openrouter", Some(key.into()))
+                .unwrap(),
+            None
+        );
+        assert_eq!(engine.keyed_providers(), ["openrouter"]);
+        let after = read().await;
+        assert!(find(&after, "openrouter").available > 0);
+        assert_eq!(find(&after, "google").available, 0);
+
+        assert_eq!(
+            engine.replace_provider_key("openrouter", None).unwrap(),
+            Some(key.into())
+        );
+        assert!(engine.keyed_providers().is_empty());
+        assert_eq!(find(&read().await, "openrouter").available, 0);
     }
 
     async fn catalog_providers(

@@ -27,3 +27,9 @@ run second oauth::tests::locked_sign_out_stays_disconnected_after_restart
 run third named_keys::tests::named_keys_are_isolated_and_never_list_values
 run fourth named_keys::tests::provider_keys_and_script_keys_never_see_each_other
 run fifth provider_keys::tests::a_saved_provider_key_reaches_pi_after_a_restart tiller-server
+run sixth provider_keys::tests::a_key_is_saved_listed_by_name_only_and_removed tiller-server
+
+# No keyring at all: the save must fail and leave the earlier key in use.
+mkdir -m 700 "$scratch/none"
+XDG_RUNTIME_DIR="$scratch/none" DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/none/absent" \
+  cargo test --locked -p tiller-server --lib provider_keys::tests::a_key_the_keyring_refuses_is_not_used -- --ignored --exact

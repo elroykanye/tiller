@@ -1,5 +1,6 @@
 //! Saved provider API keys: read from the system keyring into the engine, which hands them to each Pi launch.
 use super::*;
+use axum::extract;
 use tiller_integrations::named_keys::NamedKeys;
 
 /// What still stands between the saved keys and Pi. `None` once every saved key has been handed to the engine.
@@ -49,9 +50,144 @@ async fn read(app: &App) -> Result<(), String> {
     }
 }
 
+/// Every provider Pi knows. `keyed` says a key is saved in Tiller; the key itself is never returned.
+pub(super) async fn list(extract::State(app): extract::State<Arc<App>>) -> ResultJson {
+    let problem = ensure(&app).await;
+    let rows = app
+        .engine
+        .pi_providers()
+        .await
+        .map_err(|e| error(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let keyed = app.engine.keyed_providers();
+    let providers: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let saved = keyed.contains(&row.id);
+            let mut value = json!(row);
+            value["keyed"] = json!(saved);
+            value
+        })
+        .collect();
+    Ok(Json(json!({"providers":providers,"problem":problem})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyInput {
+    value: String,
+}
+
+pub(super) async fn save_key(
+    extract::State(app): extract::State<Arc<App>>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<KeyInput>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let known = app
+        .engine
+        .pi_providers()
+        .await
+        .map_err(|e| error(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    if !known
+        .iter()
+        .any(|row| row.id == provider && row.accepts_key)
+    {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "Pi has no provider by that name that takes an API key.",
+        ));
+    }
+    // Held to the end, so a start-up read cannot put back older keys.
+    let _keys = app.provider_keys.0.lock().await;
+    // The engine checks the key first; it is taken back if the keyring then refuses it.
+    let before = app
+        .engine
+        .replace_provider_key(&provider, Some(input.value.clone()))
+        .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
+    if let Err(problem) = NamedKeys::providers(&app.runtime)
+        .save(&provider, &input.value)
+        .await
+    {
+        let _ = app.engine.replace_provider_key(&provider, before);
+        return Err(error(StatusCode::CONFLICT, problem));
+    }
+    *app.model_catalog.lock().await = None;
+    Ok(Json(json!({"id":provider,"keyed":true})))
+}
+
+pub(super) async fn delete_key(
+    extract::State(app): extract::State<Arc<App>>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _keys = app.provider_keys.0.lock().await;
+    NamedKeys::providers(&app.runtime)
+        .delete(&provider)
+        .await
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    app.engine
+        .replace_provider_key(&provider, None)
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    *app.model_catalog.lock().await = None;
+    Ok(Json(json!({"id":provider,"keyed":false})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bundled_pi() -> PiRuntime {
+        let modules = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/pi/node_modules");
+        let dist = modules.join("@earendil-works/pi-coding-agent/dist");
+        PiRuntime {
+            node: modules.join("node-linux-x64/bin/node"),
+            cli: dist.join("bundle/cli.js"),
+            sdk: dist.join("index.js"),
+            claude_bridge: modules.join("absent"),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an unreachable system keyring"]
+    async fn a_key_the_keyring_refuses_is_not_used() {
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
+        let runtime = PathBuf::from(root).join("profile-refused");
+        let runner =
+            Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
+        let app = &runner.app;
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        app.engine
+            .replace_provider_key("openrouter", Some("fixture-earlier".into()))
+            .unwrap();
+        let (status, Json(problem)) = save_key(
+            extract::State(app.clone()),
+            Path("openrouter".into()),
+            headers,
+            Json(KeyInput {
+                value: "fixture-refused".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            problem["error"].as_str().unwrap().contains("keyring")
+                && !problem.to_string().contains("fixture-refused")
+        );
+        assert_eq!(
+            app.engine.replace_provider_key("openrouter", None).unwrap(),
+            Some("fixture-earlier".into())
+        );
+        assert!(
+            ensure(app)
+                .await
+                .is_some_and(|problem| problem.contains("keyring"))
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
@@ -94,5 +230,104 @@ mod tests {
         assert_eq!(ensure(&runner.app).await, None);
         store.delete("openrouter").await.unwrap();
         NamedKeys::new(&runtime).delete("JIRA_TOKEN").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_key_is_saved_listed_by_name_only_and_removed() {
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
+        let runtime = PathBuf::from(root).join("profile-routes");
+        let pi = bundled_pi();
+        let runner = Runner::open_with_pi(&runtime, "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let state = || extract::State(app.clone());
+        let put = |id: &str, value: &str| {
+            save_key(
+                state(),
+                Path(id.into()),
+                headers.clone(),
+                Json(KeyInput {
+                    value: value.into(),
+                }),
+            )
+        };
+        let row = async |id: &str| {
+            let Json(board) = list(state()).await.unwrap();
+            assert!(
+                !board.to_string().contains("sk-or-fixture"),
+                "the list returned a key"
+            );
+            assert_eq!(board["problem"], Value::Null);
+            board["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone()
+        };
+
+        assert_eq!(row("openrouter").await["keyed"], false);
+        assert_eq!(
+            put("no-such-provider", "sk-or-fixture-1")
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        // A subscription provider has no API key.
+        assert_eq!(
+            put("openai-codex", "sk-or-fixture-1").await.unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            put("openrouter", "two\nlines").await.unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(row("openrouter").await["keyed"], false);
+        assert!(
+            save_key(
+                state(),
+                Path("openrouter".into()),
+                HeaderMap::new(),
+                Json(KeyInput {
+                    value: "sk-or-fixture-1".into()
+                })
+            )
+            .await
+            .is_err(),
+            "another origin saved a key"
+        );
+
+        let Json(saved) = put("openrouter", "sk-or-fixture-1").await.unwrap();
+        assert_eq!(saved, json!({"id":"openrouter","keyed":true}));
+        let now = row("openrouter").await;
+        assert!(
+            now["keyed"] == true && now["available"].as_u64().unwrap() > 0,
+            "{now}"
+        );
+        assert_eq!(
+            NamedKeys::providers(&runtime)
+                .load("openrouter")
+                .await
+                .unwrap(),
+            "sk-or-fixture-1"
+        );
+
+        delete_key(state(), Path("openrouter".into()), headers.clone())
+            .await
+            .unwrap();
+        let now = row("openrouter").await;
+        assert!(now["keyed"] == false && now["available"] == 0, "{now}");
+        assert!(
+            NamedKeys::providers(&runtime)
+                .list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
