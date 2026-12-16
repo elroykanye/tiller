@@ -51,7 +51,9 @@ export const READY_SERVERS: ReadyServer[] = [
     name: 'mcp-atlassian', label: 'Jira and Confluence with a token', sign: 'token',
     about: 'The open-source mcp-atlassian server, run on this computer with your Atlassian API token.',
     docs: 'https://github.com/sooperset/mcp-atlassian',
-    server: { type: 'stdio', command: 'uvx', args: ['mcp-atlassian'] },
+    // Exact release and a dependency date: the engine refuses an unpinned package runner (16 Dec). 0.24.10 was
+    // uploaded to PyPI on 2026-12-10, so the date admits it and nothing newer.
+    server: { type: 'stdio', command: 'uvx', args: ['--exclude-newer', '2026-12-11T00:00:00Z', '--from', 'mcp-atlassian==0.24.10', 'mcp-atlassian'] },
     envKeyRefs: {
       JIRA_URL: 'ATLASSIAN_SITE', JIRA_USERNAME: 'ATLASSIAN_EMAIL', JIRA_API_TOKEN: 'ATLASSIAN_API_TOKEN',
       CONFLUENCE_URL: 'CONFLUENCE_URL', CONFLUENCE_USERNAME: 'ATLASSIAN_EMAIL', CONFLUENCE_API_TOKEN: 'ATLASSIAN_API_TOKEN',
@@ -62,7 +64,8 @@ export const READY_SERVERS: ReadyServer[] = [
     name: 'bitbucket', label: 'Bitbucket with a token', sign: 'token',
     about: 'The open-source Bitbucket Cloud server, run on this computer with an Atlassian API token.',
     docs: 'https://www.npmjs.com/package/@aashari/mcp-server-atlassian-bitbucket',
-    server: { type: 'stdio', command: 'npx', args: ['-y', '@aashari/mcp-server-atlassian-bitbucket'] },
+    // 3.1.0 was published to npm on 2026-02-17; --before keeps its dependencies at what existed on the pin date.
+    server: { type: 'stdio', command: 'npx', args: ['-y', '--before=2026-12-16T00:00:00Z', '@aashari/mcp-server-atlassian-bitbucket@3.1.0'] },
     envKeyRefs: { ATLASSIAN_USER_EMAIL: 'ATLASSIAN_EMAIL', ATLASSIAN_API_TOKEN: 'BITBUCKET_API_TOKEN' },
     keys: [KEY.ATLASSIAN_EMAIL, KEY.BITBUCKET_API_TOKEN],
   },

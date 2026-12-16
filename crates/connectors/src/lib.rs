@@ -124,7 +124,6 @@ impl Server {
                 Err("Enter one executable and its arguments separately.")
             }
             Transport::Stdio { command, args, .. } => package_pin_problem(command, args).map_or(Ok(()), Err),
-            _ => Ok(()),
         }
     }
 

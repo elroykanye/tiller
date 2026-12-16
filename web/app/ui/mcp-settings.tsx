@@ -25,6 +25,15 @@ type Catalog = { servers: Record<string, Server>; sign_in: Record<string, SignIn
 type Project = { id: string; name: string; archived?: boolean };
 type Inspection = { state: string; tools: string[]; error?: string | null };
 
+/** Which saved keys a local server's process receives, named before it is switched on (ChatGPT review, 16 Dec). */
+function receives(ready: ReadyServer): string {
+  const labels = [...new Set(Object.values(ready.envKeyRefs ?? {}))]
+    .map((key) => ready.keys.find((need) => need.name === key)?.label ?? key);
+  if (!labels.length) return '';
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return ` It receives your ${list}.`;
+}
+
 export function McpSettings() {
   const [showHistory, setShowHistory] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -140,7 +149,7 @@ export function McpSettings() {
       const missing = ready.keys.filter((k) => !stored.includes(k.name));
       const reason = !on && missing.length ? `Save the ${missing.map((k) => k.label).join(', ')} first.` : null;
       return <section key={ready.name} aria-label={ready.label} className="c-sgroup">
-        <Field label={ready.label} hint={<>{ready.about}{ready.server.type === 'stdio' && <> Runs <code>{[ready.server.command, ...ready.server.args].join(' ')}</code> on this computer.</>}</>}>
+        <Field label={ready.label} hint={<>{ready.about}{ready.server.type === 'stdio' && <> Runs <code>{[ready.server.command, ...ready.server.args].join(' ')}</code> on this computer.{receives(ready)}</>}</>}>
           <Toggle label={`Use ${ready.label}`} checked={on} disabled={busy !== null || !!reason} onChange={(next) => { if (next) void switchOn(ready); else setRemove(ready.name); }} />
         </Field>
         {reason && <p className="c-meta">{reason}</p>}

@@ -83,7 +83,9 @@ it('asks for a token server’s keys first, then passes them by keyring name, ne
   const row = await screen.findByRole('region', { name: 'Bitbucket with a token' });
   expect(within(row).getByRole('switch', { name: 'Use Bitbucket with a token' })).toBeDisabled();
   expect(within(row).getByText(/Save the Bitbucket API token first/)).toBeInTheDocument();
-  expect(within(row).getByText(/npx -y @aashari\/mcp-server-atlassian-bitbucket/)).toBeInTheDocument();
+  expect(within(row).getByText('npx -y --before=2026-12-16T00:00:00Z @aashari/mcp-server-atlassian-bitbucket@3.1.0')).toBeInTheDocument();
+  // ChatGPT review, 16 Dec: say which keys the local process receives before it is switched on.
+  expect(within(row).getByText(/It receives your Atlassian account email and Bitbucket API token\./)).toBeInTheDocument();
   expect(within(row).getByLabelText('Bitbucket API token', { selector: 'input' })).toHaveAttribute('type', 'password');
 });
 
@@ -92,7 +94,7 @@ it('adds a token server with envKeyRefs once its keys are saved', async () => {
   render(<McpSettings />);
   fireEvent.click(await screen.findByRole('switch', { name: 'Use Bitbucket with a token' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', {
-    name: 'bitbucket', type: 'stdio', command: 'npx', args: ['-y', '@aashari/mcp-server-atlassian-bitbucket'],
+    name: 'bitbucket', type: 'stdio', command: 'npx', args: ['-y', '--before=2026-12-16T00:00:00Z', '@aashari/mcp-server-atlassian-bitbucket@3.1.0'],
     envKeyRefs: { ATLASSIAN_USER_EMAIL: 'ATLASSIAN_EMAIL', ATLASSIAN_API_TOKEN: 'BITBUCKET_API_TOKEN' }, trusted: true,
   }));
 });
