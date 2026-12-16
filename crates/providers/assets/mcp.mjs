@@ -1,5 +1,5 @@
 import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
@@ -67,6 +67,20 @@ function findExecutable(command) {
   throw new Error("Local MCP executable was not found.");
 }
 
+// Some commands are not one file. A command from an npm package (npx too) needs that package, and uvx starts the uv
+// beside it. Only these are added, read-only; nothing else next to the command becomes visible.
+function commandFiles(exe) {
+  const parts = exe.split(sep), modules = parts.lastIndexOf("node_modules");
+  if (modules > 0 && parts.length > modules + 2) {
+    const depth = parts[modules + 1].startsWith("@") ? 3 : 2;
+    if (parts.length > modules + depth) return [parts.slice(0, modules + depth).join(sep)];
+  }
+  if (basename(exe) === "uvx") {
+    try { return [exe, realpathSync(join(dirname(exe), "uv"))]; } catch { /* uvx reports a missing uv itself. */ }
+  }
+  return [exe];
+}
+
 // Keep local connector code outside the agent's approval and credential directories.
 export function sandboxStdio(name, config, root, mounts = []) {
   if (!config.command) return config;
@@ -89,10 +103,11 @@ export function sandboxStdio(name, config, root, mounts = []) {
   ];
   const exe = findExecutable(config.command);
   const node = realpathSync(process.execPath);
-  if (exe !== node && blocked.some(directory => inside(exe, directory))) {
+  const files = exe === node ? [] : commandFiles(exe);
+  if (files.some(path => blocked.some(directory => inside(path, directory) || inside(directory, path)))) {
     throw new Error("Local connector executables must be outside credential and private state directories.");
   }
-  for (const path of new Set([exe, node])) {
+  for (const path of new Set([...files, node])) {
     if (!systemPaths.some(directory => inside(path, directory))) args.push("--ro-bind", path, path);
   }
   for (const requested of mounts) {
