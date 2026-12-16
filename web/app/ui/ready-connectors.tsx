@@ -9,6 +9,7 @@ import { request } from '../../lib/runner';
 import { Actions, Field, Sub, Text } from './settings-parts';
 
 type Need = { name: string; label: string; secret: boolean; placeholder?: string; hint?: string };
+type Installed = { name: string; unavailable?: string };
 type Ready = { script: string; label: string; about: string; keys: Need[] };
 
 /** The script name is the one the engine registers the bundled script under. */
@@ -51,12 +52,12 @@ export function KeyField({ need, saved, onSaved }: { need: Need; saved: boolean;
 
 export function ReadyConnectors() {
   const [stored, setStored] = useState<string[] | null>(null);
-  const [installed, setInstalled] = useState<string[] | null>(null);
+  const [installed, setInstalled] = useState<Installed[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const read = useCallback(async () => {
     try {
-      const [k, s] = await Promise.all([request<{ keys: { name: string }[] }>('keys'), request<{ scripts: { name: string }[] }>('connectors/scripts')]);
-      setStored(k.keys.map((x) => x.name)); setInstalled(s.scripts.map((x) => x.name)); setProblem(null);
+      const [k, s] = await Promise.all([request<{ keys: { name: string }[] }>('keys'), request<{ scripts: Installed[] }>('connectors/scripts')]);
+      setStored(k.keys.map((x) => x.name)); setInstalled(s.scripts); setProblem(null);
     } catch (e) { setProblem(message(e)); }
   }, []);
   useEffect(() => { void read(); }, [read]);
@@ -65,11 +66,13 @@ export function ReadyConnectors() {
     <p className="c-meta">Connectors that come with Tiller. Save their keys once; lanes and chats call them as tools, and each run asks you first.</p>
     {problem && <p className="c-meta" role="alert">{problem}</p>}
     {stored && installed && READY.map((r) => {
+      const script = installed.find((x) => x.name === r.script);
       const missing = r.keys.filter((k) => !stored.includes(k.name));
       return <div key={r.script} role="group" aria-label={r.label} className="c-sgroup">
         <b>{r.label}</b>
         <p className="c-meta">{r.about}</p>
-        <p className="c-meta">{!installed.includes(r.script) ? 'This Tiller build does not include the connector yet. Keys you save now are used once it does.'
+        <p className="c-meta">{!script ? 'This Tiller build does not include the connector yet. Keys you save now are used once it does.'
+          : script.unavailable ? script.unavailable
           : missing.length ? `Save ${missing.map((k) => k.label.toLowerCase()).join(', ')} to use it.` : 'Ready. Lanes and chats can use it.'}</p>
         {r.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void read()} />)}
       </div>;

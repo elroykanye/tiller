@@ -46,12 +46,16 @@ class Stub(BaseHTTPRequestHandler):
             return self.answer(200, {"transitions": [{"id": "31", "name": "In Progress", "to": {"name": "In Progress"}}]})
         if path == "/rest/api/3/issue/ABC-1/transitions" and method == "POST":
             return self.answer(204, {})
-        if path == "/wiki/api/v2/pages/42":
+        if path == "/wiki/api/v2/pages/42" and method == "GET":
             return self.answer(200, {"id": "42", "title": "Notes", "version": {"number": 3}, "parentId": "7", "spaceId": "9",
                                      "status": "current", "_links": {"base": "https://site.example.test/wiki", "webui": "/x/42"},
                                      "body": {"storage": {"value": "<p>" + LEAK + "</p>"}}})
         if path == "/rest/api/3/issue/redirect-away":
             return self.go(Stub.away + "/rest/api/3/myself")
+        if path == "/rest/api/3/issue/redirect-same":
+            return self.go("/rest/api/3/issue/ABC-1")
+        if path in ("/rest/api/3/issue/redirect-post/comment", "/rest/api/2/issue/redirect-post/comment") or (path == "/wiki/api/v2/pages/42" and method == "PUT"):
+            return self.go(Stub.away + "/taken")
         if path == "/rest/api/3/issue/redirect-down":
             return self.go(Stub.down + "/rest/api/3/myself")
         if path == "/rest/api/3/search/jql":
@@ -87,6 +91,8 @@ class Elsewhere(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"{}")
+
+    do_POST = do_PUT = do_GET
 
 
 def serve(handler, context=None):
@@ -197,6 +203,23 @@ class AtlassianScript(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Redirected: HTTP 302", result.stderr)
         self.assertEqual(Elsewhere.seen, [])
+
+    def test_a_redirect_on_the_same_site_is_refused_too(self):
+        result = self.run_script("issue", "redirect-same")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Redirected: HTTP 302", result.stderr)
+        self.assertEqual(len(Stub.seen), 1)
+
+    def test_a_redirected_write_is_refused_and_neither_token_nor_text_arrives_there(self):
+        for method, args in (("POST", ("comment", "redirect-post", "--text", "hello")),
+                             ("PUT", ("page-update", "42", "--title", "T", "--text", "<p>hello</p>"))):
+            with self.subTest(method):
+                Stub.seen.clear()
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Redirected: HTTP 302", result.stderr)
+                self.assertEqual(Stub.seen[-1][0], method)
+                self.assertEqual(Elsewhere.seen, [])
 
     def test_a_redirect_down_to_plain_http_is_refused(self):
         result = self.run_script("issue", "redirect-down")

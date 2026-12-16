@@ -6,7 +6,7 @@ import { request } from '../../lib/runner';
 
 const PLACEHOLDER = 'placeholder-value-for-tests';
 let keys: { name: string; usedBy: string[] }[] = [];
-let scripts: { name: string; command: string; keys: string[] }[] = [];
+let scripts: { name: string; command: string; keys: string[]; unavailable?: string }[] = [];
 const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
   const name = decodeURIComponent(String(_url).split('/').pop() ?? '');
   if (init?.method === 'PUT') keys = [...keys, { name, usedBy: [] }];
@@ -55,4 +55,11 @@ it('says plainly when this Tiller build has not installed the connector yet, and
   keys = [{ name: 'ATLASSIAN_SITE', usedBy: ['atlassian'] }, { name: 'ATLASSIAN_EMAIL', usedBy: ['atlassian'] }, { name: 'ATLASSIAN_API_TOKEN', usedBy: ['atlassian'] }];
   render(<ReadyConnectors />);
   expect(await screen.findByText(/Ready\. Lanes and chats can use it/)).toBeInTheDocument();
+});
+
+it('gives the reason when the connector cannot run on this computer', async () => {
+  scripts = [{ name: 'atlassian', command: '/usr/bin/python3 -I -B -', keys: [], unavailable: 'Needs Python 3 at /usr/bin/python3, which is not installed.' }];
+  render(<ReadyConnectors />);
+  expect(await screen.findByText(/Needs Python 3/)).toBeInTheDocument();
+  expect(screen.queryByText(/Ready\. Lanes/)).not.toBeInTheDocument();
 });

@@ -82,8 +82,8 @@ export function installMail(pi,lease){
         return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
       }});
   }
-  register('script_list','List available user-configured script connectors.',{});
-  register('script_run','Request approval to run a configured script with explicit arguments and its declared keys.',{name:txt,arguments:{type:'array',items:txt,maxItems:32}},['name','arguments']);
+  register('script_list','List built-in and user-configured script connectors.',{});
+  register('script_run','Request approval to run a built-in or configured script with explicit arguments and its declared keys.',{name:txt,arguments:{type:'array',items:txt,maxItems:32}},['name','arguments']);
   register('pa_status','Inspect all open teams, their managers, activity and budgets. Messaging requires a per-team grant.',{});
   register('pa_team_details','Inspect an open team’s overview, or page its tasks, lanes, inbox or channel.',{projectId:txt,teamId:txt,section:txt,id:txt,offset:{type:'integer',minimum:0}},['projectId','teamId']);
   register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);

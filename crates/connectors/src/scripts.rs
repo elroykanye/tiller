@@ -8,12 +8,51 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub const ATLASSIAN_NAME: &str = "atlassian";
+const ATLASSIAN_INTERPRETER: &str = "/usr/bin/python3";
+const ATLASSIAN_SOURCE: &[u8] = include_bytes!("../assets/atlassian.py");
+const ATLASSIAN_KEYS: &[&str] = &["ATLASSIAN_SITE", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"];
+
+pub fn reserved_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(ATLASSIAN_NAME)
+}
+
+/// The bundled Atlassian integration is listed alongside user scripts but is never stored in the
+/// user script catalog. Its code bytes are compiled into this crate and executed from stdin.
+pub fn builtin_atlassian() -> Script {
+    builtin_with(ATLASSIAN_INTERPRETER)
+}
+
+/// Without Python the connector is still listed, with the reason it cannot run, and nothing else is affected.
+fn builtin_with(interpreter: &str) -> Script {
+    let found = fs::canonicalize(interpreter).ok();
+    Script {
+        name: ATLASSIAN_NAME.into(),
+        command: format!("{} -I -B -", found.as_deref().unwrap_or(Path::new(interpreter)).display()),
+        keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
+        builtin: true,
+        unavailable: found.is_none().then(|| format!("Needs Python 3 at {interpreter}, which is not installed.")),
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
     pub name: String,
     pub command: String,
     pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builtin: bool,
+    /// Why a built-in connector cannot run here. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+fn is_false(value: &bool) -> bool {
+    !value
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +64,11 @@ pub struct Pin {
     pub device: u64,
     pub inode: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
+    /// The files named in the command, such as the script an interpreter runs, each with its digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<(String, String)>,
 }
 
 fn key_name(name: &str) -> bool {
@@ -76,6 +120,15 @@ fn protected_path(value: &str) -> bool {
 }
 impl Script {
     pub fn arguments(&self) -> Result<Vec<String>, String> {
+        if self.builtin != reserved_name(&self.name) {
+            return Err("The built-in connector identity is invalid.".into());
+        }
+        if self.builtin && builtin_atlassian() != *self {
+            return Err("The Atlassian connector name is reserved for the built-in script.".into());
+        }
+        if let Some(reason) = &self.unavailable {
+            return Err(reason.clone());
+        }
         if self.name.is_empty()
             || self.name.len() > 48
             || !self
@@ -167,8 +220,34 @@ impl Script {
             device: meta.dev(),
             inode: meta.ino(),
             sha256: format!("{:x}", hash.finalize()),
+            asset_sha256: reserved_name(&self.name).then(|| sha256(ATLASSIAN_SOURCE)),
+            files: if self.builtin { Vec::new() } else { named_files(&args)? },
         })
     }
+}
+
+/// Fingerprints what the executable is told to run. Approving "python3 /path/tool.py" approves tool.py as it is now.
+fn named_files(args: &[String]) -> Result<Vec<(String, String)>, String> {
+    let program = Path::new(&args[0]).file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let interpreter = ["python", "node", "bash", "dash", "sh", "zsh", "ruby", "perl", "deno", "bun", "php"].iter().any(|name| {
+        program.strip_prefix(name).is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    });
+    if interpreter && !args[1..].iter().any(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file()) {
+        return Err("Give the script's full path after the interpreter, so Tiller can check that it has not changed.".into());
+    }
+    let mut files = Vec::new();
+    for arg in args[1..].iter().filter(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file()) {
+        let file = fs::File::open(arg).map_err(|_| "Could not read a file named in the script command.")?;
+        let mut bytes = Vec::new();
+        file.take(64 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read a file named in the script command.")?;
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("A file named in the script command is too large.".into());
+        }
+        files.push((arg.clone(), sha256(&bytes)));
+    }
+    Ok(files)
 }
 
 pub struct Catalog {
@@ -189,6 +268,7 @@ impl Catalog {
         let scripts: Vec<Script> = serde_json::from_slice(&fs::read(path)?)?;
         if scripts.len() > 128
             || scripts.iter().any(|script| script.arguments().is_err())
+            || scripts.iter().any(|script| reserved_name(&script.name))
             || scripts
                 .iter()
                 .map(|script| &script.name)
@@ -198,6 +278,12 @@ impl Catalog {
         {
             return Err(io::Error::other("The script catalog is invalid."));
         }
+        Ok(scripts)
+    }
+    pub fn list_all(&self) -> io::Result<Vec<Script>> {
+        let mut scripts = self.list()?;
+        scripts.push(builtin_atlassian());
+        scripts.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(scripts)
     }
     fn update(&self, change: impl FnOnce(&mut Vec<Script>) -> io::Result<()>) -> io::Result<()> {
@@ -214,6 +300,11 @@ impl Catalog {
         super::atomic_json(&self.root.join("scripts.json"), &scripts)
     }
     pub fn save(&self, script: Script) -> io::Result<()> {
+        if reserved_name(&script.name) {
+            return Err(io::Error::other(
+                "The Atlassian connector name is reserved for the built-in script.",
+            ));
+        }
         script.arguments().map_err(io::Error::other)?;
         self.update(|scripts| {
             if let Some(existing) = scripts.iter_mut().find(|entry| entry.name == script.name) {
@@ -228,6 +319,11 @@ impl Catalog {
         })
     }
     pub fn delete(&self, name: &str) -> io::Result<bool> {
+        if reserved_name(name) {
+            return Err(io::Error::other(
+                "The Atlassian connector is built in and cannot be deleted.",
+            ));
+        }
         let mut removed = false;
         self.update(|scripts| {
             let before = scripts.len();
@@ -253,6 +349,8 @@ mod tests {
             name: "fixture".into(),
             command: format!("{} 'one argument'", file.display()),
             keys: vec!["JIRA_TOKEN".into()],
+            builtin: false,
+            unavailable: None,
         };
         let catalog = Catalog::at(root.path().join("catalog"));
         catalog.save(script.clone()).unwrap();
@@ -274,8 +372,79 @@ mod tests {
             ["sk", "-", "xxxxxxxxxxxxxxxxxxxx"].concat()
         );
         assert!(catalog.save(bad).is_err());
+
+        let reserved = Script {
+            name: "AtLaSsIaN".into(),
+            command: "/usr/bin/true".into(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        };
+        assert!(
+            catalog.save(reserved).is_err(),
+            "built-in name can be shadowed"
+        );
         assert!(catalog.delete("fixture").unwrap());
         assert!(catalog.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_interpreter_marks_only_the_built_in_connector() {
+        let missing = builtin_with("/no/such/python3");
+        assert!(missing.unavailable.as_deref().unwrap().contains("Python 3"));
+        assert!(missing.arguments().is_err());
+        assert!(builtin_atlassian().unavailable.is_none());
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(Catalog::at(root.path()).list_all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bundled_atlassian_is_listed_reserved_and_has_its_own_asset_pin() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::at(root.path().join("catalog"));
+        let all = catalog.list_all().unwrap();
+        let built_in = all
+            .iter()
+            .find(|script| script.name == ATLASSIAN_NAME)
+            .unwrap();
+        assert_eq!(
+            built_in.keys,
+            ATLASSIAN_KEYS
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert!(built_in.command.contains(" -I -B -"));
+        let pin = built_in.pin().unwrap();
+        assert_eq!(
+            pin.asset_sha256.as_deref(),
+            Some(sha256(ATLASSIAN_SOURCE).as_str())
+        );
+        assert!(catalog.delete("AtLaSsIaN").is_err());
+        assert_eq!(catalog.list_all().unwrap().len(), 1);
+
+        let mut tampered = pin;
+        tampered.asset_sha256 = Some("0".repeat(64));
+        let values = ATLASSIAN_KEYS
+            .iter()
+            .map(|key| ((*key).to_owned(), "fake fixture secret".to_owned()))
+            .collect::<Vec<_>>();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(execute(
+            built_in,
+            &tampered,
+            &[],
+            &values,
+            root.path(),
+            std::time::Duration::from_secs(2),
+        ));
+        assert!(
+            result.is_err(),
+            "a changed bundled asset pin must be refused"
+        );
     }
 }
 
@@ -335,9 +504,18 @@ pub async fn execute(
     timeout: std::time::Duration,
 ) -> Result<Execution, String> {
     use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
     if script.pin()? != *pin {
         return Err("The approved script changed; approve it again.".into());
     }
+    let builtin_source = if reserved_name(&script.name) {
+        if pin.asset_sha256.as_deref() != Some(sha256(ATLASSIAN_SOURCE).as_str()) {
+            return Err("The built-in Atlassian script changed; approve it again.".into());
+        }
+        Some(ATLASSIAN_SOURCE)
+    } else {
+        None
+    };
     if extra.len() > 32
         || extra.iter().any(|arg| {
             arg.len() > 2048
@@ -382,7 +560,11 @@ pub async fn execute(
         command.env(name, value);
     }
     command
-        .stdin(Stdio::null())
+        .stdin(if builtin_source.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -392,6 +574,16 @@ pub async fn execute(
         .spawn()
         .map_err(|_| "Could not start the approved script.")?;
     let pid = child.id().ok_or("Could not identify the script process.")? as i32;
+    if let Some(source) = builtin_source {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or("Could not provide the built-in script.")?;
+        stdin
+            .write_all(source)
+            .await
+            .map_err(|_| "Could not provide the built-in script.")?;
+    }
     let stdout = tokio::spawn(capture(
         child
             .stdout
@@ -451,6 +643,8 @@ mod execution_tests {
             name: "tool".into(),
             command: path.display().to_string(),
             keys: vec!["EXAMPLE_KEY".into()],
+            builtin: false,
+            unavailable: None,
         };
         let pin = script.pin().unwrap();
         let keys = vec![("EXAMPLE_KEY".into(), "secret-fixture-value".into())];
@@ -481,6 +675,41 @@ mod execution_tests {
             .is_err()
         );
     }
+
+    #[tokio::test]
+    async fn the_built_in_atlassian_script_runs_from_its_pinned_bytes_with_only_its_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let mut script = builtin_atlassian();
+        let pin = script.pin().unwrap();
+        let values: Vec<(String, String)> = [
+            ("ATLASSIAN_SITE", "http://fixture.invalid"),
+            ("ATLASSIAN_EMAIL", "fixture@example.test"),
+            ("ATLASSIAN_API_TOKEN", "fake-token-0000"),
+        ].map(|(name, value)| (name.into(), value.into())).into();
+        // The script refuses a site without https before any call, so this proves it ran without needing a network.
+        let result = execute(&script, &pin, &["whoami".into()], &values, root.path(), std::time::Duration::from_secs(10)).await.unwrap();
+        assert_eq!(result.exit_code, Some(1));
+        assert!(result.stderr.contains("must be an https site address"), "{}", result.stderr);
+        script.keys.clear();
+        assert!(script.pin().is_err(), "the built-in script's keys are fixed");
+    }
+
+    #[tokio::test]
+    async fn a_script_run_by_an_interpreter_is_approved_again_when_its_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool.sh");
+        fs::write(&tool, "echo one").unwrap();
+        let shell = fs::canonicalize("/bin/sh").unwrap();
+        let script = |command: String| Script { name: "tool".into(), command, keys: vec![], builtin: false, unavailable: None };
+        let ours = script(format!("{} {}", shell.display(), tool.display()));
+        let pin = ours.pin().unwrap();
+        let run = || execute(&ours, &pin, &[], &[], dir.path(), std::time::Duration::from_secs(5));
+        assert_eq!(run().await.unwrap().stdout, "one\n");
+        fs::write(&tool, "echo two").unwrap();
+        assert!(run().await.is_err_and(|error| error.contains("approve it again")));
+        assert!(script(format!("{} tool.sh", shell.display())).pin().is_err(), "a relative script cannot be checked");
+    }
+
     #[tokio::test]
     async fn timeout_stops_script_group() {
         let dir = tempfile::tempdir().unwrap();
@@ -491,6 +720,8 @@ mod execution_tests {
             name: "tool".into(),
             command: path.display().to_string(),
             keys: vec![],
+            builtin: false,
+            unavailable: None,
         };
         let result = execute(
             &script,

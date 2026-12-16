@@ -12,7 +12,7 @@ fn problem(reason: impl ToString) -> (StatusCode, Json<Value>) {
 
 pub(super) async fn scripts(State(app): State<Arc<App>>) -> ResultJson {
     Ok(Json(
-        json!({"scripts":catalog(&app).list().map_err(problem)?}),
+        json!({"scripts":catalog(&app).list_all().map_err(problem)?}),
     ))
 }
 pub(super) async fn save_script(
@@ -38,7 +38,7 @@ pub(super) async fn delete_script(
     Ok(Json(json!({"name":name,"deleted":true})))
 }
 pub(super) async fn keys(State(app): State<Arc<App>>) -> ResultJson {
-    let scripts = catalog(&app).list().map_err(problem)?;
+    let scripts = catalog(&app).list_all().map_err(problem)?;
     let names = NamedKeys::new(&app.runtime)
         .list()
         .await
@@ -94,7 +94,7 @@ pub(super) fn prepare(app: &App, args: &Value) -> Result<(Script, Value), String
         return Err("Invalid script arguments.".into());
     }
     let script = catalog(app)
-        .list()
+        .list_all()
         .map_err(|_| "Script catalog is unavailable.")?
         .into_iter()
         .find(|s| s.name == name)
@@ -104,7 +104,7 @@ pub(super) fn prepare(app: &App, args: &Value) -> Result<(Script, Value), String
 }
 
 pub(super) fn list_for_pi(app: &App) -> Result<Value, String> {
-    Ok(json!({"scripts": catalog(app).list().map_err(|_| "Script catalog is unavailable.")?}))
+    Ok(json!({"scripts": catalog(app).list_all().map_err(|_| "Script catalog is unavailable.")?}))
 }
 
 #[cfg(test)]
@@ -117,16 +117,43 @@ mod tests {
         let app = runner.app.clone();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(initial) = scripts(State(app.clone())).await.unwrap();
+        let built_in = initial["scripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|script| script["name"] == "atlassian")
+            .expect("the bundled Atlassian connector must be listed");
+        assert_eq!(
+            built_in["keys"],
+            json!(["ATLASSIAN_SITE", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"])
+        );
+        assert_eq!(built_in["builtin"], true);
+        assert!(built_in["command"].as_str().unwrap().contains(" -I "));
+        let shadow = Script {
+            name: "AtLaSsIaN".into(),
+            command: "/usr/bin/true".into(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        };
+        assert!(
+            save_script(State(app.clone()), headers.clone(), Json(shadow))
+                .await
+                .is_err()
+        );
         let script = Script {
             name: "fixture".into(),
             command: "/usr/bin/true".into(),
             keys: vec!["JIRA_TOKEN".into()],
+            builtin: false,
+            unavailable: None,
         };
         let Json(saved) = save_script(State(app.clone()), headers.clone(), Json(script.clone()))
             .await
             .unwrap();
-        assert_eq!(saved["scripts"][0]["name"], "fixture");
-        assert_eq!(saved["scripts"][0]["keys"], json!(["JIRA_TOKEN"]));
+        assert_eq!(saved["scripts"][1]["name"], "fixture");
+        assert_eq!(saved["scripts"][1]["keys"], json!(["JIRA_TOKEN"]));
         let mut bad = script;
         bad.keys = vec!["PATH".into()];
         assert!(
@@ -138,7 +165,12 @@ mod tests {
             .await
             .unwrap();
         let Json(list) = scripts(State(app)).await.unwrap();
-        assert!(list["scripts"].as_array().unwrap().is_empty());
+        assert_eq!(
+            list["scripts"].as_array().unwrap().len(),
+            1,
+            "deleting a custom script must leave the immutable built-in"
+        );
+        assert_eq!(list["scripts"][0]["name"], "atlassian");
     }
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
@@ -157,6 +189,8 @@ mod tests {
                 name: "jira".into(),
                 command: "/usr/bin/true".into(),
                 keys: vec!["JIRA_TOKEN".into()],
+                builtin: false,
+            unavailable: None,
             }),
         )
         .await

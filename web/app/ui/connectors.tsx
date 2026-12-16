@@ -23,7 +23,9 @@ const NAMES: [string, string][] = [
   ['linear', 'Linear'], ['figma', 'Figma'], ['confluence', 'Confluence'], ['bitbucket', 'Bitbucket'],
 ];
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-type Script = { name: string; command: string; keys: string[] };
+type Script = { name: string; command: string; keys: string[]; builtin?: boolean };
+/** A connector that ships with Tiller has its own card under Ready connectors and cannot be removed. */
+const own = (scripts: Script[]) => scripts.filter((x) => !x.builtin);
 type StoredKey = { name: string; usedBy: string[] };
 type Issue = { key: string; title: string | null; status: string | null; statusCategory: string | null; priority: string | null; assignee: string | null; url: string };
 /** A route that is not a plain GET or POST (DELETE, PUT), with the engine's own error on a refusal. */
@@ -109,14 +111,14 @@ function ScriptConnectors() {
   const [problem, setProblem] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: '', command: '', keys: '' });
   const [busy, setBusy] = useState(false);
-  useEffect(() => { request<{ scripts: Script[] }>('connectors/scripts').then((r) => setScripts(r.scripts), (e: unknown) => setProblem(message(e))); }, []);
+  useEffect(() => { request<{ scripts: Script[] }>('connectors/scripts').then((r) => setScripts(own(r.scripts)), (e: unknown) => setProblem(message(e))); }, []);
   const add = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
       const keys = draft.keys.split(/[\s,]+/).filter(Boolean);
       const r = await request<{ scripts: Script[] }>('connectors/scripts', { name: draft.name.trim(), command: draft.command.trim(), keys });
-      setScripts(r.scripts); setDraft({ name: '', command: '', keys: '' }); setProblem(null);
+      setScripts(own(r.scripts)); setDraft({ name: '', command: '', keys: '' }); setProblem(null);
     } catch (err) { setProblem(message(err)); } finally { setBusy(false); }
   };
   const remove = async (name: string) => {
@@ -126,7 +128,7 @@ function ScriptConnectors() {
   return (
     <section aria-labelledby="c-conn-scripts-h">
       <Sub id="c-conn-scripts-h">Your script connectors</Sub>
-      <p className="c-meta">Your own scripts for Jira, Bitbucket, Slack and others, given to lanes as tools. Each gets only the keys it names, and a run asks you first in Needs you.</p>
+      <p className="c-meta">Your own scripts for Jira, Bitbucket, Slack and others, given to lanes as tools. Each gets only the keys it names, and a run asks you first in Needs you. Tiller checks that a script has not changed, but not what it downloads or starts by itself.</p>
       {scripts && scripts.length > 0 && (
         <ul className="c-conn-list" aria-label="Script connectors">
           {scripts.map((x) => (

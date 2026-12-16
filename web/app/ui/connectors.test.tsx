@@ -210,4 +210,15 @@ describe('row layout', () => {
     const key = within(await screen.findByRole('list', { name: 'Stored keys' })).getByRole('listitem');
     expect(key.querySelector('.c-conn-item-text')?.children).toHaveLength(2);
   });
+
+  it('lists only your own scripts; the built-in one has its card under Ready connectors', async () => {
+    serve((url) => (url === '/api/integrations' ? all : url === '/api/connectors/scripts' ? { scripts: [
+      { name: 'atlassian', command: '/usr/bin/python3 -I -B -', keys: ['ATLASSIAN_API_TOKEN'], builtin: true }, { name: 'mine', command: '/opt/mine', keys: [] }] }
+      : url === '/api/keys' ? { keys: [] } : undefined));
+    render(<ConnectorsSection />);
+    expect(within(await screen.findByRole('list', { name: 'Script connectors' })).getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Remove atlassian' })).not.toBeInTheDocument();
+    expect(screen.getByText(/not what it downloads or starts by itself/)).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Jira and Confluence' })).toBeInTheDocument();
+  });
 });
