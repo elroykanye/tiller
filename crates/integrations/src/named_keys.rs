@@ -1,4 +1,4 @@
-//! Named script credentials stored only in the system Secret Service.
+//! Named credentials stored only in the system Secret Service: script keys, and Pi provider keys under their own kind.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use secret_service::{EncryptionType, SecretService};
 use sha2::{Digest, Sha256};
@@ -33,22 +33,64 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with("GIT_")
 }
 
+fn valid_provider(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Which keys a store holds. Every lookup carries the kind, so script connectors never see a provider key.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Script,
+    Provider,
+}
+
 pub struct NamedKeys {
     profile: String,
+    kind: Kind,
 }
 impl NamedKeys {
+    /// Keys for script connectors, named like environment variables.
     pub fn new(runtime: &Path) -> Self {
+        Self::of(runtime, Kind::Script)
+    }
+    /// API keys for Pi's model providers, named by provider id.
+    pub fn providers(runtime: &Path) -> Self {
+        Self::of(runtime, Kind::Provider)
+    }
+    fn valid(&self, name: &str) -> bool {
+        match self.kind {
+            Kind::Script => valid_name(name),
+            Kind::Provider => valid_provider(name),
+        }
+    }
+    fn accepts(&self, name: &str, value: &str) -> bool {
+        self.valid(name)
+            && !value.is_empty()
+            && match self.kind {
+                Kind::Script => value.len() <= 16384 && !value.contains('\0'),
+                // The same limits the engine applies before handing a key to Pi.
+                Kind::Provider => value.len() <= 8192 && !value.chars().any(char::is_control),
+            }
+    }
+    fn of(runtime: &Path, kind: Kind) -> Self {
         let path = runtime
             .canonicalize()
             .unwrap_or_else(|_| runtime.to_owned());
         Self {
             profile: URL_SAFE_NO_PAD.encode(Sha256::digest(path.as_os_str().as_encoded_bytes())),
+            kind,
         }
     }
     fn attrs<'a>(&'a self, name: Option<&'a str>) -> HashMap<&'a str, &'a str> {
         let mut attrs = HashMap::from([
             ("application", "io.github.elroykanye.tiller"),
-            ("kind", "script-key-v1"),
+            (
+                "kind",
+                match self.kind {
+                    Kind::Script => "script-key-v1",
+                    Kind::Provider => "provider-key-v1",
+                },
+            ),
             ("profile", self.profile.as_str()),
         ]);
         if let Some(name) = name {
@@ -73,7 +115,7 @@ impl NamedKeys {
                 let attrs = item.get_attributes().await.map_err(|_| ())?;
                 let name = attrs
                     .get("name")
-                    .filter(|name| valid_name(name))
+                    .filter(|name| self.valid(name))
                     .ok_or(())?;
                 names.push(name.clone());
             }
@@ -88,8 +130,12 @@ impl NamedKeys {
         .map_err(|_| "Unlock the system keyring and try again.".into())
     }
     pub async fn save(&self, name: &str, value: &str) -> Result<(), String> {
-        if !valid_name(name) || value.is_empty() || value.len() > 16384 || value.contains('\0') {
-            return Err("Choose a valid key name and a non-empty value under 16 KiB.".into());
+        if !self.accepts(name, value) {
+            return Err(match self.kind {
+                Kind::Script => "Choose a valid key name and a non-empty value under 16 KiB.",
+                Kind::Provider => "Enter the provider key on one line, under 8 KiB.",
+            }
+            .into());
         }
         tokio::time::timeout(DEADLINE, async {
             let service = SecretService::connect(EncryptionType::Dh)
@@ -106,7 +152,10 @@ impl NamedKeys {
                     collection.ensure_unlocked().await.map_err(|_| ())?;
                     collection
                         .create_item(
-                            &format!("Tiller script key ({name})"),
+                            &match self.kind {
+                                Kind::Script => format!("Tiller script key ({name})"),
+                                Kind::Provider => format!("Tiller provider key ({name})"),
+                            },
                             attrs,
                             value.as_bytes(),
                             true,
@@ -128,7 +177,7 @@ impl NamedKeys {
         .map_err(|_| "Unlock the system keyring and try again.".into())
     }
     pub async fn load(&self, name: &str) -> Result<String, String> {
-        if !valid_name(name) {
+        if !self.valid(name) {
             return Err("Invalid key name.".into());
         }
         let bytes = tokio::time::timeout(DEADLINE, async {
@@ -151,13 +200,13 @@ impl NamedKeys {
         .map_err(|_| "The key is missing or the system keyring is locked.".to_owned())?
         .map_err(|_| "The key is missing or the system keyring is locked.".to_owned())?;
         let value = String::from_utf8(bytes).map_err(|_| "The stored key is invalid.")?;
-        if value.is_empty() || value.len() > 16384 || value.contains('\0') {
+        if !self.accepts(name, &value) {
             return Err("The stored key is invalid.".into());
         }
         Ok(value)
     }
     pub async fn delete(&self, name: &str) -> Result<(), String> {
-        if !valid_name(name) {
+        if !self.valid(name) {
             return Err("Invalid key name.".into());
         }
         tokio::time::timeout(DEADLINE, async {
@@ -192,6 +241,41 @@ mod tests {
         assert!(!valid_name("LD_PRELOAD"));
         assert!(!valid_name("NODE_OPTIONS"));
         assert!(!valid_name("not-valid"));
+    }
+    #[test]
+    fn provider_keys_take_pi_provider_ids_and_one_line_values() {
+        let providers = NamedKeys::providers(Path::new("/nonexistent"));
+        for id in ["openai", "google", "openrouter", "amazon-bedrock", "x.ai_1"] {
+            assert!(providers.accepts(id, "value"), "{id}");
+        }
+        for id in ["", "open ai", "../x", &"p".repeat(129)] {
+            assert!(!providers.accepts(id, "value"), "{id}");
+        }
+        assert!(!providers.accepts("openai", "two\nlines") && !providers.accepts("openai", ""));
+        assert!(!providers.accepts("openai", &"k".repeat(8193)));
+        // Script keys keep their own names and limits.
+        let scripts = NamedKeys::new(Path::new("/nonexistent"));
+        assert!(scripts.accepts("JIRA_TOKEN", "two\nlines") && !scripts.accepts("openai", "value"));
+        assert_ne!(providers.attrs(None)["kind"], scripts.attrs(None)["kind"]);
+    }
+    // A script connector must never see a provider key, and the other way round.
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn provider_keys_and_script_keys_never_see_each_other() {
+        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let home = std::path::PathBuf::from(&root).join("profile-kinds");
+        std::fs::create_dir_all(&home).unwrap();
+        let (scripts, providers) = (NamedKeys::new(&home), NamedKeys::providers(&home));
+        providers.save("openai", "fixture-provider").await.unwrap();
+        scripts.save("JIRA_TOKEN", "fixture-script").await.unwrap();
+        assert_eq!(providers.list().await.unwrap(), ["openai"]);
+        assert_eq!(scripts.list().await.unwrap(), ["JIRA_TOKEN"]);
+        assert_eq!(providers.load("openai").await.unwrap(), "fixture-provider");
+        assert!(scripts.load("openai").await.is_err() && providers.load("JIRA_TOKEN").await.is_err());
+        providers.delete("openai").await.unwrap();
+        assert!(providers.list().await.unwrap().is_empty());
+        assert_eq!(scripts.list().await.unwrap(), ["JIRA_TOKEN"]);
+        scripts.delete("JIRA_TOKEN").await.unwrap();
     }
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]

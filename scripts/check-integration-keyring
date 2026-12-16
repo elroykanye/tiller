@@ -18,9 +18,11 @@ run() {
   mkdir -m 700 "$XDG_RUNTIME_DIR"
   dbus-run-session -- sh -eu -c '
     printf "%s" "tiller-fixture-keyring" | gnome-keyring-daemon --unlock --components=secrets --control-directory "$GNOME_KEYRING_CONTROL"
-    cargo test --locked -p tiller-integrations --lib "oauth::tests::$1" -- --ignored --exact
+    cargo test --locked -p tiller-integrations --lib "$1" -- --ignored --exact
   ' sh "$2"
 }
 
-run first restored_browser_credentials_are_removed_by_disconnect
-run second locked_sign_out_stays_disconnected_after_restart
+run first oauth::tests::restored_browser_credentials_are_removed_by_disconnect
+run second oauth::tests::locked_sign_out_stays_disconnected_after_restart
+run third named_keys::tests::named_keys_are_isolated_and_never_list_values
+run fourth named_keys::tests::provider_keys_and_script_keys_never_see_each_other
