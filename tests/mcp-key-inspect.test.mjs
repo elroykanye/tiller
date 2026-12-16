@@ -86,3 +86,20 @@ test('inspection resolves a trusted Pi reference without persisting its configur
       error => JSON.parse(error.stdout).servers[0].state === 'unavailable');
   } finally { await new Promise(resolve=>http.close(resolve)); await rm(dir,{recursive:true,force:true}); }
 });
+
+test('a local server that stops at once is told apart from a remote one, without its own words', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-mcp-dead-'));
+  try {
+    await mkdir(join(dir,'stdio'));
+    const list = async (config) => {
+      await writeFile(join(dir,'mcp.json'), JSON.stringify({mcpServers:{dead:config}}));
+      const env = {...process.env, WORKBENCH_PI_SDK:sdk, TILLER_MCP_HOME:dir, TILLER_MCP_OPERATION:dir};
+      const failure = await run(process.execPath,[manage,'list','--json'],{timeout:20000,env}).then(() => assert.fail('connected'), error => error);
+      assert.ok(!failure.stdout.includes('tok_FAKE123'), failure.stdout);
+      return JSON.parse(failure.stdout).servers[0];
+    };
+    assert.deepEqual(await list({type:'stdio',command:'node',args:['-e','console.error("tok_FAKE123"); process.exit(1)']}),
+      {name:'dead',state:'failed',tools:[],error:'Did not start.'});
+    assert.equal((await list({type:'http',url:'http://127.0.0.1:1/mcp'})).error, 'Could not connect.');
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

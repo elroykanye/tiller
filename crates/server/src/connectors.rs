@@ -258,6 +258,24 @@ pub async fn add(
     Ok(Json(json!({})))
 }
 
+/// Says in fixed words why a check failed and what to do. The server's own words may hold a key, so they never appear.
+fn inspect_problem(report: &Value) -> Option<&'static str> {
+    if report["state"] == "unavailable" {
+        return Some("Tiller could not prepare this server. Check that its key is saved, or check its setup in Pi.");
+    }
+    let message = report["error"].as_str()?;
+    if message.contains("bwrap:") && (message.contains("namespace")
+        || message.contains("Permission denied") || message.contains("Operation not permitted")) {
+        return Some("Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.");
+    }
+    match (report["state"].as_str(), message) {
+        // Signing in is the answer here, and the state already says so.
+        (Some("needs-auth"), _) => None,
+        (_, "Did not start.") => Some("The server did not start. Run its command in a terminal to see why."),
+        _ => Some("Tiller could not connect to the server. Check its address and your connection."),
+    }
+}
+
 async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<Value>)> {
     let operation = app.connectors.probe(server).map_err(|_| unavailable())?;
     let pi_root = if let Transport::Pi { project, .. } = &server.transport {
@@ -276,7 +294,8 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
         pi_trusted,
     });
     let output = tokio::time::timeout(
-        Duration::from_secs(20),
+        // A local server may download itself first; mcp-manage.mjs gives it 150 seconds and then says it did not start.
+        Duration::from_secs(if matches!(server.transport, Transport::Http { .. }) { 20 } else { 170 }),
         command.args(["list", "--json"]).output(),
     )
     .await
@@ -306,10 +325,7 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
             "Pi rejected this MCP server configuration.",
         ));
     }
-    let problem = server["error"].as_str().filter(|message| {
-        message.contains("bwrap:") && (message.contains("namespace")
-            || message.contains("Permission denied") || message.contains("Operation not permitted"))
-    }).map(|_| "Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.");
+    let problem = inspect_problem(server);
     Ok(json!({"state":server["state"], "tools":server["tools"], "error":problem}))
 }
 
@@ -862,5 +878,17 @@ mod pi_adoption_tests {
         assert!(server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp"})).contains(r#""https://example.invalid/mcp""#));
         let stdio = server(json!({"name":"a","type":"stdio","command":"node","args":["--token","tok_FAKE123"]}));
         assert!(stdio.contains(r#""argumentCount":2"#) && !stdio.contains("tok_FAKE123"), "{stdio}");
+    }
+
+    #[test]
+    fn a_failed_check_says_what_to_do_and_never_the_servers_own_words() {
+        let said = |value: Value| inspect_problem(&value);
+        assert!(said(json!({"state":"failed","error":"Did not start."})).unwrap().contains("Run its command in a terminal"));
+        assert!(said(json!({"state":"failed","error":"Could not connect."})).unwrap().contains("Check its address"));
+        assert!(said(json!({"state":"failed","error":"bwrap: namespace"})).unwrap().contains("Bubblewrap"));
+        assert!(said(json!({"state":"unavailable"})).unwrap().contains("key is saved"));
+        assert_eq!(said(json!({"state":"needs-auth","error":"Could not connect."})), None);
+        assert_eq!(said(json!({"state":"connected","tools":[]})), None);
+        assert!(!said(json!({"state":"failed","error":"denied tok_FAKE123"})).unwrap().contains("tok_FAKE123"));
     }
 }

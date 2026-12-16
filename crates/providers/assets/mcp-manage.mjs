@@ -34,7 +34,9 @@ if (args[0] === "list") {
     const reports = unavailable.map(name => ({name, state:"unavailable", tools:[]}));
     for (const {name, config} of servers) {
       let raw;
-      const connection = new McpServerConnection({ entry:{name, config, source:"Tiller", scope:"extension"},
+      // The first start of an npx or uvx server downloads it, which Pi's usual minute does not always cover.
+      const patient = config.command ? {...config, timeout:Math.max(config.timeout ?? 0, 150)} : config;
+      const connection = new McpServerConnection({ entry:{name, config:patient, source:"Tiller", scope:"extension"},
         cwd:join(root, "stdio"), credentials:trackOAuthCredentials(credentials, secrets),
         createTransport:(entry, cwd, auth) => guardMcpTransport(raw = isolatedTransport(createDefaultTransport, entry, cwd, auth), secrets),
         onTools:() => {}, onChange:() => {} });
@@ -44,7 +46,7 @@ if (args[0] === "list") {
       } catch {
         // The server's own words stay here: only whether the sandbox itself was refused is reported.
         const refused = /bwrap:.*(namespace|Permission denied|Operation not permitted)/.test(String(raw?.stderr ?? ""));
-        reports.push({name, state:connection.state, tools:[], error:refused ? "bwrap: namespace" : "Could not connect."});
+        reports.push({name, state:connection.state, tools:[], error:refused ? "bwrap: namespace" : config.command ? "Did not start." : "Could not connect."});
       } finally { await connection.close(); }
     }
     console.log(JSON.stringify({servers:reports, errors:[]}));

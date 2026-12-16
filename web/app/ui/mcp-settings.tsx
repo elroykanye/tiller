@@ -30,13 +30,19 @@ function receives(ready: ReadyServer): string {
   return ` It receives your ${list}.`;
 }
 
+const STATE: Record<string, string> = { connected: 'Connected', failed: 'Failed', unavailable: 'Not available', 'needs-auth': 'Needs sign-in' };
+
 export function McpSettings() {
   const [showHistory, setShowHistory] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [inspection, setInspection] = useState<Record<string, Inspection>>({});
-  const [problem, setProblem] = useState<string | null>(null);
+  // What went wrong, and where it was pressed: the page is several screens long, so a message at its top was never seen
+  // from the form at its end (walk, 17 Dec).
+  const [problem, setProblem] = useState<{ at: string; text: string } | null>(null);
+  const failed = (at: string) => (e: unknown) => setProblem({ at, text: e instanceof Error ? e.message : String(e) });
+  const problemAt = (at: string) => problem?.at === at && <p className="c-meta" role="alert">{problem.text}</p>;
   const [busy, setBusy] = useState<string | null>(null);
-  const [remove, setRemove] = useState<string | null>(null);
+  const [remove, setRemove] = useState<{ name: string; at: string } | null>(null);
   const [logout, setLogout] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -69,20 +75,20 @@ export function McpSettings() {
   }, []);
   useEffect(() => { void readPi(piRoot); }, [piRoot, readPi]);
   const read = useCallback(async () => { setCatalog(await request<Catalog>('connectors')); }, []);
-  useEffect(() => { void read().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e))); }, [read]);
+  useEffect(() => { void read().catch(failed('page')); }, [read]);
   const pending = Object.values(catalog?.sign_in ?? {}).some((item) => item.pending);
   useEffect(() => {
     if (!pending) return;
-    const timer = setInterval(() => { void read().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e))); }, 1500);
+    const timer = setInterval(() => { void read().catch(failed('page')); }, 1500);
     return () => clearInterval(timer);
   }, [pending, read]);
-  const action = async (server: string, kind: 'inspect' | 'login' | 'cancel_login' | 'logout' | 'remove') => {
+  const action = async (server: string, kind: 'inspect' | 'login' | 'cancel_login' | 'logout' | 'remove', at = server) => {
     setBusy(server); setProblem(null);
     try {
       const result = await request<Inspection>(`connectors/server/${encodeURIComponent(server)}`, { action: kind });
       if (kind === 'inspect') setInspection((current) => ({ ...current, [server]: result }));
       else { await read(); if (kind === 'remove') await readPi(piRoot); }
-    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { failed(at)(e); }
     finally { setBusy(null); setRemove(null); }
   };
   const chooseTools = async (server: string) => {
@@ -91,13 +97,13 @@ export function McpSettings() {
       const workspace = await request<{ projects: Project[] }>('state');
       setProjects(workspace.projects.filter((item) => !item.archived));
       setProject(''); setGrants([]); setGrantServer(server);
-    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { failed(server)(e); }
   };
   const saveTools = async () => {
     if (!grantServer || !project) return;
     setBusy(grantServer); setProblem(null);
     try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); }
-    catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    catch (e) { failed(grantServer)(e); }
     finally { setBusy(null); }
   };
   const add = async () => {
@@ -108,7 +114,7 @@ export function McpSettings() {
       setName(''); setUrl(''); setCommand(''); setArgs(''); setTrusted(false);
       await read();
     }
-    catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    catch (e) { failed('new')(e); }
     finally { setBusy(null); }
   };
   const switchOn = async (ready: ReadyServer) => {
@@ -122,21 +128,25 @@ export function McpSettings() {
         setNotice(`This Tiller build cannot pass keys to MCP servers yet, so ${ready.label} was not added.`);
         await read();
       } else setCatalog(next);
-    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+    } catch (e) { failed(`ready:${ready.name}`)(e); } finally { setBusy(null); }
   };
   const adopt = async (server: PiServer) => {
     setBusy(server.name); setProblem(null);
     try { await request('connectors/pi/adopt', { project: piRoot, name: server.name }); await read(); await readPi(piRoot); }
-    catch (e) { setProblem(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+    catch (e) { failed(`pi:${server.name}`)(e); } finally { setBusy(null); }
   };
-  if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem ?? 'Reading MCP servers…'}</p>;
+  if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem?.text ?? 'Reading MCP servers…'}</p>;
+  // Asked where Remove was pressed, for the same reason as problemAt.
+  const confirmAt = (at: string) => remove?.at === at && <div role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove.name}?</p>
+    <Actions><Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
+    <Danger onClick={() => void action(remove.name, 'remove', at)}>Remove server</Danger></Actions></div>;
   // Each server's actions as one group with a gap; adding a server fills from a provider chosen in one select instead
   // of nine "Use …" buttons wrapping over two rows (sweep c5363ff S6, S15); themed fields and switches throughout.
   return <section className="c-controls" aria-label="MCP servers">
     <McpApprovals />
     <Actions><Button variant="default" type="button" onClick={() => setShowHistory((value) => !value)}>{showHistory ? 'Hide approval history' : 'Show approval history'}</Button></Actions>
     {showHistory && <McpHistory />}
-    {problem && <p className="c-meta" role="alert">{problem}</p>}
+    {problemAt('page')}
     {notice && <p className="c-meta" role="status">{notice}</p>}
     <Sub>Ready servers</Sub>
     <p className="c-meta">Servers that already exist, set up the way their makers publish them. Turn one on, then choose which tools each project may use.</p>
@@ -146,8 +156,9 @@ export function McpSettings() {
       const reason = !on && missing.length ? `Save the ${missing.map((k) => k.label).join(', ')} first.` : null;
       return <section key={ready.name} aria-label={ready.label} className="c-sgroup">
         <Field label={ready.label} hint={<>{ready.about}{ready.server.type === 'stdio' && <> Runs <code>{[ready.server.command, ...ready.server.args].join(' ')}</code> on this computer.{receives(ready)}</>}</>}>
-          <Toggle label={`Use ${ready.label}`} checked={on} disabled={busy !== null || !!reason} onChange={(next) => { if (next) void switchOn(ready); else setRemove(ready.name); }} />
+          <Toggle label={`Use ${ready.label}`} checked={on} disabled={busy !== null || !!reason} onChange={(next) => { if (next) void switchOn(ready); else setRemove({ name: ready.name, at: `ready:${ready.name}` }); }} />
         </Field>
+        {confirmAt(`ready:${ready.name}`)}{problemAt(`ready:${ready.name}`)}
         {reason && <p className="c-meta">{reason}</p>}
         {ready.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void readKeys()} />)}
       </section>;
@@ -165,8 +176,9 @@ export function McpSettings() {
           <Field label={server.name} hint={piLabel(server)}>
             <Toggle label={`Use ${server.name} from Pi`} checked={server.adopted}
               disabled={busy !== null || (!server.adopted && !server.changed && !!note)}
-              onChange={(next) => { if (next) void adopt(server); else setRemove(server.name); }} />
+              onChange={(next) => { if (next) void adopt(server); else setRemove({ name: server.name, at: `pi:${server.name}` }); }} />
           </Field>
+          {confirmAt(`pi:${server.name}`)}{problemAt(`pi:${server.name}`)}
           {note && <p className="c-meta">{note}</p>}
         </div>;
       })}
@@ -184,14 +196,16 @@ export function McpSettings() {
             ? <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'cancel_login')}>Cancel sign-in</Button>
             : <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'login')}>Sign in</Button>)}
           {server.type === 'http' && !signIn?.pending && <Button variant="default" type="button" disabled={busy !== null} onClick={() => setLogout(server.name)}>Sign out</Button>}
-          <Button variant="default" data-tone="danger" type="button" disabled={busy !== null} onClick={() => setRemove(server.name)}>Remove</Button>
+          <Button variant="default" data-tone="danger" type="button" disabled={busy !== null} onClick={() => setRemove({ name: server.name, at: server.name })}>Remove</Button>
         </Actions>
+        {confirmAt(server.name)}{problemAt(server.name)}
         {signIn?.pending && <p className="c-meta">Waiting for sign-in…</p>}
         {signIn?.finished && <p className="c-meta">Sign-in finished.</p>}
         {signIn?.error && <p role="alert" className="c-meta">{signIn.error}</p>}
-        {result && <div><p className="c-meta">{result.state}{result.error ? ` · ${result.error}` : ''}</p>
+        {!result && busy === server.name && <p className="c-meta">Checking… The first start of a local server can take a minute or two while it downloads.</p>}
+        {result && <div><p className="c-meta">{STATE[result.state] ?? result.state}{busy === server.name ? ' · checking again…' : ''}{result.error ? ` · ${result.error}` : ''}</p>
           {result.tools.length ? <><ul>{result.tools.map((tool) => <li key={tool}>{tool}</li>)}</ul>
-            <Actions><Button variant="default" type="button" onClick={() => void chooseTools(server.name)}>Choose project tools</Button></Actions></> : <p className="c-meta">No tools reported.</p>}</div>}
+            <Actions><Button variant="default" type="button" onClick={() => void chooseTools(server.name)}>Choose project tools</Button></Actions></> : result.state === 'connected' && <p className="c-meta">No tools reported.</p>}</div>}
         {grantServer === server.name && projects && <div role="group" aria-label={`Project access for ${server.name}`}>
           <Field label="Project"><Choice label="Project" value={project} placeholder="Choose a project" onChange={(id) => { setProject(id); setGrants(catalog.projects?.[id]?.[server.name] ?? []); }}
             data={projects.map((item) => ({ value: item.id, label: item.name }))} /></Field>
@@ -206,9 +220,6 @@ export function McpSettings() {
     {logout && <div role="dialog" aria-modal="true" aria-label="Sign out of MCP server"><p>Sign out of {logout}?</p>
       <Actions><Button variant="default" type="button" onClick={() => setLogout(null)}>Cancel</Button>
       <Button variant="filled" type="button" onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</Button></Actions></div>}
-    {remove && <div role="dialog" aria-modal="true" aria-label="Remove MCP server"><p>Remove {remove}?</p>
-      <Actions><Button variant="default" type="button" onClick={() => setRemove(null)}>Cancel</Button>
-      <Danger onClick={() => void action(remove, 'remove')}>Remove server</Danger></Actions></div>}
     <Sub>Add server</Sub>
     <Field label="Transport"><Choice label="Transport" value={kind} onChange={(v) => setKind(v as 'http' | 'stdio')} data={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local executable' }]} /></Field>
     <Field label="Name"><Text label="Name" value={name} onChange={setName} /></Field>
@@ -218,5 +229,6 @@ export function McpSettings() {
       <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings, and no other variables. If it needs a key or a proxy address, set it up in Pi and turn it on under From Pi."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
     </>}
     <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
+    {problemAt('new')}
   </section>;
 }

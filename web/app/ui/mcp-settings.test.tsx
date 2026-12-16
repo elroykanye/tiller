@@ -187,3 +187,54 @@ it('turning off a server added from Pi asks before removing it', async () => {
   fireEvent.click(await screen.findByRole('switch', { name: 'Use context7 from Pi' }));
   expect(await screen.findByRole('dialog', { name: 'Remove MCP server' })).toBeInTheDocument();
 });
+
+// Walk of 17 Dec: every message was at the top of a page several screens long, so a refused "Add server" looked dead.
+const after = (later: Element, earlier: Element) => !!(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+it('shows why a server was not added beside the Add server button, and keeps what was typed', async () => {
+  engine({});
+  const answer = vi.mocked(request).getMockImplementation()!;
+  vi.mocked(request).mockImplementation(async (path, body) => {
+    if (path === 'connectors' && body) throw new Error('Pin the package for npx.');
+    return answer(path, body);
+  });
+  render(<McpSettings />);
+  await screen.findByRole('region', { name: 'MCP servers' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'loose' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Server URL' }), { target: { value: 'https://example.test/mcp' } });
+  const button = screen.getByRole('button', { name: 'Add server' });
+  fireEvent.click(button);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Pin the package for npx.');
+  expect(after(alert, button)).toBe(true);
+  expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('loose');
+});
+
+it('asks before removing, and reports a failed check, beside the server concerned', async () => {
+  engine({ servers: { one: { name: 'one', type: 'http', url: 'https://one.test/mcp' }, two: { name: 'two', type: 'http', url: 'https://two.test/mcp' } } });
+  const answer = vi.mocked(request).getMockImplementation()!;
+  vi.mocked(request).mockImplementation(async (path, body) => {
+    if (path === 'connectors/server/one') throw new Error('Pi could not reach this MCP server in time.');
+    return answer(path, body);
+  });
+  render(<McpSettings />);
+  const second = await screen.findByRole('button', { name: 'Inspect two' });
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect one' }));
+  const alert = await screen.findByRole('alert');
+  expect(after(alert, screen.getByRole('button', { name: 'Inspect one' })) && after(second, alert)).toBe(true);
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Remove' })[0]).toBeEnabled());
+  fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+  expect(after(second, await screen.findByRole('dialog', { name: 'Remove MCP server' }))).toBe(true);
+});
+
+it('says why a server did not start instead of listing no tools', async () => {
+  engine({ servers: { demo: { name: 'demo', type: 'stdio', command: 'npx', args: [] } } });
+  const answer = vi.mocked(request).getMockImplementation()!;
+  vi.mocked(request).mockImplementation(async (path, body) => path === 'connectors/server/demo'
+    ? { state: 'failed', tools: [], error: 'The server did not start. Run its command in a terminal to see why.' } as never : answer(path, body));
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect demo' }));
+  expect(screen.getByText(/The first start of a local server can take a minute or two/)).toBeInTheDocument();
+  expect(await screen.findByText(/Failed · The server did not start/)).toBeInTheDocument();
+  expect(screen.queryByText('No tools reported.')).toBeNull();
+});
