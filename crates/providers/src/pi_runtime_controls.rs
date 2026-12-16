@@ -354,6 +354,7 @@ impl Engine {
         if inventory {
             command.env("TILLER_PI_INVENTORY", "1");
         }
+        self.attach_provider_keys(&mut command);
         command
     }
 

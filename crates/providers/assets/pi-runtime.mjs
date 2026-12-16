@@ -1,3 +1,5 @@
+// First import: reads and closes the provider-key fd before anything else runs.
+import './provider-keys.mjs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';

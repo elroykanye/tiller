@@ -51,6 +51,8 @@ pub struct Engine {
     model_refresh: tokio::sync::Mutex<()>,
     /// Moved by every forget_models: a read that began under an older value does not store its result.
     model_generation: std::sync::atomic::AtomicU64,
+    /// Provider API keys from the keyring, held in memory and handed to each Pi launch on fd 3 (never env or files).
+    provider_keys: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -618,6 +620,7 @@ impl Engine {
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
             ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
+            ("provider-keys.mjs", include_str!("../assets/provider-keys.mjs")),
             ("live-input.mjs", include_str!("../assets/live-input.mjs")),
             ("native-live.mjs", include_str!("../assets/native-live.mjs")),
             (
@@ -672,6 +675,7 @@ impl Engine {
             model_cache: std::sync::Mutex::default(),
             model_refresh: tokio::sync::Mutex::new(()),
             model_generation: std::sync::atomic::AtomicU64::new(0),
+            provider_keys: Default::default(),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -769,7 +773,20 @@ impl Engine {
     }
 
     fn model_query(&self) -> Command {
-        let mut command = self.pi_command();
+        let mut command = match &self.pi {
+            // The catalog sees provider keys only through the key module, loaded before Pi's own code.
+            Some(pi) if self.has_provider_keys() => {
+                let mut command = self.command(&pi.node);
+                command
+                    .arg("--import")
+                    .arg(self.assets.join("provider-keys.mjs"))
+                    .arg(&pi.cli)
+                    .env("WORKBENCH_PI_SDK", &pi.sdk);
+                command
+            }
+            _ => self.pi_command(),
+        };
+        self.attach_provider_keys(&mut command);
         command
             .current_dir(&self.assets)
             .args(["--mode", "rpc", "--no-session", "--no-approve"]);
@@ -785,6 +802,67 @@ impl Engine {
     }
 
     /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
+    /// Replace the provider keys Pi launches receive, then drop the model catalog so it is read with them.
+    pub fn set_provider_keys(&self, keys: std::collections::BTreeMap<String, String>) -> Result<(), String> {
+        for (provider, key) in &keys {
+            if provider.is_empty()
+                || provider.len() > 128
+                || !provider.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err("Choose a valid Pi provider.".into());
+            }
+            if key.is_empty() || key.len() > 8192 || key.chars().any(char::is_control) {
+                return Err("Enter the provider key on one line.".into());
+            }
+        }
+        // The whole object is written before Pi starts, so it must fit a pipe without a reader (64 KiB on Linux).
+        if serde_json::to_vec(&keys).map_or(true, |json| json.len() > 60_000) {
+            return Err("Too many provider keys to deliver at once.".into());
+        }
+        *self.provider_keys.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+        self.forget_models();
+        Ok(())
+    }
+
+    fn has_provider_keys(&self) -> bool {
+        !self.provider_keys.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Give a Pi launch the provider keys on fd 3. The pipe's ends are close-on-exec, and only the forked child dups
+    /// the read end to fd 3, so no other process Tiller starts can inherit it. The environment carries only the fd
+    /// number; the key module reads and closes the fd before Pi's own code runs.
+    pub fn attach_provider_keys(&self, command: &mut Command) {
+        let json = {
+            let keys = self.provider_keys.lock().unwrap_or_else(|e| e.into_inner());
+            if keys.is_empty() {
+                return;
+            }
+            serde_json::to_vec(&*keys).expect("keys serialize")
+        };
+        let Ok((reader, mut writer)) = std::io::pipe() else { return };
+        if std::io::Write::write_all(&mut writer, &json).is_err() {
+            return;
+        }
+        drop(writer);
+        command.env("TILLER_PROVIDER_KEYS_FD", "3");
+        // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe dup2 and fcntl.
+        unsafe {
+            command.pre_exec(move || {
+                use std::os::fd::AsRawFd;
+                let fd = reader.as_raw_fd();
+                if fd == 3 {
+                    // dup2 onto itself keeps close-on-exec; clear it so exec keeps the fd.
+                    if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
     pub fn forget_models(&self) {
         let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
         self.model_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2837,6 +2915,108 @@ mod tests {
 
     // Elroy, 15 Dec: Settings "didn't load". Every open started a fresh Pi to list models (about 2 s each), once per
     // section that asked. The catalog is now read once and shared until it is cleared or goes stale.
+    // Provider keys reach Pi on fd 3 only (16 Dec): the child reads them there; its environment carries just the fd
+    // marker, and a second, unrelated child started meanwhile inherits nothing.
+    #[tokio::test]
+    async fn provider_keys_reach_a_launch_on_fd_3_and_never_its_environment() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap();
+        let key = "sk-tiller-fixture-rust-9c1d";
+        engine.set_provider_keys([("openai".to_string(), key.to_string())].into()).unwrap();
+        let mut command = engine.command("/bin/sh");
+        command.args(["-c", "cat <&3; echo; tr '\\0' '\\n' < /proc/self/environ"]);
+        engine.attach_provider_keys(&mut command);
+        let mut other = engine.command("/bin/sh");
+        other.args(["-c", "if [ -e /proc/$$/fd/3 ]; then echo FD3-OPEN; fi; tr '\\0' '\\n' < /proc/self/environ"]);
+        let (output, unrelated) = (command.output().await.unwrap(), other.output().await.unwrap());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let (delivered, environment) = text.split_once('\n').unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(delivered).unwrap(), serde_json::json!({"openai": key}));
+        assert!(!environment.contains(key), "the key is in the launch's environment");
+        assert!(environment.lines().any(|line| line == "TILLER_PROVIDER_KEYS_FD=3"));
+        let unrelated = String::from_utf8(unrelated.stdout).unwrap();
+        assert!(!unrelated.contains("FD3-OPEN") && !unrelated.contains(key) && !unrelated.contains("TILLER_PROVIDER_KEYS_FD"));
+    }
+
+    #[test]
+    fn the_model_query_loads_the_key_module_only_when_keys_exist() {
+        let state = tempfile::tempdir().unwrap();
+        let pi = super::PiRuntime { node: "/usr/bin/node".into(), cli: state.path().join("cli.js"), sdk: state.path().join("index.js"), claude_bridge: state.path().join("absent") };
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
+        let args = |engine: &super::Engine| engine.model_query().as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert!(!args(&engine).iter().any(|a| a.ends_with("provider-keys.mjs")));
+        engine.set_provider_keys([("openrouter".to_string(), "sk-or-fixture".to_string())].into()).unwrap();
+        let with_keys = args(&engine);
+        assert_eq!(with_keys[0], "--import");
+        assert!(with_keys[1].ends_with("provider-keys.mjs") && with_keys[2].ends_with("cli.js"), "{with_keys:?}");
+        assert!(!with_keys.iter().any(|a| a.contains("sk-or-fixture")), "the key is on the command line");
+    }
+
+    // The whole chain with the bundled Pi: engine pipe, key module, Pi's catalog. An isolated Pi home has no sign-in,
+    // so OpenRouter's models appear only through the delivered key.
+    #[tokio::test]
+    async fn the_bundled_pi_lists_a_providers_models_from_a_delivered_key() {
+        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/pi/node_modules");
+        let pi = super::PiRuntime {
+            node: bundle.join("node-linux-x64/bin/node"),
+            cli: bundle.join("@earendil-works/pi-coding-agent/dist/cli.js"),
+            sdk: bundle.join("@earendil-works/pi-coding-agent/dist/index.js"),
+            claude_bridge: bundle.join("absent"),
+        };
+        assert!(pi.node.is_file() && pi.cli.is_file(), "install the bundled Pi (npm ci in crates/desktop/pi)");
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
+        assert!(!catalog_providers(&engine, state.path()).await.contains("openrouter"), "OpenRouter is available without a key");
+        engine.set_provider_keys([("openrouter".to_string(), "sk-or-tiller-fixture".to_string())].into()).unwrap();
+        assert!(catalog_providers(&engine, state.path()).await.contains("openrouter"), "the delivered key did not reach Pi's catalog");
+        let mut leaked = Vec::new();
+        for entry in walk(state.path()) {
+            if std::fs::read(&entry).is_ok_and(|bytes| bytes.windows(20).any(|w| w == b"sk-or-tiller-fixture")) {
+                leaked.push(entry);
+            }
+        }
+        assert!(leaked.is_empty(), "Pi wrote the key to {leaked:?}");
+    }
+
+    async fn catalog_providers(engine: &super::Engine, home: &std::path::Path) -> std::collections::BTreeSet<String> {
+        let isolate = |command: &mut tokio::process::Command| {
+            command.env("HOME", home).env("PI_CODING_AGENT_DIR", home.join("agent")).env("PI_OFFLINE", "1");
+        };
+        let mut command = engine.model_query();
+        isolate(&mut command);
+        let mut rpc = super::PiRpc::spawn(command).unwrap();
+        match rpc.request("get_available_models", serde_json::json!({}), std::time::Duration::from_secs(30)).await {
+            Ok(response) => response["models"].as_array().unwrap().iter()
+                .filter_map(|m| m["provider"].as_str().map(str::to_owned)).collect(),
+            Err(error) => {
+                let mut again = engine.model_query();
+                isolate(&mut again);
+                let out = again.stdin(std::process::Stdio::null()).output().await.unwrap();
+                panic!("{error} cwd={:?} stderr={}", again.as_std().get_current_dir(), String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() { files.extend(walk(&path)); } else { files.push(path); }
+        }
+        files
+    }
+
+    #[test]
+    fn invalid_or_oversized_provider_keys_are_refused() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap();
+        for (provider, key) in [("open ai", "k"), ("openai", ""), ("openai", "line\nbreak"), ("x", &"k".repeat(8193)[..])] {
+            assert!(engine.set_provider_keys([(provider.to_string(), key.to_string())].into()).is_err(), "{provider:?}");
+        }
+        let many = (0..64).map(|i| (format!("p{i}"), "k".repeat(1500))).collect();
+        assert!(engine.set_provider_keys(many).is_err(), "more than a pipe holds without a reader");
+    }
+
     #[tokio::test]
     async fn the_model_catalog_is_read_once_for_callers_at_the_same_time_and_again_after_it_is_cleared() {
         let state = tempfile::tempdir().unwrap();
