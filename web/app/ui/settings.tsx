@@ -7,6 +7,7 @@ import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
 import { SectionList } from './layout-parts';
 import { ConnectorsSection } from './connectors';
+import { ProviderKeys } from './provider-keys';
 import { PhoneAccess } from './phone-access';
 import { GamingMode, Updates } from './gaming-updates';
 import { PiRuntimeSettings } from './pi-runtime-settings';
@@ -37,6 +38,7 @@ export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][numbe
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
+  Accounts: 'api key provider openrouter openai anthropic gemini google mistral deepseek groq xai sign in',
   Models: 'model gpt claude chat build review thinking', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
@@ -62,7 +64,7 @@ type Connections = { gpt: boolean; claude: boolean; problems?: Partial<Record<'G
 /** Every page starts the same way: its name, then one line on what it holds (sweep c5363ff S3). */
 export const INTRO: Record<SettingsSection, string> = {
   Models: 'The model each kind of work uses in every project. A team lane uses the model set for it in Team settings.',
-  Accounts: 'Your ChatGPT and Claude subscriptions, signed in through Pi.',
+  Accounts: 'Your ChatGPT and Claude subscriptions, signed in through Pi, and API keys for every other provider.',
   Permissions: 'Where each kind of permission is decided.',
   'Phone access': 'Read and reply in your chats and answer decisions from your phone, over your private tailnet only.',
   'Pi launch': 'What Pi loads when Tiller starts it.',
@@ -213,7 +215,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
             : <p className="c-meta">No chats yet.</p>)}
         </header>
         {section === 'Models' && <ModelsSection />}
-        {section === 'Accounts' && <AccountsSection />}
+        {section === 'Accounts' && <><AccountsSection /><ProviderKeys /></>}
         {section === 'Pi launch' && <PiLaunchSettings />}
         {section === 'Compaction and retries' && <PiRuntimeSettings />}
         {section === 'Project overrides' && scope.state && <><PiProjectOptions project={scope.project} />

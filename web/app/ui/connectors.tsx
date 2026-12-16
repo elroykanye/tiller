@@ -22,12 +22,12 @@ const NAMES: [string, string][] = [
   ['github', 'GitHub'], ['slack', 'Slack'], ['jira', 'Jira'], ['gmail', 'Gmail'], ['calendar', 'Google Calendar'],
   ['linear', 'Linear'], ['figma', 'Figma'], ['confluence', 'Confluence'], ['bitbucket', 'Bitbucket'],
 ];
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 type Script = { name: string; command: string; keys: string[] };
 type StoredKey = { name: string; usedBy: string[] };
 type Issue = { key: string; title: string | null; status: string | null; statusCategory: string | null; priority: string | null; assignee: string | null; url: string };
 /** A route that is not a plain GET or POST (DELETE, PUT), with the engine's own error on a refusal. */
-async function send<T>(method: 'PUT' | 'DELETE', path: string, body?: object): Promise<T> {
+export async function send<T>(method: 'PUT' | 'DELETE', path: string, body?: object): Promise<T> {
   const response = await fetch('/api/' + path, { method, cache: 'no-store', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `Local runner returned HTTP ${response.status}.`);

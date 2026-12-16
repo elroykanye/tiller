@@ -317,7 +317,7 @@ mod tests {
             "sk-or-fixture-1"
         );
 
-        delete_key(state(), Path("openrouter".into()), headers.clone())
+        let _ = delete_key(state(), Path("openrouter".into()), headers.clone())
             .await
             .unwrap();
         let now = row("openrouter").await;

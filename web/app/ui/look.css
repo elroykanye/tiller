@@ -633,3 +633,8 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-res-list > li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .c-res-list > li:last-child { border-bottom: 0; }
 .c-res-path { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Settings · Accounts: one provider per row, its key form on the same row until it no longer fits. */
+.c-provider-row { flex-wrap: wrap; align-items: center; cursor: default; }
+.c-provider-form { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.c-provider-form .mantine-TextInput-root { width: 240px; }

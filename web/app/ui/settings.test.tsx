@@ -139,6 +139,7 @@ describe('Accounts', () => {
   it('shows the engine’s reason when sign-in cannot start', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/connections'
       ? new Response(JSON.stringify({ gpt: false, claude: false }))
+      : url === '/api/providers' ? new Response(JSON.stringify({ providers: [], problem: null }))
       : init?.method === 'POST' ? new Response(JSON.stringify({ error: 'Pi is not installed' }), { status: 500 }) : new Response('{}', { status: 404 })));
     const user = open('Accounts');
     await user.click(await within(body()).findByRole('button', { name: 'Sign in to ChatGPT' }));
