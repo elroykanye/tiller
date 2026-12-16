@@ -136,4 +136,30 @@ describe('the model comes from Pi', () => {
     await user.keyboard('{Enter}');
     expect(modelButton()).toHaveAccessibleName('Model: openrouter · vendor/model-377');
   });
+
+  it('puts the cursor in the message box after a pick, so typing writes the message and not a new search', async () => {
+    const user = userEvent.setup();
+    const onStartTask = vi.fn();
+    const many: Model[] = Array.from({ length: 40 }, (_, n) => ({ provider: 'openrouter', id: `vendor/model-${n}` }));
+    render(<CalmFrame workspace={sampleWorkspace} team={team([...both, ...many])} routes={{ onStartTask }} />);
+    await user.click(modelButton());
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Find a model' })).toHaveFocus());
+    await user.keyboard('model-37{Enter}');
+    await waitFor(() => expect(box()).toHaveFocus());
+    await new Promise((done) => setTimeout(done, 60));
+    await user.keyboard('walk one{Enter}');
+    expect(onStartTask).toHaveBeenCalledWith('walk one', 'openrouter', undefined, 'vendor/model-37');
+    // Leaving the menu without a pick goes back to the chip, as any menu does.
+    await user.click(modelButton());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(modelButton()).toHaveFocus());
+  });
+
+  it('shows the chosen model itself on the chip, with its provider in the name and hint', () => {
+    render(<CalmFrame workspace={sampleWorkspace} team={{ ...team([...both, ...router]), modelNames: { 'openrouter/': 'OpenRouter', 'openrouter/vendor/small': 'DeepSeek: Flash Latest' } }} routes={{ onStartTask: vi.fn() }} />);
+    expect(modelButton()).toHaveTextContent('ChatGPT · Pi default');
+    pickModel('DeepSeek: Flash Latest', 'OpenRouter');
+    expect(modelButton().textContent).toBe('DeepSeek: Flash Latest');
+    expect(modelButton()).toHaveAttribute('data-tip', 'OpenRouter · DeepSeek: Flash Latest');
+  });
 });

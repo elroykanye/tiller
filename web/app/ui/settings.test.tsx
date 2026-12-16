@@ -224,3 +224,11 @@ it('finds a section from the name of a control inside it', async () => {
   await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'warming');
   expect(screen.getByRole('tab', { name: 'Compaction and retries' })).toBeInTheDocument();
 });
+
+it('says a subscription with no models needs a sign-in, not "0 models"', async () => {
+  serve({ '/api/settings/pi/models': { gpt: [], claude: ['claude-sonnet'], default_gpt: '', default_claude: 'claude-sonnet' } });
+  open('Models');
+  const defaults = await screen.findByRole('group', { name: 'Pi defaults' });
+  expect(defaults).toHaveTextContent('No models. Sign in under Accounts.');
+  expect(defaults).not.toHaveTextContent('0 models');
+});

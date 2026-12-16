@@ -46,6 +46,7 @@ export function ProviderKeys() {
     <section aria-labelledby="c-provider-keys-h">
       <Sub id="c-provider-keys-h">Other providers</Sub>
       <p className="c-meta">Add an API key to use a provider’s models. The key is kept in your system keyring and given only to Pi. Tiller never shows a stored key.</p>
+      <p className="c-meta">Use these models in chats, PA and team lanes. Routing, subagent profiles and the reviewer of a solo run use only ChatGPT or Claude.</p>
       {problem && <p className="c-meta" role="alert">{problem}</p>}
       {!rows && !problem && <p className="c-meta">Reading Pi’s providers…</p>}
       {rows && <Text label="Find a provider" value={search} onChange={setSearch} placeholder="Find a provider" />}
@@ -57,7 +58,7 @@ export function ProviderKeys() {
               <span className="c-conn-item-text"><b>{p.name}</b><span className="c-meta">{state(p)}</span></span>
               {editing === p.id ? (
                 <form className="c-provider-form" onSubmit={(e) => save(e, p.id)}>
-                  <Text label={`${p.name} API key`} type="password" value={value} onChange={setValue} placeholder="Paste the API key" />
+                  <Text label={`${p.name} API key`} type="password" value={value} onChange={setValue} placeholder="Paste the API key" autoFocus />
                   <Button variant="filled" size="compact-sm" type="submit" disabled={busy || !value.trim()}>Save</Button>
                   <Button variant="default" size="compact-sm" type="button" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
                 </form>

@@ -5,7 +5,7 @@
 // whole name when its chip cuts it short.
 import { Button, Menu } from '@mantine/core';
 import { Check, ChevronDown } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
 export type Choice<T extends string> = { value: T; label: string };
 export type ChoiceGroup<T extends string> = { label?: string; options: Choice<T>[] };
@@ -14,7 +14,7 @@ export type ChoiceGroup<T extends string> = { label?: string; options: Choice<T>
 const LONG = 25;
 const SHOWN = 60;
 
-export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown, find }: {
+export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown, brief, find }: {
   /** The accessible name of the choice, e.g. "Workspace" or "Model". */
   label: string;
   value: T;
@@ -27,13 +27,23 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
   leftSection?: ReactNode;
   /** The words on the closed button when they differ from the option's label. */
   shown?: string;
+  /** Fewer words for the button itself; `shown` stays its accessible name and hint. */
+  brief?: string;
   /** The name of the search field a long list opens with, e.g. "Find a model"; words match the group and the option. */
   find?: string;
 }) {
   const [search, setSearch] = useState('');
   const current = groups.flatMap((g) => g.options).find((o) => o.value === value);
   const text = shown ?? current?.label ?? '';
-  const pick = (next: T) => { if (next !== value) onChange(next); };
+  // A pick on a composer's chip hands the cursor to its message box. Back on the chip, the next words typed would
+  // reopen the menu at a space and choose another model at Enter (walk of 16 Dec). Leaving without a pick returns to it.
+  const button = useRef<HTMLButtonElement>(null);
+  const [picked, setPicked] = useState(false);
+  const pick = (next: T) => {
+    const box = chip ? button.current?.closest('.c-cbox')?.querySelector('textarea') : null;
+    if (box) { setPicked(true); setTimeout(() => box.focus()); }
+    if (next !== value) onChange(next);
+  };
   const count = groups.reduce((n, g) => n + g.options.length, 0);
   const long = !!find && count > LONG;
   const words = long ? search.toLowerCase().split(/\s+/).filter(Boolean) : [];
@@ -42,12 +52,12 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
   const visible = matching.map((g) => { const options = g.options.slice(0, room); room -= options.length; return { ...g, options }; }).filter((g) => g.options.length);
   const hidden = matching.reduce((n, g) => n + g.options.length, 0) - visible.reduce((n, g) => n + g.options.length, 0);
   return (
-    <Menu position="bottom-start" shadow="md" disabled={disabled}>
+    <Menu position="bottom-start" shadow="md" disabled={disabled} returnFocus={!picked} onOpen={() => { setPicked(false); setSearch(''); }}>
       <Menu.Target>
-        <Button variant={chip ? 'default' : 'subtle'} color="gray" size="compact-sm" disabled={disabled} data-tip={text}
+        <Button ref={button} variant={chip ? 'default' : 'subtle'} color="gray" size="compact-sm" disabled={disabled} data-tip={text}
           className={`c-choice${chip ? ' c-choice-chip' : ''}${className ? ` ${className}` : ''}`} aria-label={`${label}: ${text}`}
           leftSection={leftSection} rightSection={<ChevronDown size={14} aria-hidden="true" />}>
-          <span className="c-choice-text">{text}</span>
+          <span className="c-choice-text">{brief ?? text}</span>
         </Button>
       </Menu.Target>
       <Menu.Dropdown aria-label={label} className={long ? 'c-choice-long' : undefined}>

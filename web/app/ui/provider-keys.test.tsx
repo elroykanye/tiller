@@ -32,6 +32,7 @@ describe('Other providers', () => {
     const list = screen.getByRole('list', { name: 'Providers' });
     expect(list).toHaveTextContent('Key saved, but Pi offers no models with it. This provider may need more than a key.');
     expect(list).toHaveTextContent('Already set up in Pi · 7 models');
+    expect(screen.getByRole('region', { name: 'Other providers' })).toHaveTextContent('Routing, subagent profiles and the reviewer of a solo run use only ChatGPT or Claude.');
   });
 
   it('saves a key write-only, shows its models, and tells open model choices to read again', async () => {
@@ -41,6 +42,7 @@ describe('Other providers', () => {
     await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
     const field = screen.getByLabelText('OpenRouter API key', { selector: 'input' });
     expect(field).toHaveAttribute('type', 'password');
+    expect(field).toHaveFocus();
     await user.type(field, ' fixture-key ');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Key saved · 401 models')).toBeInTheDocument();

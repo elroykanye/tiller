@@ -87,7 +87,7 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
   ] }));
   return (
     <ChoiceMenu label="Model" value={`${pick.provider}/${pick.id ?? ''}`} groups={groups} disabled={disabled}
-      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}`} chip={chip} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
+      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}`} brief={chip && pick.id !== null ? label(pick.provider, pick.id) : undefined} chip={chip} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
       onChange={(value) => { const [provider, ...id] = value.split('/'); onPick({ provider, id: id.join('/') || null }); }} />
   );
 }

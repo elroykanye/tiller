@@ -104,6 +104,13 @@ function useRead<T>(path: string) {
 const Problem = ({ text }: { text: string }) => <p className="c-meta" role="alert">{text}</p>;
 const Lives = ({ children }: { children: ReactNode }) => <p className="c-meta">{children}</p>;
 
+/** Pi's default model of a subscription, or that it offers none (a bare "· 0 models" read as a broken row). */
+function PiDefault({ value, family }: { value: Models & Catalog; family: 'gpt' | 'claude' }) {
+  const n = value[family].length;
+  if (!n) return <span className="c-meta">No models. Sign in under Accounts.</span>;
+  return <>{modelName(value, family, value[`default_${family}`])} <span className="c-meta">· {counted(n, 'model')}</span></>;
+}
+
 function ModelsSection() {
   const { value, error } = useRead<Models & Catalog>('settings/pi/models');
   // Pi's own default per subscription first (what "Pi default" means in the choices), then the choices and their
@@ -113,8 +120,8 @@ function ModelsSection() {
   return (
     <>
       <div aria-label="Pi defaults" role="group">
-        <Field label="ChatGPT" hint="Pi default"><span>{modelName(value, 'gpt', value.default_gpt)} <span className="c-meta">· {counted(value.gpt.length, 'model')}</span></span></Field>
-        <Field label="Claude" hint="Pi default"><span>{modelName(value, 'claude', value.default_claude)} <span className="c-meta">· {counted(value.claude.length, 'model')}</span></span></Field>
+        <Field label="ChatGPT" hint="Pi default"><span><PiDefault value={value} family="gpt" /></span></Field>
+        <Field label="Claude" hint="Pi default"><span><PiDefault value={value} family="claude" /></span></Field>
       </div>
       <PiModelProfiles catalog={value} />
     </>

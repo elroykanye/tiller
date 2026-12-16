@@ -16,6 +16,7 @@ it('names the routing provider ChatGPT, not GPT (sweep S10)', async () => {
   vi.mocked(request).mockReset().mockResolvedValueOnce({ settings: { routing_provider: 'GPT' }, defaults: {} });
   render(<HarnessSettings />);
   expect(await screen.findByLabelText('Routing provider', { selector: 'input' })).toHaveValue('ChatGPT');
+  expect(screen.getByRole('group', { name: 'Routing provider' })).toHaveTextContent('ChatGPT or Claude only');
 });
 
 // Elroy, 15 Dec: Settings looked poor. Each set of instructions was cut to two lines in the narrow control column.
