@@ -399,6 +399,11 @@ describe('Markdown links', () => {
     expect(rule).toMatch(/color:\s*var\(--teal\)/);
     expect(ruleFor(css('look.css'), '.c-markdown a:visited')).toMatch(/color:\s*var\(--teal\)/);
   });
+  it('makes the explicit remote-image action look like a link', () => {
+    const rule = ruleFor(css('look.css'), '.c-markdown .c-markdown-image-load');
+    expect(rule).toMatch(/color:\s*var\(--teal\)/);
+    expect(rule).toMatch(/text-decoration:\s*underline/);
+  });
 });
 
 // Sweep D3 (14 Dec): Settings' "Ctrl ," chip in Ctrl K was cut at the right edge, under the list's scrollbar. Key chips keep

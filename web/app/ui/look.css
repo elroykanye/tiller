@@ -626,6 +626,7 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-settings-body details[open] > summary::before { transform: rotate(45deg); }
 @media (max-width: 640px) { .c-sfield { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .c-markdown a, .c-markdown a:visited { /* Markdown links take the accent in both themes, never browser blue or purple (sweep K1). */ color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
+.c-markdown .c-markdown-image-load { /* Loading a remote image is an explicit action, styled as a link. */ color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
 
 /* Project resources: one compact row per resource, the path as a short muted line (full path as its hint). */
 .c-res-list { list-style: none; margin: 4px 0 0; padding: 0; }
