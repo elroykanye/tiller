@@ -476,16 +476,45 @@ async fn capture(mut input: impl tokio::io::AsyncRead + Unpin) -> std::io::Resul
     Ok((output, truncated))
 }
 
+/// A site's plain address is not a secret, and hiding it would break every link a connector returns. An address that
+/// carries anything more, such as a webhook's path, is treated as one.
+fn plain_address(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none() && matches!(url.path(), "" | "/" | "/wiki" | "/wiki/")
+    })
+}
+
+/// Replaces every saved value, as written, URL-encoded or base64, with its key's name. One pass, longest first, so a
+/// replacement is never searched again.
+fn redact_keys(text: &str, values: &[(String, String)]) -> String {
+    use base64::Engine;
+    let mut forms: Vec<(String, &str)> = Vec::new();
+    for (name, value) in values.iter().filter(|(_, value)| !value.is_empty() && !plain_address(value)) {
+        let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        for form in [value.clone(), encoded.replace('+', "%20"), encoded, base64::engine::general_purpose::STANDARD.encode(value)] {
+            forms.push((form, name));
+        }
+    }
+    forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    let (mut output, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(next) = rest.chars().next() {
+        if let Some((form, name)) = forms.iter().find(|(form, _)| rest.starts_with(form.as_str())) {
+            output.push_str(&format!("[redacted:{name}]"));
+            rest = &rest[form.len()..];
+        } else {
+            output.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    output
+}
+
 fn safe_output(captured: (Vec<u8>, bool), values: &[(String, String)]) -> String {
     if captured.1 {
         return "[output truncated and hidden]".into();
     }
-    let mut output = String::from_utf8_lossy(&captured.0).into_owned();
-    let mut secrets: Vec<&str> = values.iter().map(|(_, value)| value.as_str()).collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    for secret in secrets {
-        output = output.replace(secret, "[redacted]");
-    }
+    let output = redact_keys(&String::from_utf8_lossy(&captured.0), values);
     if tiller_channel::private(&output) {
         "[protected output hidden]".into()
     } else {
@@ -659,8 +688,8 @@ mod execution_tests {
         .await
         .unwrap();
         assert_eq!(result.exit_code, Some(0));
-        assert_eq!(result.stdout, "[redacted]");
-        assert_eq!(result.stderr, "[redacted]");
+        assert_eq!(result.stdout, "[redacted:EXAMPLE_KEY]");
+        assert_eq!(result.stderr, "[redacted:EXAMPLE_KEY]");
         fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
         assert!(
             execute(
@@ -692,6 +721,20 @@ mod execution_tests {
         assert!(result.stderr.contains("must be an https site address"), "{}", result.stderr);
         script.keys.clear();
         assert!(script.pin().is_err(), "the built-in script's keys are fixed");
+    }
+
+    #[test]
+    fn output_names_each_hidden_key_and_keeps_links_readable() {
+        let values: Vec<(String, String)> = [
+            ("ATLASSIAN_SITE", "https://fixture.atlassian.net"),
+            ("HOOK_URL", "https://hooks.example.test/services/T0/secret"),
+            ("ATLASSIAN_API_TOKEN", "tok FAKE/123"),
+            ("OTHER", "ATLASSIAN"),
+        ].map(|(name, value)| (name.into(), value.into())).into();
+        assert_eq!(
+            redact_keys("https://fixture.atlassian.net/browse/A-1 tok FAKE/123 tok%20FAKE%2F123 tok+FAKE%2F123 dG9rIEZBS0UvMTIz https://hooks.example.test/services/T0/secret é", &values),
+            "https://fixture.atlassian.net/browse/A-1 [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:HOOK_URL] é"
+        );
     }
 
     #[tokio::test]
