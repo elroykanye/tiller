@@ -4,7 +4,7 @@
 // The engine's run routes take the family ("GPT" for openai-codex, "Claude" for claude-code-cli; crates/server/src/lib.rs
 // :224 and teams.rs:573-574) and Pi's model id (model_id, validated against Pi's list at lib.rs:1280-1291).
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from './test-render';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -95,5 +95,45 @@ describe('the model comes from Pi', () => {
     expect(screen.getByText(/Pi did not report any available models\./)).toBeInTheDocument();
     await user.type(box(), 'Fix it{Enter}');
     expect(onStartTask).not.toHaveBeenCalled();
+  });
+
+  // Every provider Pi has a key for (Elroy, 15 Dec: "only claude and gpt?"). Pi's own default exists only for the two
+  // subscriptions, so another provider offers its exact models and nothing else.
+  const router: Model[] = [{ provider: 'openrouter', id: 'vendor/large' }, { provider: 'openrouter', id: 'vendor/small' }];
+  it('offers another provider under its own name, and sends Pi\'s provider id with the exact model', async () => {
+    const user = userEvent.setup();
+    const onStartTask = vi.fn();
+    render(<CalmFrame workspace={sampleWorkspace} team={{ ...team([...both, ...router]), modelNames: { 'openrouter/': 'OpenRouter', 'openrouter/vendor/small': 'Small' } }} routes={{ onStartTask, chatModes: true }} />);
+    expect(modelButton()).toHaveAccessibleName('Model: ChatGPT · Pi default');
+    expect(modelGroups().at(-1)).toEqual(['OpenRouter', ['vendor/large', 'Small']]);
+    pickModel('Small', 'OpenRouter');
+    expect(modelButton()).toHaveAccessibleName('Model: OpenRouter · Small');
+    await user.type(box(), 'Fix it{Enter}');
+    expect(onStartTask).toHaveBeenCalledWith('Fix it', 'openrouter', 'allow_all', 'vendor/small');
+  });
+
+  it('starts on an exact model when the only provider is not a subscription, and cannot compare two', async () => {
+    const user = userEvent.setup();
+    const onStartTask = vi.fn();
+    render(<CalmFrame workspace={sampleWorkspace} team={team(router)} routes={{ onStartTask }} />);
+    await user.click(within(options()).getByText('Run options'));
+    expect(within(options()).getByRole('button', { name: 'Run on two models' })).toBeDisabled();
+    await user.type(box(), 'Fix it{Enter}');
+    expect(onStartTask).toHaveBeenCalledWith('Fix it', 'openrouter', undefined, 'vendor/large');
+  });
+
+  it('finds a model by typing when Pi lists many, and Enter takes the first match', async () => {
+    const user = userEvent.setup();
+    const many: Model[] = Array.from({ length: 400 }, (_, n) => ({ provider: 'openrouter', id: `vendor/model-${n}` }));
+    render(<CalmFrame workspace={sampleWorkspace} team={team([...both, ...many])} routes={{ onStartTask: vi.fn() }} />);
+    await user.click(modelButton());
+    // Typing goes to the field without a click; a space is part of the search (it once picked the focused model).
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Find a model' })).toHaveFocus());
+    expect(screen.getAllByRole('menuitem').length).toBeLessThan(120);
+    expect(screen.getByText(/more\. Type to narrow the list\./)).toBeInTheDocument();
+    await user.keyboard('openrouter 377');
+    expect(screen.getAllByRole('menuitem').map((o) => o.textContent)).toEqual(['vendor/model-377']);
+    await user.keyboard('{Enter}');
+    expect(modelButton()).toHaveAccessibleName('Model: openrouter · vendor/model-377');
   });
 });

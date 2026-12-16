@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
-import { MODELS_CHANGED, ProviderKeys, type ProviderRow } from './provider-keys';
+import { ProviderKeys, type ProviderRow } from './provider-keys';
+import { MODELS_CHANGED } from './run-model';
 
 const row = (id: string, name: string, over: Partial<ProviderRow> = {}): ProviderRow => ({ id, name, acceptsKey: true, models: 12, available: 0, keyed: false, ...over });
 let providers: ProviderRow[]; let problem: string | null; let refuse: string | null;

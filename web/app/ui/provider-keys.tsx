@@ -7,12 +7,11 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@mantine/core';
 import { request } from '../../lib/runner';
 import { message, send } from './connectors';
+import { MODELS_CHANGED } from './run-model';
 import { Sub, Text } from './settings-parts';
 import { counted } from './words';
 
 export type ProviderRow = { id: string; name: string; acceptsKey: boolean; models: number; available: number; keyed: boolean };
-/** Sent on window when a key changed, so model choices that are already open read Pi's list again. */
-export const MODELS_CHANGED = 'tiller:models-changed';
 
 function state(p: ProviderRow): string {
   if (p.keyed) return p.available ? `Key saved · ${counted(p.available, 'model')}` : 'Key saved, but Pi offers no models with it. This provider may need more than a key.';

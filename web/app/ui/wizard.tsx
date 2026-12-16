@@ -5,8 +5,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template, TemplateSpec } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
-import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, providerName, setAuth, type Dispatch } from './team-model';
-import { Button, Select } from '@mantine/core';
+import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, setAuth, type Dispatch } from './team-model';
+import { providerName } from './run-model';
+import { Button, Select, type ComboboxItem, type ComboboxParsedItem, type OptionsFilter } from '@mantine/core';
 
 export interface TeamWizardProps {
   mode: 'create' | 'edit';
@@ -16,6 +17,8 @@ export interface TeamWizardProps {
   templates: Template[];
   /** The exact models the user can pick (from the provider settings). */
   models: Model[];
+  /** Pi's display names; a provider's is under "provider/" (run-model.tsx namesOf). */
+  modelNames?: Record<string, string>;
   modelsProblem?: string | null;
   /** Submits each command; in edit mode the caller sends them in order against the team's latest revision. */
   dispatch: Dispatch;
@@ -78,7 +81,7 @@ function initial(p: TeamWizardProps): WState {
 }
 
 export function TeamWizard(props: TeamWizardProps) {
-  const { mode, team, templates, models, modelsProblem, dispatch, onClose } = props;
+  const { mode, team, templates, models, modelNames, modelsProblem, dispatch, onClose } = props;
   const edit = mode === 'edit' && !!team;
   const [w, setW] = useState<WState>(() => initial(props));
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +213,8 @@ export function TeamWizard(props: TeamWizardProps) {
     if ('provider' in value && !blank(value) && !opts.some((m) => mkey(m) === mkey(value))) opts.unshift(value);
     return (
       <WzPick label={label} value={blank(value) ? null : mkey(value)} placeholder="Pick a model"
-        data={[...opts.map((m) => ({ value: mkey(m), label: modelLabel(m) })), ...(opposite ? [{ value: 'opposite', label: 'Opposite vendor' }] : [])]}
+        data={[...(opposite ? [{ value: 'opposite', label: 'Opposite vendor' }] : []), ...[...new Set(opts.map((m) => m.provider))].map((p) => (
+          { group: providerName(p, modelNames), items: opts.filter((m) => m.provider === p).map((m) => ({ value: mkey(m), label: modelLabel(m) })) }))]}
         onPick={(v) => onChange(v === 'opposite' ? { strategy: 'opposite_vendor' } : opts.find((m) => mkey(m) === v)!)} />
     );
   };
@@ -327,7 +331,7 @@ export function TeamWizard(props: TeamWizardProps) {
         {w.exhaustion === 'smaller' && providersInUse.map((p) => {
           const opts = models.filter((m) => m.provider === p);
           return (
-            <div key={p} className="c-fld"><div className="c-label">Smaller model for {providerName(p)}</div>
+            <div key={p} className="c-fld"><div className="c-label">Smaller model for {providerName(p, modelNames)}</div>
               <WzPick label={`Smaller model for ${p}`} value={w.smallerModels[p] ? mkey(w.smallerModels[p]) : null} placeholder="Pick a model"
                 data={opts.map((m) => ({ value: mkey(m), label: modelLabel(m) }))}
                 onPick={(v) => { const m = opts.find((x) => mkey(x) === v); setW((x) => { const s = { ...x.smallerModels }; if (m) s[p] = m; else delete s[p]; return { ...x, smallerModels: s }; }); }} /></div>
@@ -390,12 +394,23 @@ export function TeamWizard(props: TeamWizardProps) {
   );
 }
 
-/** A Mantine select named by its aria-label (sweep B18: no native GTK popups in the team sheet). */
+type Option = { value: string; label: string };
+/** Every typed word must be in the option or its group, so "openrouter gemini" finds that provider's Gemini models. */
+const byWords: OptionsFilter = ({ options, search, limit }) => {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const has = (o: ComboboxItem, group = '') => words.every((w) => `${group} ${o.value} ${o.label}`.toLowerCase().includes(w));
+  let room = limit;
+  const take = (items: ComboboxItem[], group?: string) => { const kept = items.filter((o) => has(o, group)).slice(0, room); room -= kept.length; return kept; };
+  return options.flatMap((o): ComboboxParsedItem[] => ('items' in o ? [{ group: o.group, items: take(o.items as ComboboxItem[], String(o.group)) }] : take([o as ComboboxItem])));
+};
+/** A Mantine select named by its aria-label; a long list is searched by typing (sweep B18: no native GTK popups in the team sheet). */
 function WzPick({ label, value, data, onPick, placeholder }: {
-  label: string; value: string | null; data: { value: string; label: string }[]; onPick: (v: string) => void; placeholder?: string;
+  label: string; value: string | null; data: (Option | { group: string; items: Option[] })[]; onPick: (v: string) => void; placeholder?: string;
 }) {
+  const long = data.reduce((n, d) => n + ('items' in d ? d.items.length : 1), 0) > 25;
   return (
-    <Select aria-label={label} value={value} data={data} placeholder={placeholder} allowDeselect={false} checkIconPosition="right"
+    <Select aria-label={label} searchable={long} limit={long ? 60 : undefined} nothingFoundMessage={long ? 'Nothing matches' : undefined}
+      filter={long ? byWords : undefined} onClick={long ? (e) => (e.target as HTMLInputElement).select?.() : undefined} value={value} data={data} placeholder={placeholder} allowDeselect={false} checkIconPosition="right"
       comboboxProps={{ withinPortal: true }} onChange={(v) => { if (v !== null && v !== value) onPick(v); }} />
   );
 }

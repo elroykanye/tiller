@@ -2,6 +2,7 @@
 // live server. Paths are relative: the dev server rewrites /api to the local runner, the desktop build serves it.
 import type { Chat, Run } from '../../lib/runner';
 import type { LiveReply } from './chat';
+import type { ProviderRow } from './provider-keys';
 import { readSteps } from './steps';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot, SoloConversation } from '../../lib/teams-api';
 
@@ -14,8 +15,10 @@ export interface TeamsClient {
   answerEdit(projectId: string, sessionId: string, editId: string, answer: EditAnswer): Promise<unknown>;
   /** The models Pi offers per subscription (the local runner's provider settings; no teams route lists models). */
   models?(): Promise<PiModels>;
-  /** A solo task: a project run outside any team (engine request 6), on one subscription. */
-  startRun?(projectId: string, task: string, model: 'GPT' | 'Claude', permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
+  /** Every provider Pi knows, with its name and whether a key is saved (never a key). */
+  providers?(): Promise<{ providers: ProviderRow[]; problem: string | null }>;
+  /** A solo task: a project run outside any team (engine request 6), on a subscription ("GPT", "Claude") or any other Pi provider with its model id. */
+  startRun?(projectId: string, task: string, model: string, permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
@@ -25,17 +28,17 @@ export interface TeamsClient {
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
-  startChat?(task: string, model: 'GPT' | 'Claude', permission?: Permission, modelId?: string): Promise<{ chatId: string; runId: string | null; permission?: Permission | null }>;
+  startChat?(task: string, model: string, permission?: Permission, modelId?: string): Promise<{ chatId: string; runId: string | null; permission?: Permission | null }>;
   /** The engine's chats and runs (GET /api/state), for the chats that belong to no folder. */
   chats?(): Promise<{ chats: Chat[]; runs: Run[] }>;
   /** Changes a chat's own mode (POST /api/chats/{id} action mode); resolves to the mode the engine reports applied. */
   setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
   /** Moves a chat to a model for its next turn (POST /api/chats/{id} action model, crates/server/src/lib.rs:1379-1449); the engine needs Pi's model id. */
-  setChatModel?(chatId: string, provider: 'GPT' | 'Claude', modelId: string): Promise<{ model: string; model_id: string }>;
+  setChatModel?(chatId: string, provider: string, modelId: string): Promise<{ model: string; model_id: string }>;
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
-  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: 'GPT' | 'Claude' }): Promise<unknown>;
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per
@@ -87,6 +90,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
     models: () => call('/api/settings/pi/models'),
+    providers: () => call('/api/providers'),
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),

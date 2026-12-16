@@ -263,6 +263,23 @@ describe('PA’s model (Manager: PA starts on no invented default; same picker a
     expect(c.setChatModel).toHaveBeenLastCalledWith('pa-1', 'GPT', 'gpt-5.1');
   });
 
+  it('runs PA on any provider Pi offers: shown by name, chosen by exact model, retried there', async () => {
+    const c = paClient({ model: 'openrouter', model_id: 'vendor/large' });
+    Object.assign(c, {
+      models: vi.fn(async () => ({ ...catalog, available: [...catalog.available, { provider: 'openrouter', id: 'vendor/large', name: 'Large' }, { provider: 'openrouter', id: 'vendor/small' }] })),
+      providers: vi.fn(async () => ({ providers: [{ id: 'openrouter', name: 'OpenRouter', acceptsKey: true, models: 2, available: 2, keyed: true }], problem: null })),
+      setChatModel: vi.fn(async () => ({ model: 'openrouter', model_id: 'vendor/small' })), replyAction: vi.fn(async () => ({})),
+    });
+    let pa: ReturnType<typeof usePaChat>;
+    const Screen = () => { pa = usePaChat(c, true); return <PaScreen overview={overview([])} onOpenTeam={() => {}} chat={pa} />; };
+    render(<Screen />);
+    await waitFor(() => expect(modelButton()).toHaveAccessibleName('Model: OpenRouter · Large'));
+    pickModel('vendor/small', 'OpenRouter');
+    expect(c.setChatModel).toHaveBeenCalledWith('pa-1', 'openrouter', 'vendor/small');
+    await pa!.retry!();
+    expect(c.replyAction).toHaveBeenLastCalledWith('pa-1', { action: 'retry', model: 'openrouter' });
+  });
+
   it('shows the engine’s reason when the model cannot be changed', async () => {
     const c = paClient({ model: 'GPT', model_id: 'gpt-5.1' });
     (c.setChatModel as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Restore this chat before changing its model.'));

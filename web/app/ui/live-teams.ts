@@ -3,6 +3,7 @@
 // to the engine. Every route exists here because the engine has it; the frame disables a control only when its route
 // is missing. After each post the state is read again, so what the screen shows is what the engine holds.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MODELS_CHANGED, modelsOf, modelsProblemOf, namesOf } from './run-model';
 import type { Command, Model, NativeConversation, Snapshot, SoloConversation, SoloTask, Team } from '../../lib/teams-api';
 import type { TaskChanges } from './changes';
 import type { Conversation, Policy } from './conversation';
@@ -65,20 +66,25 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     const list = client.models;
     // A failed read (Pi slow to start, a timeout) is asked again with a growing wait, never left until a restart:
     // the preview at 3245ba7 kept "No models" on the composer while Settings listed them.
+    // Only the newest read counts: one begun before a key changed must not put its older list back.
+    let newest = 0;
     const read = (wait: number) => {
+      const mine = ++newest;
       list().then((m) => {
-        if (!live) return;
-        setModels([...m.gpt.map((id) => ({ provider: 'openai-codex', id })), ...m.claude.map((id) => ({ provider: 'claude-code-cli', id }))]);
-        setModelNames(Object.fromEntries((m.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!])));
-        setModelsProblem(m.claude_problem ?? (m.gpt.length || m.claude.length ? null : 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.'));
+        if (!live || mine !== newest) return;
+        setModels(modelsOf(m));
+        setModelsProblem(modelsProblemOf(m));
+        void namesOf(m, client).then((names) => { if (live && mine === newest) setModelNames(names); });
       }).catch((err) => {
-        if (!live) return;
+        if (!live || mine !== newest) return;
         setModelsProblem(err instanceof Error ? err.message : String(err));
         retry = setTimeout(() => read(Math.min(wait * 2, 30_000)), wait);
       });
     };
     read(modelRetryMs);
-    return () => { live = false; if (retry) clearTimeout(retry); };
+    const again = () => { if (retry) clearTimeout(retry); read(modelRetryMs); };
+    window.addEventListener(MODELS_CHANGED, again);
+    return () => { live = false; if (retry) clearTimeout(retry); window.removeEventListener(MODELS_CHANGED, again); };
   }, [client, modelRetryMs]);
   // Team commands go one at a time; each carries the revision the previous receipt returned (or the snapshot's).
   const revisions = useRef<Record<string, number>>({});
@@ -292,7 +298,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const chat = loose?.id ?? solo?.chatId;
       const model = loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
       if (!chat || !client.replyAction) throw new Error('This engine cannot retry this task’s reply.');
-      if (model !== 'GPT' && model !== 'Claude') throw new Error('This chat has not been read yet. Try again in a moment.');
+      if (!model) throw new Error('This chat has not been read yet. Try again in a moment.');
       // The engine retries only a reply that is not running (lib.rs:2248-2255): stop the stalled one first. A stop
       // refused because the reply already ended is fine; the retry then says whether there is anything to retry.
       await client.replyAction(chat, { action: 'stop' }).catch(() => {});

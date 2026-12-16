@@ -1,6 +1,7 @@
 // The local runner's HTTP API as the app sees it: the request helper and the shapes its routes return.
 
-export type Provider = 'GPT' | 'Claude';
+/** "GPT" or "Claude" for the two subscriptions; every other provider by Pi's own id. */
+export type Provider = string;
 export type Mode = 'Build' | 'Plan' | 'Review';
 export type DeliveryMode = 'direct' | 'review' | 'automatic';
 export type ProjectRouting = { switch_on_limit:boolean; token_budget?:number };

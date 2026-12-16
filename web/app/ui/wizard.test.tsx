@@ -43,6 +43,24 @@ describe('New team', () => {
     expect(sent(props)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openai', id: 'gpt-5-codex' } } });
   });
 
+  it('groups the models by provider name, and a long list is searched', async () => {
+    const many = Array.from({ length: 300 }, (_, n) => ({ provider: 'openrouter', id: `vendor/model-${n}` }));
+    const p = setup({ models: [{ provider: 'openai-codex', id: 'gpt-6' }, ...many], modelNames: { 'openrouter/': 'OpenRouter' } });
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next();
+    await userEvent.click(box('Manager model'));
+    expect(screen.getByText('ChatGPT')).toBeInTheDocument();
+    expect(screen.getByText('OpenRouter')).toBeInTheDocument();
+    expect(screen.getAllByRole('option').length).toBeLessThan(120);
+    // Typing replaces the name in the field, and the provider's name finds its models too.
+    await userEvent.keyboard('openrouter 277');
+    await userEvent.click(screen.getByRole('option', { name: 'vendor/model-277' }));
+    for (let i = 0; i < 3; i++) await next();
+    await choose('Daily token budget', '1M tokens');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openrouter', id: 'vendor/model-277' } } });
+  });
+
   it('has no team budget until you choose one, even from a template, and says so on Create team (MGR: no invented 2M)', async () => {
     const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos' };
     render(<TeamWizard {...props} />);

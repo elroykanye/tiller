@@ -6,6 +6,7 @@ import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Sessi
 import { useLiveTeams } from './live-teams';
 import { mockSnapshot } from './teams-mock';
 import type { TeamsClient } from './teams-client';
+import { MODELS_CHANGED } from './run-model';
 
 const team = mockSnapshot.teams[0];
 const iconCk = team.tasks.find((t) => t.id === 'icon')!.checkpoint!.sessionId!;
@@ -101,6 +102,18 @@ describe('chats with no folder (managed Pi chats, edb3415)', () => {
 });
 
 describe('useLiveTeams', () => {
+  it('retries a chat on the provider it runs on, whichever that is', async () => {
+    for (const model of ['openrouter', 'openai-codex']) {
+      const c = fake();
+      c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c7', project_id: null, title: 'Explain', model, model_id: 'vendor/large', busy: false, messages: [] }] as never }));
+      c.replyAction = vi.fn(async () => ({}));
+      const { result } = await live(c);
+      const id = await waitFor(() => { const t = result.current.workspace.tasks.find((x) => x.title === 'Explain'); expect(t).toBeDefined(); return t!.id; });
+      await act(async () => { await result.current.routes.onRetry(id); });
+      expect(c.replyAction).toHaveBeenLastCalledWith('c7', { action: 'retry', model });
+    }
+  });
+
   it('reads the snapshot and each task session, into the frame view models', async () => {
     const c = fake();
     const { result } = await live(c);
@@ -241,6 +254,21 @@ describe('team commands in order (board handoff caller duty)', () => {
     c.models = vi.fn(async () => ({ gpt: ['gpt-5-codex'], claude: ['claude-opus'], default_gpt: 'gpt-5-codex', default_claude: 'claude-opus' }));
     const { result } = await live(c);
     await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'claude-code-cli', id: 'claude-opus' }]));
+  });
+
+  it('offers every provider Pi has models for, by its own name, and reads them again when a key changes', async () => {
+    const c = fake();
+    const subscriptions = { gpt: ['gpt-5-codex'], claude: [], default_gpt: 'gpt-5-codex', default_claude: '' };
+    const rows = [{ provider: 'openai-codex', id: 'gpt-5-codex', name: 'GPT-5 Codex' }];
+    c.models = vi.fn(async () => ({ ...subscriptions, available: rows }));
+    c.providers = vi.fn(async () => ({ providers: [{ id: 'openrouter', name: 'OpenRouter', acceptsKey: true, models: 2, available: 1, keyed: true }], problem: null }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }]));
+    expect(c.providers).not.toHaveBeenCalled();
+    vi.mocked(c.models).mockImplementation(async () => ({ ...subscriptions, available: [...rows, { provider: 'openrouter', id: 'vendor/large', name: 'Large' }] }));
+    act(() => { window.dispatchEvent(new Event(MODELS_CHANGED)); });
+    await waitFor(() => expect(result.current.models).toEqual([{ provider: 'openai-codex', id: 'gpt-5-codex' }, { provider: 'openrouter', id: 'vendor/large' }]));
+    await waitFor(() => expect(result.current.team?.modelNames).toMatchObject({ 'openrouter/': 'OpenRouter', 'openrouter/vendor/large': 'Large' }));
   });
 });
 

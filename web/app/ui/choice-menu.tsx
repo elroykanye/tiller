@@ -5,12 +5,16 @@
 // whole name when its chip cuts it short.
 import { Button, Menu } from '@mantine/core';
 import { Check, ChevronDown } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 export type Choice<T extends string> = { value: T; label: string };
 export type ChoiceGroup<T extends string> = { label?: string; options: Choice<T>[] };
 
-export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown }: {
+/** A list longer than this is searched rather than scrolled, and shows at most SHOWN options at a time. */
+const LONG = 25;
+const SHOWN = 60;
+
+export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown, find }: {
   /** The accessible name of the choice, e.g. "Workspace" or "Model". */
   label: string;
   value: T;
@@ -23,9 +27,20 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
   leftSection?: ReactNode;
   /** The words on the closed button when they differ from the option's label. */
   shown?: string;
+  /** The name of the search field a long list opens with, e.g. "Find a model"; words match the group and the option. */
+  find?: string;
 }) {
+  const [search, setSearch] = useState('');
   const current = groups.flatMap((g) => g.options).find((o) => o.value === value);
   const text = shown ?? current?.label ?? '';
+  const pick = (next: T) => { if (next !== value) onChange(next); };
+  const count = groups.reduce((n, g) => n + g.options.length, 0);
+  const long = !!find && count > LONG;
+  const words = long ? search.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const matching = groups.map((g) => ({ ...g, options: g.options.filter((o) => words.every((w) => `${g.label ?? ''} ${o.value} ${o.label}`.toLowerCase().includes(w))) }));
+  let room = long ? SHOWN : count;
+  const visible = matching.map((g) => { const options = g.options.slice(0, room); room -= options.length; return { ...g, options }; }).filter((g) => g.options.length);
+  const hidden = matching.reduce((n, g) => n + g.options.length, 0) - visible.reduce((n, g) => n + g.options.length, 0);
   return (
     <Menu position="bottom-start" shadow="md" disabled={disabled}>
       <Menu.Target>
@@ -35,19 +50,29 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
           <span className="c-choice-text">{text}</span>
         </Button>
       </Menu.Target>
-      <Menu.Dropdown aria-label={label}>
-        {groups.map((g, n) => (
+      <Menu.Dropdown aria-label={label} className={long ? 'c-choice-long' : undefined}>
+        {long && <Menu.Search aria-label={find} placeholder={find} value={search} className="c-choice-find" onChange={(e) => setSearch(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            // Arrow keys move Mantine's highlight and Enter takes it; with none highlighted, Enter takes the first match.
+            const menu = e.currentTarget.closest('[role="menu"]');
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing || !menu || menu.querySelector('[data-menu-active]')) return;
+            e.preventDefault();
+            menu.querySelector<HTMLElement>('[role="menuitem"]')?.click();
+          }} />}
+        {long && !visible.length && <p className="c-meta c-choice-note">Nothing matches “{search.trim()}”.</p>}
+        {visible.map((g, n) => (
           <div key={g.label ?? n} role="group" aria-label={g.label}>
             {n > 0 && <Menu.Divider />}
             {g.label && <Menu.Label>{g.label}</Menu.Label>}
             {g.options.map((o) => (
-              <Menu.Item key={o.value} aria-current={o.value === value ? 'true' : undefined} onClick={() => { if (o.value !== value) onChange(o.value); }}
+              <Menu.Item key={o.value} aria-current={o.value === value ? 'true' : undefined} onClick={() => pick(o.value)}
                 leftSection={<Check size={14} aria-hidden="true" style={{ visibility: o.value === value ? 'visible' : 'hidden' }} />}>
                 {o.label}
               </Menu.Item>
             ))}
           </div>
         ))}
+        {hidden > 0 && <p className="c-meta c-choice-note">{hidden} more. Type to narrow the list.</p>}
       </Menu.Dropdown>
     </Menu>
   );

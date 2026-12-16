@@ -531,6 +531,9 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-choice { /* A themed choice menu's button (choice-menu.tsx): its words give way with an ellipsis, the chevron stays. */ min-width: 0; max-width: 100%; font-weight: 400; }
 .c-choice .mantine-Button-inner, .c-choice .mantine-Button-label { min-width: 0; }
 .c-choice-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-choice-long { /* A searched list scrolls under its field, which stays in view. */ max-height: min(420px, 60vh); overflow-y: auto; min-width: 280px; }
+.c-choice-find { position: sticky; top: -4px; z-index: 1; }
+.c-choice-note { padding: 6px 12px; margin: 0; }
 .c-choice.c-model-chip { height: 24px; padding: 0 8px; background: var(--surface); color: var(--ink-2); border: 1px solid transparent; border-radius: 7px; }
 .c-conn-board-col {
   /* One Jira status category on the ticket board (row 6). */

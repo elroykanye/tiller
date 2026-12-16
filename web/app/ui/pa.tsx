@@ -14,7 +14,7 @@ import type { Model, Team } from '../../lib/teams-api';
 import type { Attention } from './attention';
 import { DecisionCard } from './decision-card';
 import { budgetText, teamManagerState } from './team-model';
-import { ModelPicker, providerOfFamily, startArgs, type RunPick } from './run-model';
+import { MODELS_CHANGED, ModelPicker, modelsOf, modelsProblemOf, namesOf, providerOfFamily, startArgs, type RunPick } from './run-model';
 import { Stalled, useWaiting, Working, type LiveReply } from './chat';
 import type { ChatEntry } from './conversation';
 import { FoldedSteps, readSteps } from './steps';
@@ -67,6 +67,7 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
   const [state, setState] = useState<Omit<PaChat, 'send' | 'pick' | 'models' | 'names' | 'modelsProblem' | 'setModel'>>({ status: 'loading', error: null, messages: [], busy: false, grants: null });
   const [pick, setPick] = useState<RunPick | null>(null);
   const [catalog, setCatalog] = useState<PiModels | null>(null);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [modelsProblem, setModelsProblem] = useState<string | null>(null);
   const model = useRef<string | null>(null);
   const supported = !!client?.pa && !!client.chats && !!client.sendChat;
@@ -74,15 +75,24 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     if (!active || !supported || !client) return;
     let alive = true;
     client.pa!().then((r) => { if (alive) setChatId(r.chatId); }, (e: unknown) => { if (alive) setState((s) => ({ ...s, status: 'failed', error: message(e) })); });
-    if (client.models) void client.models().then((m) => {
-      if (alive) {
-        setCatalog(m);
-        setModelsProblem(m.claude_problem ?? null);
-      }
-    }, (e: unknown) => { if (alive) setModelsProblem(message(e)); });
-    else setModelsProblem('This engine does not list Pi\'s models.');
+    if (!client.models) setModelsProblem('This engine does not list Pi\'s models.');
     if (client.paGrants) void client.paGrants().then((grants) => { if (alive) setState((s) => ({ ...s, grants })); }, () => {});
     return () => { alive = false; };
+  }, [active, supported, client]);
+  useEffect(() => {
+    if (!active || !supported || !client?.models) return;
+    let newest = 0;
+    const list = () => {
+      const mine = ++newest;
+      void client.models!().then((m) => {
+        if (mine !== newest) return;
+        setCatalog(m); setModelsProblem(m.claude_problem ?? null);
+        void namesOf(m, client).then((next) => { if (mine === newest) setNames(next); });
+      }, (e: unknown) => { if (mine === newest) setModelsProblem(message(e)); });
+    };
+    list();
+    window.addEventListener(MODELS_CHANGED, list);
+    return () => { newest = -1; window.removeEventListener(MODELS_CHANGED, list); };
   }, [active, supported, client]);
   const read = useCallback(async () => {
     if (!client?.chats || !chatId) return;
@@ -90,7 +100,7 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     if (!chat) { setState((s) => ({ ...s, status: 'failed', error: 'The engine does not list the PA chat.' })); return; }
     model.current = chat.model;
     // A chat started on Pi's default carries the provider itself ("openai-codex"), not its family (create_chat).
-    const provider = providerOfFamily(chat.model) ?? (['openai-codex', 'claude-code-cli'].includes(chat.model) ? chat.model : null);
+    const provider = providerOfFamily(chat.model);
     setPick(provider ? { provider, id: chat.model_id ?? null } : null);
     setState((s) => ({ ...s, status: 'live', error: null, busy: chat.busy, messages: chat.messages.map((m) => ({ speaker: m.speaker, text: m.text, steps: m.steps })) }));
   }, [client, chatId]);
@@ -117,14 +127,13 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
     await read().catch(() => {});
     return sent;
   };
-  const models: Model[] = catalog ? [...catalog.gpt.map((id) => ({ provider: 'openai-codex', id })), ...catalog.claude.map((id) => ({ provider: 'claude-code-cli', id }))] : [];
-  const names = Object.fromEntries((catalog?.available ?? []).filter((r) => typeof r.name === 'string' && r.name.trim()).map((r) => [`${r.provider}/${r.id}`, r.name!]));
-  const problem = modelsProblem ?? (catalog && !models.length ? 'Pi lists no GPT or Claude model. Sign in to a provider in Settings.' : null);
+  const models: Model[] = catalog ? modelsOf(catalog) : [];
+  const problem = modelsProblem ?? (catalog && modelsProblemOf(catalog));
   const setModel = client!.setChatModel ? async (next: RunPick) => {
     if (!chatId) throw new Error('PA is not open yet. Try again in a moment.');
     const [family] = startArgs(next);
     // The route needs a concrete id, so Pi's default on a provider is sent as the id Pi reports it is set to.
-    const id = next.id ?? (family === 'GPT' ? catalog?.default_gpt : catalog?.default_claude);
+    const id = next.id ?? (family === 'GPT' ? catalog?.default_gpt : family === 'Claude' ? catalog?.default_claude : null);
     if (!id) throw new Error('Pi names no default model for this provider.');
     const done = await client!.setChatModel!(chatId, family, id);
     model.current = done.model;
@@ -136,7 +145,7 @@ export function usePaChat(client: TeamsClient | undefined, active: boolean): PaC
   const stop = reply ? () => reply(chatId!, { action: 'stop' }) : undefined;
   const retry = reply ? async () => {
     const family = model.current;
-    if (family !== 'GPT' && family !== 'Claude') throw new Error('PA has not been read yet. Try again in a moment.');
+    if (!family) throw new Error('PA has not been read yet. Try again in a moment.');
     await reply(chatId!, { action: 'stop' }).catch(() => {});
     await reply(chatId!, { action: 'retry', model: family });
     await read().catch(() => {});

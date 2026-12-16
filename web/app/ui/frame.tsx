@@ -33,7 +33,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
-import { ModelPicker, pickIn, providersOf, startArgs, type Family, type RunPick } from './run-model';
+import { ModelPicker, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
 import { PaScreen, usePaChat, usePaOverview } from './pa';
 import { useAttention, type Attention } from './attention';
 import { RecordsPanel } from './records';
@@ -170,11 +170,11 @@ export type ChatRoutes = {
   onTeamCommand?: (teamId: string | null, command: Command) => void | Promise<string | void>;
   /** Answers a pending edit from the board card, with the chat card's answers. */
   onAnswerEdit?: (editId: string, answer: EditAnswerLabel) => Done;
-  /** Starts a solo chat in the open project: a project run outside any team, on GPT or Claude. Resolves to its run id
+  /** Starts a solo chat in the open project: a project run outside any team. Resolves to its run id
    * when the engine names one, so the home can open the chat once it is listed. */
-  onStartTask?: (title: string, model: Family, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
+  onStartTask?: (title: string, model: string, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
   /** Starts a chat with no folder (a managed Pi chat). Resolves to its task id so the home can open it once listed. */
-  onStartChat?: (title: string, model: Family, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
+  onStartChat?: (title: string, model: string, mode?: ChatMode, modelId?: string) => void | Promise<unknown>;
   /** The engine starts a chat in the mode asked (and echoes it), so the home offers the mode picker. */
   chatModes?: boolean;
   /** Changes an open chat's own mode (a solo or folderless chat); resolves once the engine applied it. */
@@ -359,7 +359,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const [taskPick, setTaskPick] = useState<RunPick | null>(null);
   const piModels = team?.models ?? [];
   const pick = pickIn(piModels, taskPick);
-  const noModels = `No models: ${team?.modelsProblem || 'Pi lists none. Sign in to a provider in Settings.'}`;
+  const noModels = `No models: ${team?.modelsProblem || 'Pi lists none. Sign in to a provider or add a key in Settings, Accounts.'}`;
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
@@ -395,7 +395,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     const start = routes.onStartTask;
     if (!title || !start) return;
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
-    const [first, second] = providersOf(piModels);
+    const [first, second] = subscriptionsOf(piModels);
     if (!second) return;
     const run = (provider: string) => start(title, ...startArgs({ provider, id: null }, routes.chatModes ? chatMode : undefined));
     const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -947,7 +947,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
               <div className={classes.body}>
                 <ChatsHome ref={homeComposer} folder={hasProject ? projectName : ''}
                   where={chatWhere} onWhere={routes.onStartChat ? setChatWhere : undefined} text={taskText} onText={setTaskText}
-                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} twoProviders={providersOf(piModels)} sample={!routes.onStartTask && !routes.onStartChat} models={piModels} modelNames={team?.modelNames} modelsProblem={team?.modelsProblem} pick={pick} onPick={setTaskPick} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
+                  onStartTwo={routes.onStartTask ? () => void startTwo() : undefined} twoProviders={subscriptionsOf(piModels)} sample={!routes.onStartTask && !routes.onStartChat} models={piModels} modelNames={team?.modelNames} modelsProblem={team?.modelsProblem} pick={pick} onPick={setTaskPick} mode={chatMode} onMode={setChatMode} modeAvailable={!!routes.chatModes} busy={taskBusy} error={overlay === 'newtask' ? null : taskError}
                   onStart={() => void startChat()} chats={workspace.tasks.filter((t) => t.lane === null && !t.team)} onOpen={openTask}
                   onAddProject={projects ? () => setOverlay('addproject') : undefined} onOpenFiles={projectId ? () => setView('code') : undefined} />
               </div>
@@ -1197,7 +1197,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
 
       {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
         <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
-          templates={team.templates} models={team.models} modelsProblem={team.modelsProblem} onClose={() => setOverlay(null)}
+          templates={team.templates} models={team.models} modelNames={team.modelNames} modelsProblem={team.modelsProblem} onClose={() => setOverlay(null)}
           dispatch={overlay === 'newteam' ? async (command) => {
             const made = await sendTeam(null)(command);
             if (made) { setTeamId(made); setLaneId(null); }
