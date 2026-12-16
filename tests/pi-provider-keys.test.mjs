@@ -143,7 +143,7 @@ test('a real MCP server started by Pi cannot see a provider key', async t => {
   `);
   await writeFile(join(operation, 'session.json'), JSON.stringify({project: 'probe', servers: [{
     name: 'probe', source: 'Tiller', scope: 'extension',
-    config: {type: 'stdio', command: await node(), args: [join(tools, 'server.mjs')], mounts: [tools], exposure: 'hidden', toolExposure: {look: 'direct'}},
+    config: {type: 'stdio', command: await node(), args: [join(tools, 'server.mjs')], env: {TILLER_DECLARED_CONTROL: 'visible'}, mounts: [tools], exposure: 'hidden', toolExposure: {look: 'direct'}},
   }]}));
   const child = spawn(await node(), ['--import', preload, join(sdk, '../cli.js'), '--mode', 'rpc', '--no-session',
     '--no-approve', '--no-mcp', '--extension', join(root, 'crates/providers/assets/mcp-session.mjs')], {
@@ -171,8 +171,9 @@ test('a real MCP server started by Pi cannot see a provider key', async t => {
   assert.match(out, /"provider":"openai"/, 'control: Pi itself has the key');
   const text = await readFile(seen, 'utf8');
   const report = JSON.parse(text);
-  // Local MCP servers inherit Pi's environment, which is why keys must never be put there.
-  assert.equal(report.env.TILLER_INHERITED_CONTROL, 'visible', 'control: the server shows its inherited environment');
+  // A local MCP server gets only the variables its own settings declare, and nothing else of Pi's.
+  assert.equal(report.env.TILLER_DECLARED_CONTROL, 'visible', 'control: the server shows its environment');
+  assert.ok(!('TILLER_INHERITED_CONTROL' in report.env), 'the server inherited a variable of Pi');
   assert.ok(report.environs.some(Boolean), 'the server could not read any /proc/<pid>/environ');
   assert.ok(!text.includes(KEY), 'the MCP server saw the key');
   assert.ok(!('TILLER_PROVIDER_KEYS_FD' in report.env), 'the fd marker reached the MCP server');

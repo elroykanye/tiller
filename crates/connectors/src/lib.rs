@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -31,13 +32,34 @@ pub enum Transport {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         oauth: Option<OAuth>,
+        #[serde(default, rename = "headerKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        header_key_refs: BTreeMap<String, HeaderKeyRef>,
     },
     Stdio {
         command: String,
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mounts: Vec<String>,
+        #[serde(default, rename = "envKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        env_key_refs: BTreeMap<String, String>,
     },
+    Pi {
+        project: String,
+        #[serde(rename = "piName")]
+        pi_name: String,
+        scope: String,
+        kind: String,
+        /// Keyed digest of the exact setup the user adopted; Pi's side checks it at every start.
+        binding: String,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderKeyRef {
+    pub key: String,
+    #[serde(default)]
+    pub prefix: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,7 +96,20 @@ impl Server {
             return Err("Use 1–48 letters, numbers, hyphens or underscores for the name.");
         }
         match &self.transport {
-            Transport::Http { url, oauth, .. } => {
+            Transport::Pi { project, pi_name, scope, kind, binding } => {
+                let digest = binding.len() == 64 && binding.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !valid_key(project) || !valid_key(pi_name) || !digest
+                    || !matches!(scope.as_str(), "global" | "project") || !matches!(kind.as_str(), "http" | "stdio")
+                {
+                    return Err("Invalid Pi connector reference.");
+                }
+                Ok(())
+            }
+            Transport::Http { url, oauth, header_key_refs, .. } => {
+                if header_key_refs.len() > 32 || header_key_refs.iter().any(|(header, reference)| {
+                    header.is_empty() || header.len() > 128 || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        || !safe_key(&reference.key) || !matches!(reference.prefix.as_str(), "" | "Bearer ")
+                }) { return Err("Use valid header names and named keys."); }
                 if !browser_url(url) || url.len() > 2048 {
                     return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
                 }
@@ -107,6 +142,7 @@ impl Server {
                 command,
                 args,
                 mounts,
+                env_key_refs,
             } if command.trim().is_empty()
                 || command.contains(char::is_control)
                 || command.len() > 512
@@ -119,7 +155,9 @@ impl Server {
                 || args.len() > 32
                 || args
                     .iter()
-                    .any(|arg| arg.contains('\0') || arg.len() > 2048) =>
+                    .any(|arg| arg.contains('\0') || arg.len() > 2048)
+                || env_key_refs.len() > 32
+                || env_key_refs.iter().any(|(name, key)| !safe_key(name) || !safe_key(key)) =>
             {
                 Err("Enter one executable and its arguments separately.")
             }
@@ -130,6 +168,11 @@ impl Server {
     fn config(&self) -> Value {
         serde_json::to_value(&self.transport).expect("serializable transport")
     }
+}
+
+/// Whether Tiller refuses to run this local command. Servers adopted from Pi follow the same rule as saved ones.
+pub fn runner_problem(command: &str, args: &[String]) -> Option<&'static str> {
+    package_pin_problem(command, args)
 }
 
 /// Package runners fetch code at every start, and the process receives the connector's keys. Tiller runs one only when
@@ -240,10 +283,21 @@ fn npx_problem(args: &[String]) -> Option<&'static str> {
     (!date || !pinned).then_some(NPX_PIN)
 }
 
+fn safe_key(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_uppercase() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        && !matches!(name, "PATH" | "HOME" | "SHELL" | "ENV" | "BASH_ENV" | "SHELLOPTS" | "NODE_OPTIONS" | "PYTHONPATH" | "PYTHONHOME" | "RUSTUP_HOME" | "CARGO_HOME")
+        && !name.starts_with("LD_") && !name.starts_with("DYLD_") && !name.starts_with("GIT_")
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Catalog {
     pub servers: BTreeMap<String, Server>,
     pub projects: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// Counts how often trust in a project was taken back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trust_epochs: BTreeMap<String, u64>,
 }
 
 impl Catalog {
@@ -277,6 +331,11 @@ impl Catalog {
             // A server saved before a validation rule existed (an unpinned package runner) does not start.
             if tools.is_empty() || server.validate().is_err() { return None; }
             let mut config = server.config();
+            if let Transport::Pi { project: source, scope, .. } = &server.transport && scope == "project" {
+                if source != project { return None; }
+                // Part of what an approval is checked against, so revoking trust refuses every request made before it.
+                config["trustEpoch"] = json!(self.trust_epochs.get(project).copied().unwrap_or_default());
+            }
             config["exposure"] = json!("hidden");
             config["toolExposure"] = Value::Object(
                 tools.iter().map(|name| (name.clone(), json!("direct"))).collect()
@@ -331,6 +390,49 @@ impl Store {
 
     pub fn save(&self, catalog: &Catalog) -> io::Result<()> {
         atomic_json(&self.root.join("catalog.json"), catalog)
+    }
+
+    /// The key that binds an adopted Pi server to its setup, created on first use. Losing it asks for a new adoption.
+    pub fn ensure_adoption_key(&self) -> io::Result<()> {
+        let path = self.root.join("pi-adoption.key");
+        if path.exists() {
+            return Ok(());
+        }
+        let mut random = [0u8; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        // NamedTempFile is created readable by this user only.
+        let mut file = NamedTempFile::new_in(&self.root)?;
+        for byte in random {
+            write!(file, "{byte:02x}")?;
+        }
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error),
+        }
+    }
+
+    /// Trust in a project was taken back: refuse what is waiting and stop running sessions from calling its Pi servers.
+    /// A call that was already sent cannot be taken back.
+    pub fn revoke_project(&self, project: &str) -> io::Result<()> {
+        let mut catalog = self.load()?;
+        *catalog.trust_epochs.entry(project.to_owned()).or_default() += 1;
+        self.save(&catalog)?;
+        for entry in fs::read_dir(self.root.join("operations"))? {
+            let dir = entry?.path();
+            let Ok(bytes) = fs::read(dir.join("session.json")) else { continue };
+            let session: Value = serde_json::from_slice(&bytes)?;
+            let affected = session["project"] == project
+                && session["servers"].as_array().is_some_and(|servers| {
+                    servers.iter().any(|s| s["config"]["type"] == "pi" && s["config"]["scope"] == "project")
+                });
+            // A session that ended meanwhile has no directory left to mark.
+            if affected && let Err(error) = fs::write(dir.join("revoked"), b"") && error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     pub fn probe(&self, server: &Server) -> io::Result<TempDir> {
@@ -645,6 +747,7 @@ mod tests {
                 command: command.into(),
                 args: args.iter().map(|arg| (*arg).into()).collect(),
                 mounts: vec![],
+                env_key_refs: BTreeMap::new(),
             },
         }
     }
@@ -729,6 +832,7 @@ mod tests {
                     pi_account: false,
                     url: "https://example.test/mcp".into(),
                     oauth: None,
+                    header_key_refs: BTreeMap::new(),
                 },
             })
             .unwrap();
@@ -762,6 +866,7 @@ mod tests {
                     command: "fixture".into(),
                     args: vec![],
                     mounts: vec![],
+                    env_key_refs: BTreeMap::new(),
                 },
             })
             .unwrap();

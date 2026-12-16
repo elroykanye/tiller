@@ -156,6 +156,10 @@ pub struct ChatTools<'a> {
 pub struct McpSession<'a> {
     pub home: &'a Path,
     pub operation: &'a Path,
+    pub key_socket: Option<&'a Path>,
+    pub key_nonce: Option<&'a str>,
+    pub pi_root: Option<&'a Path>,
+    pub pi_trusted: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -634,6 +638,9 @@ impl Engine {
             ("redact-text.mjs", include_str!("../assets/redact-text.mjs")),
             ("lifecycle.mjs", include_str!("../assets/lifecycle.mjs")),
             ("mcp.mjs", include_str!("../assets/mcp.mjs")),
+            ("mcp-secrets.mjs", include_str!("../assets/mcp-secrets.mjs")),
+            ("mcp-approval.mjs", include_str!("../assets/mcp-approval.mjs")),
+            ("mcp-discovery.mjs", include_str!("../assets/mcp-discovery.mjs")),
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
@@ -1491,7 +1498,17 @@ impl Engine {
         }
         command
             .env("TILLER_MCP_HOME", mcp.home)
-            .env("TILLER_MCP_OPERATION", mcp.operation);
+            .env("TILLER_MCP_OPERATION", mcp.operation)
+            .env_remove("TILLER_MCP_KEY_SOCKET")
+            .env_remove("TILLER_MCP_KEY_NONCE");
+        command.env_remove("TILLER_PI_PROJECT_ROOT").env_remove("TILLER_PI_PROJECT_TRUST");
+        if let Some(root) = mcp.pi_root {
+            command.env("TILLER_PI_PROJECT_ROOT", root)
+                .env("TILLER_PI_PROJECT_TRUST", if mcp.pi_trusted { "allow" } else { "deny" });
+        }
+        if let (Some(path), Some(nonce)) = (mcp.key_socket, mcp.key_nonce) {
+            command.env("TILLER_MCP_KEY_SOCKET", path).env("TILLER_MCP_KEY_NONCE", nonce);
+        }
     }
 
     pub fn mcp_manage(&self, mcp: McpSession<'_>) -> Command {
@@ -1501,6 +1518,23 @@ impl Engine {
             .arg(self.assets.join("mcp-manage.mjs"))
             .stdin(Stdio::null());
         command
+    }
+
+    /// Pi's own MCP servers for a project. The answer can hold a local server's arguments: callers pass on labels only.
+    pub async fn pi_mcp_discovery(&self, home: &Path, root: &Path, trusted: bool) -> Result<serde_json::Value, String> {
+        let pi = self.pi.as_ref().ok_or("Pi is unavailable.")?;
+        let mut command = self.command(self.bundled_node().unwrap_or_else(|| Path::new("node")));
+        command.current_dir(root).env("WORKBENCH_PI_SDK", &pi.sdk).env("TILLER_MCP_HOME", home)
+            .env("TILLER_PI_PROJECT_TRUST", if trusted { "allow" } else { "deny" })
+            .arg(self.assets.join("mcp-discovery.mjs"))
+            .stdin(Stdio::null()).stderr(Stdio::null());
+        let output = tokio::time::timeout(Duration::from_secs(10), command.output()).await
+            .map_err(|_| "Pi connector discovery timed out.")?
+            .map_err(|_| "Pi connector discovery failed.")?;
+        if !output.status.success() || output.stdout.len() > 1024 * 1024 {
+            return Err("Pi connector discovery failed.".into());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| "Pi connector discovery returned invalid data.".into())
     }
 
     pub async fn ready(&self, provider: &str) -> bool {

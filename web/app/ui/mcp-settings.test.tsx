@@ -28,6 +28,8 @@ it('requires explicit trust before adding a local server', async () => {
   fireEvent.change(screen.getByRole('textbox', { name: 'Executable' }), { target: { value: '/usr/bin/example' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Arguments, one per line' }), { target: { value: 'serve\n--stdio' } });
   expect(screen.getByRole('button', { name: 'Add server' })).toBeDisabled();
+  expect(screen.getByText(/not what a script of yours downloads or starts by itself/)).toBeInTheDocument();
+  expect(screen.getByText(/gets this computer’s language, time zone and certificate settings, and no other variables/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('switch', { name: 'I trust this executable' }));
   fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', { name: 'local', type: 'stdio', command: '/usr/bin/example', args: ['serve', '--stdio'], trusted: true }));
@@ -134,7 +136,7 @@ it('switching a server off asks before removing it', async () => {
 });
 
 it('lists the servers already set up in Pi and adopts one with its switch', async () => {
-  engine({ pi: { servers: [{ name: 'context7', transport: 'stdio', command: 'npx', args: ['-y', '@upstash/context7-mcp'], adopted: false }] } });
+  engine({ pi: { servers: [{ name: 'context7', transport: 'stdio', executable: 'npx', enabled: true, adopted: false, changed: false }] } });
   render(<McpSettings />);
   const toggle = await screen.findByRole('switch', { name: 'Use context7 from Pi' });
   expect(request).toHaveBeenCalledWith('connectors/pi?project=%2Fhome%2Fu%2Fbarme');
@@ -149,14 +151,39 @@ it('shows no Pi list on a build without the route', async () => {
   expect(screen.queryByRole('heading', { name: 'From Pi' })).toBeNull();
 });
 
-it('never shows the arguments, path or query of a server from Pi, where tokens often sit', async () => {
+it('shows the labels the engine sends for a server from Pi, and nothing else it might send', async () => {
   engine({ pi: { servers: [
-    { name: 'remote', transport: 'http', url: 'https://mcp.example.test/v1/tok_FAKE123/mcp?key=tok_FAKE123', adopted: false },
-    { name: 'local', transport: 'stdio', command: '/opt/tools/bin/server-tool', args: ['--token', 'tok_FAKE123'], adopted: true },
+    { name: 'remote', transport: 'http', host: 'mcp.example.test', url: 'https://mcp.example.test/v1/tok_FAKE123/mcp?key=tok_FAKE123', enabled: true, adopted: false },
+    { name: 'local', transport: 'stdio', executable: 'server-tool', command: '/opt/tok_FAKE123/server-tool', args: ['--token', 'tok_FAKE123'], enabled: true, adopted: true },
   ] } });
   render(<McpSettings />);
   await screen.findByRole('switch', { name: 'Use remote from Pi' });
   expect(screen.getByText('Remote · mcp.example.test')).toBeInTheDocument();
   expect(screen.getByText('Local · server-tool · added')).toBeInTheDocument();
   expect(document.body.innerHTML).not.toContain('tok_FAKE123');
+});
+
+it('says when a server from Pi changed, is off in Pi or has a taken name, and lets only the changed one be turned on', async () => {
+  engine({ servers: { taken: { name: 'taken', type: 'http', url: 'https://example.test/mcp' }, moved: { name: 'moved', type: 'pi' } }, pi: { servers: [
+    { name: 'moved', transport: 'http', host: 'new.example.test', enabled: true, adopted: false, changed: true },
+    { name: 'off', transport: 'stdio', executable: 'node', enabled: false, adopted: false, changed: false },
+    { name: 'taken', transport: 'stdio', executable: 'node', enabled: true, adopted: false, changed: false },
+  ] } });
+  render(<McpSettings />);
+  const moved = await screen.findByRole('switch', { name: 'Use moved from Pi' });
+  expect(moved).not.toBeChecked();
+  expect(screen.getByText(/Its setup changed in Pi/)).toBeInTheDocument();
+  expect(screen.getByText('Turned off in Pi.')).toBeInTheDocument();
+  expect(screen.getByText('Another server already uses this name.')).toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: 'Use off from Pi' })).toBeDisabled();
+  expect(screen.getByRole('switch', { name: 'Use taken from Pi' })).toBeDisabled();
+  fireEvent.click(moved);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/pi/adopt', { project: '/home/u/barme', name: 'moved' }));
+});
+
+it('turning off a server added from Pi asks before removing it', async () => {
+  engine({ servers: { context7: { name: 'context7', type: 'pi' } }, pi: { servers: [{ name: 'context7', transport: 'stdio', executable: 'node', enabled: true, adopted: true }] } });
+  render(<McpSettings />);
+  fireEvent.click(await screen.findByRole('switch', { name: 'Use context7 from Pi' }));
+  expect(await screen.findByRole('dialog', { name: 'Remove MCP server' })).toBeInTheDocument();
 });

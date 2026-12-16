@@ -263,6 +263,8 @@ pub(super) async fn set_trust(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let root = project_root(&app, &id).await?;
+    // The same lock an approval takes: a call is either approved before trust goes, or refused after.
+    let _guard = app.connector_update.lock().await;
     app.engine
         .set_project_trust(&root, input.decision)
         .map_err(|_| {
@@ -271,6 +273,14 @@ pub(super) async fn set_trust(
                 "Could not save project trust.",
             )
         })?;
+    if input.decision != ProjectTrust::Allow {
+        app.connectors.revoke_project(&id).map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Trust was saved, but running connectors could not be stopped. Restart Tiller.",
+            )
+        })?;
+    }
     Ok(Json(json!({"trust":input.decision})))
 }
 

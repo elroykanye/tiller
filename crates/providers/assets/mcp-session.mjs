@@ -1,61 +1,35 @@
-import { randomUUID } from "node:crypto";
 import { open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { piMcp, sandboxStdio } from "./mcp.mjs";
+import { guardMcpToolDefinition, guardMcpTransport, isolatedTransport, redactKeyValues, safeToolDefinition, trackOAuthCredentials } from "./mcp-secrets.mjs";
+import { approver } from "./mcp-approval.mjs";
+import { prepareServers } from "./mcp-discovery.mjs";
 
 const directory = process.env.TILLER_MCP_OPERATION;
 const { sdk, credentials, root, useAccount } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
-const { servers, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
+const { createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
+const { servers: saved, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
+const { servers, secrets: secretValues, unavailable } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
+export { unavailable };
 const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
-for (const server of servers) {
-  useAccount(server.name, server.config);
-  server.config = sandboxStdio(server.name, server.config, root, server.config.mounts);
-}
+const revocable = new Set(saved.filter(({config}) => config.type === "pi" && config.scope === "project").map(server => server.name));
 delete process.env.TILLER_MCP_HOME;
 delete process.env.TILLER_MCP_OPERATION;
-const request = join(directory, "request.json");
-const decision = join(directory, "decision.json");
-
-async function approve(tool, input, connector) {
-  const nonce = randomUUID();
-  try {
-    const payload = JSON.stringify({ nonce, tool, input });
-    if (Buffer.byteLength(payload) > 16384) return {reason:"Connector arguments exceed the 16 KiB approval limit."};
-    await writeFile(request + ".tmp", connector ? JSON.stringify({ nonce, tool, input, connector }) : payload, { mode: 0o600 });
-    await rename(request + ".tmp", request);
-    const deadline = Date.now() + 75000;
-    while (Date.now() < deadline) {
-      try {
-        const response = JSON.parse(await readFile(decision, "utf-8"));
-        if (response.nonce !== nonce) return {reason:"Connector approval belongs to another request."};
-        if (response.allow === true) return {nonce};
-        if (response.allow === false) return {reason:"The user denied this connector action.",denied:true};
-        return {reason:"The connector decision was invalid."};
-      } catch (error) {
-        if (error.code !== "ENOENT") return {reason:"Tiller could not verify the connector decision."};
-      }
-      await delay(250);
-    }
-    return {reason:"Connector approval expired after 75 seconds."};
-  } catch {
-    return {reason:"Tiller could not create the connector approval request."};
-  } finally {
-    await rm(request, { force: true }).catch(() => {});
-    await rm(decision, { force: true }).catch(() => {});
-  }
-}
+const approve = approver(directory, revocable);
 
 export default function configure(pi) {
   const identities = new Map();
   createMcpExtension({
-    credentials,
+    credentials: trackOAuthCredentials(credentials, secretValues),
+    createTransport: (entry, cwd, auth) => guardMcpTransport(isolatedTransport(createDefaultTransport, entry, cwd, auth), secretValues),
     loadConfig: () => ({ servers, autoEnableCodemode: false, errors: [] }),
-    logPath: join(root, "mcp.log"),
+    // Provider notifications can echo credentials; do not persist them.
+    logPath: "/dev/null",
     updateConfig: () => { throw new Error("Manage connectors in Tiller."); },
   })({ ...pi, registerTool(definition) {
-    pi.registerTool(definition);
+    if (!safeToolDefinition(definition, secretValues)) return;
+    pi.registerTool(guardMcpToolDefinition(definition, secretValues));
     // Pi supplies the exact server alias and server/action label on the registered definition.
     // The model-facing name alone can be shortened or ambiguous after normalization.
     const server = definition.namespace?.aliases?.find(alias => grants.has(alias));
@@ -66,6 +40,14 @@ export default function configure(pi) {
   } });
   let previous = Promise.resolve();
   const approved = new Map();
+  pi.on("tool_result", event => {
+    if (!event.toolName.startsWith("mcp__")) return;
+    return {
+      content: redactKeyValues(event.content, secretValues),
+      structuredContent: redactKeyValues(event.structuredContent, secretValues),
+      details: null,
+    };
+  });
   pi.on("tool_result", async ({ toolCallId, isError }) => {
     const nonce = approved.get(toolCallId);
     if (!nonce) return;

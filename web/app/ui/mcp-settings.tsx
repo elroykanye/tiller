@@ -9,15 +9,11 @@ import { Actions, Choice, Danger, Field, LongText, Sub, Text, Toggle } from './s
 import { READY_SERVERS, addBody, keptKeys, type ReadyServer } from './mcp-catalog';
 import { KeyField } from './ready-connectors';
 
-type Server = { name: string; type: 'http' | 'stdio'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown };
-/** A server already set up in Pi (GET /api/connectors/pi), with its secrets removed by the engine. */
-type PiServer = { name: string; transport: string; url?: string; command?: string; args?: string[]; adopted: boolean };
-/** What a Pi server row may show: its transport, an HTTP server's host, a local server's executable name, and whether it is
- *  added. Never arguments, a URL path or query, or environment, where Pi configs often carry tokens (ChatGPT review, 15 Dec). */
+type Server = { name: string; type: 'http' | 'stdio' | 'pi'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown };
+/** A server already set up in Pi (GET /api/connectors/pi). The engine sends labels only: never an address, arguments or environment. */
+type PiServer = { name: string; transport: string; host?: string | null; executable?: string | null; enabled?: boolean; adopted: boolean; changed?: boolean };
 export function piLabel(server: PiServer): string {
-  let where = '';
-  if (server.transport === 'http' && server.url) { try { where = new URL(server.url).host; } catch { where = ''; } }
-  else if (server.command) where = server.command.split(/[\\/]/).pop() ?? '';
+  const where = server.transport === 'http' ? server.host : server.executable;
   return [server.transport === 'http' ? 'Remote' : 'Local', where, server.adopted ? 'added' : ''].filter(Boolean).join(' · ');
 }
 type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; error?: string };
@@ -85,7 +81,7 @@ export function McpSettings() {
     try {
       const result = await request<Inspection>(`connectors/server/${encodeURIComponent(server)}`, { action: kind });
       if (kind === 'inspect') setInspection((current) => ({ ...current, [server]: result }));
-      else await read();
+      else { await read(); if (kind === 'remove') await readPi(piRoot); }
     } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(null); setRemove(null); }
   };
@@ -162,10 +158,18 @@ export function McpSettings() {
       {piRoots.length > 1 && <Field label="Pi project"><Choice label="Pi project" value={piRoot} onChange={setPiRoot}
         data={piRoots.map((p) => ({ value: (p as { root?: string }).root ?? '', label: p.name }))} /></Field>}
       {piServers.length === 0 && <p className="c-meta">Pi has no MCP servers set up for this project.</p>}
-      {piServers.map((server) => <Field key={server.name} label={server.name} hint={piLabel(server)}>
-        <Toggle label={`Use ${server.name} from Pi`} checked={server.adopted || server.name in catalog.servers} disabled={busy !== null || server.adopted}
-          onChange={(next) => { if (next) void adopt(server); }} />
-      </Field>)}
+      {piServers.map((server) => {
+        const note = server.changed ? 'Its setup changed in Pi, so it is off. Turn it on to accept the change, then choose its tools again.'
+          : server.enabled === false ? 'Turned off in Pi.' : !server.adopted && server.name in catalog.servers ? 'Another server already uses this name.' : null;
+        return <div key={server.name}>
+          <Field label={server.name} hint={piLabel(server)}>
+            <Toggle label={`Use ${server.name} from Pi`} checked={server.adopted}
+              disabled={busy !== null || (!server.adopted && !server.changed && !!note)}
+              onChange={(next) => { if (next) void adopt(server); else setRemove(server.name); }} />
+          </Field>
+          {note && <p className="c-meta">{note}</p>}
+        </div>;
+      })}
     </>}
     <Sub>Servers</Sub>
     {Object.values(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added.</p>}
@@ -173,7 +177,7 @@ export function McpSettings() {
       const result = inspection[server.name];
       const signIn = catalog.sign_in?.[server.name];
       return <section key={server.name} aria-label={server.name} className="c-sgroup">
-        <b>{server.name}</b><p className="c-meta">{server.type === 'http' ? server.url : server.command}</p>
+        <b>{server.name}</b><p className="c-meta">{server.type === 'http' ? server.url : server.type === 'pi' ? 'Set up in Pi' : server.command}</p>
         <Actions>
           <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'inspect')}>Inspect {server.name}</Button>
           {server.type === 'http' && (signIn?.pending
@@ -211,7 +215,7 @@ export function McpSettings() {
     {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} onChange={setUrl} /></Field> : <>
       <Field label="Executable"><Text label="Executable" value={command} onChange={setCommand} /></Field>
       <Field label="Arguments" hint="One per line."><LongText label="Arguments, one per line" value={args} onChange={setArgs} /></Field>
-      <Field label="I trust this executable"><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
+      <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings, and no other variables. If it needs a key or a proxy address, set it up in Pi and turn it on under From Pi."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
     </>}
     <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
   </section>;

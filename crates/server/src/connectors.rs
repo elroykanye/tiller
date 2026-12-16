@@ -6,10 +6,54 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
 use tiller_connectors::{DecisionRecord, Server, Transport};
 use tiller_providers::McpSession;
 use tokio::sync::oneshot;
+
+// The socket carries values only in memory. A random one-use nonce is passed to
+// the Pi child separately; catalog and Pi configuration contain only key names.
+struct KeyBroker {
+    path: std::path::PathBuf,
+    nonce: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for KeyBroker {
+    fn drop(&mut self) { self.task.abort(); }
+}
+
+fn key_broker(directory: &FsPath, data: String) -> std::io::Result<KeyBroker> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let path = directory.join("keys.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let expected = nonce.clone();
+    let task = tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(180), async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut bytes = [0u8; 64];
+                let ok = tokio::time::timeout(Duration::from_secs(2), async {
+                    let mut used = 0;
+                    while used < bytes.len() {
+                        if stream.read(&mut bytes[used..used + 1]).await? == 0 { break; }
+                        used += 1;
+                        if bytes[used - 1] == b'\n' { break; }
+                    }
+                    Ok::<usize, std::io::Error>(used)
+                }).await;
+                if matches!(ok, Ok(Ok(n)) if n == expected.len() + 1)
+                    && bytes.get(expected.len()) == Some(&b'\n')
+                    && bytes.get(..expected.len()) == Some(expected.as_bytes()) {
+                    let _ = stream.write_all(data.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    break;
+                }
+            }
+        }).await;
+    });
+    Ok(KeyBroker { path, nonce, task })
+}
 
 const CANCELLED_LOGIN_EXIT: i32 = 75;
 
@@ -69,9 +113,117 @@ pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
         .map(|(name, entry)| (name, &entry.status))
         .collect();
     let slack = slack_registration();
+    let servers: BTreeMap<_, _> = catalog.servers.iter().map(|(name, server)| (name, shown(server))).collect();
     Ok(Json(
-        json!({"servers":catalog.servers, "projects":catalog.projects, "sign_in":sign_in,"slack_registration":slack}),
+        json!({"servers":servers, "projects":catalog.projects, "sign_in":sign_in,"slack_registration":slack}),
     ))
+}
+
+/// A saved server as the app may see it. An address can carry a token in its user part, query or fragment, and a local
+/// command can carry one in its arguments, so neither leaves the engine.
+fn shown(server: &Server) -> Value {
+    let mut value = json!(server);
+    match &server.transport {
+        Transport::Http { url, .. } => {
+            value["url"] = match url::Url::parse(url) {
+                Ok(mut url) => {
+                    let hidden = url.query().is_some() || url.fragment().is_some();
+                    let _ = url.set_username("");
+                    let _ = url.set_password(None);
+                    url.set_query(None);
+                    url.set_fragment(None);
+                    json!(format!("{url}{}", if hidden { "?[redacted]" } else { "" }))
+                }
+                Err(_) => json!("[redacted]"),
+            };
+        }
+        Transport::Stdio { args, .. } => {
+            value["args"] = json!([]);
+            value["argumentCount"] = json!(args.len());
+        }
+        Transport::Pi { .. } => {
+            if let Some(object) = value.as_object_mut() {
+                object.remove("binding");
+            }
+        }
+    }
+    value
+}
+
+fn adoption_candidate(discovery: &Value, project: &str, name: &str) -> Result<Server, &'static str> {
+    let entries = discovery["servers"].as_array().ok_or("Pi connector discovery failed.")?;
+    let entry = entries.iter().find(|entry| entry["name"].as_str() == Some(name))
+        .ok_or("Pi connector was not found.")?;
+    if entry["enabled"].as_bool() != Some(true) { return Err("Enable this connector in Pi first."); }
+    let text = |key: &str| entry[key].as_str().map(str::to_owned).ok_or("Pi connector details are unavailable.");
+    if let Some(command) = entry["run"]["command"].as_str() {
+        let args: Vec<String> = serde_json::from_value(entry["run"]["args"].clone()).map_err(|_| "Pi connector details are unavailable.")?;
+        if let Some(problem) = tiller_connectors::runner_problem(command, &args) { return Err(problem); }
+    }
+    let server = Server { name:name.to_owned(), transport:Transport::Pi {
+        project:project.to_owned(), pi_name:name.to_owned(), scope:text("scope")?, kind:text("transport")?, binding:text("binding")?,
+    }};
+    server.validate()?;
+    Ok(server)
+}
+
+/// One of Pi's servers as the app may see it, built from named fields so nothing else can pass.
+fn pi_row(entry: &Value, project: &str, catalog: &tiller_connectors::Catalog) -> Value {
+    let name = entry["name"].as_str().unwrap_or_default();
+    let saved = catalog.servers.get(name).and_then(|server| match &server.transport {
+        Transport::Pi { project: source, scope, binding, .. } if scope == "global" || source == project => Some(binding),
+        _ => None,
+    });
+    let same = saved.is_some_and(|binding| entry["binding"].as_str() == Some(binding));
+    json!({"name":name, "transport":entry["transport"], "host":entry["host"], "executable":entry["executable"],
+        "enabled":entry["enabled"], "adopted":same, "changed":saved.is_some() && !same})
+}
+
+#[derive(Deserialize)]
+pub struct PiQuery { project: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiAdoption { project: String, name: String }
+
+async fn selected_pi_project(app: &App, requested: &str) -> Result<(String, std::path::PathBuf, bool), (StatusCode, Json<Value>)> {
+    let id = {
+        let data = app.data.lock().await;
+        data.projects.iter().find(|p| p.root == requested && !p.archived && p.backup_folder.is_none())
+            .map(|p| p.id.clone())
+    }.ok_or_else(|| error(StatusCode::NOT_FOUND, "Open a local project first."))?;
+    let root = super::pi_runtime::project_root(app, &id).await?;
+    let trusted = app.engine.project_trust(&root) == tiller_providers::ProjectTrust::Allow;
+    Ok((id, root, trusted))
+}
+
+pub async fn pi_list(State(app): State<Arc<App>>, Query(query): Query<PiQuery>) -> ResultJson {
+    let (project, root, trusted) = selected_pi_project(&app, &query.project).await?;
+    let found = app.engine.pi_mcp_discovery(app.connectors.root(), &root, trusted).await
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not read Pi connectors."))?;
+    let catalog = app.connectors.load().map_err(|_| unavailable())?;
+    let servers: Vec<_> = found["servers"].as_array().into_iter().flatten().map(|entry| pi_row(entry, &project, &catalog)).collect();
+    Ok(Json(json!({"servers":servers, "invalid":found["invalid"] == true, "projectTrusted":trusted})))
+}
+
+pub async fn pi_adopt(State(app): State<Arc<App>>, headers: HeaderMap, Json(input): Json<PiAdoption>) -> ResultJson {
+    origin(&app, &headers)?;
+    let (project, root, trusted) = selected_pi_project(&app, &input.project).await?;
+    let _guard = app.connector_update.lock().await;
+    app.connectors.ensure_adoption_key().map_err(|_| unavailable())?;
+    let result = app.engine.pi_mcp_discovery(app.connectors.root(), &root, trusted).await
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not read Pi connectors."))?;
+    let server = adoption_candidate(&result, &project, &input.name)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let mut catalog = app.connectors.load().map_err(|_| unavailable())?;
+    // Adopting again accepts a changed setup. Its tools are chosen again too: they may not be the same tools.
+    if catalog.servers.get(&input.name).is_some_and(|saved| matches!(&saved.transport,
+        Transport::Pi { project: source, scope, .. } if scope == "global" || source == &project)) {
+        catalog.remove(&input.name);
+    }
+    catalog.add(server).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    app.connectors.save(&catalog).map_err(|_| unavailable())?;
+    Ok(Json(json!({"adopted":true})))
 }
 
 #[derive(Deserialize)]
@@ -94,6 +246,9 @@ pub async fn add(
             "Confirm that you trust this local executable.",
         ));
     }
+    if matches!(input.server.transport, Transport::Pi { .. }) {
+        return Err(error(StatusCode::BAD_REQUEST, "Add a Pi server from the list of Pi servers."));
+    }
     let _lock = app.connector_update.lock().await;
     let mut catalog = app.connectors.load().map_err(|_| unavailable())?;
     catalog
@@ -105,9 +260,20 @@ pub async fn add(
 
 async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<Value>)> {
     let operation = app.connectors.probe(server).map_err(|_| unavailable())?;
+    let pi_root = if let Transport::Pi { project, .. } = &server.transport {
+        Some(super::pi_runtime::project_root(app, project).await?)
+    } else { None };
+    let pi_trusted = pi_root.as_ref().is_some_and(|root| app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow);
+    let transport = serde_json::to_value(&server.transport).map_err(|_| unavailable())?;
+    let broker = broker_for_config(app, operation.path(), &[json!({"config":transport})])
+        .await.map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let mut command = app.engine.mcp_manage(McpSession {
         home: app.connectors.root(),
         operation: operation.path(),
+        key_socket: broker.as_ref().map(|value| value.path.as_path()),
+        key_nonce: broker.as_ref().map(|value| value.nonce.as_str()),
+        pi_root: pi_root.as_deref(),
+        pi_trusted,
     });
     let output = tokio::time::timeout(
         Duration::from_secs(20),
@@ -185,6 +351,9 @@ pub async fn action(
             "Sign-in is already in progress.",
         ));
     }
+    if matches!(action, Action::Login | Action::Logout) && matches!(server.transport, Transport::Pi { .. }) {
+        return Err(error(StatusCode::BAD_REQUEST, "Sign in to this server in Pi."));
+    }
     let slack = matches!(&server.transport, Transport::Http { url, .. } if url=="https://mcp.slack.com/mcp");
     if matches!(action, Action::Login)
         && slack
@@ -241,6 +410,10 @@ pub async fn action(
                 let mut command = app.engine.mcp_manage(McpSession {
                     home: app.connectors.root(),
                     operation: operation.path(),
+                    key_socket: None,
+                    key_nonce: None,
+                    pi_root: None,
+                    pi_trusted: false,
                 });
                 let cleared = tokio::time::timeout(
                     Duration::from_secs(8),
@@ -308,6 +481,10 @@ pub async fn action(
             let mut command = app.engine.mcp_manage(McpSession {
                 home: app.connectors.root(),
                 operation: operation.path(),
+                key_socket: None,
+                key_nonce: None,
+                pi_root: None,
+                pi_trusted: false,
             });
             let login = matches!(action, Action::Login);
             command
@@ -509,12 +686,44 @@ fn history_page(
     (history, older)
 }
 
-pub fn operation(
+pub struct McpOperation {
+    broker: Option<KeyBroker>,
+    directory: tempfile::TempDir,
+    pi_root: Option<std::path::PathBuf>,
+}
+
+async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> Result<Option<KeyBroker>, String> {
+    let mut names = std::collections::BTreeSet::new();
+    for entry in config {
+        if let Some(headers) = entry["config"]["headerKeyRefs"].as_object() {
+            for reference in headers.values() {
+                names.insert(reference["key"].as_str().ok_or("Invalid connector key reference.")?.to_owned());
+            }
+        }
+        if let Some(env) = entry["config"]["envKeyRefs"].as_object() {
+            for reference in env.values() {
+                names.insert(reference.as_str().ok_or("Invalid connector key reference.")?.to_owned());
+            }
+        }
+    }
+    if names.is_empty() { return Ok(None); }
+    let keys = tiller_integrations::named_keys::NamedKeys::new(&app.runtime);
+    let mut values = std::collections::BTreeMap::new();
+    for name in names {
+        let value = keys.load(&name).await
+            .map_err(|_| format!("The saved key {name} is missing, or the system keyring is locked."))?;
+        values.insert(name, value);
+    }
+    let data = serde_json::to_string(&values).map_err(|_| "Could not prepare connector keys.")?;
+    Ok(Some(key_broker(directory, data).map_err(|_| "Could not prepare connector keys.")?))
+}
+
+pub async fn operation(
     app: &App,
     project: Option<&str>,
     owner: &str,
     kind: &str,
-) -> Result<Option<tempfile::TempDir>, String> {
+) -> Result<Option<McpOperation>, String> {
     if !app.private_connector_host {
         return Ok(None);
     }
@@ -529,16 +738,25 @@ pub fn operation(
     if config.is_empty() {
         return Ok(None);
     }
-    app.connectors
+    let has_pi = config.iter().any(|entry| entry["config"]["type"] == "pi");
+    let pi_root = if has_pi {
+        Some(super::pi_runtime::project_root(app, project).await.map_err(|_| "Could not resolve the connector project.")?)
+    } else { None };
+    let directory = app.connectors
         .session(&config, project, owner, kind)
-        .map(Some)
-        .map_err(|_| "Could not start project connector session.".into())
+        .map_err(|_| "Could not start project connector session.")?;
+    let broker = broker_for_config(app, directory.path(), &config).await?;
+    Ok(Some(McpOperation { broker, directory, pi_root }))
 }
 
-pub fn session<'a>(app: &'a App, operation: Option<&'a FsPath>) -> Option<McpSession<'a>> {
+pub fn session<'a>(app: &'a App, operation: Option<&'a McpOperation>) -> Option<McpSession<'a>> {
     operation.map(|operation| McpSession {
         home: app.connectors.root(),
-        operation,
+        operation: operation.directory.path(),
+        key_socket: operation.broker.as_ref().map(|broker| broker.path.as_path()),
+        key_nonce: operation.broker.as_ref().map(|broker| broker.nonce.as_str()),
+        pi_root: operation.pi_root.as_deref(),
+        pi_trusted: operation.pi_root.as_ref().is_some_and(|root| app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow),
     })
 }
 
@@ -571,5 +789,78 @@ mod history_tests {
             vec![2, 1]
         );
         assert!(before.is_none());
+    }
+}
+
+#[cfg(test)]
+mod key_broker_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn key_broker_delivers_once_without_a_secret_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = super::key_broker(dir.path(), r#"{"TOKEN":"synthetic-value"}"#.into()).unwrap();
+        let mut wrong = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        wrong.write_all(b"wrong-nonce\n").await.unwrap();
+        let mut rejected = String::new();
+        wrong.read_to_string(&mut rejected).await.unwrap();
+        assert!(rejected.is_empty());
+        let mut stream = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        stream.write_all(format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
+        let mut data = String::new();
+        stream.read_to_string(&mut data).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["TOKEN"], "synthetic-value");
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() { assert!(!std::fs::read(path).unwrap().windows(15).any(|x| x == b"synthetic-value")); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pi_adoption_tests {
+    use super::*;
+
+    fn found(binding: &str) -> Value {
+        json!({"name":"fixture","transport":"stdio","scope":"project","enabled":true,"executable":"node","binding":binding,
+            "run":{"command":"/opt/private/node","args":["--token","tok_FAKE123"]},"env":{"TOKEN":"tok_FAKE123"}})
+    }
+
+    #[test]
+    fn only_labels_reach_the_app_and_a_changed_setup_is_not_adopted() {
+        let (old, new) = ("ab".repeat(32), "cd".repeat(32));
+        let discovery = json!({"servers":[found(&old)]});
+        let server = adoption_candidate(&discovery, "project-1", "fixture").unwrap();
+        assert!(!serde_json::to_string(&server).unwrap().contains("tok_FAKE123"));
+        let mut catalog = tiller_connectors::Catalog::default();
+        catalog.add(server).unwrap();
+        let row = pi_row(&found(&old), "project-1", &catalog);
+        assert_eq!((&row["adopted"], &row["changed"]), (&json!(true), &json!(false)));
+        let text = row.to_string();
+        for hidden in ["tok_FAKE123", "/opt/private", old.as_str()] { assert!(!text.contains(hidden), "{hidden}"); }
+        let row = pi_row(&found(&new), "project-1", &catalog);
+        assert_eq!((&row["adopted"], &row["changed"]), (&json!(false), &json!(true)));
+        assert_eq!(pi_row(&found(&old), "project-2", &catalog)["adopted"], false);
+    }
+
+    #[test]
+    fn a_disabled_or_unpinned_pi_server_is_refused() {
+        let mut entry = found(&"ab".repeat(32));
+        entry["enabled"] = json!(false);
+        assert!(adoption_candidate(&json!({"servers":[entry]}), "p", "fixture").is_err());
+        let mut entry = found(&"ab".repeat(32));
+        entry["run"] = json!({"command":"npx","args":["-y","some-server"]});
+        assert!(adoption_candidate(&json!({"servers":[entry]}), "p", "fixture").is_err_and(|e| e.contains("npx")));
+    }
+
+    #[test]
+    fn a_saved_server_is_listed_without_its_query_or_arguments() {
+        let server = |value: Value| shown(&serde_json::from_value::<Server>(value).unwrap()).to_string();
+        let http = server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp?token=tok_FAKE123#tok_FAKE123"}));
+        assert!(http.contains("https://example.invalid/mcp?[redacted]") && !http.contains("tok_FAKE123"), "{http}");
+        assert!(server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp"})).contains(r#""https://example.invalid/mcp""#));
+        let stdio = server(json!({"name":"a","type":"stdio","command":"node","args":["--token","tok_FAKE123"]}));
+        assert!(stdio.contains(r#""argumentCount":2"#) && !stdio.contains("tok_FAKE123"), "{stdio}");
     }
 }
