@@ -123,6 +123,7 @@ impl Server {
             {
                 Err("Enter one executable and its arguments separately.")
             }
+            Transport::Stdio { command, args, .. } => package_pin_problem(command, args).map_or(Ok(()), Err),
             _ => Ok(()),
         }
     }
@@ -130,6 +131,100 @@ impl Server {
     fn config(&self) -> Value {
         serde_json::to_value(&self.transport).expect("serializable transport")
     }
+}
+
+/// Package runners fetch code at every start, and the process receives the connector's keys. Tiller runs one only when
+/// it names an exact version and freezes the version's dependencies to a date (uvx --exclude-newer, npx --before), so a
+/// later release cannot change what runs. uvx and npx cannot check a hash for the whole dependency tree, so a pin and
+/// a date are the guarantee (ChatGPT review and owner decision, 16 Dec). Other runners are refused.
+fn package_pin_problem(command: &str, args: &[String]) -> Option<&'static str> {
+    let runner = command.rsplit('/').next().unwrap_or(command);
+    match runner {
+        "uvx" => uvx_problem(args),
+        "npx" => npx_problem(args),
+        "uv" if args.first().is_some_and(|first| matches!(first.as_str(), "tool" | "run" | "x")) => Some(REFUSED_RUNNER),
+        "bunx" | "pnpx" | "pnpm" | "yarn" | "pipx" | "bun" => Some(REFUSED_RUNNER),
+        _ => None,
+    }
+}
+
+const REFUSED_RUNNER: &str = "Tiller runs downloaded packages only through uvx or npx with an exact version.";
+const UVX_PIN: &str = "Pin the package for uvx: --exclude-newer <date> --from <package>==<exact version>.";
+const NPX_PIN: &str = "Pin the package for npx: --before=<date> <package>@<exact version>.";
+
+/// A date or timestamp: YYYY-MM-DD, optionally followed by a time.
+fn pin_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 10
+        && bytes[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
+        && (bytes.len() == 10 || bytes[10] == b'T' && value[11..].bytes().all(|b| b.is_ascii_alphanumeric() || b":.+-".contains(&b)))
+}
+
+/// An exact release: starts with a digit, no wildcard, range or tag.
+fn exact_version(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_digit())
+        && value.contains('.')
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+}
+
+fn package_name(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Reads `--flag value` or `--flag=value`, returning the value and how many arguments it used.
+fn flag_value<'a>(args: &'a [String], i: usize, flag: &str) -> Option<(&'a str, usize)> {
+    let arg = &args[i];
+    if arg == flag {
+        return args.get(i + 1).map(|value| (value.as_str(), 2));
+    }
+    arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).map(|value| (value, 1))
+}
+
+fn uvx_problem(args: &[String]) -> Option<&'static str> {
+    let (mut date, mut from, mut i) = (false, None, 0);
+    while i < args.len() && args[i].starts_with('-') {
+        if let Some((value, used)) = flag_value(args, i, "--exclude-newer") {
+            date = pin_date(value);
+            i += used;
+        } else if let Some((value, used)) = flag_value(args, i, "--from") {
+            from = Some(value);
+            i += used;
+        } else if let Some((_, used)) = flag_value(args, i, "--python") {
+            i += used;
+        } else if matches!(args[i].as_str(), "-q" | "--quiet" | "--isolated" | "--offline") {
+            i += 1;
+        } else {
+            return Some(UVX_PIN);
+        }
+    }
+    let tool = args.get(i)?;
+    let pinned = |spec: &str| spec.split_once("==").is_some_and(|(name, version)| package_name(name) && exact_version(version));
+    let pinned_tool = tool.split_once('@').is_some_and(|(name, version)| package_name(name) && exact_version(version));
+    (!date || !(from.is_some_and(pinned) || from.is_none() && pinned_tool)).then_some(UVX_PIN)
+}
+
+fn npx_problem(args: &[String]) -> Option<&'static str> {
+    let (mut date, mut i) = (false, 0);
+    while i < args.len() && args[i].starts_with('-') {
+        if let Some((value, used)) = flag_value(args, i, "--before") {
+            date = pin_date(value);
+            i += used;
+        } else if matches!(args[i].as_str(), "-y" | "--yes" | "-q" | "--quiet") {
+            i += 1;
+        } else {
+            return Some(NPX_PIN);
+        }
+    }
+    let Some(spec) = args.get(i) else { return Some(NPX_PIN) };
+    let rest = match spec.strip_prefix('@') {
+        Some(scoped) => match scoped.split_once('/') {
+            Some((scope, rest)) if package_name(scope) => rest,
+            _ => return Some(NPX_PIN),
+        },
+        None => spec.as_str(),
+    };
+    let pinned = rest.split_once('@').is_some_and(|(name, version)| package_name(name) && exact_version(version));
+    (!date || !pinned).then_some(NPX_PIN)
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -166,7 +261,8 @@ impl Catalog {
     pub fn session_config(&self, project: &str) -> Vec<Value> {
         self.projects.get(project).into_iter().flatten().filter_map(|(name, tools)| {
             let server = self.servers.get(name)?;
-            if tools.is_empty() { return None; }
+            // A server saved before a validation rule existed (an unpinned package runner) does not start.
+            if tools.is_empty() || server.validate().is_err() { return None; }
             let mut config = server.config();
             config["exposure"] = json!("hidden");
             config["toolExposure"] = Value::Object(
@@ -527,6 +623,62 @@ mod tests {
                 "accepted an invalid scope: {invalid:?}"
             );
         }
+    }
+
+    fn stdio(command: &str, args: &[&str]) -> Server {
+        Server {
+            name: "pinned".into(),
+            transport: Transport::Stdio {
+                command: command.into(),
+                args: args.iter().map(|arg| (*arg).into()).collect(),
+                mounts: vec![],
+            },
+        }
+    }
+
+    // Package-runner policy (ChatGPT review, 16 Dec): uvx and npx fetch whatever version is newest at each start, and
+    // the process receives the connector's keys. A package runner must name an exact version and freeze its
+    // dependencies to a date, or Tiller refuses it, trusted or not.
+    #[test]
+    fn package_runners_must_pin_an_exact_version_and_a_dependency_date() {
+        let pinned_uvx = ["--exclude-newer", "2026-12-11T00:00:00Z", "--from", "mcp-atlassian==0.24.10", "mcp-atlassian"];
+        let pinned_npx = ["-y", "--before=2026-12-16T00:00:00Z", "@aashari/mcp-server-atlassian-bitbucket@3.1.0"];
+        assert!(stdio("uvx", &pinned_uvx).validate().is_ok());
+        assert!(stdio("/usr/bin/uvx", &pinned_uvx).validate().is_ok());
+        assert!(stdio("npx", &pinned_npx).validate().is_ok());
+        assert!(stdio("npx", &["--yes", "--before", "2026-12-16", "plain-pkg@1.2.3-beta.1"]).validate().is_ok());
+        let refused: &[(&str, &[&str])] = &[
+            ("uvx", &["mcp-atlassian"]),
+            ("uvx", &["--from", "mcp-atlassian==0.24.10", "mcp-atlassian"]),
+            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian>=0.24", "mcp-atlassian"]),
+            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian==0.24.*", "mcp-atlassian"]),
+            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian==0.24.10", "--with", "requests", "mcp-atlassian"]),
+            ("uv", &["tool", "run", "mcp-atlassian"]),
+            ("npx", &["-y", "@aashari/mcp-server-atlassian-bitbucket"]),
+            ("npx", &["-y", "@aashari/mcp-server-atlassian-bitbucket@3.1.0"]),
+            ("npx", &["--before=2026-12-16", "pkg@latest"]),
+            ("npx", &["--before=2026-12-16", "pkg@^3.1.0"]),
+            ("npx", &["--before=2026-12-16", "--registry", "https://evil.test", "pkg@3.1.0"]),
+            ("npx", &["--before=2026-12-16", "-p", "pkg", "pkg@3.1.0"]),
+            ("bunx", &["pkg@3.1.0"]),
+            ("pnpm", &["dlx", "pkg@3.1.0"]),
+            ("pipx", &["run", "pkg==1.0.0"]),
+        ];
+        for (command, args) in refused {
+            assert!(stdio(command, args).validate().is_err(), "accepted {command} {args:?}");
+        }
+        // The user's own executables are not package runners.
+        assert!(stdio("/opt/tools/my-server", &["--port", "0"]).validate().is_ok());
+        assert!(stdio("node", &["/home/me/server.js"]).validate().is_ok());
+    }
+
+    #[test]
+    fn an_unpinned_runner_saved_before_the_policy_never_reaches_a_session() {
+        let mut catalog = Catalog::default();
+        let old = stdio("uvx", &["mcp-atlassian"]);
+        catalog.servers.insert(old.name.clone(), old);
+        catalog.projects.entry("p".into()).or_default().insert("pinned".into(), vec!["jira_search".into()]);
+        assert!(catalog.session_config("p").is_empty());
     }
 
     #[test]
