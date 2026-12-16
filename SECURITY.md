@@ -5,3 +5,12 @@ Use GitHub private vulnerability reporting for issues affecting Tiller, its bund
 Include the Tiller version or source commit, Linux distribution, steps to reproduce, and the impact. Use a disposable project or test account where possible. Remove credentials, private emails and files, signed URLs, and OAuth callback codes from attached logs and screenshots.
 
 Keep the details private while maintainers investigate and coordinate disclosure through the advisory. If a fix is available, the advisory can identify affected versions and how to update.
+
+## Provider keys: what is protected and what is not
+
+Tiller keeps provider API keys in the system keyring. It passes them to Pi through a private pipe, and Pi holds them in memory. They are not written to an environment variable, a command line, or a file. Tests check this against an ordinary child process, the sandboxed project shell, and a local MCP server. If saved keys cannot be passed, Tiller does not start Pi.
+
+Two known limits remain:
+
+- **Extensions run inside Pi.** An extension can read any key Pi holds, so install only extensions you trust.
+- **Other programs running as you.** Tiller does not protect against a program under your own user account reading Pi's memory, for example through `ptrace` or `/proc/<pid>/mem`. Whether that is possible depends on your system's settings, and Tiller's tests do not cover it.

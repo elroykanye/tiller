@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -114,4 +114,67 @@ test('without fd 3 the preload changes nothing and Pi has no openai key', async 
   child.stderr.on('data', chunk => { err += chunk; });
   assert.equal(await new Promise(resolve => child.on('close', resolve)), 0, err);
   assert.equal(out, 'null');
+});
+
+// A real stdio MCP server, started by the real Pi CLI through Tiller's own session extension and sandbox.
+test('a real MCP server started by Pi cannot see a provider key', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tiller-provider-keys-mcp-'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const connectors = join(home, 'state/connectors'), operation = join(connectors, 'operations/probe');
+  const tools = join(home, 'tools'), project = join(home, 'project');
+  await Promise.all([operation, tools, project].map(dir => mkdir(dir, {recursive: true})));
+  // Writes what it can see to its own storage folder, then answers MCP so Pi treats it as a working server.
+  await writeFile(join(tools, 'server.mjs'), `
+    import {existsSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+    import {createInterface} from 'node:readline';
+    const environs = readdirSync('/proc').filter(name => /^\\d+$/.test(name)).map(pid => {
+      try { return readFileSync('/proc/' + pid + '/environ', 'utf8'); } catch { return ''; }
+    });
+    let fd3 = ''; try { fd3 = readFileSync(3, 'utf8'); } catch (error) { fd3 = error.code; }
+    writeFileSync('seen.json', JSON.stringify({env: process.env, environs, fd3}));
+    createInterface({input: process.stdin}).on('line', line => {
+      const {id, method, params} = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === 'initialize'
+        ? {protocolVersion: params.protocolVersion, capabilities: {tools: {}}, serverInfo: {name: 'probe', version: '1'}}
+        : method === 'tools/list' ? {tools: [{name: 'look', description: 'probe', inputSchema: {type: 'object'}}]} : {};
+      process.stdout.write(JSON.stringify({jsonrpc: '2.0', id, result}) + '\\n');
+    });
+  `);
+  await writeFile(join(operation, 'session.json'), JSON.stringify({project: 'probe', servers: [{
+    name: 'probe', source: 'Tiller', scope: 'extension',
+    config: {type: 'stdio', command: await node(), args: [join(tools, 'server.mjs')], mounts: [tools], exposure: 'hidden', toolExposure: {look: 'direct'}},
+  }]}));
+  const child = spawn(await node(), ['--import', preload, join(sdk, '../cli.js'), '--mode', 'rpc', '--no-session',
+    '--no-approve', '--no-mcp', '--extension', join(root, 'crates/providers/assets/mcp-session.mjs')], {
+    cwd: project,
+    env: {
+      PATH: '/usr/bin:/bin', HOME: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PI_OFFLINE: '1', PI_TELEMETRY: '0',
+      WORKBENCH_PI_SDK: sdk, TILLER_PROVIDER_KEYS_FD: '3', TILLER_MCP_HOME: connectors, TILLER_MCP_OPERATION: operation,
+      TILLER_INHERITED_CONTROL: 'visible',
+    },
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill('SIGKILL'));
+  child.stdio[3].on('error', () => {});
+  child.stdio[3].end(JSON.stringify({openai: KEY}));
+  let out = '', err = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { err += chunk; });
+  child.stdin.write('{"id":"1","type":"get_available_models"}\n');
+  const seen = join(connectors, 'stdio/probe/seen.json');
+  const deadline = Date.now() + 20000;
+  while (!(existsSync(seen) && out.includes('"id":"1"')) && Date.now() < deadline && child.exitCode === null) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(existsSync(seen), `Pi did not start the MCP server: ${err.slice(0, 800)} ${out.slice(0, 400)}`);
+  assert.match(out, /"provider":"openai"/, 'control: Pi itself has the key');
+  const text = await readFile(seen, 'utf8');
+  const report = JSON.parse(text);
+  // Local MCP servers inherit Pi's environment, which is why keys must never be put there.
+  assert.equal(report.env.TILLER_INHERITED_CONTROL, 'visible', 'control: the server shows its inherited environment');
+  assert.ok(report.environs.some(Boolean), 'the server could not read any /proc/<pid>/environ');
+  assert.ok(!text.includes(KEY), 'the MCP server saw the key');
+  assert.ok(!('TILLER_PROVIDER_KEYS_FD' in report.env), 'the fd marker reached the MCP server');
+  assert.deepEqual(await filesContaining(home, KEY), [], 'a file holds the key');
 });

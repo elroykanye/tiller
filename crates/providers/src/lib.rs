@@ -53,9 +53,14 @@ pub struct Engine {
     model_generation: std::sync::atomic::AtomicU64,
     /// Provider API keys from the keyring, held in memory and handed to each Pi launch on fd 3 (never env or files).
     provider_keys: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    /// Opens the pipe those keys travel through; tests replace it to make delivery fail.
+    key_pipe: fn() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
+
+const KEYS_NOT_PASSED: &str = "Tiller could not pass the saved provider keys to Pi, so Pi was not started. Try again, or restart Tiller if it keeps happening.";
+const KEYS_NEED_BUNDLED_PI: &str = "Saved provider keys work only with the Pi that comes with Tiller, so Pi was not started. Remove the provider keys or reinstall Tiller.";
 
 /// Absolute paths to the private Pi installation supplied by a desktop host.
 pub struct PiRuntime {
@@ -620,7 +625,10 @@ impl Engine {
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
             ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
-            ("provider-keys.mjs", include_str!("../assets/provider-keys.mjs")),
+            (
+                "provider-keys.mjs",
+                include_str!("../assets/provider-keys.mjs"),
+            ),
             ("live-input.mjs", include_str!("../assets/live-input.mjs")),
             ("native-live.mjs", include_str!("../assets/native-live.mjs")),
             (
@@ -676,6 +684,7 @@ impl Engine {
             model_refresh: tokio::sync::Mutex::new(()),
             model_generation: std::sync::atomic::AtomicU64::new(0),
             provider_keys: Default::default(),
+            key_pipe: std::io::pipe,
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -772,7 +781,7 @@ impl Engine {
         )
     }
 
-    fn model_query(&self) -> Command {
+    fn model_query(&self) -> Result<Command, String> {
         let mut command = match &self.pi {
             // The catalog sees provider keys only through the key module, loaded before Pi's own code.
             Some(pi) if self.has_provider_keys() => {
@@ -780,13 +789,16 @@ impl Engine {
                 command
                     .arg("--import")
                     .arg(self.assets.join("provider-keys.mjs"))
-                    .arg(&pi.cli)
+                    // The CLI beside the SDK, as chats use: the bundled cli.js carries its own copy of Pi's
+                    // credential store, which the key module cannot reach.
+                    .arg(pi.sdk.with_file_name("cli.js"))
                     .env("WORKBENCH_PI_SDK", &pi.sdk);
                 command
             }
+            None if self.has_provider_keys() => return Err(KEYS_NEED_BUNDLED_PI.into()),
             _ => self.pi_command(),
         };
-        self.attach_provider_keys(&mut command);
+        self.attach_provider_keys(&mut command)?;
         command
             .current_dir(&self.assets)
             .args(["--mode", "rpc", "--no-session", "--no-approve"]);
@@ -798,16 +810,20 @@ impl Engine {
                 command.env("CLAUDE_CODE_PI_BIN", &self.claude);
             }
         }
-        command
+        Ok(command)
     }
 
-    /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
     /// Replace the provider keys Pi launches receive, then drop the model catalog so it is read with them.
-    pub fn set_provider_keys(&self, keys: std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    pub fn set_provider_keys(
+        &self,
+        keys: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
         for (provider, key) in &keys {
             if provider.is_empty()
                 || provider.len() > 128
-                || !provider.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                || !provider
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
             {
                 return Err("Choose a valid Pi provider.".into());
             }
@@ -825,24 +841,39 @@ impl Engine {
     }
 
     fn has_provider_keys(&self) -> bool {
-        !self.provider_keys.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self
+            .provider_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Give a Pi launch the provider keys on fd 3. The pipe's ends are close-on-exec, and only the forked child dups
     /// the read end to fd 3, so no other process Tiller starts can inherit it. The environment carries only the fd
-    /// number; the key module reads and closes the fd before Pi's own code runs.
-    pub fn attach_provider_keys(&self, command: &mut Command) {
+    /// number; the key module reads and closes the fd before Pi's own code runs. An error means the keys could not be
+    /// passed: the caller must not start Pi, which would otherwise run as if no key had been saved.
+    pub fn attach_provider_keys(&self, command: &mut Command) -> Result<(), String> {
         let json = {
             let keys = self.provider_keys.lock().unwrap_or_else(|e| e.into_inner());
             if keys.is_empty() {
-                return;
+                return Ok(());
             }
-            serde_json::to_vec(&*keys).expect("keys serialize")
+            serde_json::to_vec(&*keys).map_err(|_| KEYS_NOT_PASSED)?
         };
-        let Ok((reader, mut writer)) = std::io::pipe() else { return };
-        if std::io::Write::write_all(&mut writer, &json).is_err() {
-            return;
+        let (reader, mut writer) = (self.key_pipe)().map_err(|_| KEYS_NOT_PASSED)?;
+        // Linux can hand out a smaller pipe than usual. Nothing reads until Pi starts, so fail instead of waiting.
+        // SAFETY: fcntl on a file descriptor this function owns.
+        if unsafe {
+            libc::fcntl(
+                std::os::fd::AsRawFd::as_raw_fd(&writer),
+                libc::F_SETFL,
+                libc::O_NONBLOCK,
+            )
+        } < 0
+        {
+            return Err(KEYS_NOT_PASSED.into());
         }
+        std::io::Write::write_all(&mut writer, &json).map_err(|_| KEYS_NOT_PASSED)?;
         drop(writer);
         command.env("TILLER_PROVIDER_KEYS_FD", "3");
         // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe dup2 and fcntl.
@@ -861,11 +892,14 @@ impl Engine {
                 Ok(())
             });
         }
+        Ok(())
     }
 
+    /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
     pub fn forget_models(&self) {
         let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
-        self.model_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.model_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *cache = None;
     }
 
@@ -893,8 +927,10 @@ impl Engine {
 
     /// Ask Pi for configured models without starting a session.
     async fn read_models(&self) -> Result<SubscriptionModels, String> {
-        let generation = self.model_generation.load(std::sync::atomic::Ordering::SeqCst);
-        let command = self.model_query();
+        let generation = self
+            .model_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let command = self.model_query()?;
         let mut rpc = PiRpc::spawn(command)?;
         let response = rpc
             .request(
@@ -973,7 +1009,11 @@ impl Engine {
         // Keep the result only if the catalog was not cleared while Pi was asked; checked under the cache lock, which
         // forget_models also holds while it moves the generation.
         let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if self.model_generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+        if self
+            .model_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == generation
+        {
             *cache = Some((std::time::Instant::now(), models.clone()));
         }
         drop(cache);
@@ -1000,7 +1040,7 @@ impl Engine {
     /// Resolve a new chat's default from Pi's current model and available catalog.
     pub async fn default_pi_model(&self) -> Result<(String, String), String> {
         let models = self.subscription_models().await?;
-        let command = self.model_query();
+        let command = self.model_query()?;
         let state = match PiRpc::spawn(command) {
             Ok(mut rpc) => rpc
                 .request("get_state", serde_json::json!({}), Duration::from_secs(5))
@@ -1230,7 +1270,7 @@ impl Engine {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
-        let mut command = self.prepare_runtime(false, &self.runtime_options());
+        let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         self.bind_managed(&mut command, &directory, "terminal");
         let settings = self.settings();
         if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {
@@ -1650,7 +1690,7 @@ impl Engine {
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
-        let mut command = self.prepare_runtime(inventory || keep_worker, &runtime_options);
+        let mut command = self.prepare_runtime(inventory || keep_worker, &runtime_options)?;
         if let Some(directory) = managed.as_ref() {
             self.bind_managed(&mut command, directory, "desktop");
         }
@@ -2920,79 +2960,381 @@ mod tests {
     #[tokio::test]
     async fn provider_keys_reach_a_launch_on_fd_3_and_never_its_environment() {
         let state = tempfile::tempdir().unwrap();
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap();
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
         let key = "sk-tiller-fixture-rust-9c1d";
-        engine.set_provider_keys([("openai".to_string(), key.to_string())].into()).unwrap();
+        engine
+            .set_provider_keys([("openai".to_string(), key.to_string())].into())
+            .unwrap();
         let mut command = engine.command("/bin/sh");
         command.args(["-c", "cat <&3; echo; tr '\\0' '\\n' < /proc/self/environ"]);
-        engine.attach_provider_keys(&mut command);
+        engine.attach_provider_keys(&mut command).unwrap();
         let mut other = engine.command("/bin/sh");
-        other.args(["-c", "if [ -e /proc/$$/fd/3 ]; then echo FD3-OPEN; fi; tr '\\0' '\\n' < /proc/self/environ"]);
-        let (output, unrelated) = (command.output().await.unwrap(), other.output().await.unwrap());
+        other.args([
+            "-c",
+            "if [ -e /proc/$$/fd/3 ]; then echo FD3-OPEN; fi; tr '\\0' '\\n' < /proc/self/environ",
+        ]);
+        let (output, unrelated) = (
+            command.output().await.unwrap(),
+            other.output().await.unwrap(),
+        );
         let text = String::from_utf8(output.stdout).unwrap();
         let (delivered, environment) = text.split_once('\n').unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(delivered).unwrap(), serde_json::json!({"openai": key}));
-        assert!(!environment.contains(key), "the key is in the launch's environment");
-        assert!(environment.lines().any(|line| line == "TILLER_PROVIDER_KEYS_FD=3"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(delivered).unwrap(),
+            serde_json::json!({"openai": key})
+        );
+        assert!(
+            !environment.contains(key),
+            "the key is in the launch's environment"
+        );
+        assert!(
+            environment
+                .lines()
+                .any(|line| line == "TILLER_PROVIDER_KEYS_FD=3")
+        );
         let unrelated = String::from_utf8(unrelated.stdout).unwrap();
-        assert!(!unrelated.contains("FD3-OPEN") && !unrelated.contains(key) && !unrelated.contains("TILLER_PROVIDER_KEYS_FD"));
+        assert!(
+            !unrelated.contains("FD3-OPEN")
+                && !unrelated.contains(key)
+                && !unrelated.contains("TILLER_PROVIDER_KEYS_FD")
+        );
+    }
+
+    fn broken_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+        // The returned writer belongs to a pipe whose reader is gone, so the write fails with EPIPE.
+        let (reader, _) = std::io::pipe()?;
+        let (_, writer) = std::io::pipe()?;
+        Ok((reader, writer))
+    }
+
+    // ChatGPT review of dafc9f4: when keys are configured but cannot be passed, Pi must not start without them.
+    #[tokio::test]
+    async fn pi_does_not_start_when_its_provider_keys_cannot_be_passed() {
+        let failures: [(
+            &str,
+            fn() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)>,
+        ); 2] = [
+            ("pipe creation", || {
+                Err(std::io::Error::from_raw_os_error(libc::EMFILE))
+            }),
+            ("pipe write", broken_pipe),
+        ];
+        for (failure, key_pipe) in failures {
+            let state = tempfile::tempdir().unwrap();
+            let count = state.path().join("starts");
+            // Stands in for node: records that Pi was started and answers with one model.
+            let node = state.path().join("node.sh");
+            std::fs::write(&node, format!(r#"#!/bin/sh
+echo started >> '{}'
+read -r request
+printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"openai-codex","id":"gpt-a"}}]}}}}'
+"#, count.display())).unwrap();
+            std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let pi = super::PiRuntime {
+                node: node.clone(),
+                cli: node.clone(),
+                sdk: node.clone(),
+                claude_bridge: state.path().join("absent"),
+            };
+            let mut engine = super::Engine::new(
+                state.path().into(),
+                "/bin/false".into(),
+                state.path().join("absent"),
+            )
+            .unwrap()
+            .with_pi(pi);
+            assert!(
+                engine.subscription_models().await.is_ok(),
+                "control: the stand-in works without keys"
+            );
+            engine
+                .set_provider_keys(
+                    [("openai".to_string(), "sk-tiller-fixture-fail".to_string())].into(),
+                )
+                .unwrap();
+            assert!(
+                engine.subscription_models().await.is_ok(),
+                "control: the stand-in works with keys"
+            );
+            let before = std::fs::read_to_string(&count).unwrap().lines().count();
+            engine.forget_models();
+            engine.key_pipe = key_pipe;
+            let error = match engine.subscription_models().await {
+                Ok(_) => panic!("{failure}: Pi started without its keys"),
+                Err(error) => error,
+            };
+            assert!(error.contains("provider keys"), "{failure}: {error}");
+            assert!(
+                !error.contains("sk-tiller-fixture-fail"),
+                "{failure}: the error shows the key"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&count).unwrap().lines().count(),
+                before,
+                "{failure}: Pi was started"
+            );
+        }
+    }
+
+    /// The same files the desktop app passes (crates/desktop/src/bundle.rs), including its separately bundled CLI.
+    fn bundled_pi() -> super::PiRuntime {
+        let bundle =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/pi/node_modules");
+        let pi = super::PiRuntime {
+            node: bundle.join("node-linux-x64/bin/node"),
+            cli: bundle.join("@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+            sdk: bundle.join("@earendil-works/pi-coding-agent/dist/index.js"),
+            claude_bridge: bundle.join("absent"),
+        };
+        assert!(
+            pi.node.is_file() && pi.cli.is_file(),
+            "install the bundled Pi (npm ci in crates/desktop/pi)"
+        );
+        pi
+    }
+
+    // Chats, runs, terminals and compaction all start through prepare_runtime.
+    #[test]
+    fn a_chat_launch_is_refused_when_its_provider_keys_cannot_be_passed() {
+        let state = tempfile::tempdir().unwrap();
+        let mut engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(bundled_pi());
+        engine
+            .set_provider_keys(
+                [("openai".to_string(), "sk-tiller-fixture-chat".to_string())].into(),
+            )
+            .unwrap();
+        assert!(
+            engine
+                .prepare_runtime(false, &engine.runtime_options())
+                .is_ok(),
+            "control: keys pass through a working pipe"
+        );
+        for key_pipe in [
+            (|| Err(std::io::Error::from_raw_os_error(libc::EMFILE))) as fn() -> _,
+            broken_pipe,
+        ] {
+            engine.key_pipe = key_pipe;
+            let error = engine
+                .prepare_runtime(false, &engine.runtime_options())
+                .err()
+                .expect("the launch went ahead without its keys");
+            assert_eq!(error, super::KEYS_NOT_PASSED);
+        }
+        // Without the bundled runtime there is no key module to receive them.
+        std::fs::create_dir(state.path().join("plain")).unwrap();
+        let plain = super::Engine::new(
+            state.path().join("plain"),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        assert!(
+            plain
+                .prepare_runtime(false, &plain.runtime_options())
+                .is_ok()
+        );
+        plain
+            .set_provider_keys(
+                [("openai".to_string(), "sk-tiller-fixture-chat".to_string())].into(),
+            )
+            .unwrap();
+        assert_eq!(
+            plain
+                .prepare_runtime(false, &plain.runtime_options())
+                .err()
+                .unwrap(),
+            super::KEYS_NEED_BUNDLED_PI
+        );
+    }
+
+    // A pipe smaller than the keys has no reader yet: fail at once instead of hanging.
+    #[test]
+    fn a_pipe_too_small_for_the_keys_is_an_error_not_a_hang() {
+        use std::os::fd::AsRawFd;
+        let state = tempfile::tempdir().unwrap();
+        let mut engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        engine
+            .set_provider_keys([("openai".to_string(), "k".repeat(8000))].into())
+            .unwrap();
+        engine.key_pipe = || {
+            let (reader, writer) = std::io::pipe()?;
+            assert!(unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) } >= 4096);
+            Ok((reader, writer))
+        };
+        assert_eq!(
+            engine
+                .attach_provider_keys(&mut engine.command("/bin/true"))
+                .unwrap_err(),
+            super::KEYS_NOT_PASSED
+        );
+    }
+
+    // Keys are delivered only through the bundled Pi's key module. A plain `pi` would neither read nor close fd 3.
+    #[tokio::test]
+    async fn keys_without_the_bundled_pi_stop_the_launch() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        engine
+            .set_provider_keys(
+                [("openai".to_string(), "sk-tiller-fixture-none".to_string())].into(),
+            )
+            .unwrap();
+        let error = engine
+            .subscription_models()
+            .await
+            .err()
+            .expect("Pi was started without its keys");
+        assert!(error.contains("provider keys"), "{error}");
     }
 
     #[test]
     fn the_model_query_loads_the_key_module_only_when_keys_exist() {
         let state = tempfile::tempdir().unwrap();
-        let pi = super::PiRuntime { node: "/usr/bin/node".into(), cli: state.path().join("cli.js"), sdk: state.path().join("index.js"), claude_bridge: state.path().join("absent") };
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
-        let args = |engine: &super::Engine| engine.model_query().as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        assert!(!args(&engine).iter().any(|a| a.ends_with("provider-keys.mjs")));
-        engine.set_provider_keys([("openrouter".to_string(), "sk-or-fixture".to_string())].into()).unwrap();
+        let pi = super::PiRuntime {
+            node: "/usr/bin/node".into(),
+            cli: state.path().join("cli.js"),
+            sdk: state.path().join("index.js"),
+            claude_bridge: state.path().join("absent"),
+        };
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(pi);
+        let args = |engine: &super::Engine| {
+            engine
+                .model_query()
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !args(&engine)
+                .iter()
+                .any(|a| a.ends_with("provider-keys.mjs"))
+        );
+        engine
+            .set_provider_keys([("openrouter".to_string(), "sk-or-fixture".to_string())].into())
+            .unwrap();
         let with_keys = args(&engine);
         assert_eq!(with_keys[0], "--import");
-        assert!(with_keys[1].ends_with("provider-keys.mjs") && with_keys[2].ends_with("cli.js"), "{with_keys:?}");
-        assert!(!with_keys.iter().any(|a| a.contains("sk-or-fixture")), "the key is on the command line");
+        assert!(
+            with_keys[1].ends_with("provider-keys.mjs") && with_keys[2].ends_with("cli.js"),
+            "{with_keys:?}"
+        );
+        assert!(
+            !with_keys.iter().any(|a| a.contains("sk-or-fixture")),
+            "the key is on the command line"
+        );
     }
 
     // The whole chain with the bundled Pi: engine pipe, key module, Pi's catalog. An isolated Pi home has no sign-in,
     // so OpenRouter's models appear only through the delivered key.
     #[tokio::test]
     async fn the_bundled_pi_lists_a_providers_models_from_a_delivered_key() {
-        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/pi/node_modules");
-        let pi = super::PiRuntime {
-            node: bundle.join("node-linux-x64/bin/node"),
-            cli: bundle.join("@earendil-works/pi-coding-agent/dist/cli.js"),
-            sdk: bundle.join("@earendil-works/pi-coding-agent/dist/index.js"),
-            claude_bridge: bundle.join("absent"),
-        };
-        assert!(pi.node.is_file() && pi.cli.is_file(), "install the bundled Pi (npm ci in crates/desktop/pi)");
+        let pi = bundled_pi();
         let state = tempfile::tempdir().unwrap();
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
-        assert!(!catalog_providers(&engine, state.path()).await.contains("openrouter"), "OpenRouter is available without a key");
-        engine.set_provider_keys([("openrouter".to_string(), "sk-or-tiller-fixture".to_string())].into()).unwrap();
-        assert!(catalog_providers(&engine, state.path()).await.contains("openrouter"), "the delivered key did not reach Pi's catalog");
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(pi);
+        assert!(
+            !catalog_providers(&engine, state.path())
+                .await
+                .contains("openrouter"),
+            "OpenRouter is available without a key"
+        );
+        engine
+            .set_provider_keys(
+                [("openrouter".to_string(), "sk-or-tiller-fixture".to_string())].into(),
+            )
+            .unwrap();
+        assert!(
+            catalog_providers(&engine, state.path())
+                .await
+                .contains("openrouter"),
+            "the delivered key did not reach Pi's catalog"
+        );
         let mut leaked = Vec::new();
         for entry in walk(state.path()) {
-            if std::fs::read(&entry).is_ok_and(|bytes| bytes.windows(20).any(|w| w == b"sk-or-tiller-fixture")) {
+            if std::fs::read(&entry)
+                .is_ok_and(|bytes| bytes.windows(20).any(|w| w == b"sk-or-tiller-fixture"))
+            {
                 leaked.push(entry);
             }
         }
         assert!(leaked.is_empty(), "Pi wrote the key to {leaked:?}");
     }
 
-    async fn catalog_providers(engine: &super::Engine, home: &std::path::Path) -> std::collections::BTreeSet<String> {
+    async fn catalog_providers(
+        engine: &super::Engine,
+        home: &std::path::Path,
+    ) -> std::collections::BTreeSet<String> {
         let isolate = |command: &mut tokio::process::Command| {
-            command.env("HOME", home).env("PI_CODING_AGENT_DIR", home.join("agent")).env("PI_OFFLINE", "1");
+            command
+                .env("HOME", home)
+                .env("PI_CODING_AGENT_DIR", home.join("agent"))
+                .env("PI_OFFLINE", "1");
         };
-        let mut command = engine.model_query();
+        let mut command = engine.model_query().unwrap();
         isolate(&mut command);
         let mut rpc = super::PiRpc::spawn(command).unwrap();
-        match rpc.request("get_available_models", serde_json::json!({}), std::time::Duration::from_secs(30)).await {
-            Ok(response) => response["models"].as_array().unwrap().iter()
-                .filter_map(|m| m["provider"].as_str().map(str::to_owned)).collect(),
+        match rpc
+            .request(
+                "get_available_models",
+                serde_json::json!({}),
+                std::time::Duration::from_secs(30),
+            )
+            .await
+        {
+            Ok(response) => response["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["provider"].as_str().map(str::to_owned))
+                .collect(),
             Err(error) => {
-                let mut again = engine.model_query();
+                let mut again = engine.model_query().unwrap();
                 isolate(&mut again);
-                let out = again.stdin(std::process::Stdio::null()).output().await.unwrap();
-                panic!("{error} cwd={:?} stderr={}", again.as_std().get_current_dir(), String::from_utf8_lossy(&out.stderr));
+                let out = again
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .await
+                    .unwrap();
+                panic!(
+                    "{error} cwd={:?} stderr={}",
+                    again.as_std().get_current_dir(),
+                    String::from_utf8_lossy(&out.stderr)
+                );
             }
         }
     }
@@ -3001,7 +3343,11 @@ mod tests {
         let mut files = Vec::new();
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.is_dir() { files.extend(walk(&path)); } else { files.push(path); }
+            if path.is_dir() {
+                files.extend(walk(&path));
+            } else {
+                files.push(path);
+            }
         }
         files
     }
@@ -3009,16 +3355,37 @@ mod tests {
     #[test]
     fn invalid_or_oversized_provider_keys_are_refused() {
         let state = tempfile::tempdir().unwrap();
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap();
-        for (provider, key) in [("open ai", "k"), ("openai", ""), ("openai", "line\nbreak"), ("x", &"k".repeat(8193)[..])] {
-            assert!(engine.set_provider_keys([(provider.to_string(), key.to_string())].into()).is_err(), "{provider:?}");
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        for (provider, key) in [
+            ("open ai", "k"),
+            ("openai", ""),
+            ("openai", "line\nbreak"),
+            ("x", &"k".repeat(8193)[..]),
+        ] {
+            assert!(
+                engine
+                    .set_provider_keys([(provider.to_string(), key.to_string())].into())
+                    .is_err(),
+                "{provider:?}"
+            );
         }
-        let many = (0..64).map(|i| (format!("p{i}"), "k".repeat(1500))).collect();
-        assert!(engine.set_provider_keys(many).is_err(), "more than a pipe holds without a reader");
+        let many = (0..64)
+            .map(|i| (format!("p{i}"), "k".repeat(1500)))
+            .collect();
+        assert!(
+            engine.set_provider_keys(many).is_err(),
+            "more than a pipe holds without a reader"
+        );
     }
 
     #[tokio::test]
-    async fn the_model_catalog_is_read_once_for_callers_at_the_same_time_and_again_after_it_is_cleared() {
+    async fn the_model_catalog_is_read_once_for_callers_at_the_same_time_and_again_after_it_is_cleared()
+     {
         let state = tempfile::tempdir().unwrap();
         let script = state.path().join("fake-pi.sh");
         let count = state.path().join("starts");
@@ -3028,13 +3395,44 @@ read -r request
 sleep 0.3
 printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"openai-codex","id":"gpt-a"}}]}}}}'
 "#, count.display())).unwrap();
-        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
-        let engine = super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi);
-        let starts = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
-        let (a, b, c) = tokio::join!(engine.subscription_models(), engine.subscription_models(), engine.subscription_models());
-        assert_eq!((a.unwrap().gpt, b.unwrap().gpt, c.unwrap().gpt), (vec!["gpt-a".to_string()], vec!["gpt-a".to_string()], vec!["gpt-a".to_string()]));
+        let pi = super::PiRuntime {
+            node: "/bin/sh".into(),
+            cli: script.clone(),
+            sdk: script.clone(),
+            claude_bridge: state.path().join("absent"),
+        };
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap()
+        .with_pi(pi);
+        let starts = || {
+            std::fs::read_to_string(&count)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let (a, b, c) = tokio::join!(
+            engine.subscription_models(),
+            engine.subscription_models(),
+            engine.subscription_models()
+        );
+        assert_eq!(
+            (a.unwrap().gpt, b.unwrap().gpt, c.unwrap().gpt),
+            (
+                vec!["gpt-a".to_string()],
+                vec!["gpt-a".to_string()],
+                vec!["gpt-a".to_string()]
+            )
+        );
         engine.subscription_models().await.unwrap();
-        assert_eq!(starts(), 1, "one Pi for every caller while the catalog is fresh");
+        assert_eq!(
+            starts(),
+            1,
+            "one Pi for every caller while the catalog is fresh"
+        );
         engine.forget_models();
         engine.subscription_models().await.unwrap();
         assert_eq!(starts(), 2, "a cleared catalog is read again");
@@ -3054,16 +3452,43 @@ read -r request
 while [ ! -f '{release}' ]; do sleep 0.02; done
 printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"openai-codex","id":"gpt-a"}}]}}}}'
 "#, count = count.display(), release = release.display())).unwrap();
-        let pi = super::PiRuntime { node: "/bin/sh".into(), cli: script.clone(), sdk: script.clone(), claude_bridge: state.path().join("absent") };
-        let engine = std::sync::Arc::new(super::Engine::new(state.path().into(), "/bin/false".into(), state.path().join("absent")).unwrap().with_pi(pi));
-        let starts = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
-        let reading = tokio::spawn({ let engine = engine.clone(); async move { engine.subscription_models().await } });
-        while starts() == 0 { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        let pi = super::PiRuntime {
+            node: "/bin/sh".into(),
+            cli: script.clone(),
+            sdk: script.clone(),
+            claude_bridge: state.path().join("absent"),
+        };
+        let engine = std::sync::Arc::new(
+            super::Engine::new(
+                state.path().into(),
+                "/bin/false".into(),
+                state.path().join("absent"),
+            )
+            .unwrap()
+            .with_pi(pi),
+        );
+        let starts = || {
+            std::fs::read_to_string(&count)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let reading = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.subscription_models().await }
+        });
+        while starts() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         engine.forget_models();
         std::fs::write(&release, "").unwrap();
         reading.await.unwrap().unwrap();
         engine.subscription_models().await.unwrap();
-        assert_eq!(starts(), 2, "the read that began before the clear was not kept");
+        assert_eq!(
+            starts(),
+            2,
+            "the read that began before the clear was not kept"
+        );
     }
 
     #[tokio::test]

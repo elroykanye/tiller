@@ -327,13 +327,17 @@ impl Engine {
         })
     }
 
-    pub(super) fn prepare_runtime(&self, inventory: bool, options: &RuntimeOptions) -> Command {
-        let Some(pi) = &self.pi else {
-            return self.pi_command();
+    pub(super) fn prepare_runtime(
+        &self,
+        inventory: bool,
+        options: &RuntimeOptions,
+    ) -> Result<Command, String> {
+        let Some(pi) = self.pi.as_ref().filter(|_| self.has_native_runtime()) else {
+            if self.has_provider_keys() {
+                return Err(super::KEYS_NEED_BUNDLED_PI.into());
+            }
+            return Ok(self.pi_command());
         };
-        if !self.has_native_runtime() {
-            return self.pi_command();
-        }
         let mut command = self.command(&pi.node);
         command
             .arg("--import")
@@ -354,8 +358,8 @@ impl Engine {
         if inventory {
             command.env("TILLER_PI_INVENTORY", "1");
         }
-        self.attach_provider_keys(&mut command);
-        command
+        self.attach_provider_keys(&mut command)?;
+        Ok(command)
     }
 
     pub(super) fn store_pi_inventory(&self, directory: PathBuf, mut inventory: PiInventory) {
@@ -632,7 +636,7 @@ impl Engine {
                 settings.profiles.chat.gpt_model.or(settings.gpt_model),
             )
         };
-        let mut command = self.prepare_runtime(false, &self.runtime_options());
+        let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;
         if let Some(dir) = managed.as_ref() {
             self.bind_managed(&mut command, dir, "desktop");
