@@ -38,8 +38,8 @@ export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][numbe
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
-  Accounts: 'api key provider openrouter openai anthropic gemini google mistral deepseek groq xai sign in',
-  Models: 'model gpt claude chat build review thinking', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
+  Accounts: 'api key provider openrouter openai anthropic gemini google mistral deepseek groq xai glm zai z.ai kimi moonshot qwen grok sign in',
+  Models: 'model gpt claude chat build review thinking glm zai z.ai deepseek kimi moonshot qwen gemini grok xai openrouter mistral groq provider api key add', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
   'Project overrides': 'project compaction retry transport folders access outside directory read edit commands', 'Project resources': 'rules skills extensions prompts tools cache inventory',
@@ -63,7 +63,7 @@ type Connections = { gpt: boolean; claude: boolean; problems?: Partial<Record<'G
 
 /** Every page starts the same way: its name, then one line on what it holds (sweep c5363ff S3). */
 export const INTRO: Record<SettingsSection, string> = {
-  Models: 'The model each kind of work uses in every project. A team lane uses the model set for it in Team settings.',
+  Models: 'The AI models you can use, and the ones Tiller starts with.',
   Accounts: 'Your ChatGPT and Claude subscriptions, signed in through Pi, and API keys for every other provider.',
   Permissions: 'Where each kind of permission is decided.',
   'Phone access': 'Read and reply in your chats and answer decisions from your phone, over your private tailnet only.',
@@ -119,10 +119,13 @@ function ModelsSection() {
   if (!value) return <Lives>Reading Pi’s models…</Lives>;
   return (
     <>
+      <Sub>Subscriptions</Sub>
       <div aria-label="Pi defaults" role="group">
         <Field label="ChatGPT" hint="Pi default"><span><PiDefault value={value} family="gpt" /></span></Field>
         <Field label="Claude" hint="Pi default"><span><PiDefault value={value} family="claude" /></span></Field>
       </div>
+      <ProviderKeys short />
+      <Sub>Default models</Sub>
       <PiModelProfiles catalog={value} />
     </>
   );

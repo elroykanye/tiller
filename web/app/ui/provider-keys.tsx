@@ -7,8 +7,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@mantine/core';
 import { request } from '../../lib/runner';
 import { message, send } from './connectors';
-import { MODELS_CHANGED } from './run-model';
-import { Sub, Text } from './settings-parts';
+import { MODELS_CHANGED, WELL_KNOWN, familiarName } from './run-model';
+import { Actions, Sub, Text } from './settings-parts';
 import { counted } from './words';
 
 export type ProviderRow = { id: string; name: string; acceptsKey: boolean; models: number; available: number; keyed: boolean };
@@ -19,7 +19,10 @@ function state(p: ProviderRow): string {
   return counted(p.models, 'model');
 }
 
-export function ProviderKeys() {
+/** `short` is the Models page's version: the set-up and well-known providers, with the rest one click away. */
+export function ProviderKeys({ short }: { short?: boolean } = {}) {
+  const [all, setAll] = useState(!short);
+  const [added, setAdded] = useState<string | null>(null);
   const [rows, setRows] = useState<ProviderRow[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -27,29 +30,32 @@ export function ProviderKeys() {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const read = useCallback(() => request<{ providers: ProviderRow[]; problem: string | null }>('providers')
-    .then((r) => { setRows(r.providers.filter((p) => p.acceptsKey)); setProblem(r.problem); }, (e: unknown) => setProblem(message(e))), []);
+    .then((r) => { setRows(r.providers.filter((p) => p.acceptsKey).map((p) => ({ ...p, name: familiarName(p.id, p.name) }))); setProblem(r.problem); }, (e: unknown) => setProblem(message(e))), []);
   useEffect(() => { void read(); }, [read]);
-  const edit = (id: string | null) => { setEditing(id); setValue(''); };
+  const edit = (id: string | null) => { setEditing(id); setValue(''); setAdded(null); };
   const act = async (run: () => Promise<unknown>) => {
     setBusy(true);
-    try { await run(); edit(null); await read(); window.dispatchEvent(new Event(MODELS_CHANGED)); }
-    catch (err) { setProblem(message(err)); } finally { setBusy(false); }
+    try { await run(); await read(); edit(null); window.dispatchEvent(new Event(MODELS_CHANGED)); return true; }
+    catch (err) { setProblem(message(err)); return false; } finally { setBusy(false); }
   };
   const path = (id: string) => `providers/${encodeURIComponent(id)}/key`;
-  const save = (e: FormEvent, id: string) => { e.preventDefault(); void act(() => send('PUT', path(id), { value: value.trim() })); };
+  const save = (e: FormEvent, id: string) => { e.preventDefault(); void act(() => send('PUT', path(id), { value: value.trim() })).then((saved) => { if (saved) setAdded(rows?.find((p) => p.id === id)?.name ?? id); }); };
 
   const query = search.trim().toLowerCase();
-  const rank = (p: ProviderRow) => (p.keyed ? 0 : p.available ? 1 : 2);
-  const shown = (rows ?? []).filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query))
+  const known = (p: ProviderRow) => WELL_KNOWN.indexOf(p.id);
+  const rank = (p: ProviderRow) => (p.keyed ? 0 : p.available ? 1 : short && known(p) >= 0 ? 2 + known(p) : 99);
+  const shown = (rows ?? []).filter((p) => all || rank(p) < 99).filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query))
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   return (
     <section aria-labelledby="c-provider-keys-h">
-      <Sub id="c-provider-keys-h">Other providers</Sub>
-      <p className="c-meta">Add an API key to use a provider’s models. The key is kept in your system keyring and given only to Pi. Tiller never shows a stored key.</p>
-      <p className="c-meta">Use these models in chats, PA and team lanes. Routing, subagent profiles and the reviewer of a solo run use only ChatGPT or Claude.</p>
+      <Sub id="c-provider-keys-h">{short ? 'Other models' : 'Other providers'}</Sub>
+      {short && <p className="c-meta">DeepSeek, GLM, Kimi and others. Add the provider’s API key, then pick one of its models from the model menu in a chat.</p>}
+      {!short && <p className="c-meta">Add an API key to use a provider’s models. The key is kept in your system keyring and given only to Pi. Tiller never shows a stored key.</p>}
+      {!short && <p className="c-meta">Use these models in chats, PA and team lanes. Routing, subagent profiles and the reviewer of a solo run use only ChatGPT or Claude.</p>}
       {problem && <p className="c-meta" role="alert">{problem}</p>}
       {!rows && !problem && <p className="c-meta">Reading Pi’s providers…</p>}
-      {rows && <Text label="Find a provider" value={search} onChange={setSearch} placeholder="Find a provider" />}
+      {added && <p className="c-meta" role="status">{added} is added. Pick one of its models from the model menu in a chat.</p>}
+      {rows && all && <Text label="Find a provider" value={search} onChange={setSearch} placeholder="Find a provider" />}
       {rows && shown.length === 0 && <p className="c-meta">No provider matches “{search.trim()}”.</p>}
       {shown.length > 0 && (
         <ul className="c-conn-list" aria-label="Providers">
@@ -59,7 +65,7 @@ export function ProviderKeys() {
               {editing === p.id ? (
                 <form className="c-provider-form" onSubmit={(e) => save(e, p.id)}>
                   <Text label={`${p.name} API key`} type="password" value={value} onChange={setValue} placeholder="Paste the API key" autoFocus />
-                  <Button variant="filled" size="compact-sm" type="submit" disabled={busy || !value.trim()}>Save</Button>
+                  <Button variant="filled" size="compact-sm" type="submit" disabled={busy || !value.trim()}>{busy ? 'Saving…' : 'Save'}</Button>
                   <Button variant="default" size="compact-sm" type="button" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
                 </form>
               ) : (
@@ -72,6 +78,7 @@ export function ProviderKeys() {
           ))}
         </ul>
       )}
+      {rows && !all && rows.length > shown.length && <Actions><Button variant="default" type="button" onClick={() => setAll(true)}>{`Show all ${rows.length} providers`}</Button></Actions>}
     </section>
   );
 }

@@ -1567,6 +1567,14 @@ async fn preview_project_run(
 
 /// The exact model and the context share Pi reported on a run's newest context sample, when it reported them; a sample
 /// without a model or a window leaves that value out, never guessed from the subscription.
+/// The model picked for the chat, shown until Pi reports the one it ran. A run that was handed to another provider ran
+/// something else, so it has none.
+fn picked_model(chat: &Chat, run: &Run) -> Option<String> {
+    (run.model == chat.model && run.fallback_from.is_none())
+        .then(|| chat.model_id.clone())
+        .flatten()
+}
+
 fn run_model_context(samples: &[Value]) -> (Option<String>, Option<f64>) {
     let Some(sample) = samples.last() else {
         return (None, None);
@@ -1632,7 +1640,8 @@ async fn project_run_conversation(
         .review_receipt
         .as_ref()
         .map(|r| json!({"verdict": r.verdict, "criteria": r.criteria}));
-    let (model_id, context_percent) = run_model_context(&run.context_usage);
+    let (reported, context_percent) = run_model_context(&run.context_usage);
+    let model_id = reported.or_else(|| picked_model(chat, run));
     let direct_paths = if run.delivery == Some(DeliveryMode::Direct) {
         direct_edit_paths(run)
     } else {
@@ -1823,7 +1832,10 @@ async fn create_project_run(
     add_message(
         &mut chat,
         "Tiller",
-        format!("Queued a run on {}.", input.model),
+        format!(
+            "Queued a run on {}.",
+            input.model_id.as_deref().unwrap_or(&input.model)
+        ),
         Some(run_id.clone()),
     );
     data.chats.push(chat);
@@ -8818,6 +8830,24 @@ mod chat_mode_tests {
 #[cfg(test)]
 mod run_model_context_tests {
     use super::*;
+
+    #[test]
+    fn a_run_shows_the_picked_model_until_pi_reports_one_unless_it_was_handed_over() {
+        let chat: Chat = serde_json::from_value(json!({
+            "id":"c","title":"t","model":"zai","model_id":"glm-5.2","busy":false,"messages":[]
+        }))
+        .unwrap();
+        let mut run = Run {
+            model: "zai".into(),
+            ..Run::default()
+        };
+        assert_eq!(picked_model(&chat, &run).as_deref(), Some("glm-5.2"));
+        run.fallback_from = Some("GPT".into());
+        assert_eq!(picked_model(&chat, &run), None);
+        run.fallback_from = None;
+        run.model = "Claude".into();
+        assert_eq!(picked_model(&chat, &run), None);
+    }
 
     #[test]
     fn reads_the_exact_model_and_context_share_from_the_newest_sample() {

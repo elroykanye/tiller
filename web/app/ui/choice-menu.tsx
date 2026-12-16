@@ -4,7 +4,7 @@
 // menu item; the one in force carries a check and aria-current. Long names stay readable: the button's hint (data-tip) holds the
 // whole name when its chip cuts it short.
 import { Button, Menu } from '@mantine/core';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, Plus } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 
 export type Choice<T extends string> = { value: T; label: string };
@@ -14,7 +14,7 @@ export type ChoiceGroup<T extends string> = { label?: string; options: Choice<T>
 const LONG = 25;
 const SHOWN = 60;
 
-export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown, brief, find }: {
+export function ChoiceMenu<T extends string>({ label, value, groups, onChange, disabled, chip, className, leftSection, shown, brief, find, more }: {
   /** The accessible name of the choice, e.g. "Workspace" or "Model". */
   label: string;
   value: T;
@@ -31,6 +31,8 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
   brief?: string;
   /** The name of the search field a long list opens with, e.g. "Find a model"; words match the group and the option. */
   find?: string;
+  /** A last item that leads elsewhere instead of choosing, e.g. where more choices are added. */
+  more?: { label: string; onClick: () => void };
 }) {
   const [search, setSearch] = useState('');
   const current = groups.flatMap((g) => g.options).find((o) => o.value === value);
@@ -67,7 +69,7 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
             const menu = e.currentTarget.closest('[role="menu"]');
             if (e.key !== 'Enter' || e.nativeEvent.isComposing || !menu || menu.querySelector('[data-menu-active]')) return;
             e.preventDefault();
-            menu.querySelector<HTMLElement>('[role="menuitem"]')?.click();
+            menu.querySelector<HTMLElement>('[role="group"] [role="menuitem"]')?.click();
           }} />}
         {long && !visible.length && <p className="c-meta c-choice-note">Nothing matches “{search.trim()}”.</p>}
         {visible.map((g, n) => (
@@ -83,6 +85,7 @@ export function ChoiceMenu<T extends string>({ label, value, groups, onChange, d
           </div>
         ))}
         {hidden > 0 && <p className="c-meta c-choice-note">{hidden} more. Type to narrow the list.</p>}
+        {more && <><Menu.Divider /><Menu.Item leftSection={<Plus size={14} aria-hidden="true" />} onClick={more.onClick}>{more.label}</Menu.Item></>}
       </Menu.Dropdown>
     </Menu>
   );

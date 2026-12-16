@@ -325,7 +325,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-settings-sheet > .c-settings-nav > input.c-field { width: auto; margin: 0 8px; }
 .c-settings-sheet > .c-settings-body { /* prototype .sbody */ padding: 6px 20px 16px; }
 .c-settings-sheet > .c-settings-nav > input.c-field { /* the nav scrolls, so the field must not shrink to fit */ flex: none; }
-.c-settings-sheet .c-settings-body .c-group-label { /* headings line up with the rows under them */ padding-left: 0; }
+.c-settings-sheet .c-settings-body .c-group-label { /* the same section title as .c-ssub */ padding-left: 0; margin: 28px 0 6px; font: 650 15px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
 .c-sheet-bare:has(> .c-palette-input) { /* prototype .palette: 620px, the field is the top edge, rows and footer inside */ width: min(620px, calc(100vw - 32px)); padding: 0; overflow: hidden; border-radius: 14px; }
 .c-sheet-bare > input.c-palette-input { height: 50px; padding: 0 18px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; font: 400 15px var(--sans); }
 .c-sheet-bare > .c-palette-results { margin: 0; padding: 6px; }
@@ -599,21 +599,29 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-pa-side .c-pa-box .c-send { flex: none; }
 
 /* Settings pages (sweep c5363ff S3 to S6, S14): every page opens with its name and one line, then label-left rows. */
-.c-spage-h { margin: 8px 0 12px; }
-.c-spage-h > h2 { margin: 0 0 4px; font: 600 17px/1.3 var(--sans); color: var(--ink); }
+/* Three clear steps (Elroy, 16 Dec): page title 20, section title 15, row name 13, then 12 px grey for explanations. */
+.c-spage-h { margin: 8px 0 8px; }
+.c-spage-h > h2 { margin: 0 0 4px; font: 700 20px/1.3 var(--sans); color: var(--ink); }
 .c-spage-h > p { margin: 0 0 4px; }
 .c-sfield { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); align-items: center; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .c-sfield:last-child { border-bottom: 0; }
 .c-sfield-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.c-sfield-name { font-size: 13px; color: var(--ink); }
+.c-sfield-name { font-size: 13px; font-weight: 500; color: var(--ink); }
 .c-sfield-c { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; min-width: 0; max-width: 380px; }
 .c-sfield-wide { /* long text: the control sits under its name at the row's full width */ grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; }
 .c-sfield-wide .c-sfield-c { max-width: none; align-items: stretch; }
 .c-sfield-c > .mantine-Select-root, .c-sfield-c > .mantine-NumberInput-root, .c-sfield-c > .mantine-TextInput-root, .c-sfield-c > .mantine-Textarea-root, .c-sfield-c > .c-sinline { align-self: stretch; }
 .c-sactions { margin-top: 12px; }
 .c-sfield-c .c-sactions { margin-top: 0; }
-.c-ssub { margin: 20px 0 4px; font: 600 11px/1.4 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
-.c-spage-h + * > .c-ssub:first-child, .c-spage-h + .c-ssub { margin-top: 4px; }
+.c-sfield-c .c-seg { align-self: flex-start; min-width: 160px; }
+.c-ssub { margin: 28px 0 6px; font: 650 15px/1.4 var(--sans); color: var(--ink); }
+.c-ssub + .c-meta { margin-top: 0; }
+.c-spage-h + * > .c-ssub:first-child, .c-spage-h + .c-ssub, .c-spage-h + * > :first-child > .c-ssub:first-child, .c-settings-sheet .c-spage-h + * > :first-child > .c-group-label:first-child { margin-top: 18px; }
+.c-settings-body :is(.c-ssub, .c-group-label) + .c-meta { /* a title's own text sits right under it, the same on every page */ margin: 0 0 8px; }
+.c-settings-body .c-connectors { gap: 8px; }
+.c-settings-body .c-connectors section { gap: 6px; }
+.c-settings-body .c-provider-row { /* in line with the titles above */ padding-left: 0; padding-right: 0; }
+.c-settings-body .c-provider-row b { font-size: 13px; font-weight: 500; color: var(--ink); }
 .c-sinline { display: flex; align-items: center; gap: 8px; }
 .c-sinline > :first-child { flex: 1; min-width: 0; }
 .c-sstatus { display: inline-block; padding: 2px 9px; border-radius: 999px; background: var(--sunk); color: var(--ink-2); font-size: 12px; }

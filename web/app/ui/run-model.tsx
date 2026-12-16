@@ -15,6 +15,14 @@ const FAMILY: Record<string, string> = { 'openai-codex': 'GPT', 'claude-code-cli
 /** Sent on window when a provider key changed, so model choices that are already open read Pi's list again. */
 export const MODELS_CHANGED = 'tiller:models-changed';
 
+/** Sent on window to open Settings where other models are added. */
+export const ADD_MODELS = 'tiller:add-models';
+/** The model family people know a provider for, where the provider's own name does not say it (Elroy, 16 Dec: GLM is
+ *  listed as Z.AI). The well-known providers, in the order they are offered. */
+const FAMOUS: Record<string, string> = { deepseek: '', zai: 'GLM', moonshotai: 'Kimi', google: 'Gemini', xai: 'Grok', openrouter: '' };
+export const WELL_KNOWN = Object.keys(FAMOUS);
+export const familiarName = (id: string, name: string) => FAMOUS[id] ? `${FAMOUS[id]} (${name})` : name;
+
 /** Every model Pi can run now: the two subscriptions' first, then each other provider's, in Pi's order. */
 export function modelsOf(catalog: PiModels): Model[] {
   return [...catalog.gpt.map((id) => ({ provider: 'openai-codex', id })), ...catalog.claude.map((id) => ({ provider: 'claude-code-cli', id })),
@@ -33,7 +41,11 @@ export async function namesOf(catalog: PiModels, client: TeamsClient): Promise<R
 
 /** Why there is nothing to choose, when Pi gives no reason of its own. */
 export const modelsProblemOf = (catalog: PiModels): string | null =>
-  catalog.claude_problem ?? (modelsOf(catalog).length ? null : 'Pi lists no models. Sign in to a provider or add a key in Settings, Accounts.');
+  catalog.claude_problem ?? (modelsOf(catalog).length ? null : 'Pi lists no models. Sign in to a provider or add a key in Settings, Models.');
+
+/** What the composer says with nothing to choose. Every finished read gives a reason (modelsProblemOf), so no reason means
+ *  Pi's list has not arrived yet: a start said "No models" for seconds while both keys were saved (walk, 16 Dec). */
+export const noModelsText = (problem?: string | null) => problem ? `No models: ${problem}` : 'Loading models…';
 
 /** The Pi provider behind a chat's model as the engine reports it: a family, or the provider's own id. */
 export function providerOfFamily(family: string): string | null {
@@ -67,7 +79,7 @@ export function startArgs(pick: RunPick, mode?: ChatMode): [string, ChatMode?, s
 
 /** The name a person knows each provider by (the Accounts page's names), never the provider's wire id. */
 export const PROVIDER_NAME: Record<string, string> = { 'openai-codex': 'ChatGPT', 'claude-code-cli': 'Claude' };
-export const providerName = (provider: string, names?: Record<string, string>) => PROVIDER_NAME[provider] ?? names?.[`${provider}/`] ?? provider;
+export const providerName = (provider: string, names?: Record<string, string>) => PROVIDER_NAME[provider] ?? familiarName(provider, names?.[`${provider}/`] ?? provider);
 
 /** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. A themed menu (sweep
  *  M1, P3): a native select drew its list in GTK's white and blue, and its chip cut "Pi default (claude-code-…" short. The
@@ -78,7 +90,7 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
 }) {
   const providers = providersOf(models);
   if (!providers.length || !pick) {
-    return <span className="c-meta c-model-empty" role="note">No models: {problem || 'Pi lists none. Sign in to a provider or add a key in Settings, Accounts.'}</span>;
+    return <span className="c-meta c-model-empty" role="note">{noModelsText(problem)}</span>;
   }
   const label = (p: string, id: string | null) => id === null ? 'Pi default' : names?.[`${p}/${id}`] ?? id;
   const groups = providers.map((p) => ({ label: providerName(p, names), options: [
@@ -87,7 +99,7 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
   ] }));
   return (
     <ChoiceMenu label="Model" value={`${pick.provider}/${pick.id ?? ''}`} groups={groups} disabled={disabled}
-      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}`} brief={chip && pick.id !== null ? label(pick.provider, pick.id) : undefined} chip={chip} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
+      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}`} brief={chip && pick.id !== null ? label(pick.provider, pick.id) : undefined} chip={chip} more={{ label: 'Add other models…', onClick: () => window.dispatchEvent(new Event(ADD_MODELS)) }} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
       onChange={(value) => { const [provider, ...id] = value.split('/'); onPick({ provider, id: id.join('/') || null }); }} />
   );
 }

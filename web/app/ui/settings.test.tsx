@@ -3,6 +3,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { CalmSettings, INTRO, KEYS, SETTINGS_GROUPS } from './settings';
 
 const routes: Record<string, unknown> = {
@@ -231,4 +233,31 @@ it('says a subscription with no models needs a sign-in, not "0 models"', async (
   const defaults = await screen.findByRole('group', { name: 'Pi defaults' });
   expect(defaults).toHaveTextContent('No models. Sign in under Accounts.');
   expect(defaults).not.toHaveTextContent('0 models');
+});
+
+// Elroy, 16 Dec: other models could not be found from the Models page, and titles read like the text under them.
+it('adds other models from the Models page itself, under its own title', async () => {
+  serve({ '/api/providers': { providers: [{ id: 'deepseek', name: 'DeepSeek', acceptsKey: true, models: 4, available: 0, keyed: false }], problem: null } });
+  open('Models');
+  expect(await screen.findByRole('button', { name: 'Add DeepSeek key' })).toBeInTheDocument();
+  expect(within(screen.getByRole('tabpanel')).getAllByRole('heading').map((h) => `${h.tagName} ${h.textContent}`))
+    .toEqual(['H2 Models', 'H3 Subscriptions', 'H3 Other models', 'H3 Default models']);
+});
+
+it.each(['glm', 'deepseek', 'kimi'])('finds the Models page by typing %s', async (word) => {
+  serve();
+  const user = open('Appearance');
+  await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), word);
+  expect(screen.getByRole('tab', { name: 'Models' })).toBeInTheDocument();
+});
+
+it('draws a section title larger and darker than the text under it', () => {
+  const css = readFileSync(join(process.cwd(), 'app/ui/look.css'), 'utf8');
+  const rule = (selector: string) => css.split('\n').find((line) => line.startsWith(`${selector} {`)) ?? '';
+  const size = (selector: string) => Number(/font(?:-size)?:[^;]*?(\d+(?:\.\d+)?)px/.exec(rule(selector))?.[1]);
+  expect(size('.c-spage-h > h2')).toBeGreaterThan(size('.c-ssub'));
+  expect(size('.c-ssub')).toBeGreaterThan(size('.c-sfield-name'));
+  expect(size('.c-sfield-name')).toBeGreaterThan(size('.c-meta'));
+  expect(rule('.c-ssub')).toContain('color: var(--ink);');
+  expect(rule('.c-ssub')).not.toContain('uppercase');
 });

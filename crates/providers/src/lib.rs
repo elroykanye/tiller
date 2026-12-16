@@ -2870,6 +2870,20 @@ fn provider_usage_limit(message: &Value) -> bool {
     }
 }
 
+/// Why a provider that takes an API key turned the request away, as a fixed sentence. Pi's message starts with the HTTP
+/// status; its other words may hold account details, so they are never shown.
+fn key_refusal(message: &Value) -> Option<&'static str> {
+    if matches!(message["provider"].as_str(), None | Some("openai-codex" | "claude-code-cli")) {
+        return None;
+    }
+    let error = message["errorMessage"].as_str()?.trim();
+    match error.split(|c: char| !c.is_ascii_digit()).next()? {
+        "401" => Some("The provider refused the API key. Check the key in Settings, Models, then send again."),
+        "402" => Some("The provider says this account has no credit left. Add credit with the provider, then send again."),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct PiEvents {
     events: Vec<String>,
@@ -2877,6 +2891,7 @@ struct PiEvents {
     settled: bool,
     provider_failure: bool,
     network_failure: bool,
+    key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
     output_truncated: bool,
     retry_cancelled: bool,
@@ -2929,6 +2944,9 @@ impl PiEvents {
                         && message["errorMessage"]
                             .as_str()
                             .is_some_and(|error| error.trim().eq_ignore_ascii_case("fetch failed"));
+                    self.key_refusal = (message["stopReason"] == "error")
+                        .then(|| key_refusal(message))
+                        .flatten();
                     self.claude_safety_rejection = message["stopReason"] == "error"
                         && message["provider"] == "claude-code-cli"
                         && message["errorMessage"].as_str().is_some_and(|error| {
@@ -3018,6 +3036,8 @@ impl PiEvents {
             return Err(TurnError::Other {
                 message: if self.network_failure {
                     "Tiller could not reach the provider. Check your network connection and retry from this chat."
+                } else if let Some(refusal) = self.key_refusal {
+                    refusal
                 } else if self.claude_safety_rejection {
                     "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
                 } else {
@@ -3894,6 +3914,31 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             events.finish(true, None).err().unwrap().to_string(),
             "Tiller could not reach the provider. Check your network connection and retry from this chat."
         );
+    }
+
+    #[test]
+    fn a_refused_key_says_so_without_echoing_the_provider() {
+        let said = |provider: &str, error: &str| {
+            let mut events = PiEvents::default();
+            events.record(&serde_json::json!({"type":"agent_end","messages":[{
+                "role":"assistant","provider":provider,"stopReason":"error","errorMessage":error
+            }]}));
+            events.record(&serde_json::json!({"type":"agent_settled"}));
+            events.finish(true, None).err().unwrap().to_string()
+        };
+        for error in ["401 Authentication Fails, Your api key: ****walk is invalid", "401: {\"error\":\"private_fixture\"}", "401 status code (no body)"] {
+            assert_eq!(
+                said("deepseek", error),
+                "The provider refused the API key. Check the key in Settings, Models, then send again."
+            );
+        }
+        assert_eq!(
+            said("deepseek", "402 Insufficient Balance"),
+            "The provider says this account has no credit left. Add credit with the provider, then send again."
+        );
+        for (provider, error) in [("zai", "4010 private_fixture"), ("zai", "Invalid model 401"), ("openai-codex", "401 private_fixture")] {
+            assert!(said(provider, error).starts_with("Pi did not complete"), "{provider}: {error}");
+        }
     }
 
     #[test]

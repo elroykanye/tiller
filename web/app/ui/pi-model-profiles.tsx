@@ -40,7 +40,7 @@ export function PiModelProfiles({ catalog }: { catalog?: Catalog } = {}) {
   };
   if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
   return <section className="c-controls" aria-label="Model profiles">
-    <p className="c-meta">These model choices cover ChatGPT and Claude only. Another provider runs on the exact model you pick for the chat or lane. Thinking applies to every provider.</p>
+    <p className="c-meta">The model each kind of work starts with, in every project. Only ChatGPT and Claude can be a default; pick any other model in the chat or lane itself. A team lane uses its own Team settings.</p>
     {roles.map((role) => {
       const title = role[0].toUpperCase() + role.slice(1);
       const profile = settings.profiles[role];

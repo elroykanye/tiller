@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
+import { modelsProblemOf } from './run-model';
 import { sampleWorkspace } from './sample';
 import { mockSnapshot } from './teams-mock';
 import type { Model } from '../../lib/teams-api';
@@ -32,6 +33,14 @@ describe('the model comes from Pi', () => {
   it('labels each model with Pi\'s own name for it, and with its id where Pi gives none', () => {
     render(<CalmFrame workspace={sampleWorkspace} team={{ ...team(both), modelNames: { 'openai-codex/gpt-5.1': 'GPT-5.1' } }} routes={{ onStartTask: vi.fn() }} />);
     expect(modelGroups()).toEqual([['ChatGPT', ['Pi default', 'gpt-5-codex', 'GPT-5.1']], ['Claude', ['Pi default', 'sonnet']]]);
+  });
+
+  it('says the list is loading until Pi has answered, never that there are no models (walk, 16 Dec)', () => {
+    const { rerender } = render(<CalmFrame workspace={sampleWorkspace} team={team([])} routes={{ onStartTask: vi.fn() }} />);
+    expect(screen.getByText('Loading models…')).toBeVisible();
+    expect(screen.queryByText(/No models/)).toBeNull();
+    rerender(<CalmFrame workspace={sampleWorkspace} team={team([], modelsProblemOf({ gpt: [], claude: [], default_gpt: '', default_claude: '' }))} routes={{ onStartTask: vi.fn() }} />);
+    expect(screen.getByText(/No models: .*add a key in Settings, Models\./)).toBeVisible();
   });
 
   it('Enter starts on the first provider\'s Pi default: the family only, no model id', async () => {
@@ -131,8 +140,12 @@ describe('the model comes from Pi', () => {
     await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Find a model' })).toHaveFocus());
     expect(screen.getAllByRole('menuitem').length).toBeLessThan(120);
     expect(screen.getByText(/more\. Type to narrow the list\./)).toBeInTheDocument();
+    // Enter with nothing found must not take the last item, which leads to Settings.
+    await user.keyboard('no such model{Enter}');
+    expect(screen.queryByRole('tabpanel')).toBeNull();
+    await user.clear(screen.getByRole('searchbox', { name: 'Find a model' }));
     await user.keyboard('openrouter 377');
-    expect(screen.getAllByRole('menuitem').map((o) => o.textContent)).toEqual(['vendor/model-377']);
+    expect(screen.getAllByRole('menuitem').map((o) => o.textContent)).toEqual(['vendor/model-377', 'Add other models…']);
     await user.keyboard('{Enter}');
     expect(modelButton()).toHaveAccessibleName('Model: openrouter · vendor/model-377');
   });
@@ -162,4 +175,12 @@ describe('the model comes from Pi', () => {
     expect(modelButton().textContent).toBe('DeepSeek: Flash Latest');
     expect(modelButton()).toHaveAttribute('data-tip', 'OpenRouter · DeepSeek: Flash Latest');
   });
+});
+
+it('leads from the model menu to the place where other models are added', async () => {
+  const user = userEvent.setup();
+  render(<CalmFrame workspace={sampleWorkspace} team={team(both)} routes={{ onStartTask: vi.fn() }} />);
+  await user.click(modelButton());
+  await user.click(await screen.findByRole('menuitem', { name: 'Add other models…' }));
+  expect(await screen.findByRole('tabpanel', { name: 'Models' })).toBeInTheDocument();
 });

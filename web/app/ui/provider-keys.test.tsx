@@ -28,7 +28,7 @@ const names = async () => within(await screen.findByRole('list', { name: 'Provid
 describe('Other providers', () => {
   it('lists Pi’s key providers, the set-up ones first, and says plainly what each state is', async () => {
     render(<ProviderKeys />);
-    expect(await names()).toEqual(['Azure', 'Groq', 'Google', 'OpenRouter']);
+    expect(await names()).toEqual(['Azure', 'Groq', 'Gemini (Google)', 'OpenRouter']);
     const list = screen.getByRole('list', { name: 'Providers' });
     expect(list).toHaveTextContent('Key saved, but Pi offers no models with it. This provider may need more than a key.');
     expect(list).toHaveTextContent('Already set up in Pi · 7 models');
@@ -60,11 +60,11 @@ describe('Other providers', () => {
     refuse = 'Unlock the system keyring and try again.';
     const user = userEvent.setup();
     render(<ProviderKeys />);
-    await user.click(await screen.findByRole('button', { name: 'Add Google key' }));
-    await user.type(screen.getByLabelText('Google API key', { selector: 'input' }), 'fixture-key');
+    await user.click(await screen.findByRole('button', { name: 'Add Gemini (Google) key' }));
+    await user.type(screen.getByLabelText('Gemini (Google) API key', { selector: 'input' }), 'fixture-key');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Unlock the system keyring and try again.');
-    expect(screen.getByLabelText('Google API key', { selector: 'input' })).toHaveValue('fixture-key');
+    expect(screen.getByLabelText('Gemini (Google) API key', { selector: 'input' })).toHaveValue('fixture-key');
   });
 
   it('finds a provider by name, and says when saved keys could not be read', async () => {
@@ -77,5 +77,63 @@ describe('Other providers', () => {
     expect(await names()).toEqual(['OpenRouter']);
     await user.type(screen.getByRole('textbox', { name: 'Find a provider' }), 'zzz');
     expect(screen.getByText('No provider matches “routerzzz”.')).toBeInTheDocument();
+  });
+});
+
+// Elroy, 16 Dec: "i cant add other models like glms, deepseek". GLM is listed as Z.AI, so its own name found nothing.
+describe('Other models on the Models page', () => {
+  const many = () => { providers = [row('amazon-bedrock', 'Amazon Bedrock'), row('zai', 'Z.AI'), row('deepseek', 'DeepSeek'), row('moonshotai', 'Moonshot AI'), row('ant-ling', 'Ant Ling', { keyed: true, available: 3 }), row('xai', 'xAI')]; };
+
+  it('finds a provider by the model people know it for', async () => {
+    many();
+    const user = userEvent.setup();
+    render(<ProviderKeys />);
+    await screen.findByRole('list', { name: 'Providers' });
+    for (const [typed, found] of [['glm', 'GLM (Z.AI)'], ['kimi', 'Kimi (Moonshot AI)'], ['grok', 'Grok (xAI)'], ['z.ai', 'GLM (Z.AI)']]) {
+      const field = screen.getByRole('textbox', { name: 'Find a provider' });
+      await user.clear(field); await user.type(field, typed);
+      expect(await names()).toEqual([found]);
+    }
+  });
+
+  it('shows the well-known ones first, with the rest one click away', async () => {
+    many();
+    const user = userEvent.setup();
+    render(<ProviderKeys short />);
+    expect(await names()).toEqual(['Ant Ling', 'DeepSeek', 'GLM (Z.AI)', 'Kimi (Moonshot AI)', 'Grok (xAI)']);
+    await user.click(screen.getByRole('button', { name: 'Add DeepSeek key' }));
+    expect(screen.getByLabelText('DeepSeek API key', { selector: 'input' })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Show all 6 providers' }));
+    expect(await names()).toContain('Amazon Bedrock');
+  });
+
+  it('keeps saying "Saving…" until the saved state shows, never "Add key" again in between', async () => {
+    many();
+    const user = userEvent.setup();
+    render(<ProviderKeys short />);
+    await user.click(await screen.findByRole('button', { name: 'Add DeepSeek key' }));
+    await user.type(screen.getByLabelText('DeepSeek API key', { selector: 'input' }), 'fixture-key');
+    const serve = globalThis.fetch; let list = () => {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') await new Promise<void>((go) => { list = go; });
+      return serve(url, init);
+    }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Add DeepSeek key' })).toBeNull();
+    list();
+    expect(await screen.findByRole('button', { name: 'Replace DeepSeek key' })).toBeInTheDocument();
+  });
+
+  it('says where to use the models once a key is saved', async () => {
+    many();
+    const user = userEvent.setup();
+    render(<ProviderKeys short />);
+    await user.click(await screen.findByRole('button', { name: 'Add DeepSeek key' }));
+    await user.type(screen.getByLabelText('DeepSeek API key', { selector: 'input' }), 'fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('DeepSeek is added. Pick one of its models from the model menu in a chat.');
   });
 });

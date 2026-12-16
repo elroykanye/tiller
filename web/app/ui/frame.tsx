@@ -33,7 +33,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
-import { ModelPicker, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
+import { ADD_MODELS, ModelPicker, noModelsText, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
 import { PaScreen, usePaChat, usePaOverview } from './pa';
 import { useAttention, type Attention } from './attention';
 import { RecordsPanel } from './records';
@@ -359,7 +359,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const [taskPick, setTaskPick] = useState<RunPick | null>(null);
   const piModels = team?.models ?? [];
   const pick = pickIn(piModels, taskPick);
-  const noModels = `No models: ${team?.modelsProblem || 'Pi lists none. Sign in to a provider or add a key in Settings, Accounts.'}`;
+  const noModels = noModelsText(team?.modelsProblem);
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
@@ -599,6 +599,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     if (section) setSettingsSection(section);
     setOverlay('settings');
   }, []);
+  useEffect(() => {
+    const add = () => openSettings('Models');
+    window.addEventListener(ADD_MODELS, add);
+    return () => window.removeEventListener(ADD_MODELS, add);
+  }, [openSettings]);
 
   // If the project closes while Code is showing, go back to the conversation rather than show a tab that is gone.
   useEffect(() => { if (!projectId) setView((v) => (v === 'code' ? 'chat' : v)); }, [projectId]);

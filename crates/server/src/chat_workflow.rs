@@ -102,10 +102,16 @@ pub(super) fn enqueue(
         reference_context: options.reference_context.clone(),
         ..Run::default()
     });
+    let chat = &data.chats[index];
+    let picked = chat
+        .model_id
+        .clone()
+        .filter(|_| chat.model == options.provider)
+        .unwrap_or_else(|| options.provider.clone());
     add_message(
         &mut data.chats[index],
         "Tiller",
-        format!("Queued a run on {}.", options.provider),
+        format!("Queued a run on {picked}."),
         Some(run_id.clone()),
     );
     Ok(run_id)

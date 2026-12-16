@@ -31,7 +31,7 @@ it('reads like the prototype Models page: a row per kind of work the engine keep
   const rows = within(section).getAllByRole('group').map((g) => g.getAttribute('aria-label')).filter(Boolean);
   expect(rows).toEqual(['Chat', 'Build', 'Review', 'Fallback']);
   expect(within(section).getByRole('group', { name: 'Fallback' })).toHaveTextContent('Fallback when a subscription limit is hit');
-  expect(section).toHaveTextContent('These model choices cover ChatGPT and Claude only.');
+  expect(section).toHaveTextContent('Only ChatGPT and Claude can be a default; pick any other model in the chat or lane itself.');
   expect(within(section).getByRole('group', { name: 'Fallback' })).toHaveTextContent('Each team sets this in Team settings');
 });
 

@@ -19,7 +19,7 @@
 .emptyTitle { margin: 0 0 4px; font: 600 13px/1.4 var(--sans); color: var(--ink-2); }
 .emptyReason { margin: 0; font-size: 12.5px; line-height: 1.5; }
 .sections { display: flex; flex-direction: column; padding: 10px 8px; }
-.sectionGroup { display: block; padding: 10px 10px 4px; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.sectionGroup { /* The name of a group of pages: darker and heavier than the pages under it (Elroy, 16 Dec). */ display: block; padding: 14px 10px 4px; font-size: 12px; font-weight: 650; color: var(--ink); }
 .section {
   display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent;
   font: 400 13px/1.55 var(--sans); color: var(--ink-2); text-align: left; cursor: pointer;
