@@ -4,6 +4,8 @@
 export type TaskState = 'needs' | 'running' | 'review' | 'done' | 'queued' | 'backlog' | 'blocked' | 'paused' | 'stopped';
 
 export interface CalmTask {
+  /** The chat behind a solo task or a loose chat: the engine names that chat, not the task, when a tool asks. */
+  chatId?: string;
   id: string;
   title: string;
   state: TaskState;

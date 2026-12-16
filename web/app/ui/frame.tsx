@@ -459,7 +459,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // teams' questions, each answered on its own engine route.
   const attention = useAttention(client, !!client, {
     project: (id) => projects?.list.find((p) => p.id === id)?.name ?? null,
-    owner: (id) => workspace.tasks.find((t) => t.id === id)?.title ?? null,
+    owner: (id) => workspace.tasks.find((t) => t.id === id || t.chatId === id)?.title ?? null,
   });
   // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
   // you which no decision already covers (sample data, a solo run).

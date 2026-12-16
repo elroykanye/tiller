@@ -45,10 +45,14 @@ const SOLO: Record<string, TaskState> = {
 // A solo run's review is the engine's own independent review, not one a person answers: the note says whether it is
 // running or how it ended (audit 4a4824d #6). A patch waiting for a person to apply it is Ready to review (the
 // prototype's group; Manager on tour run 2), whatever the automatic review said.
-function soloView(solo: SoloTask, project: string): CalmTask {
+// The status is the run's, which stays Completed while its chat works on a follow-up; the chat's own report wins then.
+function soloView(solo: SoloTask, project: string, chatBusy: boolean): CalmTask {
+  if (chatBusy && SOLO[solo.status] !== 'running') {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'running', note: 'Solo · working', project, lane: null, branch: null };
+  }
   const state = SOLO[solo.status] ?? 'blocked';
   const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
-  return { id: solo.id, title: solo.title, state, note: `Solo · ${solo.status}${review}`, project, lane: null, branch: null };
+  return { id: solo.id, chatId: solo.chatId, title: solo.title, state, note: `Solo · ${solo.status}${review}`, project, lane: null, branch: null };
 }
 
 /** Each solo task's conversation: the messages of its own run's chat, read by run id. */
@@ -89,9 +93,9 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
   return out;
 }
 
-export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }): CalmWorkspace {
+export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }, solos: Record<string, SoloConversation> = {}): CalmWorkspace {
   const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
-    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project))];
+    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]?.chatBusy === true))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
   const limit = snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
   const estimated = snapshot.teams.some((t) => t.budget.estimated);

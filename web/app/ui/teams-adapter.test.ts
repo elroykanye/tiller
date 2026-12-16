@@ -290,6 +290,16 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(conv.a.nativeSession).toEqual({ projectId: 'p1', sessionId: 'native-a' });
   });
 
+  // Walk of 17 Dec: the list and the header said "done" while a follow-up was working and waiting for an approval.
+  it('lists a finished task as running while its chat works on a follow-up', () => {
+    const snap = snapshot(solo('a', { status: 'Completed' }), solo('b', { status: 'Completed' }));
+    const reads = { a: { ...read('a', 'x', 'a.txt'), status: 'Completed', chatBusy: true }, b: { ...read('b', 'y', 'b.txt'), status: 'Completed', chatBusy: false } };
+    const { tasks } = workspaceFromSnapshot(snap, { project: 'p', sample: false }, reads);
+    // The chat's id is how an approval says who asks.
+    expect(tasks.map((t) => t.chatId)).toEqual(['chat-a', 'chat-b']);
+    expect(tasks.map((t) => [t.state, t.note])).toEqual([['running', 'Solo · working'], ['done', 'Solo · Completed']]);
+  });
+
   it('shows each solo run only its own messages', () => {
     const conv = soloConversations(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(conv.a.entries.map((e) => [e.kind, (e as { text: string }).text])).toEqual([['you', 'Do a'], ['say', 'did a']]);

@@ -337,7 +337,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   };
 
   const views = useMemo(() => {
-    const looseTasks: CalmTask[] = loose.chats.map((c) => ({ id: LOOSE + c.id, title: c.title, state: c.busy ? 'running' : 'done',
+    const looseTasks: CalmTask[] = loose.chats.map((c) => ({ id: LOOSE + c.id, chatId: c.id, title: c.title, state: c.busy ? 'running' : 'done',
       note: c.busy ? 'Chat · no folder · working' : 'Chat · no folder', project: '', lane: null, branch: null }));
     const chatPolicy = (chatId: string): Policy | null => {
       const mode = loose.modes[chatId];
@@ -345,7 +345,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     };
     const looseChats = Object.fromEntries(loose.chats.map((c) => [LOOSE + c.id, { ...conversationFromRun(c, loose.runs), policy: chatPolicy(c.id) }]));
     if (!snapshot) return { workspace: { sample: false, project, tasks: looseTasks, spendToday: '' }, conversations: looseChats, changes: {} };
-    const workspace = workspaceFromSnapshot(snapshot, { project, sample: false });
+    const workspace = workspaceFromSnapshot(snapshot, { project, sample: false }, solos);
     return {
       workspace: { ...workspace, tasks: [...workspace.tasks, ...looseTasks] },
       conversations: { ...withReadErrors(snapshot, conversationsFromSnapshot(snapshot, natives), sessionErrors),

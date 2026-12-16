@@ -16,9 +16,11 @@ export type TurnStep = {
 
 // Pi's tool names as the conversation names them (the same words on a lane's tool rows and on a turn's steps).
 const TOOL_NAMES: Record<string, string> = {
-  read: 'Read', grep: 'Search', find: 'Search', glob: 'Search', ls: 'List', bash: 'Run', edit: 'Edit', write: 'Write',
+  read: 'Read', grep: 'Search', find: 'Search', glob: 'Search', ls: 'List', bash: 'Run', edit: 'Edit', write: 'Write', script_run: 'Run script',
 };
-export const toolName = (tool: string) => TOOL_NAMES[tool.toLowerCase()] ?? tool.charAt(0).toUpperCase() + tool.slice(1);
+/** Pi calls a connector's tool mcp__<server>__<tool>; a person reads "server · tool" (walk, 17 Dec). Null for any other tool. */
+export const connectorTool = (tool: string) => { const m = /^mcp__(.+?)__(.+)$/.exec(tool); return m && `${m[1]} · ${m[2]}`; };
+export const toolName = (tool: string) => TOOL_NAMES[tool.toLowerCase()] ?? connectorTool(tool) ?? tool.charAt(0).toUpperCase() + tool.slice(1);
 
 // Pi's answer to a call for a tool the session was never given (a chat without a folder has none, by design): not work
 // the agent did, so it shows no row (Manager, 8 Dec). A real failure of a tool the chat has keeps its row.

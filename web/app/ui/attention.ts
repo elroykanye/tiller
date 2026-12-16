@@ -3,6 +3,7 @@
 // live: PA's team recommendations (a team is created only on your pick), requests to run a connector tool, and script
 // runs a solo project chat waits on (its session approvals, native-owner.mjs:189-197; team lanes' arrive through the
 // snapshot's pendingEdits instead). Each is a card with its choices; it pops up once and stays in Needs you until answered.
+import { connectorTool } from './steps';
 import { useCallback, useEffect, useState } from 'react';
 import type { InboxItem, NativeEditApproval } from '../../lib/teams-api';
 import type { ConnectorApproval, PaInboxItem, TeamsClient } from './teams-client';
@@ -57,7 +58,7 @@ export function useAttention(client: TeamsClient | undefined, active: boolean, n
     })) : []),
     ...(client.decideApproval ? approvals.filter((a) => typeof a.request?.nonce === 'string').map((a): Attention => ({
       key: `approval:${a.id}`, who: names.owner(a.owner) ?? `A ${a.kind}`, teamName: names.project(a.project) ?? a.project,
-      item: { id: a.id, title: `Run ${a.request.tool ?? 'a connector tool'}?`, proposed: inputText(a.request.input), tried: '', recommendation: '',
+      item: { id: a.id, title: `Run ${a.request.tool ? connectorTool(a.request.tool) ?? a.request.tool : 'a connector tool'}?`, proposed: inputText(a.request.input), tried: '', recommendation: '',
         choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] },
       answer: (choiceId) => after(client.decideApproval!(a.id, a.request.nonce!, choiceId === 'allow')),
     })) : []),

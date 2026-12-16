@@ -18,6 +18,14 @@ const client = (over: Partial<TeamsClient> = {}) => ({
 const names = { project: (id: string) => (id === 'p1' ? 'tiller' : null), owner: (id: string) => (id === 'chat-9' ? 'Fix the login' : null) };
 
 describe('what needs you from PA and connectors', () => {
+  it('names a connector tool by its server and action', async () => {
+    const c = client();
+    const approvals = await c.approvals!();
+    vi.mocked(c.approvals!).mockResolvedValue(approvals.map((a) => ({ ...a, request: { ...a.request, tool: 'mcp__everything__get_env' } })));
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current.map((a) => a.item.title)).toContain('Run everything · get_env?'));
+  });
+
   it('turns a PA recommendation into a card from PA with the engine’s own choices, answered on its route', async () => {
     const c = client();
     const { result } = renderHook(() => useAttention(c, true, names));
