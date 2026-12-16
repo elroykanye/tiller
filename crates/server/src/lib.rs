@@ -33,6 +33,7 @@ mod project;
 mod project_gate;
 mod project_inspector;
 mod project_roots;
+mod provider_keys;
 mod record_paths;
 mod records_sync;
 mod release_verdict;
@@ -116,6 +117,7 @@ struct App {
     native_wakes: Mutex<HashSet<String>>,
     native_wake_processes: Mutex<HashSet<String>>,
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
+    provider_keys: provider_keys::State,
     team_streams: team_streams::TeamStreams,
     team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
@@ -522,6 +524,8 @@ async fn get_pi_settings(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn get_pi_models(State(app): State<Arc<App>>) -> ResultJson {
+    // A keyring that was locked when Tiller started is tried again here.
+    provider_keys::ensure(&app).await;
     let models = app
         .engine
         .subscription_models()
@@ -8140,6 +8144,7 @@ impl Runner {
             native_wakes: Default::default(),
             native_wake_processes: Default::default(),
             model_catalog: Default::default(),
+            provider_keys: Default::default(),
             team_streams: Default::default(),
             team_clock_started: AtomicBool::new(false),
             context_storage: SyncMutex::new(()),
@@ -8512,6 +8517,10 @@ impl Runner {
 
     /// Resume persisted waiting runs and session questions from the host’s Tokio runtime.
     pub async fn start_queued(&self) {
+        // Before any queued work, so the first Pi launch already has them.
+        if let Some(problem) = provider_keys::ensure(&self.app).await {
+            eprintln!("Saved provider keys are not all available: {problem}");
+        }
         if self.app.private_connector_host
             && !self
                 .app
