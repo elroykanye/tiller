@@ -43,7 +43,7 @@ const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
   'Project overrides': 'project compaction retry transport folders access outside directory read edit commands', 'Project resources': 'rules skills extensions prompts tools cache inventory',
-  Packages: 'install update pin rollback extension', Diagnostics: 'version subscription export update install upgrade',
+  Packages: 'install update pin rollback extension', Diagnostics: 'about version commit build subscription export update install upgrade',
   'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
   Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
   Schedules: 'cron recurring loop', Appearance: 'theme dark light', 'Workspace backup': 'export import restore', Keyboard: 'shortcuts',

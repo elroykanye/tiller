@@ -837,6 +837,7 @@ pub(super) async fn diagnostics(State(app): State<Arc<App>>) -> ResultJson {
     Ok(Json(json!({
         "schema":1,
         "tiller_version": env!("CARGO_PKG_VERSION"),
+        "tiller_commit": option_env!("TILLER_BUILD_ID").filter(|id| !id.is_empty()),
         "pi_version":app.engine.bundled_settings_reference().map(|(version,_)|version),
         "bundled_runtime":app.engine.has_native_runtime(),
         "parked_pi_workers":app.engine.parked_pi_workers(),

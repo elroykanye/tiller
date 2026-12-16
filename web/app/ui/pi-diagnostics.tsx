@@ -5,7 +5,7 @@ import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
 import { Actions, Field, providerName, when } from './settings-parts';
 
-type Diagnostics = { tiller_version: string; pi_version: string | null; bundled_runtime: boolean; parked_pi_workers: number; subscriptions: { gpt: boolean; claude: boolean }; last_run_turn: { observed_at_ms: number; settings?: Record<string, string | number | boolean | null> | null } | null };
+type Diagnostics = { tiller_version: string; tiller_commit?: string | null; pi_version: string | null; bundled_runtime: boolean; parked_pi_workers: number; subscriptions: { gpt: boolean; claude: boolean }; last_run_turn: { observed_at_ms: number; settings?: Record<string, string | number | boolean | null> | null } | null };
 
 export function PiDiagnostics() {
   const [data, setData] = useState<Diagnostics | null>(null);
@@ -37,7 +37,7 @@ export function PiDiagnostics() {
     {error && <p className="c-meta" role="alert">{error}</p>}
     {!data && !error && <p className="c-meta">Reading diagnostics…</p>}
     {data && <>
-      <Field label="Tiller">{data.tiller_version}</Field>
+      <Field label="Tiller">{data.tiller_version}{data.tiller_commit ? ` · commit ${data.tiller_commit}` : ''}</Field>
       <Field label="Bundled Pi">{data.pi_version ?? 'Version not reported'}</Field>
       <Field label="Bundled runtime">{data.bundled_runtime ? 'Available' : 'Unavailable'}</Field>
       <Field label={providerName('GPT')}>{data.subscriptions.gpt ? 'ChatGPT ready' : 'ChatGPT needs sign-in'}</Field>

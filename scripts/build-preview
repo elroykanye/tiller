@@ -3,6 +3,9 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 export CARGO_TARGET_DIR="$root/target"
+# Settings, Diagnostics shows this, so the running app can name the commit it was built from.
+TILLER_BUILD_ID=$(git describe --always --abbrev=7 --exclude '*' --dirty=' with local changes' 2>/dev/null || true)
+export TILLER_BUILD_ID
 mkdir -p "$CARGO_TARGET_DIR"
 exec 8>"$CARGO_TARGET_DIR/.preview-lock"
 flock -x 8

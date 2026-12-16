@@ -18,3 +18,13 @@ it('writes the last run with the month in words, never 12/9/2026, 1:49:51 PM (sw
   expect(row).toHaveTextContent('2026');
   expect(screen.getByRole('button', { name: 'Refresh diagnostics' }).parentElement).toHaveClass('c-sactions');
 });
+
+it('names the commit the running app was built from, and only the version when the build has none', async () => {
+  const facts = { tiller_version: '0.1.0', pi_version: '1.4.0', bundled_runtime: true, parked_pi_workers: 0, subscriptions: { gpt: true, claude: true }, last_run_turn: null };
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ ...facts, tiller_commit: 'cc18a51' }).mockResolvedValueOnce({ ...facts, tiller_commit: null });
+  const first = render(<PiDiagnostics />);
+  expect(await screen.findByRole('group', { name: 'Tiller' })).toHaveTextContent('0.1.0 · commit cc18a51');
+  first.unmount();
+  render(<PiDiagnostics />);
+  expect(await screen.findByRole('group', { name: 'Tiller' })).toHaveTextContent(/0\.1\.0$/);
+});
