@@ -137,16 +137,30 @@ impl Server {
 /// later release cannot change what runs. uvx and npx cannot check a hash for the whole dependency tree, so a pin and
 /// a date are the guarantee (ChatGPT review and owner decision, 16 Dec). Other runners are refused.
 fn package_pin_problem(command: &str, args: &[String]) -> Option<&'static str> {
-    let runner = command.rsplit('/').next().unwrap_or(command);
+    let runner = base_name(command);
+    let has = |words: &[&str]| args.iter().any(|arg| words.contains(&arg.as_str()));
     match runner {
-        "uvx" => uvx_problem(args),
-        "npx" => npx_problem(args),
-        "uv" if args.first().is_some_and(|first| matches!(first.as_str(), "tool" | "run" | "x")) => Some(REFUSED_RUNNER),
-        "bunx" | "pnpx" | "pnpm" | "yarn" | "pipx" | "bun" => Some(REFUSED_RUNNER),
-        _ => None,
+        "uvx" => return uvx_problem(args),
+        "npx" => return npx_problem(args),
+        "uv" if has(&["tool", "run", "x"]) => return Some(REFUSED_RUNNER),
+        "npm" if has(&["exec", "x", "init", "create"]) => return Some(REFUSED_RUNNER),
+        "bunx" | "pnpx" | "pnpm" | "yarn" | "pipx" | "bun" => return Some(REFUSED_RUNNER),
+        _ => {}
     }
+    // Started through another program, such as env or a shell, its arguments cannot be checked. This reads what is
+    // written in the command; a script the user wrote can still start a runner itself.
+    let shell = matches!(runner, "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "busybox");
+    let names_runner = |word: &str| matches!(base_name(word), "uvx" | "npx" | "npx-cli.js" | "bunx" | "pnpx" | "pnpm" | "pipx");
+    args.iter()
+        .any(|arg| names_runner(arg) || shell && arg.split(|c: char| c.is_whitespace() || ";&|()`'\"$".contains(c)).any(names_runner))
+        .then_some(WRAPPED_RUNNER)
 }
 
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+const WRAPPED_RUNNER: &str = "Start uvx or npx directly, not through another command, so Tiller can check the package's version.";
 const REFUSED_RUNNER: &str = "Tiller runs downloaded packages only through uvx or npx with an exact version.";
 const UVX_PIN: &str = "Pin the package for uvx: --exclude-newer <date> --from <package>==<exact version>.";
 const NPX_PIN: &str = "Pin the package for npx: --before=<date> <package>@<exact version>.";
@@ -669,6 +683,31 @@ mod tests {
         // The user's own executables are not package runners.
         assert!(stdio("/opt/tools/my-server", &["--port", "0"]).validate().is_ok());
         assert!(stdio("node", &["/home/me/server.js"]).validate().is_ok());
+    }
+
+    // Reviewer, 16 Dec: a full path to the runner must not get round the rule.
+    #[test]
+    fn a_full_path_to_a_package_runner_is_held_to_the_same_rule() {
+        for command in ["/path/uvx", "/home/me/.local/bin/uvx", "./uvx", "/path/npx", "~/bin/npx"] {
+            assert!(stdio(command, &["some-server"]).validate().is_err(), "accepted {command}");
+        }
+    }
+
+    #[test]
+    fn a_package_runner_behind_another_command_is_refused() {
+        let cases: &[(&str, &[&str])] = &[
+            ("/usr/bin/env", &["npx", "-y", "some-server"]),
+            ("env", &["A=b", "/path/uvx", "some-server"]),
+            ("uv", &["--quiet", "tool", "run", "some-server"]),
+            ("npm", &["exec", "-y", "some-server"]),
+            ("npm", &["--yes", "x", "some-server"]),
+            ("/bin/sh", &["-c", "npx -y some-server"]),
+            ("bash", &["-lc", "exec uvx some-server"]),
+        ];
+        let accepted: Vec<_> = cases.iter().filter(|(command, args)| stdio(command, args).validate().is_ok()).collect();
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+        assert!(stdio("/bin/sh", &["/home/me/start-server.sh"]).validate().is_ok());
+        assert!(stdio("env", &["PORT=1", "/home/me/server"]).validate().is_ok());
     }
 
     #[test]
