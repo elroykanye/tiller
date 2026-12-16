@@ -179,11 +179,13 @@ test('native Pi history pages retained messages and forks without changing the s
         model:'test-model',timestamp:Date.now(),stopReason:'stop',usage:{input:5000,output:3,cacheRead:0,cacheWrite:0}});
       session.appendUsage('cache_warm','openai-codex','test-model',{input:0,output:1,cacheRead:77,cacheWrite:0});
       const retained=Array.from({length:30},(_,index)=>session.appendMessage({role:'user',content:'Retained message '+index,timestamp:Date.now()}));
+      const other=session.appendMessage({role:'assistant',content:[{type:'text',text:'Reply from another provider'}],provider:'openrouter',
+        model:'vendor/large',timestamp:Date.now(),stopReason:'stop',usage:{input:1,output:1,cacheRead:0,cacheWrite:0}});
       const checkpoint=session.appendCompaction('Saved checkpoint',retained[0],210,{},false,{input:55,output:9,cacheRead:0,cacheWrite:0});
       session.appendMessage({role:'user',content:'Sent after compacting',timestamp:Date.now()});
-      console.log(JSON.stringify({user,checkpoint,id:session.getSessionId(),file:session.getSessionFile(),leaf:session.getLeafId()}));
+      console.log(JSON.stringify({user,other,checkpoint,id:session.getSessionId(),file:session.getSessionFile(),leaf:session.getLeafId()}));
     `,tmp]);
-    const {user,id,file,leaf,checkpoint} = JSON.parse(source.stdout.trim());
+    const {user,other,id,file,leaf,checkpoint} = JSON.parse(source.stdout.trim());
     const invoke=command=>new Promise((resolve,reject)=>{
       const child=execFile(process.execPath,[helper,tmp,id,file],{env:{...process.env,WORKBENCH_PI_SDK:sdk}},
         (error,stdout)=>{if(error)reject(error);else resolve(stdout?JSON.parse(stdout):undefined);});
@@ -200,12 +202,14 @@ test('native Pi history pages retained messages and forks without changing the s
     assert.equal(before.compaction.system_instructions,'Pinned session instructions');
     assert.equal(before.compaction.tokens_before,210);
     assert.equal(before.compaction.usage.output,9);
-    assert.equal(before.compaction.retained_count,30);
+    assert.equal(before.compaction.retained_count,31);
     assert.equal(before.compaction.retained.length,24);
     const secondPage=await invoke({action:'tree',retained_offset:24});
     assert.equal(secondPage.compaction.retained_offset,24);
     assert.deepEqual(secondPage.compaction.retained.map(message=>message.text),
-      Array.from({length:6},(_,index)=>'Retained message '+(24+index)));
+      [...Array.from({length:6},(_,index)=>'Retained message '+(24+index)),'Reply from another provider']);
+    // A reply is named after the provider that wrote it, never after a subscription that did not.
+    assert.equal(secondPage.compaction.retained.at(-1).speaker,'openrouter');
     await invoke({action:'label',entry:user,label:'Checkpoint'});
     const tree=await invoke({action:'tree'});
     assert.equal(tree.rows.find(row=>row.id===user)?.label,'Checkpoint');
@@ -213,6 +217,9 @@ test('native Pi history pages retained messages and forks without changing the s
     assert.notEqual(fork.session,id);
     assert.equal(fork.messages.length,1);
     assert.equal(fork.messages[0].text,'Earlier question');
+    const later=await invoke({action:'fork',entry:other});
+    assert.equal(later.messages.at(-1).speaker,'openrouter');
+    assert.ok(later.messages.some(message=>message.speaker==='GPT'));
     assert.ok((await invoke({action:'tree'})).rows.some(row=>row.text==='Later response'));
   } finally {
     await rm(tmp,{recursive:true,force:true});

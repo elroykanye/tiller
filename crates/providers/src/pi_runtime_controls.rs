@@ -601,6 +601,42 @@ impl Engine {
         .map_err(|_| "Pi session operation timed out.")?
     }
 
+    /// The provider and model that compact a session: the chat's own model, else the provider's configured one.
+    pub(super) async fn compaction_model(
+        &self,
+        provider: &str,
+        managed: Option<&PathBuf>,
+    ) -> Result<(String, String), String> {
+        let settings = self.settings();
+        let (namespace, configured) = match provider {
+            "Claude" | "claude-code-cli" => (
+                "claude-code-cli",
+                settings
+                    .profiles
+                    .chat
+                    .claude_model
+                    .or(settings.claude_model),
+            ),
+            "GPT" | "openai-codex" => (
+                "openai-codex",
+                settings.profiles.chat.gpt_model.or(settings.gpt_model),
+            ),
+            other => (other, None),
+        };
+        let exact = managed
+            .map(|directory| super::agent_model(directory, provider))
+            .transpose()?
+            .flatten();
+        let model = self
+            .resolve_subscription_model(
+                provider,
+                exact.as_deref().or(configured.as_deref()),
+                configured.as_deref(),
+            )
+            .await?;
+        Ok((namespace.to_owned(), model))
+    }
+
     pub async fn compact_pi(
         &self,
         provider: &str,
@@ -618,39 +654,27 @@ impl Engine {
         let path = self
             .pi_history_file(&directory, session)
             .ok_or("This project has no matching saved Pi session.")?;
-        self.check_subscription(provider).await?;
+        match provider {
+            "GPT" | "openai-codex" => self.check_subscription("GPT").await?,
+            "Claude" | "claude-code-cli" => self.check_subscription("Claude").await?,
+            // Every other provider has a key rather than a sign-in; Pi says so if it is refused.
+            _ => {}
+        }
         self.discard_parked_pi(&lease);
         let settings = self.settings();
-        let (namespace, name) = if provider == "Claude" {
-            (
-                "claude-code-cli",
-                settings
-                    .profiles
-                    .chat
-                    .claude_model
-                    .or(settings.claude_model),
-            )
-        } else {
-            (
-                "openai-codex",
-                settings.profiles.chat.gpt_model.or(settings.gpt_model),
-            )
-        };
         let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;
         if let Some(dir) = managed.as_ref() {
             self.bind_managed(&mut command, dir, "desktop");
         }
-        let model = self
-            .resolve_subscription_model(provider, name.as_deref(), None)
-            .await?;
+        let (namespace, model) = self.compaction_model(provider, managed.as_ref()).await?;
         command
             .current_dir(&directory)
             .args([
                 "--mode",
                 "rpc",
                 "--provider",
-                namespace,
+                &namespace,
                 "--model",
                 &model,
                 "--session",
@@ -671,7 +695,7 @@ impl Engine {
         if let Some(flag) = self.project_resource_flag(&directory, settings.project_resources) {
             command.arg(flag);
         }
-        if provider == "Claude" {
+        if namespace == "claude-code-cli" {
             command
                 .arg("--extension")
                 .arg(&self.claude_bridge)

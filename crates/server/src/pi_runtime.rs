@@ -530,7 +530,7 @@ pub(super) async fn history(
         let (Some(speaker), Some(text)) = (item["speaker"].as_str(), item["text"].as_str()) else {
             continue;
         };
-        if matches!(speaker, "You" | "GPT" | "Claude") {
+        if crate::pi_provider(speaker) && crate::chat_context::eligible(speaker) {
             messages.push(
                 serde_json::from_value(json!({"speaker":speaker,"text":text})).map_err(|_| {
                     error(

@@ -384,7 +384,7 @@ pub enum ToolEvent {
 pub struct SavedToolActivity {
     pub path: Option<String>,
     pub tool: &'static str,
-    pub model: &'static str,
+    pub model: String,
     pub offset: Option<u64>,
     pub limit: Option<u64>,
     pub timestamp: Option<u64>,
@@ -2746,6 +2746,7 @@ fn saved_tool_activity(
                 let model = match message["provider"].as_str() {
                     Some("openai-codex") => "GPT",
                     Some("claude-code-cli") => "Claude",
+                    Some(other) if !other.is_empty() => other,
                     _ => continue,
                 };
                 for call in message["content"]
@@ -2765,7 +2766,7 @@ fn saved_tool_activity(
                                 .as_str()
                                 .and_then(|path| display_path(dir, path)),
                             tool,
-                            model,
+                            model: model.to_owned(),
                             offset: call["arguments"]["offset"]
                                 .as_u64()
                                 .filter(|offset| *offset > 0),
@@ -3680,6 +3681,20 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             args.windows(2).any(|pair| pair == ["--model", "fresh-gpt"]),
             "{args:?}"
         );
+        // Compacting a chat on another provider stays on that provider and on the chat's own model.
+        let directory = engine.native_registry().directory(&session.id).unwrap();
+        std::fs::write(
+            directory.join("agent-model.json"),
+            r#"["custom","custom-model"]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            engine
+                .compaction_model("custom", Some(&directory))
+                .await
+                .unwrap(),
+            ("custom".to_owned(), "custom-model".to_owned())
+        );
         let json = serde_json::to_value(catalog).unwrap();
         assert!(
             json["available"]
@@ -3737,6 +3752,9 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert_eq!(tools[0].offset, Some(4));
         assert_eq!(tools[0].timestamp, Some(1796212800000));
         assert!(!tools[0].failed);
+        let other = String::from_utf8_lossy(lines).replace("openai-codex", "openrouter");
+        let tools = saved_tool_activity(other.as_bytes(), root, "one").unwrap();
+        assert_eq!(tools[0].model, "openrouter");
         assert!(saved_tool_activity(&lines[..], root, "another").is_none());
         assert!(saved_tool_activity(&lines[..], Path::new("/tmp/other"), "one").is_none());
     }

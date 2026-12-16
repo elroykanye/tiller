@@ -237,6 +237,12 @@ fn save(app: &App, data: &mut Workbench) -> Result<(), (StatusCode, Json<Value>)
 fn model(value: &str) -> bool {
     matches!(value, "GPT" | "Claude")
 }
+/// Whether a chat can run on this provider as it stands: a subscription has Pi's own default, every other provider only
+/// the exact model already chosen for the chat.
+fn runs_on(chat: &Chat, provider: &str) -> bool {
+    model(provider)
+        || (pi_provider(provider) && chat.model == provider && chat.model_id.is_some())
+}
 fn pi_provider(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -1877,7 +1883,7 @@ async fn message_action(
     let message = source
         .messages
         .get(message_index)
-        .filter(|message| model(&message.speaker))
+        .filter(|message| !matches!(message.speaker.as_str(), "You" | "Tiller"))
         .ok_or_else(|| {
             error(
                 StatusCode::NOT_FOUND,
@@ -2217,7 +2223,10 @@ async fn chat_action(
         }
         ChatAction::Provider { provider } => {
             if !model(&provider) {
-                return Err(error(StatusCode::BAD_REQUEST, "Choose GPT or Claude."));
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose the exact model to use from this provider.",
+                ));
             }
             if chat.model != provider {
                 continuity::snapshot(&app, chat, "Model handoff")
@@ -2443,8 +2452,7 @@ async fn deliver_message(
     if [&input.chat_model, &input.run_model]
         .iter()
         .any(|provider| {
-            !model(provider)
-                && (data.chats[chat].model != **provider || data.chats[chat].model_id.is_none())
+            !runs_on(&data.chats[chat], provider)
         })
     {
         return Err(error(
@@ -3104,10 +3112,14 @@ async fn reply_action(
                 .ok_or_else(|| {
                     error(StatusCode::CONFLICT, "The original message is unavailable.")
                 })?;
-            if !model(&provider) {
+            // The chat's model id belongs to its provider, so another provider would be asked for a model it does not have.
+            if !runs_on(chat, &provider)
+                || (chat.model_id.is_some()
+                    && provider_namespace(&provider) != provider_namespace(&chat.model))
+            {
                 return Err(error(
                     StatusCode::BAD_REQUEST,
-                    "Choose a subscription model.",
+                    "Choose this chat's model first, then try again.",
                 ));
             }
             let references = if let Some(context) = &original.reference_context {

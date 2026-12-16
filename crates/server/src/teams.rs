@@ -436,6 +436,57 @@ mod starter_model_tests {
     }
 
     #[tokio::test]
+    async fn a_team_uses_the_exact_model_of_any_provider_pi_offers_and_never_swaps_it() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        *runner.app.model_catalog.lock().await = Some((
+            std::time::Instant::now(),
+            json!({"gpt":["gpt-default"],"default_gpt":"gpt-default","available":[
+                {"provider":"openrouter","id":"vendor/large"},{"provider":"openrouter","id":"vendor/small"}]}),
+        ));
+        let lane = json!({"model":{"provider":"openrouter","id":"vendor/small"}});
+        let model = desired_model(&runner.app, &json!({}), Some(&lane))
+            .await
+            .unwrap();
+        assert_eq!(
+            (model.provider.as_str(), model.id.as_str()),
+            ("openrouter", "vendor/small")
+        );
+        let gone = json!({"model":{"provider":"openrouter","id":"vendor/retired"}});
+        let problem = desired_model(&runner.app, &json!({}), Some(&gone))
+            .await
+            .unwrap_err();
+        assert!(
+            problem.contains("openrouter") && problem.contains("vendor/retired"),
+            "{problem}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_opposite_vendor_of_another_provider_is_a_connected_subscription() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let team = json!({"managerModel":{"provider":"openrouter","id":"vendor/large"},"tasks":[],"lanes":[]});
+        let lane = json!({"id":"review","model":{"strategy":"opposite_vendor"}});
+        for (catalog, expected) in [
+            (
+                json!({"gpt":["g"],"default_gpt":"g","claude":["c"],"default_claude":"c"}),
+                "openai-codex",
+            ),
+            (
+                json!({"gpt":[],"default_gpt":"","claude":["c"],"default_claude":"c"}),
+                "claude-code-cli",
+            ),
+        ] {
+            *runner.app.model_catalog.lock().await = Some((std::time::Instant::now(), catalog));
+            let model = desired_model(&runner.app, &team, Some(&lane))
+                .await
+                .unwrap();
+            assert_eq!(model.provider, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn unavailable_team_model_falls_back_to_pis_available_choice() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -1033,14 +1084,31 @@ struct Binding {
     lane: Option<String>,
 }
 
-fn platform(model: &tiller_teams::Model) -> Result<&'static str, String> {
+/// The engine's name for a team model's provider: the two subscriptions by family, every other provider by Pi's own id.
+fn platform(model: &tiller_teams::Model) -> Result<&str, String> {
     match model.provider.as_str() {
         "openai-codex" | "GPT" => Ok("GPT"),
         "claude-code-cli" | "Claude" => Ok("Claude"),
-        p => Err(format!(
-            "Provider {p} is unavailable in the bundled subscription runtime"
-        )),
+        other if crate::pi_provider(other) => Ok(other),
+        _ => Err("Choose a Pi provider and exact model".into()),
     }
+}
+
+/// The subscription an independent review of this model runs on: the other one, or for any other provider the first
+/// one Pi has a model for.
+fn opposite(author: &tiller_teams::Model, catalog: Option<&Value>) -> Result<&'static str, String> {
+    Ok(match platform(author)? {
+        "GPT" => "Claude",
+        "Claude" => "GPT",
+        _ => {
+            let gpt = catalog.is_none_or(|value| {
+                value["gpt"]
+                    .as_array()
+                    .is_some_and(|models| !models.is_empty())
+            });
+            if gpt { "GPT" } else { "Claude" }
+        }
+    })
 }
 
 fn record(
@@ -1082,7 +1150,7 @@ async fn desired_model(
         let author: tiller_teams::Model =
             serde_json::from_value(author.clone()).map_err(|_| "Missing author model")?;
         let settings = app.engine.settings();
-        let (provider, name, default_key, choices_key) = if platform(&author)? == "GPT" {
+        let (provider, name, default_key, choices_key) = if opposite(&author, catalog)? == "Claude" {
             (
                 "claude-code-cli",
                 settings
@@ -1119,6 +1187,24 @@ async fn desired_model(
         let requested: tiller_teams::Model =
             serde_json::from_value(requested.clone()).map_err(|_| "Choose an exact model")?;
         let vendor = platform(&requested)?;
+        if !matches!(vendor, "GPT" | "Claude") {
+            // Every other provider bills its own key, so the chosen model runs or nothing does.
+            let offered = catalog
+                .and_then(|value| value["available"].as_array())
+                .is_some_and(|models| {
+                    models.iter().any(|choice| {
+                        choice["provider"] == requested.provider && choice["id"] == requested.id
+                    })
+                });
+            return if offered {
+                Ok(requested)
+            } else {
+                Err(format!(
+                    "Pi does not offer {} from {}. Check the provider's key in Settings, or choose another model.",
+                    requested.id, requested.provider
+                ))
+            };
+        }
         let settings = app.engine.settings();
         let (choices_key, default_key, recommended) = if vendor == "Claude" {
             (
@@ -3307,10 +3393,9 @@ pub(super) async fn native(
             }
             let author_model: tiller_teams::Model = serde_json::from_value(point["model"].clone())
                 .map_err(|_| "The author model is unavailable")?;
-            let provider = if platform(&author_model)? == "GPT" {
-                "Claude"
-            } else {
-                "GPT"
+            let provider = {
+                let cached = app.model_catalog.lock().await;
+                opposite(&author_model, cached.as_ref().map(|(_, value)| value))?
             };
             let reviewer = chat_workflow::spawn_team_reviewer(
                 app,

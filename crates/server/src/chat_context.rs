@@ -1,6 +1,6 @@
 use super::{
-    App, Chat, ProjectReference, ResultJson, chat_run_context, error, model, origin,
-    read_chat_references, save,
+    App, Chat, ProjectReference, ResultJson, chat_run_context, error, origin, read_chat_references,
+    runs_on, save,
 };
 use axum::{
     Json,
@@ -85,7 +85,8 @@ pub(super) struct PreviewInput {
 }
 
 pub(super) fn eligible(speaker: &str) -> bool {
-    speaker == "You" || model(speaker)
+    // Every provider's replies count; only Tiller's own notices are left out.
+    speaker != "Tiller"
 }
 
 pub(super) fn retained(chat: &Chat, end: usize) -> &[tiller_core::Message] {
@@ -152,11 +153,8 @@ pub(super) async fn preview(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let text = input.text.trim();
-    if text.is_empty() || text.len() > 8000 || !model(&input.model) {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Enter a message and select a subscription model.",
-        ));
+    if text.is_empty() || text.len() > 8000 {
+        return Err(error(StatusCode::BAD_REQUEST, "Enter a message."));
     }
     let context = chat_run_context(&app, &id).await;
     let data = app.data.lock().await;
@@ -166,6 +164,12 @@ pub(super) async fn preview(
         .position(|chat| chat.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
     let chat = &data.chats[index];
+    if !runs_on(chat, &input.model) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Select a model for this chat.",
+        ));
+    }
     if chat.busy || chat.archived {
         return Err(error(
             StatusCode::CONFLICT,
@@ -264,7 +268,8 @@ pub(super) async fn trim(
 mod tests {
     use super::*;
     use crate::{
-        Input, MessageAction, Runner, Workbench, add_message, message_action, new_chat, send, store,
+        Input, MessageAction, ReplyAction, Runner, Workbench, add_message, message_action,
+        new_chat, reply_action, send, store,
     };
 
     const ORIGIN: &str = "http://127.0.0.1:8790";
@@ -310,6 +315,64 @@ mod tests {
         .await
         .unwrap();
         result
+    }
+
+    #[tokio::test]
+    async fn a_chat_on_another_provider_can_preview_save_and_retry_its_replies() {
+        let (_temp, runner) = setup();
+        {
+            let mut data = runner.app.data.lock().await;
+            let chat = &mut data.chats[0];
+            chat.model = "openrouter".into();
+            chat.model_id = Some("vendor/large".into());
+            chat.messages[1].speaker = "openrouter".into();
+            chat.retry_message = Some(0);
+        }
+        let ask = |model: &str| {
+            preview(
+                State(runner.app.clone()),
+                Path(CHAT.into()),
+                headers(),
+                Json(PreviewInput {
+                    text: "next".into(),
+                    model: model.into(),
+                    references: vec![],
+                }),
+            )
+        };
+        // Nothing can be previewed on a provider whose model was never chosen.
+        assert_eq!(ask("groq").await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let Json(shown) = ask("openrouter").await.expect("its own provider previews");
+        assert!(
+            shown["text"]
+                .as_str()
+                .unwrap()
+                .contains("recent retained marker")
+        );
+        let _ = message_action(
+            State(runner.app.clone()),
+            Path((CHAT.into(), 1)),
+            headers(),
+            Json(MessageAction::Save { saved: true }),
+        )
+        .await
+        .expect("a reply from any provider can be saved");
+        let retry = |model: &str| {
+            reply_action(
+                State(runner.app.clone()),
+                Path(CHAT.into()),
+                headers(),
+                Json(ReplyAction::Retry {
+                    model: model.into(),
+                }),
+            )
+        };
+        // A provider without its own model id would run the wrong model, so it is refused.
+        for other in ["groq", "GPT"] {
+            assert!(retry(other).await.is_err(), "{other}");
+        }
+        assert_eq!(runner.app.data.lock().await.chats[0].model, "openrouter");
+        let _ = retry("openrouter").await.expect("its own provider retries");
     }
 
     #[tokio::test]

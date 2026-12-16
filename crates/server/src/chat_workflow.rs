@@ -1,7 +1,7 @@
 use super::{
     App, Chat, ChatJob, DeliveryMode, Message, ProjectReference, ResultJson, Run, Workbench,
     active, add_message, chat_context, error, evidence_now, launch_chat, model, origin, persist,
-    queue_order, queued_evidence, schedule, transcript_context, verification_settings,
+    queue_order, queued_evidence, runs_on, schedule, transcript_context, verification_settings,
 };
 use axum::{
     Json,
@@ -1615,8 +1615,8 @@ async fn begin_exchange(
     }
     let sender = data.chats[from].clone();
     let recipient = data.chats[to].clone();
-    if !model(&recipient.model) {
-        return Err("That chat has no subscription provider selected.".into());
+    if !runs_on(&recipient, &recipient.model) {
+        return Err("That chat has no model selected.".into());
     }
     let waiting = recipient
         .messages
@@ -1827,7 +1827,10 @@ pub(super) fn dispatch_queued(
             evidence_now().saturating_sub(timestamp) >= EXCHANGE_MAX_AGE_MS
         }) {
             Some("The question expired before the receiving chat became available.")
-        } else if !settings.cross_chat || data.chats[to].archived || !model(&data.chats[to].model) {
+        } else if !settings.cross_chat
+            || data.chats[to].archived
+            || !runs_on(&data.chats[to], &data.chats[to].model)
+        {
             Some("The receiving chat is unavailable for session messaging.")
         } else if sender.is_none_or(|sender| {
             settings.project_only && sender.project_id != data.chats[to].project_id

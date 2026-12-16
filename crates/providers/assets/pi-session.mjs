@@ -33,10 +33,13 @@ function text(content, limit) {
   return value.slice(0, limit);
 }
 
-function speaker(entry) {
-  if(entry.message.role==='user')return 'You';
-  if(entry.message.role==='assistant')return entry.message.provider==='claude-code-cli'?'Claude':'GPT';
+const subscription = {'openai-codex':'GPT','claude-code-cli':'Claude'};
+// A subscription by its short name, every other provider by Pi's own id, as the chat's live replies are recorded.
+function speakerOf(message) {
+  if(message.role==='user')return 'You';
+  if(message.role==='assistant')return subscription[message.provider]??(message.provider||'GPT');
 }
+const speaker = entry=>speakerOf(entry.message);
 
 const target = request.entry ? session.getEntry(request.entry) : undefined;
 if (request.entry && !target) throw Error('Pi could not find this history entry.');
@@ -122,8 +125,7 @@ if (request.action === 'label') {
       ? Math.max(0,Math.min(request.retained_offset,Math.floor(Math.max(0,retained.length-1)/24)*24)) : 0;
     const previews = retained.slice(offset,offset+24).map(({id,message})=>({
       id, role:message.role,
-      speaker:message.role==='user'?'You':message.role==='assistant'
-        ? (message.provider==='claude-code-cli'?'Claude':'GPT'):undefined,
+      speaker:speakerOf(message),
       tool:message.role==='toolResult'?message.toolName:undefined,
       text:message.role==='user'||message.role==='assistant'||message.role==='custom'
         ? text(message.content,1200) : undefined,
