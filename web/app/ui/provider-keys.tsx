@@ -14,7 +14,7 @@ import { counted } from './words';
 export type ProviderRow = { id: string; name: string; acceptsKey: boolean; models: number; available: number; keyed: boolean; locked?: boolean };
 
 function state(p: ProviderRow): string {
-  if (p.locked) return 'Keyring locked. Unlock your system keyring, then open this page again.';
+  if (p.locked) return 'Keyring locked. Unlock it, then reopen this page.';
   if (p.keyed) return p.available ? `Key saved · ${counted(p.available, 'model')}` : 'Key saved, but Pi offers no models with it. This provider may need more than a key.';
   if (p.available) return `Already set up in Pi · ${counted(p.available, 'model')}`;
   return counted(p.models, 'model');
@@ -31,12 +31,16 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const read = useCallback(() => request<{ providers: ProviderRow[]; problem: string | null }>('providers')
-    .then((r) => { setRows(r.providers.filter((p) => p.acceptsKey).map((p) => ({ ...p, name: familiarName(p.id, p.name) }))); setProblem(r.problem); }, (e: unknown) => setProblem(message(e))), []);
+    .then((r) => {
+      setRows(r.providers.filter((p) => p.acceptsKey).map((p) => ({ ...p, name: familiarName(p.id, p.name) })));
+      setProblem(r.providers.some((p) => p.locked) ? null : r.problem); // a locked row says it already
+      window.dispatchEvent(new Event(MODELS_CHANGED)); // this read also picks up the keys of a keyring unlocked since
+    }, (e: unknown) => setProblem(message(e))), []);
   useEffect(() => { void read(); }, [read]);
   const edit = (id: string | null) => { setEditing(id); setValue(''); setAdded(null); };
   const act = async (run: () => Promise<unknown>) => {
     setBusy(true);
-    try { await run(); await read(); edit(null); window.dispatchEvent(new Event(MODELS_CHANGED)); return true; }
+    try { await run(); await read(); edit(null); return true; }
     catch (err) { setProblem(message(err)); return false; } finally { setBusy(false); }
   };
   const path = (id: string) => `providers/${encodeURIComponent(id)}/key`;

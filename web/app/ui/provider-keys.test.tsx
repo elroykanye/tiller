@@ -44,6 +44,7 @@ describe('Other providers', () => {
     expect(field).toHaveAttribute('type', 'password');
     expect(field).toHaveFocus();
     await user.type(field, ' fixture-key ');
+    changed.mockClear(); // opening the page read once; from here only the save counts
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Key saved · 401 models')).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'PUT')).toEqual({ url: '/api/providers/openrouter/key', method: 'PUT', body: { value: 'fixture-key' } });
@@ -76,10 +77,31 @@ describe('Other providers', () => {
     render(<ProviderKeys />);
     expect(await names()).toEqual(['Grok (xAI)', 'Gemini (Google)']); // a provider with a saved key stays first
     const [locked, other] = within(screen.getByRole('list', { name: 'Providers' })).getAllByRole('listitem');
-    expect(locked).toHaveTextContent('Keyring locked. Unlock your system keyring, then open this page again.');
+    expect(locked).toHaveTextContent('Keyring locked. Unlock it, then reopen this page.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument(); // the row already says it
     expect(locked).not.toHaveTextContent('Key saved');
     expect(within(locked).getByRole('button', { name: 'Replace Grok (xAI) key' })).toBeInTheDocument();
     expect(other).not.toHaveTextContent('Keyring locked');
+  });
+
+  it('tells the model menu to read again once an unlocked keyring gives its keys back', async () => {
+    const changed = vi.fn(); window.addEventListener(MODELS_CHANGED, changed);
+    providers = [row('xai', 'xAI', { keyed: true, available: 4 })]; // the engine has just read the key for this page
+    render(<ProviderKeys />);
+    await names();
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+    window.removeEventListener(MODELS_CHANGED, changed);
+  });
+
+  it('still says why a save failed while another key is locked', async () => {
+    providers = [row('xai', 'xAI', { locked: true }), row('google', 'Google')];
+    problem = 'Unlock the system keyring and try again.'; refuse = problem;
+    const user = userEvent.setup();
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add Gemini (Google) key' }));
+    await user.type(screen.getByLabelText('Gemini (Google) API key'), 'placeholder');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unlock the system keyring and try again.');
   });
 
   it('finds a provider by name, and says when saved keys could not be read', async () => {
