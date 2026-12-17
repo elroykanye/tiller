@@ -176,7 +176,7 @@ function Keys({ scriptsAt }: { scriptsAt: number }) {
   return (
     <section aria-labelledby="c-conn-keys-h">
       <Sub id="c-conn-keys-h">Keys</Sub>
-      <p className="c-meta">A key is kept in your system keyring and given only to the script that needs it, never to a chat. Tiller never shows a stored value.</p>
+      <p className="c-meta">A key is kept in your system keyring and given only to the script or server that needs it, never to a chat. Tiller never shows a stored value.</p>
       {keys && keys.length > 0 && (
         <ul className="c-conn-list" aria-label="Stored keys">
           {keys.map((k) => (
