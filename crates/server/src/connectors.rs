@@ -1,4 +1,4 @@
-use super::{App, ResultJson, error, origin};
+use super::{App, ResultJson, SyncMutex, error, origin};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
 use tiller_connectors::{DecisionRecord, Server, Transport};
 use tiller_providers::McpSession;
 use tokio::sync::oneshot;
@@ -276,6 +276,42 @@ fn inspect_problem(report: &Value) -> Option<&'static str> {
     }
 }
 
+/// One check per server at a time: each may start a download and a server of its own.
+struct Checking<'a> {
+    active: &'a SyncMutex<HashSet<String>>,
+    name: &'a str,
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) { self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(self.name); }
+}
+
+fn begin_check<'a>(active: &'a SyncMutex<HashSet<String>>, name: &'a str) -> Result<Checking<'a>, (StatusCode, Json<Value>)> {
+    if !active.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned()) {
+        return Err(error(StatusCode::CONFLICT, "This server is already being checked. Wait for that to finish."));
+    }
+    Ok(Checking { active, name })
+}
+
+/// Ends a check's process group when dropped: at its end, at the time limit, and when nobody waits for it any more.
+struct CheckGroup(i32);
+
+impl Drop for CheckGroup {
+    fn drop(&mut self) {
+        // Only the group this check was started in. Pi gives a local server a group of its own; that one is always in
+        // the sandbox, which ends with the process that started it (--die-with-parent).
+        unsafe { libc::kill(-self.0, libc::SIGKILL); }
+    }
+}
+
+/// What a check printed, or None when it took longer than `limit`.
+async fn check_output(mut command: tokio::process::Command, limit: Duration) -> Option<std::io::Result<std::process::Output>> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    let child = match command.spawn() { Ok(child) => child, Err(failed) => return Some(Err(failed)) };
+    let _group = child.id().map(|id| CheckGroup(id as i32));
+    tokio::time::timeout(limit, child.wait_with_output()).await.ok()
+}
+
 async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<Value>)> {
     let operation = app.connectors.probe(server).map_err(|_| unavailable())?;
     let pi_root = if let Transport::Pi { project, .. } = &server.transport {
@@ -293,19 +329,18 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
         pi_root: pi_root.as_deref(),
         pi_trusted,
     });
-    let output = tokio::time::timeout(
-        // A local server may download itself first; mcp-manage.mjs gives it 150 seconds and then says it did not start.
-        Duration::from_secs(if matches!(server.transport, Transport::Http { .. }) { 20 } else { 170 }),
-        command.args(["list", "--json"]).output(),
-    )
-    .await
-    .map_err(|_| {
-        error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Pi could not reach this MCP server in time.",
-        )
-    })?
-    .map_err(|_| unavailable())?;
+    command.args(["list", "--json"]);
+    // A local server may download itself first; mcp-manage.mjs gives it 150 seconds and then says it did not start.
+    let limit = Duration::from_secs(if matches!(server.transport, Transport::Http { .. }) { 20 } else { 170 });
+    let output = check_output(command, limit)
+        .await
+        .ok_or_else(|| {
+            error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Pi could not reach this MCP server in time.",
+            )
+        })?
+        .map_err(|_| unavailable())?;
     let report: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
         error(
             StatusCode::BAD_GATEWAY,
@@ -412,6 +447,7 @@ pub async fn action(
         }
         Action::Inspect => {
             drop(update);
+            let _checking = begin_check(&app.connector_checks, &name)?;
             Ok(Json(inspect(&app, &server).await?))
         }
         Action::Remove => {
@@ -890,5 +926,93 @@ mod pi_adoption_tests {
         assert_eq!(said(json!({"state":"needs-auth","error":"Could not connect."})), None);
         assert_eq!(said(json!({"state":"connected","tools":[]})), None);
         assert!(!said(json!({"state":"failed","error":"denied tok_FAKE123"})).unwrap().contains("tok_FAKE123"));
+    }
+}
+
+#[cfg(test)]
+mod check_cleanup_tests {
+    use super::*;
+
+    fn alive(pid: i32) -> bool {
+        // A zombie has ended; only its parent has not asked yet.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
+    }
+
+    /// The check, a helper it started, and a server as Pi starts one: in its own process group, inside the sandbox, with
+    /// a process of its own. Each writes its pid, seen from outside, to a file.
+    fn check(dir: &FsPath) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.current_dir(dir).stdin(Stdio::null()).arg("-c").arg(
+            "echo $$ > check; sleep 300 & echo $! > helper
+             setsid /usr/bin/bwrap --die-with-parent --new-session --unshare-user --unshare-all --ro-bind /usr /usr \
+               --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev \
+               --info-fd 3 sh -c 'sleep 300 & wait' 3> sandbox &
+             echo $! > server; wait",
+        );
+        command
+    }
+
+    async fn started(dir: &FsPath) -> Vec<(&'static str, i32)> {
+        for _ in 0..100 {
+            let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+            let sandbox = read("sandbox").and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v["child-pid"].as_i64());
+            let pids: Vec<_> = ["check", "helper", "server"].into_iter().filter_map(|name| Some((name, read(name)?.trim().parse().ok()?))).collect();
+            if let (Some(inner), 3) = (sandbox, pids.len()) {
+                return pids.into_iter().chain([("inside the sandbox", inner as i32)]).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the fixture check did not start");
+    }
+
+    async fn ended(pids: &[(&'static str, i32)]) -> Vec<&'static str> {
+        let mut left = Vec::new();
+        for _ in 0..40 {
+            left = pids.iter().filter(|(_, pid)| alive(*pid)).map(|(name, _)| *name).collect();
+            if left.is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for (_, pid) in pids { if alive(*pid) { unsafe { libc::kill(*pid, libc::SIGKILL); } } }
+        left
+    }
+
+    #[tokio::test]
+    async fn a_check_that_takes_too_long_ends_with_everything_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let running = tokio::spawn(check_output(check(&path), Duration::from_secs(2)));
+        let pids = started(&path).await;
+        assert!(pids.iter().all(|(_, pid)| alive(*pid)), "control: all run before the limit");
+        assert!(running.await.unwrap().is_none());
+        assert_eq!(ended(&pids).await, Vec::<&str>::new(), "still running");
+    }
+
+    #[tokio::test]
+    async fn a_check_nobody_waits_for_any_more_ends_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let running = tokio::spawn(check_output(check(&path), Duration::from_secs(60)));
+        let pids = started(&path).await;
+        running.abort(); // the page was closed
+        assert_eq!(ended(&pids).await, Vec::<&str>::new(), "still running");
+    }
+
+    #[tokio::test]
+    async fn a_check_in_time_returns_what_it_printed() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "printf report; exit 1"]);
+        let output = check_output(command, Duration::from_secs(10)).await.unwrap().unwrap();
+        assert_eq!((output.stdout.as_slice(), output.status.code()), (&b"report"[..], Some(1)));
+    }
+
+    #[test]
+    fn one_server_is_checked_once_at_a_time() {
+        let active = SyncMutex::new(HashSet::new());
+        let first = begin_check(&active, "jira").unwrap();
+        let (status, Json(body)) = begin_check(&active, "jira").err().unwrap();
+        assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("This server is already being checked. Wait for that to finish.")));
+        assert!(begin_check(&active, "bitbucket").is_ok(), "another server is not held up");
+        drop(first);
+        assert!(begin_check(&active, "jira").is_ok(), "free again once the first ended");
     }
 }
