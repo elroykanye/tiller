@@ -62,7 +62,7 @@ impl TeamStreams {
         } else if state.active.len() >= 128 {
             return Err("Too many live team replies".into());
         }
-        let lowercase = text.to_lowercase();
+        let lowercase: Vec<_> = tiller_channel::readings(text).map(|text| text.to_lowercase()).collect();
         let sensitive = tiller_channel::private(text)
             || [
                 "api_key",
@@ -79,7 +79,7 @@ impl TeamStreams {
                 "-----begin ",
             ]
             .iter()
-            .any(|pattern| lowercase.contains(pattern));
+            .any(|pattern| lowercase.iter().any(|text| text.contains(pattern)));
         let text = if sensitive {
             "Live reply hidden until Pi finishes because it may contain protected content."
         } else {
@@ -168,8 +168,10 @@ mod tests {
                 .unwrap()
                 .contains("0123")
         );
+        publish(4, "ghp%5F0123");
+        assert!(!streams.channel("project", "team")[0]["text"].as_str().unwrap().contains("0123"));
         streams.finish("session", "turn");
-        publish(4, "Late text");
+        publish(5, "Late text");
         assert!(streams.channel("project", "team").is_empty());
     }
 }

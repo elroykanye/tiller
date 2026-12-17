@@ -1,4 +1,5 @@
 import { createConnection } from 'node:net';
+import { hide, readings } from "./percent.mjs";
 
 // Named references are resolved only in memory. The caller supplies a private key lookup.
 const forbidden = new Set(['PATH', 'HOME', 'SHELL', 'ENV', 'BASH_ENV', 'SHELLOPTS',
@@ -105,13 +106,15 @@ function plainAddress(value) {
 }
 
 // The written forms a value can come back in: as sent, URL-encoded, or Base64, standard and URL-safe, with and without padding.
+// The partly encoded form is what `readings` leaves of a value with letters outside ASCII.
 function forms(secrets) {
   const found = new Map();
   for (const {name, value} of secrets) {
     if (!value || plainAddress(value)) continue;
     const standard = Buffer.from(value).toString('base64'), urlSafe = standard.replaceAll('+', '-').replaceAll('/', '_');
     const written = [standard, urlSafe].flatMap(form => [form, form.replace(/=+$/, '')]);
-    for (const form of [value, encodeURIComponent(value), ...written]) if (!found.has(form)) found.set(form, name);
+    const partly = value.replace(/[^\x00-\x7f]+/g, encodeURIComponent);
+    for (const form of [value, encodeURIComponent(value), partly, ...written]) if (!found.has(form)) found.set(form, name);
   }
   return found;
 }
@@ -122,7 +125,7 @@ function redactor(secrets) {
   if (!found.size) return text => text;
   const pattern = new RegExp([...found.keys()].sort((a, b) => b.length - a.length)
     .map(form => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-  return text => text.replace(pattern, form => `[redacted:${found.get(form)}]`);
+  return text => hide(text, pattern, form => `[redacted:${found.get(form)}]`);
 }
 
 export function redactKeyValues(value, secrets) {
@@ -140,7 +143,7 @@ export function redactKeyValues(value, secrets) {
 // change what the tool does, so a definition that carries a key there is refused.
 export function safeToolDefinition(definition, secrets) {
   const found = [...forms(secrets).keys()];
-  const carries = text => found.some(form => text.includes(form));
+  const carries = text => readings(text).some(({plain}) => found.some(form => plain.includes(form)));
   const seen = new WeakSet();
   const visit = value => {
     if (typeof value === 'string') return !carries(value);

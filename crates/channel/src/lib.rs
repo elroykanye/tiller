@@ -4,8 +4,10 @@ use regex::Regex;
 use rustix::fs::{Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     fs::File,
     io::{self, BufRead, BufReader, Write},
+    ops::Range,
     os::unix::fs::MetadataExt,
     path::Path,
     sync::LazyLock,
@@ -26,16 +28,93 @@ pub const KINDS: &[&str] = &[
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)eyJ[A-Za-z0-9_-]{20,}|bearer\s+[A-Za-z0-9._-]{20,}|(client_secret|api[_-]?key|password|passwd|refresh_token|access_token|secret)[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}|xox[bpa]-|gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|GOCSPX-|ya29\.|1//0[A-Za-z0-9_-]{20,}|-----BEGIN|ATATT3"#).unwrap()
 });
+/// Whether the text holds a credential of a known kind, as written or with %XX escapes.
 pub fn private(text: &str) -> bool {
-    PRIVATE.is_match(text)
+    readings(text).any(|text| PRIVATE.is_match(&text))
+}
+/// The text with its ASCII %XX escapes decoded once; `at` gets the place where each byte began. Other escapes only get
+/// upper-case digits, so the result stays valid text. None when nothing changes.
+fn unescape(text: &str, mut at: impl FnMut(usize)) -> Option<String> {
+    let bytes = text.as_bytes();
+    let digit = |i: usize| bytes.get(i).and_then(|b| (*b as char).to_digit(16));
+    let (mut plain, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        match (bytes[i], digit(i + 1), digit(i + 2)) {
+            (b'%', Some(high @ ..8), Some(low)) => {
+                at(i);
+                plain.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b'%', Some(_), Some(_)) => {
+                for k in i..i + 3 {
+                    at(k);
+                    plain.push(bytes[k].to_ascii_uppercase());
+                }
+                i += 3;
+            }
+            (byte, ..) => {
+                at(i);
+                plain.push(byte);
+                i += 1;
+            }
+        }
+    }
+    at(bytes.len());
+    (plain != bytes).then(|| String::from_utf8(plain).expect("Only ASCII was decoded."))
+}
+/// How often escapes inside escapes are followed.
+const DEPTH: usize = 3;
+/// The text as written, then with its %XX escapes decoded once, twice and three times, as far as that changes it.
+pub fn readings(text: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    std::iter::successors(Some(Cow::Borrowed(text)), |text| unescape(text, |_| ()).map(Cow::Owned)).take(DEPTH + 1)
+}
+/// The decoded readings, each with the place in the text where every byte of it began.
+pub fn decoded(text: &str) -> Vec<(String, Vec<usize>)> {
+    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+    while found.len() < DEPTH {
+        let (last, before) = found.last().map_or((text, None), |(text, at)| (text.as_str(), Some(at)));
+        let mut at = Vec::new();
+        let Some(plain) = unescape(last, |i| at.push(before.map_or(i, |before| before[i]))) else { break };
+        found.push((plain, at));
+    }
+    found
 }
 /// A password or key said in words or inside an address, and any long run of letters mixed with digits.
 static SPOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:\b(?:password|passwort|passwd|passphrase|token|secret|(?:api|access)[ _-]?key)\b["']?\s*(?:is|ist|:|=)\s*["'`]?|://[^/\s:@]+:)(?P<value>[^\s"'`]{4,})|(?P<long>[a-z0-9]{20,}[a-z0-9_+=.~-]*)"#).unwrap()
 });
 /// The text with every secret it seems to hold replaced by "[hidden]", and the values taken out. Wider than `private`:
-/// for text that is shown or sent on, where hiding a harmless word costs little.
+/// for text that is shown or sent on, where hiding a harmless word costs little. A secret written with %XX escapes is
+/// given back in both forms.
 pub fn conceal(text: &str) -> (String, Vec<String>) {
+    let (mut spans, mut plain) = (secrets(text), Vec::new());
+    for (reading, at) in decoded(text) {
+        for span in secrets(&reading) {
+            spans.push(at[span.start]..at[span.end]);
+            plain.push(reading[span].to_owned());
+        }
+    }
+    spans.sort_by_key(|span| (span.start, span.end));
+    let (mut shown, mut values, mut at) = (String::new(), Vec::new(), 0);
+    for span in spans {
+        if span.end <= at { continue; }
+        let start = span.start.max(at);
+        // A span that only continues the one before it is already covered by its mark.
+        if span.start >= at {
+            shown.push_str(&text[at..start]);
+            shown.push_str("[hidden]");
+        }
+        values.push(text[start..span.end].to_owned());
+        at = span.end;
+    }
+    shown.push_str(&text[at..]);
+    for value in plain {
+        if !values.contains(&value) { values.push(value); }
+    }
+    (shown, values)
+}
+/// Where the text seems to hold a secret, as written.
+fn secrets(text: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     for found in PRIVATE.find_iter(text) {
         let (mut start, mut end) = (found.start(), found.end());
@@ -60,21 +139,7 @@ pub fn conceal(text: &str) -> (String, Vec<String>) {
             spans.push(long.start()..long.end());
         }
     }
-    spans.sort_by_key(|span| (span.start, span.end));
-    let (mut shown, mut values, mut at) = (String::new(), Vec::new(), 0);
-    for span in spans {
-        if span.end <= at { continue; }
-        let start = span.start.max(at);
-        // A span that only continues the one before it is already covered by its mark.
-        if span.start >= at {
-            shown.push_str(&text[at..start]);
-            shown.push_str("[hidden]");
-        }
-        values.push(text[start..span.end].to_owned());
-        at = span.end;
-    }
-    shown.push_str(&text[at..]);
-    (shown, values)
+    spans
 }
 fn agent(id: &str) -> bool {
     matches!(

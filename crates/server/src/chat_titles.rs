@@ -49,13 +49,15 @@ fn unnamed(chat: &Chat) -> Option<(String, Vec<String>)> {
     Some((parts.join("\n\n"), secrets))
 }
 
-/// Whether a title holds a secret, or a piece of one the user wrote.
+/// Whether a title holds a secret, or a piece of one the user wrote, as written or with %XX escapes.
 fn leaks(title: &str, secrets: &[String]) -> bool {
+    !tiller_channel::conceal(title).1.is_empty() || tiller_channel::private(title) || tiller_channel::readings(title).any(|title| repeats(&title, secrets))
+}
+
+fn repeats(title: &str, secrets: &[String]) -> bool {
     let plain = title.to_lowercase();
     let words = || plain.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).filter(|word| word.chars().count() >= 8);
     plain.contains("[hidden")
-        || tiller_channel::private(title)
-        || !tiller_channel::conceal(title).1.is_empty()
         || secrets.iter().map(|secret| secret.to_lowercase()).any(|secret| plain.contains(&secret) || words().any(|word| secret.contains(word)))
 }
 
@@ -193,6 +195,21 @@ mod tests {
         data.chats.push(old);
         data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: first.clone(), ..Run::default() });
         assert!(!of_run(&data, &data.runs[0]).contains("sk-"));
+    }
+
+    #[test]
+    fn a_percent_encoded_secret_reaches_neither_the_request_nor_the_title() {
+        let escaped = |text: &str| text.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+        let (token, word) = ("sk-tiller-fixture-secret-1234567890", "hunter2-fixture");
+        let first = format!("My API token is {} thanks", escaped(token));
+        assert_eq!(placeholder(&first), "My API token is [hidden] thanks");
+        let (asked, secrets) = unnamed(&chat(&[&first, &escaped(&format!("password: {word}")), "the other password is swordfish-77"])).unwrap();
+        assert!(!asked.contains(&escaped(token)) && !asked.contains(&escaped(word)), "{asked}");
+        // Repeated as written, decoded, or encoded by the model.
+        for title in [escaped(token), format!("Use {token}"), escaped(word), format!("Login {word}"), format!("Login {}", escaped("swordfish-77"))] {
+            assert!(leaks(&title, &secrets), "{title}");
+        }
+        assert!(!leaks("Keep an API token private", &secrets));
     }
 
     #[test]

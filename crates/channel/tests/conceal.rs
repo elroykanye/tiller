@@ -32,3 +32,38 @@ fn ordinary_text_is_left_alone() {
         assert_eq!(conceal(text), (text.to_owned(), vec![]));
     }
 }
+
+/// Every character as %XX.
+fn escaped(text: &str) -> String {
+    text.bytes().map(|b| format!("%{b:02x}")).collect()
+}
+
+#[test]
+fn a_percent_encoded_secret_is_hidden_like_a_plain_one() {
+    let key = "sk-fixture-made-up-0123456789";
+    let (once, twice) = (escaped(key), escaped(&escaped(key)));
+    for (text, shown) in [
+        (format!("use {once}, please"), "use [hidden], please"),
+        (format!("use {twice}, please"), "use [hidden], please"),
+        ("use sk%2Dfixture%2Dmade%2Dup%2D0123456789 ü".into(), "use [hidden] ü"),
+        (format!("{} then", escaped("password: hunter2!")), "%70%61%73%73%77%6f%72%64%3a%20[hidden] then"),
+        ("https://example.com/?next=a%26api_key%3Dabcdefghijkl".into(), "https://example.com/?next=a%26api_key%3D[hidden]"),
+        (format!("ü {} é", escaped("0123456789abcdef0123456789abcdef")), "ü [hidden] é"),
+    ] {
+        assert_eq!(conceal(&text).0, shown, "{text}");
+    }
+    // Both forms are given back, so that text which repeats either one can be recognised.
+    assert_eq!(conceal(&once).1, [once.clone(), key.to_owned()]);
+    assert!(tiller_channel::private(&once) && tiller_channel::private(&twice));
+}
+
+#[test]
+fn ordinary_percent_signs_are_left_alone() {
+    for text in [
+        "100% of 20%25 and 5%, %zz %4",
+        "see https://example.com/My%20Page%3Fid%3D12%2Fa for Umsatz%20f%C3%BCr%20August",
+    ] {
+        assert_eq!(conceal(text), (text.to_owned(), vec![]));
+        assert!(!tiller_channel::private(text));
+    }
+}

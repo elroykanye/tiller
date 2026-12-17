@@ -485,28 +485,45 @@ fn plain_address(value: &str) -> bool {
     })
 }
 
-/// Replaces every saved value, as written, URL-encoded or base64, with its key's name. One pass, longest first, so a
-/// replacement is never searched again.
+/// Replaces every saved value, as written, with %XX escapes or in Base64, with its key's name. The longest form wins,
+/// and a replacement is never searched again.
 fn redact_keys(text: &str, values: &[(String, String)]) -> String {
-    use base64::Engine;
+    use base64::{Engine, engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}};
     let mut forms: Vec<(String, &str)> = Vec::new();
     for (name, value) in values.iter().filter(|(_, value)| !value.is_empty() && !plain_address(value)) {
-        let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
-        for form in [value.clone(), encoded.replace('+', "%20"), encoded, base64::engine::general_purpose::STANDARD.encode(value)] {
+        let encode = |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+        // What a decoded reading leaves of a value with letters outside ASCII.
+        let partly = value.chars().map(|c| if c.is_ascii() { c.to_string() } else { encode(&c.to_string()) }).collect();
+        for form in [value.clone(), encode(value).replace('+', "%20"), encode(value), partly, STANDARD.encode(value),
+            STANDARD_NO_PAD.encode(value), URL_SAFE.encode(value), URL_SAFE_NO_PAD.encode(value)] {
             forms.push((form, name));
         }
     }
     forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
-    let (mut output, mut rest) = (String::with_capacity(text.len()), text);
-    while let Some(next) = rest.chars().next() {
-        if let Some((form, name)) = forms.iter().find(|(form, _)| rest.starts_with(form.as_str())) {
-            output.push_str(&format!("[redacted:{name}]"));
-            rest = &rest[form.len()..];
-        } else {
-            output.push(next);
-            rest = &rest[next.len_utf8()..];
+    let find = |text: &str| {
+        let (mut found, mut at) = (Vec::new(), 0);
+        while let Some(next) = text[at..].chars().next() {
+            let form = forms.iter().find(|(form, _)| text[at..].starts_with(form.as_str()));
+            if let Some((form, name)) = form { found.push((at, at + form.len(), *name)); }
+            at += form.map_or(next.len_utf8(), |(form, _)| form.len());
         }
+        found
+    };
+    let mut spans = find(text);
+    for (reading, at) in tiller_channel::decoded(text) {
+        spans.extend(find(&reading).into_iter().map(|(start, end, name)| (at[start], at[end], name)));
     }
+    spans.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+    let (mut output, mut done) = (String::with_capacity(text.len()), 0);
+    for (start, end, name) in spans {
+        if end <= done { continue; }
+        if start >= done {
+            output.push_str(&text[done..start]);
+            output.push_str(&format!("[redacted:{name}]"));
+        }
+        done = end;
+    }
+    output.push_str(&text[done..]);
     output
 }
 
@@ -735,6 +752,18 @@ mod execution_tests {
             redact_keys("https://fixture.atlassian.net/browse/A-1 tok FAKE/123 tok%20FAKE%2F123 tok+FAKE%2F123 dG9rIEZBS0UvMTIz https://hooks.example.test/services/T0/secret é", &values),
             "https://fixture.atlassian.net/browse/A-1 [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:HOOK_URL] é"
         );
+    }
+
+    #[test]
+    fn output_hides_a_key_however_it_is_encoded() {
+        use base64::Engine;
+        let key = "tok~~~FAKE?/123";
+        let values = [("TOKEN".to_owned(), key.to_owned())];
+        let escaped: String = key.bytes().map(|b| format!("%{b:02x}")).collect();
+        let twice: String = escaped.bytes().map(|b| format!("%{b:02X}")).collect();
+        for form in [escaped, twice, "tok~~~FAKE%3f/123".into(), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key)] {
+            assert_eq!(redact_keys(&format!("é {form} ok 5%"), &values), "é [redacted:TOKEN] ok 5%", "{form}");
+        }
     }
 
     #[tokio::test]

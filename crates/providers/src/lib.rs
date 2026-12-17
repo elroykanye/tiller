@@ -635,6 +635,7 @@ impl Engine {
                 include_str!("../assets/skill-toggle.mjs"),
             ),
             ("guard.ts", include_str!("../assets/guard.ts")),
+            ("percent.mjs", include_str!("../assets/percent.mjs")),
             ("redact-text.mjs", include_str!("../assets/redact-text.mjs")),
             ("lifecycle.mjs", include_str!("../assets/lifecycle.mjs")),
             ("mcp.mjs", include_str!("../assets/mcp.mjs")),
