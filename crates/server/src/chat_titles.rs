@@ -12,6 +12,17 @@ pub(super) fn shown(text: &str) -> String {
     tiller_channel::conceal(text).0
 }
 
+/// The workbench as the window and its live updates see it: every chat title and run goal shown.
+pub(super) fn shown_view(view: &mut Value) {
+    for (list, field) in [("chats", "title"), ("runs", "goal")] {
+        for item in view[list].as_array_mut().into_iter().flatten() {
+            if let Some(text) = item[field].as_str() {
+                item[field] = json!(shown(text));
+            }
+        }
+    }
+}
+
 fn start(text: &str) -> String {
     let text = text.trim_start_matches("/task ").trim();
     text.lines().next().unwrap_or_default().chars().take(46).collect()
@@ -29,7 +40,7 @@ pub(super) fn of_run(data: &Workbench, run: &Run) -> String {
         .iter()
         .find(|chat| only && chat.id == run.chat_id)
         .filter(|chat| chat.custom_title || (chat.title != "New chat" && !stands_in(&chat.title, &run.goal)))
-        .map_or_else(|| tiller_channel::conceal(&run.goal).0, |chat| chat.title.clone())
+        .map_or_else(|| shown(&run.goal), |chat| shown(&chat.title))
 }
 
 /// What the user wrote without the secrets in it, and those secrets, for a chat that still has no name.
@@ -223,6 +234,98 @@ mod tests {
             assert!(!asked.contains("%25") && !secrets.is_empty(), "{n}: {asked}");
             assert!(leaks(&layers(n), &secrets), "{n}");
         }
+    }
+
+    /// Reads of a stored title or goal that may stay plain, each with its reason. Every other read in the server must go
+    /// through `shown`, so that a key kept in an old title or goal never leaves the chat.
+    const PLAIN: &[(&str, &str, &str)] = &[
+        ("artifacts.rs", "d.title", "a document's own title, not a chat"),
+        ("notebook.rs", "claim.title", "a notebook claim, not a chat"),
+        ("release_verdict.rs", "input.title", "a release verdict's input, not a chat"),
+        ("teams.rs", "issue.title", "an issue from the tracker, not a chat"),
+        ("chat_context.rs", "\"goal\":run.goal", "hashed into a stamp, never sent"),
+        ("chat_titles.rs", "chat.title != \"New chat\" && !stands_in(&chat.title, &run.goal)", "compared, never sent"),
+        ("chat_titles.rs", "!stands_in(&chat.title, first)", "compared, never sent"),
+        ("chat_titles.rs", "std::mem::replace(&mut data.chats[index].title, title)", "kept to undo a failed save"),
+        ("chat_workflow.rs", "run.goal.eq_ignore_ascii_case(goal)", "compared, never sent"),
+        ("chat_workflow.rs", "task.goal.trim()", "a new task as the user wrote it, not a stored one"),
+        ("lib.rs", "chat.title.clone(),", "kept to undo a failed change"),
+        ("lib.rs", "chat.title,", "put back after a failed save"),
+        ("lib.rs", "data.chats[chat].title == \"New chat\"", "compared, never sent"),
+        ("lib.rs", "goal: source.goal.clone()", "copied into the retried run, stored"),
+        // The run's own model gets the task in the user's own words, as it gets the chat message they came from.
+        ("lib.rs", "run.goal, context", "the run's own prompt"),
+        ("lib.rs", "direct_build_prompt(&run.goal", "the run's own prompt"),
+        ("lib.rs", "workspace_prompt(&run.mode, &run.goal", "the run's own prompt"),
+        ("lib.rs", "initial_prompt(&run.mode, &run.goal", "the run's own prompt"),
+        ("lib.rs", "problem.message, run.goal", "the run's own repair prompt"),
+    ];
+
+    /// Each read of `.title` or `.goal` outside test modules: the file and the trimmed line.
+    fn reads() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") { continue; }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let (mut depth, mut skipping, mut marked) = (0i32, false, false);
+            for line in fs::read_to_string(&path).unwrap().lines() {
+                let braces = line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                if skipping {
+                    depth += braces;
+                    skipping = depth > 0;
+                    continue;
+                }
+                if line.trim() == "#[cfg(test)]" { marked = true; continue; }
+                if std::mem::take(&mut marked) && line.trim_start().starts_with("mod ") {
+                    depth = braces;
+                    skipping = depth > 0;
+                    continue;
+                }
+                let read = ["title", "goal"].iter().any(|field| {
+                    line.match_indices(&format!(".{field}")).any(|(at, form)| {
+                        let after = &line[at + form.len()..];
+                        let whole = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                        let written = after.trim_start().starts_with('=') && !after.trim_start().starts_with("==");
+                        let before = &line[..at];
+                        let routed = before.rfind("shown(&").is_some_and(|open| !before[open..].contains(')'));
+                        whole && !written && !routed
+                    })
+                });
+                if read { found.push((name.clone(), line.trim().to_owned())); }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_stored_title_and_goal_that_leaves_a_chat_is_shown() {
+        let found = reads();
+        assert!(found.len() > 10, "the scan reads the server's source: {found:?}");
+        let unexplained: Vec<_> = found.iter()
+            .filter(|(file, line)| !PLAIN.iter().any(|(at, text, _)| file == at && line.contains(text)))
+            .collect();
+        assert!(unexplained.is_empty(), "Route these through chat_titles::shown, or add them to PLAIN with a reason: {unexplained:#?}");
+        // Every exception still matches a line, so the list cannot hide a new read under an old reason.
+        for (at, text, why) in PLAIN {
+            assert!(found.iter().any(|(file, line)| file == at && line.contains(text)), "{at}: {text} ({why}) no longer exists");
+        }
+    }
+
+    #[test]
+    fn the_window_and_its_live_updates_get_titles_and_goals_shown() {
+        let key = "0123456789abcdef0123456789abcdefFixture";
+        let mut data = Workbench::default();
+        let mut old = new_chat("c".into(), None);
+        old.title = format!("Deploy with {key} today");
+        data.chats.push(old);
+        data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: format!("Use {key} now"), ..Run::default() });
+        let mut view = serde_json::to_value(&data).unwrap();
+        shown_view(&mut view);
+        assert_eq!(view["chats"][0]["title"], "Deploy with [hidden] today");
+        assert_eq!(view["runs"][0]["goal"], "Use [hidden] now");
+        assert!(!view.to_string().contains("0123456789abcdef"));
     }
 
     #[test]

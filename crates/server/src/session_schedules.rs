@@ -58,7 +58,7 @@ pub(super) async fn timeline(State(app): State<Arc<App>>) -> ResultJson {
         .chats
         .iter()
         .filter(|c| !c.archived)
-        .map(|c| (c.id.clone(), c.title.clone(), folder(&app, &c.id)))
+        .map(|c| (c.id.clone(), super::chat_titles::shown(&c.title), folder(&app, &c.id)))
         .collect::<Vec<_>>();
     let now = evidence_now() as i64;
     let result=tokio::task::spawn_blocking(move || {

@@ -2047,7 +2047,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                     !chat.archived && chat.project_id.as_ref() == Some(&project)
                     && chat.role == tiller_core::SessionRole::Lane
                     && chat.agent_kind.as_deref() == Some("reviewer")
-                    && (chat.id == to || chat.title == to));
+                    && (chat.id == to || chat_titles::shown(&chat.title) == to));
                 let reviewer = reviewers.next().ok_or("Choose an existing reviewer in this project")?;
                 if reviewers.next().is_some() {
                     return Err("Several reviewers have this name. Use an exact session ID.".into());
@@ -2165,7 +2165,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 !c.archived
                     && (c.project_id.as_ref() == Some(&project) || registry.worktree_peers(source,&c.id))
                     && data.projects.iter().any(|p|Some(&p.id)==c.project_id.as_ref()&&!p.archived&&p.backup_folder.is_none())
-                    && (c.id == to || c.title == to)
+                    && (c.id == to || chat_titles::shown(&c.title) == to)
             });
             let recipient = recipients.next().ok_or("Unknown destination session")?;
             if recipients.next().is_some() {

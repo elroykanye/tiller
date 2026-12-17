@@ -1933,7 +1933,7 @@ async fn planning_source(app: &App, project: &Project, t: &Value) -> Result<Valu
                     .iter()
                     .find(|r| r.project_id.as_deref() == Some(&project.id) && r.id == id)
                 {
-                    picked.push(json!({"sourceRef":id,"title":run.goal,"state":run.status}));
+                    picked.push(json!({"sourceRef":id,"title":super::chat_titles::shown(&run.goal),"state":run.status}));
                 } else {
                     return Err(format!("Selected task {id} is unavailable in this project"));
                 }

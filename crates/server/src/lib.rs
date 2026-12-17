@@ -209,7 +209,8 @@ fn origin(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>
 fn persist(app: &App, data: &mut Workbench) -> io::Result<()> {
     let notified = chat_workflow::coordination_notices(data);
     let pending = notified.as_ref().unwrap_or(data);
-    let snapshot = serde_json::to_value(pending)?;
+    let mut snapshot = serde_json::to_value(pending)?;
+    chat_titles::shown_view(&mut snapshot);
     store(&app.file, pending)?;
     if let Some(notified) = notified {
         let blocked = notified
@@ -805,6 +806,7 @@ async fn state(State(app): State<Arc<App>>) -> Json<Value> {
             *rendered = project_chat(chat, &registry, &desktop_jobs);
         }
     }
+    chat_titles::shown_view(&mut view);
     Json(view)
 }
 
@@ -1933,7 +1935,7 @@ async fn message_action(
                     .as_str()
                     .ok_or_else(|| error(StatusCode::CONFLICT, "Missing Pi fork identity"))?;
                 let mut child = new_chat(fork_id.into(), source.project_id.clone());
-                child.title = format!("Branch · {}", source.title);
+                child.title = format!("Branch · {}", chat_titles::shown(&source.title));
                 child.custom_title = true;
                 child.model = source.model.clone();
                 child.model_id = source.model_id.clone();
@@ -2324,7 +2326,7 @@ async fn chat_action(
         return Err(problem);
     }
     let chat = &data.chats[index];
-    let response = json!({"chat":{"title":chat.title,"pinned":chat.pinned,"archived":chat.archived,"mode":chat.mode}});
+    let response = json!({"chat":{"title":chat_titles::shown(&chat.title),"pinned":chat.pinned,"archived":chat.archived,"mode":chat.mode}});
     drop(data);
     if removed_model_binding.is_some() {
         let registry = app.engine.native_registry();
@@ -5124,7 +5126,7 @@ async fn finish_review(
     } else {
         Vec::new()
     };
-    let original = json!({"task":run.goal,"approved_plan":run.plan.chars().take(8000).collect::<String>(),
+    let original = json!({"task":chat_titles::shown(&run.goal),"approved_plan":run.plan.chars().take(8000).collect::<String>(),
         "reference_excerpts":run.reference_context.as_deref().unwrap_or_default().chars().take(16000).collect::<String>(),
         "edited_paths":edit_paths});
     let inventory_prompt = format!(
@@ -6398,7 +6400,7 @@ async fn chat_run_context(app: &App, id: &str) -> chat_context::Resolved {
         json!({"path":output.path,"readable":output.readable,"matches_working_project":output.matches_project})
     }).collect();
     let evidence = json!({
-        "task":run.goal.chars().take(600).collect::<String>(), "status":run.status,
+        "task":chat_titles::shown(&run.goal).chars().take(600).collect::<String>(), "status":run.status,
         "agent_working_directory":handoff.cwd, "working_project":handoff.project,
         "checkout_available":handoff.checkout_available,"outputs":outputs,
         "output_count":handoff.output_count,"verified_files":run.verified_files.len(),"test_result":handoff.checks,"model_review":handoff.model_review,
@@ -6814,7 +6816,7 @@ fn evidence_document(run: &Run, project: Option<&str>) -> Value {
         "schema_version": 1,
         "run_id": run.id,
         "project": project,
-        "task": run.goal,
+        "task": chat_titles::shown(&run.goal),
         "status": run.status,
         "mode": run.mode,
         "model": run.model,
@@ -6847,7 +6849,7 @@ fn run_receipt(run: &Run, project: Option<&str>) -> String {
     use std::fmt::Write;
     let mut page = format!(
         "# Run receipt\n\n{}\n\n- Run: {}\n- Project: {}\n- Status: {}\n",
-        run.goal,
+        chat_titles::shown(&run.goal),
         run.id,
         project.unwrap_or("No project"),
         run.status
@@ -8181,7 +8183,9 @@ impl Runner {
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
         let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
         let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
-        let workspace_sync = workspace_sync::WorkspaceSync::new(serde_json::to_value(&data)?)
+        let mut shown = serde_json::to_value(&data)?;
+        chat_titles::shown_view(&mut shown);
+        let workspace_sync = workspace_sync::WorkspaceSync::new(shown)
             .with_ledger(runtime.clone());
         let pdf_references = pdf_reference::Cache::open(&runtime);
         let image_references = image_reference::Library::open(&runtime)?;

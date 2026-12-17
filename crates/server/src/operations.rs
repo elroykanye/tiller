@@ -282,7 +282,7 @@ pub(super) async fn edit(
                 if let Err(e) = super::continuity::snapshot(&app, &chat, "Workspace stop") {
                     errors.push(json!(e.to_string()));
                 }
-                outcomes.push(json!({"chat":chat.id,"title":chat.title,"tasks":tasks,"errors":errors,"time":evidence_now()}));
+                outcomes.push(json!({"chat":chat.id,"title":super::chat_titles::shown(&chat.title),"tasks":tasks,"errors":errors,"time":evidence_now()}));
             }
             let mut file = tempfile::NamedTempFile::new_in(&app.runtime).map_err(problem)?;
             serde_json::to_writer(&mut file, &outcomes).map_err(|e| problem(e.into()))?;

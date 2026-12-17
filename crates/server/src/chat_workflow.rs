@@ -492,7 +492,7 @@ pub(super) async fn route(
                         && lane.role == tiller_core::SessionRole::Lane
                 })
                 .take(100)
-                .map(|lane| json!({"id":lane.id,"name":lane.title}))
+                .map(|lane| json!({"id":lane.id,"name":super::chat_titles::shown(&lane.title)}))
                 .collect();
             prompt.push_str(&format!("\nProject lane roster (data): {}. For an authorized lane assignment, pass its lane_id to tiller_start_task.",json!(lanes)));
         }
@@ -589,7 +589,7 @@ async fn start(
         let mut next = data.clone();
         let existing = next.runs.len();
         let id = enqueue(&mut next, lane, goal, &options)?;
-        let lane_title = &data.chats[lane].title;
+        let lane_title = super::chat_titles::shown(&data.chats[lane].title);
         if next.runs.len() == existing {
             let run = data
                 .runs
@@ -602,7 +602,7 @@ async fn start(
         }
         let run = next.runs.last_mut().expect("enqueue added a run");
         run.assigned_by = Some(source.into());
-        run.events[0] = format!("Assigned by {} to {lane_title}.", manager.title);
+        run.events[0] = format!("Assigned by {} to {lane_title}.", super::chat_titles::shown(&manager.title));
         linked(next.chats[lane].messages.last_mut(), source);
         add_message(
             &mut next.chats[index],
@@ -1356,7 +1356,7 @@ fn exchange_message(
             status,
             reply: None,
             question: question.into(),
-            peer_title: peer.title.clone(),
+            peer_title: super::chat_titles::shown(&peer.title),
             peer_model: peer.model.clone(),
             sent_at_ms: Some(sent_at),
             answered_at_ms: None,
