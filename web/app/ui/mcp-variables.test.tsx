@@ -99,6 +99,13 @@ it('replaces and removes a variable on the card, and shows why a server does not
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/images', { action: 'set_variable', variable: 'TOKEN', value: 'fixture-new', secret: true }));
   await waitFor(() => expect(within(card).queryByLabelText('New value of TOKEN', { selector: 'input' })).toBeNull());
   expect(document.body.innerHTML).not.toContain('fixture-new');
+  const removals = () => vi.mocked(request).mock.calls.filter(([, body]) => (body as { action?: string } | undefined)?.action === 'remove_variable');
   fireEvent.click(within(card).getByRole('button', { name: 'Remove TOKEN' }));
+  const question = within(card).getByRole('group', { name: 'Remove TOKEN?' });
+  expect(removals()).toHaveLength(0);
+  fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
+  expect(within(card).queryByRole('group', { name: 'Remove TOKEN?' })).toBeNull();
+  fireEvent.click(within(card).getByRole('button', { name: 'Remove TOKEN' }));
+  fireEvent.click(within(within(card).getByRole('group', { name: 'Remove TOKEN?' })).getByRole('button', { name: 'Remove TOKEN' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/images', { action: 'remove_variable', variable: 'TOKEN' }));
 });

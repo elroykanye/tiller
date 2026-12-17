@@ -3,7 +3,7 @@
 // the card shows its name only. One marked not secret is saved and shown as plain text.
 import { useState } from 'react';
 import { Button } from '@mantine/core';
-import { Actions, Field, Text, Toggle } from './settings-parts';
+import { Actions, Danger, Field, Text, Toggle } from './settings-parts';
 
 export type Variable = { name: string; value: string; secret: boolean };
 
@@ -54,7 +54,9 @@ export function SavedVariables({ server, variables, busy, act }: {
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [value, setValue] = useState('');
-  const edit = (name: string | null) => { setEditing(name); setValue(''); };
+  // Asked in place: a removed variable cannot be added back to this server, and the next row moves up under the pointer.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const edit = (name: string | null) => { setEditing(name); setRemoving(null); setValue(''); };
   return <ul className="c-conn-list" aria-label={`Variables of ${server}`}>
     {Object.entries(variables).map(([name, plain]) => <li key={name} className="c-palette-item c-provider-row">
       <span className="c-conn-item-text"><b>{name}</b><span className="c-meta">{plain ?? 'Kept in your keyring'}</span></span>
@@ -62,9 +64,13 @@ export function SavedVariables({ server, variables, busy, act }: {
         <Text label={`New value of ${name}`} type={plain === null ? 'password' : 'text'} value={value} onChange={setValue} placeholder="New value" autoFocus />
         <Button variant="filled" size="compact-sm" type="submit" aria-label={`Save ${name}`} disabled={busy || !value}>Save</Button>
         <Button variant="default" size="compact-sm" type="button" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
-      </form> : <span className="c-provider-form">
+      </form> : removing === name ? <span className="c-provider-form" role="group" aria-label={`Remove ${name}?`}>
+        <span className="c-meta">Remove {name}? To add it back, add the server again.</span>
+        <Danger disabled={busy} onClick={() => void act({ action: 'remove_variable', variable: name }).then((removed) => { if (removed) setRemoving(null); })}>Remove {name}</Danger>
+        <Button variant="default" size="compact-sm" type="button" disabled={busy} autoFocus onClick={() => setRemoving(null)}>Cancel</Button>
+      </span> : <span className="c-provider-form">
         <Button variant="default" size="compact-sm" type="button" aria-label={`Replace ${name}`} disabled={busy} onClick={() => edit(name)}>Replace</Button>
-        <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${name}`} disabled={busy} onClick={() => void act({ action: 'remove_variable', variable: name })}>Remove</Button>
+        <Button variant="default" size="compact-sm" type="button" aria-label={`Remove ${name}`} disabled={busy} onClick={() => { edit(null); setRemoving(name); }}>Remove</Button>
       </span>}
     </li>)}
   </ul>;
