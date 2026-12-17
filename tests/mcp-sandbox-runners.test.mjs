@@ -50,3 +50,41 @@ test('a package inside a private folder is still refused', () => scene(async (ba
   await executable(join(dir, 'cli.js'), '#!/usr/bin/env node\n');
   assert.throws(() => sandboxStdio('fixture', {command:join(dir, 'cli.js'), args:[]}, root), /outside credential and private state/);
 }));
+
+// Reviewer, 17 Dec: links and ".." must be judged by where they lead, not by how they are written.
+test('a command that is only a link into a private folder is refused', () => scene(async (base, root) => {
+  await executable(join(base, 'profile', 'tool'), '#!/bin/sh\necho ran\n');
+  await mkdir(join(base, 'bin')); await symlink(join(base, 'profile', 'tool'), join(base, 'bin', 'tool'));
+  assert.throws(() => sandboxStdio('fixture', {command:join(base, 'bin', 'tool'), args:[]}, root), /outside credential and private state/);
+}));
+
+const withHome = async (home, run) => {
+  const before = process.env.HOME; process.env.HOME = home;
+  try { await run(); } finally { if (before === undefined) delete process.env.HOME; else process.env.HOME = before; }
+};
+const refused = /may not expose credentials or private state/;
+
+test('a requested folder that is a link into .ssh or .config is refused', () => scene(async (base, root) => {
+  const home = join(base, 'home');
+  for (const name of ['.ssh', '.config']) {
+    await mkdir(join(home, name, 'inner'), {recursive:true});
+    await symlink(join(home, name), join(base, `to${name}`));
+    await symlink(join(home, name, 'inner'), join(base, `into${name}`));
+  }
+  await mkdir(join(base, 'plain')); await symlink(join(base, 'plain'), join(base, 'to-plain'));
+  await withHome(home, () => {
+    const ask = path => sandboxStdio('fixture', {command:'/bin/sh', args:[]}, root, [path]);
+    for (const name of ['.ssh', '.config']) for (const link of [`to${name}`, `into${name}`]) assert.throws(() => ask(join(base, link)), refused, link);
+    assert.ok(ask(join(base, 'to-plain')).args.includes(join(base, 'plain')), 'control: a link to an ordinary folder is allowed');
+  });
+}));
+
+test('a requested folder with ".." is judged by where it ends up', () => scene(async (base, root) => {
+  const home = join(base, 'home'); await mkdir(join(home, '.ssh'), {recursive:true}); await mkdir(join(home, 'work', 'docs'), {recursive:true});
+  await withHome(home, () => {
+    const ask = path => sandboxStdio('fixture', {command:'/bin/sh', args:[]}, root, [path]);
+    for (const path of [`${home}/work/../.ssh`, '~/work/../.ssh', `${home}/work/docs/../..`]) assert.throws(() => ask(path), refused, path);
+    const {args} = ask(`${home}/work/docs/../docs`);
+    assert.ok(args.includes(join(home, 'work', 'docs')) && !args.some(value => String(value).includes('..')), 'control: an ordinary folder is allowed');
+  });
+}));
