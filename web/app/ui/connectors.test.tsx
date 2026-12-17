@@ -173,7 +173,7 @@ describe('a key and the script that uses it', () => {
       return undefined;
     });
     render(<ConnectorsSection />);
-    expect(await screen.findByText('Not used by any script')).toBeInTheDocument();
+    expect(await screen.findByText('Not used by a script or server')).toBeInTheDocument();
     await userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'demo');
     await userEvent.type(screen.getByRole('textbox', { name: 'Command' }), '/opt/demo');
     await userEvent.click(screen.getByRole('button', { name: 'Add connector' }));
