@@ -756,6 +756,10 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
             let dossier = dossier.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
+                // Naming the chat is a question of its own. It quotes the user's message, so it must not count as the turn.
+                if messages.last().is_some_and(|message| message["content"].to_string().contains("Write a title for a chat")) {
+                    return fixture_completion(0, None, "NONE").into_response();
+                }
                 if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
                     if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
