@@ -398,7 +398,7 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
         return Err(error(StatusCode::BAD_REQUEST, problem));
     }
     let transport = serde_json::to_value(&server.transport).map_err(|_| unavailable())?;
-    let broker = broker_for_config(app, operation.path(), &[json!({"name":server.name, "config":transport})])
+    let (broker, _) = broker_for_config(app, operation.path(), &[json!({"name":server.name, "config":transport})])
         .await.map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let mut command = app.engine.mcp_manage(McpSession {
         home: app.connectors.root(),
@@ -880,14 +880,33 @@ pub struct McpOperation {
     broker: Option<KeyBroker>,
     directory: tempfile::TempDir,
     pi_root: Option<std::path::PathBuf>,
+    /// For the chat: each server that does not start because a value of it cannot be read, and what to do.
+    left_out: Vec<String>,
 }
 
-async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> Result<Option<KeyBroker>, String> {
+/// Says in the chat which servers are left out, once for as long as the same ones are.
+pub async fn say_left_out(app: &App, chat_id: &str, operation: Option<&McpOperation>) {
+    let Some(operation) = operation else { return };
+    let text = operation.left_out.join("\n\n");
+    {
+        let mut told = app.left_out_told.lock().unwrap_or_else(|e| e.into_inner());
+        if text.is_empty() { told.remove(chat_id); return; }
+        if told.insert(chat_id.to_owned(), text.clone()).as_ref() == Some(&text) { return; }
+    }
+    let mut data = app.data.lock().await;
+    if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
+        super::add_message(chat, "Tiller", text, None);
+        let _ = super::save(app, &mut data);
+    }
+}
+
+/// The handoff of saved keys, and the servers left out because the keyring does not give one of their own values.
+async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> Result<(Option<KeyBroker>, Vec<String>), String> {
     let mut names = std::collections::BTreeSet::new();
     let mut variables = Vec::new();
     for entry in config {
         if let (Some(server), Some(declared)) = (entry["name"].as_str(), entry["config"]["variables"].as_object()) {
-            variables.extend(declared.iter().filter(|(_, value)| value.is_null()).map(|(name, _)| variable_key(server, name)));
+            variables.extend(declared.iter().filter(|(_, value)| value.is_null()).map(|(name, _)| (server, name)));
         }
         if let Some(headers) = entry["config"]["headerKeyRefs"].as_object() {
             for reference in headers.values() {
@@ -900,13 +919,26 @@ async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> R
             }
         }
     }
-    if names.is_empty() && variables.is_empty() { return Ok(None); }
+    if names.is_empty() && variables.is_empty() { return Ok((None, Vec::new())); }
     let keys = NamedKeys::new(&app.runtime);
     let mut values = std::collections::BTreeMap::new();
     let own = NamedKeys::servers(&app.runtime);
-    for name in variables {
+    let mut left_out = std::collections::BTreeMap::new();
+    for (server, name) in variables {
+        let key = variable_key(server, name);
         // One that cannot be read is not handed over: mcp-discovery.mjs then leaves out that server alone.
-        if let Ok(value) = own.load(&name).await { values.insert(name, value); }
+        match own.load(&key).await {
+            Ok(value) => { values.insert(key, value); }
+            Err(_) => {
+                // Judged as in Settings: missing only when the keyring answers and does not have it.
+                let missing = own.saved().await.is_ok_and(|rows| rows.iter().all(|(saved, _)| *saved != key));
+                left_out.entry(server).or_insert_with(|| if missing {
+                    format!("The tools of the MCP server {server} are not available: the value of {name} is missing. Enter it in Settings, MCP servers, then send a message again.")
+                } else {
+                    format!("The tools of the MCP server {server} are not available: {name} cannot be read while the system keyring is locked. Unlock the keyring, then send a message again.")
+                });
+            }
+        }
     }
     for name in names {
         let value = keys.load(&name).await
@@ -914,7 +946,7 @@ async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> R
         values.insert(name, value);
     }
     let data = serde_json::to_string(&values).map_err(|_| "Could not prepare connector keys.")?;
-    Ok(Some(key_broker(directory, data).map_err(|_| "Could not prepare connector keys.")?))
+    Ok((Some(key_broker(directory, data).map_err(|_| "Could not prepare connector keys.")?), left_out.into_values().collect()))
 }
 
 pub async fn operation(
@@ -944,8 +976,8 @@ pub async fn operation(
     let directory = app.connectors
         .session(&config, project, owner, kind)
         .map_err(|_| "Could not start project connector session.")?;
-    let broker = broker_for_config(app, directory.path(), &config).await?;
-    Ok(Some(McpOperation { broker, directory, pi_root }))
+    let (broker, left_out) = broker_for_config(app, directory.path(), &config).await?;
+    Ok(Some(McpOperation { broker, directory, pi_root, left_out }))
 }
 
 pub fn session<'a>(app: &'a App, operation: Option<&'a McpOperation>) -> Option<McpSession<'a>> {
@@ -1249,6 +1281,36 @@ mod variable_tests {
     }
 
     #[tokio::test]
+    async fn a_chat_says_once_which_server_is_left_out() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        app.data.lock().await.chats = vec![super::super::new_chat("c".into(), None), super::super::new_chat("d".into(), None)];
+        let operation = |left_out: &[&str]| McpOperation {
+            broker: None, directory: tempfile::tempdir().unwrap(), pi_root: None, left_out: left_out.iter().map(|text| text.to_string()).collect(),
+        };
+        async fn said(app: &App, id: &str) -> Vec<String> {
+            let data = app.data.lock().await;
+            data.chats.iter().find(|chat| chat.id == id).unwrap().messages.iter().map(|m| format!("{}: {}", m.speaker, m.text)).collect()
+        }
+        say_left_out(app, "c", Some(&operation(&[]))).await;
+        assert!(said(app, "c").await.is_empty(), "control: nothing is left out");
+        for _ in 0..2 { say_left_out(app, "c", Some(&operation(&["one is out", "two is out"]))).await; }
+        assert_eq!(said(app, "c").await, ["Tiller: one is out\n\ntwo is out"], "one message, not one per turn");
+        assert!(said(app, "d").await.is_empty(), "another chat got it");
+        // Back for a turn, then out again: that is news.
+        say_left_out(app, "c", Some(&operation(&[]))).await;
+        say_left_out(app, "c", Some(&operation(&["one is out"]))).await;
+        assert_eq!(said(app, "c").await.len(), 2);
+    }
+
+    async fn left_out(app: &App, name: &str) -> String {
+        let config = json!(app.connectors.load().unwrap().servers[name]);
+        let directory = tempfile::tempdir().unwrap();
+        broker_for_config(app, directory.path(), &[json!({"name":name,"config":config})]).await.unwrap().1.join("|")
+    }
+
+    #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
     async fn a_secret_variable_is_kept_by_the_keyring_alone_and_per_server() {
         let runtime = isolated("profile-variables");
@@ -1275,7 +1337,9 @@ mod variable_tests {
         // What one server's session is handed: its own values and nothing else.
         let directory = tempfile::tempdir().unwrap();
         let config = json!(app.connectors.load().unwrap().servers["one"]);
-        let broker = broker_for_config(app, directory.path(), &[json!({"name":"one","config":config})]).await.unwrap().unwrap();
+        let broker = broker_for_config(app, directory.path(), &[json!({"name":"one","config":config})]).await.unwrap();
+        assert!(broker.1.is_empty(), "{:?}", broker.1);
+        let broker = broker.0.unwrap();
         let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
         let mut handed = String::new();
@@ -1315,6 +1379,8 @@ mod variable_tests {
         let problem = servers(app).await["one"]["variableProblem"].as_str().unwrap().to_owned();
         assert!(problem.contains("TOKEN") && problem.contains("missing"), "{problem}");
         assert_eq!(said(act(app, "one", json!({"action":"inspect"})).await), problem);
+        let told = left_out(app, "one").await;
+        assert!(told.contains("server one") && told.contains("TOKEN is missing") && !told.contains("fixture"), "{told}");
     }
 
     #[tokio::test]
@@ -1336,5 +1402,7 @@ mod variable_tests {
         let problem = shown["kept"]["variableProblem"].as_str().unwrap();
         assert!(problem.contains("TOKEN") && problem.contains("locked"), "{problem}");
         assert_eq!(said(act(app, "kept", json!({"action":"inspect"})).await), problem);
+        let told = left_out(app, "kept").await;
+        assert!(told.contains("server kept") && told.contains("TOKEN") && told.contains("locked") && !told.contains("fixture"), "{told}");
     }
 }

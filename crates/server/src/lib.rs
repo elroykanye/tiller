@@ -120,6 +120,7 @@ struct App {
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
     provider_keys: provider_keys::State,
     title_tries: SyncMutex<HashMap<String, u8>>,
+    left_out_told: SyncMutex<HashMap<String, String>>,
     team_streams: team_streams::TeamStreams,
     team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
@@ -2885,6 +2886,9 @@ fn launch_chat(
         } else {
             connectors::operation(&app, project.as_deref(), &job_id, "chat").await
         };
+        if let Ok(operation) = &mcp {
+            connectors::say_left_out(&app, &job_id, operation.as_ref()).await;
+        }
         let used_dedicated_router = routed.is_some();
         let response = if let Some((router, reply)) = routed {
             reply_provider = router;
@@ -4722,6 +4726,7 @@ async fn observed_turn(
     run_inputs::record(&app.runtime, id, model, &stage, dir, prompt)
         .map_err(|_| "Could not save the prepared run input.")?;
     let operation = connectors::operation(app, project.as_deref(), id, "run").await?;
+    connectors::say_left_out(app, &source, operation.as_ref()).await;
     let harness = app.engine.harness_settings();
     let workflow = if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
         && harness.cross_chat
@@ -8205,6 +8210,7 @@ impl Runner {
             native_wake_processes: Default::default(),
             model_catalog: Default::default(),
             title_tries: Default::default(),
+            left_out_told: Default::default(),
             provider_keys: Default::default(),
             team_streams: Default::default(),
             team_clock_started: AtomicBool::new(false),
