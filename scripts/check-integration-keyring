@@ -28,6 +28,9 @@ run third named_keys::tests::named_keys_are_isolated_and_never_list_values
 run fourth named_keys::tests::provider_keys_and_script_keys_never_see_each_other
 run fifth provider_keys::tests::a_saved_provider_key_reaches_pi_after_a_restart tiller-server
 run sixth provider_keys::tests::a_key_is_saved_listed_by_name_only_and_removed tiller-server
+run seventh provider_keys::tests::a_keyring_locked_while_running_is_shown_and_its_keys_stay_in_use tiller-server
+run eighth provider_keys::tests::a_keyring_already_locked_at_start_is_shown tiller-server
+run ninth named_keys::tests::a_missing_key_and_a_locked_keyring_read_differently
 
 # No keyring at all: the save must fail and leave the earlier key in use.
 mkdir -m 700 "$scratch/none"

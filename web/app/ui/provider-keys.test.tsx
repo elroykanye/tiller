@@ -67,6 +67,21 @@ describe('Other providers', () => {
     expect(screen.getByLabelText('Gemini (Google) API key', { selector: 'input' })).toHaveValue('fixture-key');
   });
 
+  it.each([
+    ['locked while Tiller runs', { keyed: true, available: 4 }],
+    ['already locked when Tiller started', { keyed: false, available: 0 }],
+  ])('says the keyring is locked and what to do: %s', async (_when, over) => {
+    providers = [row('xai', 'xAI', { ...over, locked: true }), row('google', 'Google')];
+    problem = 'Unlock the system keyring and try again.';
+    render(<ProviderKeys />);
+    expect(await names()).toEqual(['Grok (xAI)', 'Gemini (Google)']); // a provider with a saved key stays first
+    const [locked, other] = within(screen.getByRole('list', { name: 'Providers' })).getAllByRole('listitem');
+    expect(locked).toHaveTextContent('Keyring locked. Unlock your system keyring, then open this page again.');
+    expect(locked).not.toHaveTextContent('Key saved');
+    expect(within(locked).getByRole('button', { name: 'Replace Grok (xAI) key' })).toBeInTheDocument();
+    expect(other).not.toHaveTextContent('Keyring locked');
+  });
+
   it('finds a provider by name, and says when saved keys could not be read', async () => {
     problem = 'Unlock the system keyring and try again.';
     const user = userEvent.setup();

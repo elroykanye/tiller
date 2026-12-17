@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, time::Duration};
 
 const DEADLINE: Duration = Duration::from_secs(3);
+/// What to do when the keyring is locked or does not answer.
+pub const UNLOCK: &str = "Unlock the system keyring and try again.";
 
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -98,7 +100,8 @@ impl NamedKeys {
         }
         attrs
     }
-    pub async fn list(&self) -> Result<Vec<String>, String> {
+    /// Every saved name and whether the keyring keeps it locked. A name is an attribute, readable while its key is not.
+    pub async fn saved(&self) -> Result<Vec<(String, bool)>, String> {
         tokio::time::timeout(DEADLINE, async {
             let service = SecretService::connect(EncryptionType::Dh)
                 .await
@@ -107,27 +110,34 @@ impl NamedKeys {
                 .search_items(self.attrs(None))
                 .await
                 .map_err(|_| ())?;
-            if !items.locked.is_empty() {
-                return Err(());
-            }
             let mut names = Vec::new();
-            for item in items.unlocked {
-                let attrs = item.get_attributes().await.map_err(|_| ())?;
-                let name = attrs
-                    .get("name")
-                    .filter(|name| self.valid(name))
-                    .ok_or(())?;
-                names.push(name.clone());
+            for (items, locked) in [(items.unlocked, false), (items.locked, true)] {
+                for item in items {
+                    let attrs = item.get_attributes().await.map_err(|_| ())?;
+                    let name = attrs
+                        .get("name")
+                        .filter(|name| self.valid(name))
+                        .ok_or(())?;
+                    names.push((name.clone(), locked));
+                }
             }
             names.sort();
-            if names.windows(2).any(|rows| rows[0] == rows[1]) {
+            if names.windows(2).any(|rows| rows[0].0 == rows[1].0) {
                 return Err(());
             }
             Ok(names)
         })
         .await
-        .map_err(|_| "Unlock the system keyring and try again.".to_owned())?
-        .map_err(|_| "Unlock the system keyring and try again.".into())
+        .map_err(|_| UNLOCK.to_owned())?
+        .map_err(|()| UNLOCK.into())
+    }
+    /// The saved names, or an error while any of them is locked.
+    pub async fn list(&self) -> Result<Vec<String>, String> {
+        let saved = self.saved().await?;
+        if saved.iter().any(|(_, locked)| *locked) {
+            return Err(UNLOCK.into());
+        }
+        Ok(saved.into_iter().map(|(name, _)| name).collect())
     }
     pub async fn save(&self, name: &str, value: &str) -> Result<(), String> {
         if !self.accepts(name, value) {
@@ -173,32 +183,33 @@ impl NamedKeys {
             Ok(())
         })
         .await
-        .map_err(|_| "Unlock the system keyring and try again.".to_owned())?
-        .map_err(|_| "Unlock the system keyring and try again.".into())
+        .map_err(|_| UNLOCK.to_owned())?
+        .map_err(|()| UNLOCK.into())
     }
     pub async fn load(&self, name: &str) -> Result<String, String> {
         if !self.valid(name) {
             return Err("Invalid key name.".into());
         }
         let bytes = tokio::time::timeout(DEADLINE, async {
+            let silent = |_| "The system keyring did not answer. Unlock it and try again.".to_owned();
             let service = SecretService::connect(EncryptionType::Dh)
                 .await
-                .map_err(|_| ())?;
+                .map_err(silent)?;
             let items = service
                 .search_items(self.attrs(Some(name)))
                 .await
-                .map_err(|_| ())?;
+                .map_err(silent)?;
             if !items.locked.is_empty() {
-                return Err(());
+                return Err("The system keyring is locked. Unlock it and try again.".to_owned());
             }
             match items.unlocked.as_slice() {
-                [item] => item.get_secret().await.map_err(|_| ()),
-                _ => Err(()),
+                [item] => item.get_secret().await.map_err(silent),
+                [] => Err(format!("The key {name} is missing. Save it in Settings, then try again.")),
+                _ => Err(format!("The key {name} is saved more than once. Remove it in Settings, then save it again.")),
             }
         })
         .await
-        .map_err(|_| "The key is missing or the system keyring is locked.".to_owned())?
-        .map_err(|_| "The key is missing or the system keyring is locked.".to_owned())?;
+        .map_err(|_| "The system keyring did not answer. Unlock it and try again.".to_owned())??;
         let value = String::from_utf8(bytes).map_err(|_| "The stored key is invalid.")?;
         if !self.accepts(name, &value) {
             return Err("The stored key is invalid.".into());
@@ -226,8 +237,8 @@ impl NamedKeys {
             Ok(())
         })
         .await
-        .map_err(|_| "Unlock the system keyring and try again.".to_owned())?
-        .map_err(|_| "Unlock the system keyring and try again.".into())
+        .map_err(|_| UNLOCK.to_owned())?
+        .map_err(|()| UNLOCK.into())
     }
 }
 
@@ -294,5 +305,24 @@ mod tests {
         assert_eq!(one.load("JIRA_TOKEN").await.unwrap(), "fixture-value");
         one.delete("JIRA_TOKEN").await.unwrap();
         assert!(one.list().await.unwrap().is_empty());
+    }
+    // Walk of 17 Dec: one sentence covered both, and did not say which key.
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_missing_key_and_a_locked_keyring_read_differently() {
+        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let home = std::path::PathBuf::from(&root).join("profile-words");
+        std::fs::create_dir_all(&home).unwrap();
+        let keys = NamedKeys::new(&home);
+        keys.save("JIRA_TOKEN", "fixture-value").await.unwrap();
+        let missing = keys.load("OTHER_TOKEN").await.unwrap_err();
+        assert!(missing.contains("OTHER_TOKEN") && missing.contains("missing") && !missing.contains("locked"), "{missing}");
+        let locked = std::process::Command::new("gdbus")
+            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
+                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
+            .output().unwrap();
+        assert!(locked.status.success(), "the fixture keyring was not locked");
+        let locked = keys.load("JIRA_TOKEN").await.unwrap_err();
+        assert!(locked.contains("locked") && !locked.contains("missing"), "{locked}");
     }
 }

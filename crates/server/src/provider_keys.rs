@@ -1,7 +1,7 @@
 //! Saved provider API keys: read from the system keyring into the engine, which hands them to each Pi launch.
 use super::*;
 use axum::extract;
-use tiller_integrations::named_keys::NamedKeys;
+use tiller_integrations::named_keys::{NamedKeys, UNLOCK};
 
 /// What still stands between the saved keys and Pi. `None` once every saved key has been handed to the engine.
 pub(super) struct State(Mutex<Option<String>>);
@@ -61,9 +61,39 @@ fn hand_over(app: &App, found: Vec<(String, Result<String, String>)>) -> Result<
     }
 }
 
-/// Every provider Pi knows. `keyed` says a key is saved in Tiller; the key itself is never returned.
+/// The providers whose saved key the keyring keeps locked, asked anew each time. Keys already handed to the engine stay
+/// in use. Recording the problem makes the next call read the keys again, so an unlock needs no restart.
+async fn locked(app: &App) -> Vec<String> {
+    if !app.engine.has_native_runtime() {
+        return vec![];
+    }
+    let mut problem = app.provider_keys.0.lock().await;
+    match NamedKeys::providers(&app.runtime).saved().await {
+        Ok(saved) => {
+            let locked: Vec<String> = saved.into_iter().filter(|(_, locked)| *locked).map(|(name, _)| name).collect();
+            if !locked.is_empty() {
+                *problem = Some(UNLOCK.into());
+            }
+            locked
+        }
+        Err(message) => {
+            *problem = Some(message);
+            vec![]
+        }
+    }
+}
+
+/// Every provider Pi knows. `keyed` says a key is saved and in use, `locked` that a saved key cannot be read now; the key
+/// itself is never returned.
 pub(super) async fn list(extract::State(app): extract::State<Arc<App>>) -> ResultJson {
+    // First the lock, then the read: a keyring unlocked in between is read by this same call.
+    let locked = locked(&app).await;
+    let before = app.engine.keyed_providers();
     let problem = ensure(&app).await;
+    if app.engine.keyed_providers() != before {
+        // The model menu must offer what an unlocked key brings, not the list from before.
+        *app.model_catalog.lock().await = None;
+    }
     let rows = app
         .engine
         .pi_providers()
@@ -74,8 +104,10 @@ pub(super) async fn list(extract::State(app): extract::State<Arc<App>>) -> Resul
         .into_iter()
         .map(|row| {
             let saved = keyed.contains(&row.id);
+            let is_locked = locked.contains(&row.id);
             let mut value = json!(row);
             value["keyed"] = json!(saved);
+            value["locked"] = json!(is_locked);
             value
         })
         .collect();
@@ -357,5 +389,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Locks the throwaway keyring of the isolated rig over its own session bus.
+    fn lock_keyring() {
+        let done = std::process::Command::new("gdbus")
+            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
+                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
+            .output().unwrap();
+        assert!(done.status.success(), "the fixture keyring was not locked");
+    }
+
+    async fn provider(app: &Arc<App>, id: &str) -> (Value, Value) {
+        let Json(board) = list(extract::State(app.clone())).await.unwrap();
+        assert!(!board.to_string().contains("fixture-saved-key"), "the list returned a key");
+        let row = board["providers"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+        (row, board["problem"].clone())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_keyring_locked_while_running_is_shown_and_its_keys_stay_in_use() {
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let runtime = PathBuf::from(root).join("profile-locked-later");
+        fs::create_dir_all(&runtime).unwrap();
+        NamedKeys::providers(&runtime).save("openrouter", "fixture-saved-key").await.unwrap();
+        let runner = Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
+        let (row, problem) = provider(&runner.app, "openrouter").await;
+        assert_eq!((&row["keyed"], &row["locked"], &problem), (&json!(true), &json!(false), &Value::Null), "control: unlocked");
+
+        lock_keyring();
+        let (row, problem) = provider(&runner.app, "openrouter").await;
+        assert_eq!(row["locked"], true);
+        assert!(problem.as_str().is_some_and(|text| text.contains("keyring")));
+        assert_eq!(runner.app.engine.keyed_providers(), ["openrouter"], "a key in memory stays in use");
+        let (other, _) = provider(&runner.app, "groq").await;
+        assert_eq!(other["locked"], false, "a provider without a key is not called locked");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_keyring_already_locked_at_start_is_shown() {
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let runtime = PathBuf::from(root).join("profile-locked-first");
+        fs::create_dir_all(&runtime).unwrap();
+        NamedKeys::providers(&runtime).save("openrouter", "fixture-saved-key").await.unwrap();
+        lock_keyring();
+        let runner = Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
+        runner.start_queued().await;
+        let (row, problem) = provider(&runner.app, "openrouter").await;
+        assert_eq!(row["locked"], true, "Settings must say which provider has a key it cannot read");
+        assert!(problem.as_str().is_some_and(|text| text.contains("keyring")));
+        assert!(runner.app.engine.keyed_providers().is_empty(), "no key was readable, so none may be in use");
     }
 }

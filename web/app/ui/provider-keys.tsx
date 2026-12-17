@@ -1,6 +1,6 @@
 'use client';
 // API keys for the model providers Pi knows besides your subscriptions: GET /api/providers lists them from Pi's own
-// registry ({id,name,acceptsKey,models,available,keyed}); PUT and DELETE /api/providers/{id}/key store or remove a key
+// registry ({id,name,acceptsKey,models,available,keyed,locked}); PUT and DELETE /api/providers/{id}/key store or remove a key
 // in the system keyring (crates/server/src/provider_keys.rs). Write-only: no stored key is ever read back or shown.
 // Pi does not test a key when it is saved, so a saved key is called saved, never working.
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
@@ -11,9 +11,10 @@ import { MODELS_CHANGED, WELL_KNOWN, familiarName } from './run-model';
 import { Actions, Sub, Text } from './settings-parts';
 import { counted } from './words';
 
-export type ProviderRow = { id: string; name: string; acceptsKey: boolean; models: number; available: number; keyed: boolean };
+export type ProviderRow = { id: string; name: string; acceptsKey: boolean; models: number; available: number; keyed: boolean; locked?: boolean };
 
 function state(p: ProviderRow): string {
+  if (p.locked) return 'Keyring locked. Unlock your system keyring, then open this page again.';
   if (p.keyed) return p.available ? `Key saved · ${counted(p.available, 'model')}` : 'Key saved, but Pi offers no models with it. This provider may need more than a key.';
   if (p.available) return `Already set up in Pi · ${counted(p.available, 'model')}`;
   return counted(p.models, 'model');
@@ -43,7 +44,7 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
 
   const query = search.trim().toLowerCase();
   const known = (p: ProviderRow) => WELL_KNOWN.indexOf(p.id);
-  const rank = (p: ProviderRow) => (p.keyed ? 0 : p.available ? 1 : short && known(p) >= 0 ? 2 + known(p) : 99);
+  const rank = (p: ProviderRow) => (p.keyed || p.locked ? 0 : p.available ? 1 : short && known(p) >= 0 ? 2 + known(p) : 99);
   const shown = (rows ?? []).filter((p) => all || rank(p) < 99).filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query))
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   return (
@@ -70,8 +71,8 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
                 </form>
               ) : (
                 <span className="c-provider-form">
-                  <Button variant="default" size="compact-sm" type="button" aria-label={`${p.keyed ? 'Replace' : 'Add'} ${p.name} key`} onClick={() => edit(p.id)}>{p.keyed ? 'Replace' : 'Add key'}</Button>
-                  {p.keyed && <Button variant="default" size="compact-sm" type="button" disabled={busy} aria-label={`Remove ${p.name} key`} onClick={() => void act(() => send('DELETE', path(p.id)))}>Remove</Button>}
+                  <Button variant="default" size="compact-sm" type="button" aria-label={`${p.keyed || p.locked ? 'Replace' : 'Add'} ${p.name} key`} onClick={() => edit(p.id)}>{p.keyed || p.locked ? 'Replace' : 'Add key'}</Button>
+                  {(p.keyed || p.locked) && <Button variant="default" size="compact-sm" type="button" disabled={busy} aria-label={`Remove ${p.name} key`} onClick={() => void act(() => send('DELETE', path(p.id)))}>Remove</Button>}
                 </span>
               )}
             </li>
