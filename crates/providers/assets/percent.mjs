@@ -14,10 +14,14 @@ function unescape(text) {
   return {plain, at};
 }
 
-// The text as written, then decoded once, twice and three times, as far as that changes it.
+// How often escapes inside escapes are followed. Text that still holds escapes after that is treated as a secret.
+const depth = 8;
+const escaped = /%[0-7][0-9a-f]/i;
+
+// The text as written, then decoded again and again, as far as that changes it and the depth allows.
 export function readings(text) {
   const found = [{plain:text, at:null}];
-  while (found.length < 4 && /%[0-9a-f]{2}/i.test(found.at(-1).plain)) {
+  while (found.length <= depth && /%[0-9a-f]{2}/i.test(found.at(-1).plain)) {
     const last = found.at(-1), next = unescape(last.plain);
     if (next.plain === last.plain) break;
     found.push({plain:next.plain, at:last.at ? next.at.map(i => last.at[i]) : next.at});
@@ -25,12 +29,26 @@ export function readings(text) {
   return found;
 }
 
-// Replaces what the pattern finds in any reading. Text that two readings find is replaced once.
-export function hide(text, pattern, mark) {
-  const spans = readings(text).flatMap(({plain, at}) => [...plain.matchAll(pattern)].map(match => {
+// The words that still hold escapes after the last round of decoding, as places in the text. Nothing more can be known
+// about them, so they are hidden whole.
+function undecoded(found) {
+  const {plain, at} = found.at(-1);
+  if (!escaped.test(plain)) return [];
+  return [...plain.matchAll(/\S+/g)].filter(word => escaped.test(word[0]))
+    .map(word => ({start:at ? at[word.index] : word.index, end:at ? at[word.index + word[0].length] : word.index + word[0].length}));
+}
+
+// Whether the text still holds escapes after the last round of decoding.
+export const undecodable = text => undecoded(readings(text)).length > 0;
+
+// Replaces what the pattern finds in any reading, and every word still encoded after the last round. Text that two
+// readings find is replaced once.
+export function hide(text, pattern, mark, rest = '[redacted]') {
+  const found = readings(text);
+  const spans = found.flatMap(({plain, at}) => [...plain.matchAll(pattern)].map(match => {
     const start = match.index, end = start + match[0].length;
     return {start:at ? at[start] : start, end:at ? at[end] : end, mark:mark(match[0])};
-  })).sort((a, b) => a.start - b.start || b.end - a.end);
+  })).concat(undecoded(found).map(span => ({...span, mark:rest}))).sort((a, b) => a.start - b.start || b.end - a.end);
   let shown = '', done = 0;
   for (const {start, end, mark} of spans) {
     if (end <= done) continue;

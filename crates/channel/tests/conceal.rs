@@ -67,3 +67,21 @@ fn ordinary_percent_signs_are_left_alone() {
         assert!(!tiller_channel::private(text));
     }
 }
+
+#[test]
+fn deeply_encoded_secrets_are_found_or_hidden_whole() {
+    let key = "sk-fixture-made-up-0123456789";
+    let layers = |n: usize| (0..n).fold(key.to_owned(), |text, _| escaped(&text));
+    for n in [4, 6] {
+        let text = format!("use {} now", layers(n));
+        assert_eq!(conceal(&text).0, "use [hidden] now", "{n} layers");
+        assert!(conceal(&text).1.contains(&key.to_owned()), "{n} layers");
+        assert!(tiller_channel::private(&text), "{n} layers");
+    }
+    // Past the limit nothing is decoded any more, so whatever could still hold a key is hidden whole.
+    let text = format!("use x{}y now", layers(10));
+    assert_eq!(conceal(&text).0, "use [hidden] now");
+    assert!(tiller_channel::private(&text));
+    // Plain words beside it, and text that only looks encoded, stay.
+    assert_eq!(conceal("100%25 done").0, "100%25 done");
+}

@@ -486,7 +486,7 @@ fn plain_address(value: &str) -> bool {
 }
 
 /// Replaces every saved value, as written, with %XX escapes or in Base64, with its key's name. The longest form wins,
-/// and a replacement is never searched again.
+/// and a replacement is never searched again. A word still encoded after the last round of decoding is hidden too.
 fn redact_keys(text: &str, values: &[(String, String)]) -> String {
     use base64::{Engine, engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}};
     let mut forms: Vec<(String, &str)> = Vec::new();
@@ -504,7 +504,7 @@ fn redact_keys(text: &str, values: &[(String, String)]) -> String {
         let (mut found, mut at) = (Vec::new(), 0);
         while let Some(next) = text[at..].chars().next() {
             let form = forms.iter().find(|(form, _)| text[at..].starts_with(form.as_str()));
-            if let Some((form, name)) = form { found.push((at, at + form.len(), *name)); }
+            if let Some((form, name)) = form { found.push((at, at + form.len(), format!("[redacted:{name}]"))); }
             at += form.map_or(next.len_utf8(), |(form, _)| form.len());
         }
         found
@@ -513,13 +513,15 @@ fn redact_keys(text: &str, values: &[(String, String)]) -> String {
     for (reading, at) in tiller_channel::decoded(text) {
         spans.extend(find(&reading).into_iter().map(|(start, end, name)| (at[start], at[end], name)));
     }
+    // Still encoded after the last round: it could be any key.
+    spans.extend(tiller_channel::undecoded(text).into_iter().map(|span| (span.start, span.end, "[redacted]".to_owned())));
     spans.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let (mut output, mut done) = (String::with_capacity(text.len()), 0);
-    for (start, end, name) in spans {
+    for (start, end, mark) in spans {
         if end <= done { continue; }
         if start >= done {
             output.push_str(&text[done..start]);
-            output.push_str(&format!("[redacted:{name}]"));
+            output.push_str(&mark);
         }
         done = end;
     }
@@ -764,6 +766,11 @@ mod execution_tests {
         for form in [escaped, twice, "tok~~~FAKE%3f/123".into(), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key)] {
             assert_eq!(redact_keys(&format!("é {form} ok 5%"), &values), "é [redacted:TOKEN] ok 5%", "{form}");
         }
+        let layers = |n: usize| (0..n).fold(key.to_owned(), |text, _| text.bytes().map(|b| format!("%{b:02x}")).collect());
+        for n in [4, 6] {
+            assert_eq!(redact_keys(&format!("é {} ok", layers(n)), &values), "é [redacted:TOKEN] ok", "{n}");
+        }
+        assert_eq!(redact_keys(&format!("é {} ok", layers(10)), &values), "é [redacted] ok");
     }
 
     #[tokio::test]

@@ -30,3 +30,17 @@ test('a tool whose name or schema carries an escaped key is refused', () => {
   assert.ok(safeToolDefinition(tool('fine'), secrets), 'control');
   assert.ok(!safeToolDefinition(tool(escaped('made-up-fixture')), secrets));
 });
+
+test('a key encoded many times over is found, or past the limit hidden whole', () => {
+  const key = 'sk-fixture-made-up-0123456789', secrets = [{name:'TOKEN', value:key}];
+  const layers = n => Array.from({length:n}).reduce(text => escaped(text), key);
+  for (const n of [4, 6]) {
+    assert.equal(clean(`é ${layers(n)} then`), 'é [redacted] then', `${n}`);
+    assert.equal(redactKeyValues(`é ${layers(n)} then`, secrets), 'é [redacted:TOKEN] then', `${n}`);
+  }
+  assert.equal(clean(`é x${layers(10)} then`), 'é [redacted] then');
+  assert.equal(redactKeyValues(`é ${layers(10)} then`, secrets), 'é [redacted] then');
+  const tool = text => ({name:'read', description:'d', parameters:{type:'object', properties:{a:{enum:[text]}}}});
+  assert.ok(!safeToolDefinition(tool(layers(10)), secrets));
+  assert.equal(clean('100%25 done'), '100%25 done');
+});

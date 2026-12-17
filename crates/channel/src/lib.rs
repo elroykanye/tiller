@@ -28,9 +28,18 @@ pub const KINDS: &[&str] = &[
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)eyJ[A-Za-z0-9_-]{20,}|bearer\s+[A-Za-z0-9._-]{20,}|(client_secret|api[_-]?key|password|passwd|refresh_token|access_token|secret)[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}|xox[bpa]-|gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|GOCSPX-|ya29\.|1//0[A-Za-z0-9_-]{20,}|-----BEGIN|ATATT3"#).unwrap()
 });
-/// Whether the text holds a credential of a known kind, as written or with %XX escapes.
+/// Whether the text holds a credential of a known kind, as written or with %XX escapes, or holds escapes that are still
+/// there after the last round of decoding.
 pub fn private(text: &str) -> bool {
-    readings(text).any(|text| PRIVATE.is_match(&text))
+    let mut left = false;
+    readings(text).any(|text| {
+        left = escaped(&text);
+        PRIVATE.is_match(&text)
+    }) || left
+}
+/// Whether decoding the text once more would change it.
+fn escaped(text: &str) -> bool {
+    text.as_bytes().windows(3).any(|w| w[0] == b'%' && (b'0'..=b'7').contains(&w[1]) && w[2].is_ascii_hexdigit())
 }
 /// The text with its ASCII %XX escapes decoded once; `at` gets the place where each byte began. Other escapes only get
 /// upper-case digits, so the result stays valid text. None when nothing changes.
@@ -62,9 +71,9 @@ fn unescape(text: &str, mut at: impl FnMut(usize)) -> Option<String> {
     at(bytes.len());
     (plain != bytes).then(|| String::from_utf8(plain).expect("Only ASCII was decoded."))
 }
-/// How often escapes inside escapes are followed.
-const DEPTH: usize = 3;
-/// The text as written, then with its %XX escapes decoded once, twice and three times, as far as that changes it.
+/// How often escapes inside escapes are followed. Text that still holds escapes after that is treated as a secret.
+const DEPTH: usize = 8;
+/// The text as written, then with its %XX escapes decoded again and again, as far as that changes it and DEPTH allows.
 pub fn readings(text: &str) -> impl Iterator<Item = Cow<'_, str>> {
     std::iter::successors(Some(Cow::Borrowed(text)), |text| unescape(text, |_| ()).map(Cow::Owned)).take(DEPTH + 1)
 }
@@ -79,6 +88,27 @@ pub fn decoded(text: &str) -> Vec<(String, Vec<usize>)> {
     }
     found
 }
+/// The words of the text that still hold escapes after the last round of decoding. Nothing more can be known about
+/// them, so they are hidden whole.
+pub fn undecoded(text: &str) -> Vec<Range<usize>> {
+    undecoded_in(&decoded(text))
+}
+fn undecoded_in(layers: &[(String, Vec<usize>)]) -> Vec<Range<usize>> {
+    let Some((last, at)) = layers.last().filter(|(last, _)| escaped(last)) else { return Vec::new() };
+    let mut spans = Vec::new();
+    let mut word = None;
+    for (i, c) in last.char_indices().chain(std::iter::once((last.len(), ' '))) {
+        match (word, c.is_whitespace()) {
+            (None, false) => word = Some(i),
+            (Some(start), true) => {
+                if escaped(&last[start..i]) { spans.push(at[start]..at[i]); }
+                word = None;
+            }
+            _ => (),
+        }
+    }
+    spans
+}
 /// A password or key said in words or inside an address, and any long run of letters mixed with digits.
 static SPOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:\b(?:password|passwort|passwd|passphrase|token|secret|(?:api|access)[ _-]?key)\b["']?\s*(?:is|ist|:|=)\s*["'`]?|://[^/\s:@]+:)(?P<value>[^\s"'`]{4,})|(?P<long>[a-z0-9]{20,}[a-z0-9_+=.~-]*)"#).unwrap()
@@ -87,13 +117,14 @@ static SPOKEN: LazyLock<Regex> = LazyLock::new(|| {
 /// for text that is shown or sent on, where hiding a harmless word costs little. A secret written with %XX escapes is
 /// given back in both forms.
 pub fn conceal(text: &str) -> (String, Vec<String>) {
-    let (mut spans, mut plain) = (secrets(text), Vec::new());
-    for (reading, at) in decoded(text) {
-        for span in secrets(&reading) {
+    let (mut spans, mut plain, layers) = (secrets(text), Vec::new(), decoded(text));
+    for (reading, at) in &layers {
+        for span in secrets(reading) {
             spans.push(at[span.start]..at[span.end]);
             plain.push(reading[span].to_owned());
         }
     }
+    spans.extend(undecoded_in(&layers));
     spans.sort_by_key(|span| (span.start, span.end));
     let (mut shown, mut values, mut at) = (String::new(), Vec::new(), 0);
     for span in spans {

@@ -1,5 +1,5 @@
 import { createConnection } from 'node:net';
-import { hide, readings } from "./percent.mjs";
+import { hide, readings, undecodable } from "./percent.mjs";
 
 // Named references are resolved only in memory. The caller supplies a private key lookup.
 const forbidden = new Set(['PATH', 'HOME', 'SHELL', 'ENV', 'BASH_ENV', 'SHELLOPTS',
@@ -143,7 +143,7 @@ export function redactKeyValues(value, secrets) {
 // change what the tool does, so a definition that carries a key there is refused.
 export function safeToolDefinition(definition, secrets) {
   const found = [...forms(secrets).keys()];
-  const carries = text => readings(text).some(({plain}) => found.some(form => plain.includes(form)));
+  const carries = text => found.length > 0 && undecodable(text) || readings(text).some(({plain}) => found.some(form => plain.includes(form)));
   const seen = new WeakSet();
   const visit = value => {
     if (typeof value === 'string') return !carries(value);

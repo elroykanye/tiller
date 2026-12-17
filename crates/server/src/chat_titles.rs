@@ -210,6 +210,13 @@ mod tests {
             assert!(leaks(&title, &secrets), "{title}");
         }
         assert!(!leaks("Keep an API token private", &secrets));
+        let layers = |n: usize| (0..n).fold(token.to_owned(), |text, _| escaped(&text));
+        for n in [4, 6, 10] {
+            let first = format!("token {} here", layers(n));
+            let (asked, secrets) = unnamed(&chat(&[&first])).unwrap();
+            assert!(!asked.contains("%25") && !secrets.is_empty(), "{n}: {asked}");
+            assert!(leaks(&layers(n), &secrets), "{n}");
+        }
     }
 
     #[test]
