@@ -643,6 +643,7 @@ impl Engine {
             ("mcp-discovery.mjs", include_str!("../assets/mcp-discovery.mjs")),
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
+            ("mcp-left-out.mjs", include_str!("../assets/mcp-left-out.mjs")),
             ("context.ts", include_str!("../assets/context.ts")),
             ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
             (

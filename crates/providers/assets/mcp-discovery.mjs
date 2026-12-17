@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readKeyBundle, resolveKeyRefs, resolvePiValues, resolveVariables, secretVariables } from './mcp-secrets.mjs';
+import { preparationReason } from './mcp-left-out.mjs';
 
 const configValues = async sdk => (await import(new URL('core/resolve-config-value.js', sdk))).resolveConfigValueOrThrow;
 
@@ -82,9 +83,9 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
     ]);
     return {loaded:loadMcpConfig({agentDir:getAgentDir(), cwd, projectTrusted:trusted}), resolveValue, key};
   };
-  const ready = [], unavailable = [];
+  const ready = [], unavailable = [], reasons = new Map();
   for (const server of servers) {
-    if (keyless.includes(server.name)) { unavailable.push(server.name); continue; }
+    if (keyless.includes(server.name)) { unavailable.push(server.name); reasons.set(server.name, 'key'); continue; }
     try {
       let config = server.config;
       if (config.type === 'pi') {
@@ -97,10 +98,10 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
       config = resolveVariables(server.name, await resolveKeyRefs(config, async name => keys[name]), keys);
       useAccount(server.name, config);
       ready.push({...server, config:sandboxStdio(server.name, config, root, config.mounts)});
-    } catch { unavailable.push(server.name); }
+    } catch (error) { unavailable.push(server.name); reasons.set(server.name, preparationReason(error)); }
   }
   for (const name of Object.keys(keys)) delete keys[name];
-  return {servers:ready, secrets, unavailable, keyless};
+  return {servers:ready, secrets, unavailable, keyless, reasons};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

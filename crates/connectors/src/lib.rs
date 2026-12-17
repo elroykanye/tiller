@@ -376,6 +376,14 @@ impl Catalog {
         }
     }
 
+    /// Servers this project may use whose saved setup breaks a rule made since, and the rule. They do not start.
+    pub fn refused(&self, project: &str) -> Vec<(&str, &'static str)> {
+        self.projects.get(project).into_iter().flatten()
+            .filter(|(_, tools)| !tools.is_empty())
+            .filter_map(|(name, _)| Some((name.as_str(), self.servers.get(name)?.validate().err()?)))
+            .collect()
+    }
+
     pub fn session_config(&self, project: &str) -> Vec<Value> {
         self.projects.get(project).into_iter().flatten().filter_map(|(name, tools)| {
             let server = self.servers.get(name)?;

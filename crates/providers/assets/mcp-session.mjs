@@ -4,13 +4,14 @@ import { piMcp, sandboxStdio } from "./mcp.mjs";
 import { guardMcpToolDefinition, guardMcpTransport, isolatedTransport, redactKeyValues, safeToolDefinition, trackOAuthCredentials } from "./mcp-secrets.mjs";
 import { approver } from "./mcp-approval.mjs";
 import { prepareServers } from "./mcp-discovery.mjs";
+import { watchStart, writeLeftOut } from "./mcp-left-out.mjs";
 
 const directory = process.env.TILLER_MCP_OPERATION;
 const { sdk, credentials, root, useAccount } = await piMcp();
 const { createMcpExtension } = await import(sdk.href);
 const { createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
 const { servers: saved, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
-const { servers, secrets: secretValues, unavailable, keyless } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
+const { servers, secrets: secretValues, unavailable, keyless, reasons } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
 export { unavailable };
 const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
 const revocable = new Set(saved.filter(({config}) => config.type === "pi" && config.scope === "project").map(server => server.name));
@@ -24,7 +25,13 @@ export default function configure(pi) {
   const identities = new Map();
   createMcpExtension({
     credentials: trackOAuthCredentials(credentials, secretValues),
-    createTransport: (entry, cwd, auth) => guardMcpTransport(isolatedTransport(createDefaultTransport, entry, cwd, auth), secretValues),
+    createTransport: (entry, cwd, auth) => {
+      const local = !entry.config.url, set = reason => reasons.set(entry.name, reason);
+      set(local ? "not-started" : "not-reached"); // Stands when not even a transport can be made.
+      const raw = isolatedTransport(createDefaultTransport, entry, cwd, auth);
+      const keyed = Object.keys(entry.config.headers ?? {}).some(name => /^authorization$/i.test(name));
+      return watchStart(guardMcpTransport(raw, secretValues), {raw, local, keyed}, set);
+    },
     loadConfig: () => ({ servers, autoEnableCodemode: false, errors: [] }),
     // Provider notifications can echo credentials; do not persist them.
     logPath: "/dev/null",
@@ -40,6 +47,8 @@ export default function configure(pi) {
     if (server && grants.get(server).has(action)) identities.set(definition.name, { server, action });
     else identities.delete(definition.name);
   } });
+  // After Pi's own handler, which waits for the servers: what is still missing now is missing from this turn.
+  pi.on("before_agent_start", () => writeLeftOut(directory, reasons).catch(() => {}));
   let previous = Promise.resolve();
   const approved = new Map();
   pi.on("tool_result", event => {
