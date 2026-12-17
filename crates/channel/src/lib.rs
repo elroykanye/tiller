@@ -29,6 +29,53 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
 pub fn private(text: &str) -> bool {
     PRIVATE.is_match(text)
 }
+/// A password or key said in words or inside an address, and any long run of letters mixed with digits.
+static SPOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:\b(?:password|passwort|passwd|passphrase|token|secret|(?:api|access)[ _-]?key)\b["']?\s*(?:is|ist|:|=)\s*["'`]?|://[^/\s:@]+:)(?P<value>[^\s"'`]{4,})|(?P<long>[a-z0-9]{20,}[a-z0-9_+=.~-]*)"#).unwrap()
+});
+/// The text with every secret it seems to hold replaced by "[hidden]", and the values taken out. Wider than `private`:
+/// for text that is shown or sent on, where hiding a harmless word costs little.
+pub fn conceal(text: &str) -> (String, Vec<String>) {
+    let mut spans = Vec::new();
+    for found in PRIVATE.find_iter(text) {
+        let (mut start, mut end) = (found.start(), found.end());
+        if found.as_str().starts_with("-----") {
+            // A private key runs to its closing line, or to the end when that is missing.
+            end = text[end..].find("-----END").map_or(text.len(), |at| {
+                let close = end + at;
+                text[close..].find('\n').map_or(text.len(), |line| close + line)
+            });
+        } else {
+            // The label stays, the value goes, with the rest of its word.
+            start += found.as_str().rfind([':', '=', '"', ' ']).map_or(0, |at| at + 1);
+            end += text[end..].find(|c: char| c.is_whitespace() || "\"'`,;)}]".contains(c)).unwrap_or(text.len() - end);
+        }
+        spans.push(start..end);
+    }
+    for found in SPOKEN.captures_iter(text) {
+        let digit = |value: &str| value.bytes().any(|b| b.is_ascii_digit());
+        if let Some(value) = found.name("value").filter(|v| digit(v.as_str()) || v.as_str().contains(['@', '#', '$', '%', '&'])) {
+            spans.push(value.start()..value.start() + value.as_str().trim_end_matches([';', ',', '.', ')', ']', '}']).len());
+        } else if let Some(long) = found.name("long").filter(|v| digit(v.as_str()) && v.as_str().bytes().any(|b| b.is_ascii_alphabetic())) {
+            spans.push(long.start()..long.end());
+        }
+    }
+    spans.sort_by_key(|span| (span.start, span.end));
+    let (mut shown, mut values, mut at) = (String::new(), Vec::new(), 0);
+    for span in spans {
+        if span.end <= at { continue; }
+        let start = span.start.max(at);
+        // A span that only continues the one before it is already covered by its mark.
+        if span.start >= at {
+            shown.push_str(&text[at..start]);
+            shown.push_str("[hidden]");
+        }
+        values.push(text[start..span.end].to_owned());
+        at = span.end;
+    }
+    shown.push_str(&text[at..]);
+    (shown, values)
+}
 fn agent(id: &str) -> bool {
     matches!(
         id,

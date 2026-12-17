@@ -1,10 +1,19 @@
 //! Names a chat by its subject. Until a model has named it, a chat carries the start of its first message.
 use super::*;
 
-/// The start of the first message, which stands in until the chat is named.
+/// The start of the first message, which stands in until the chat is named. A key pasted into it is hidden.
 pub(super) fn placeholder(text: &str) -> String {
+    start(&tiller_channel::conceal(text).0)
+}
+
+fn start(text: &str) -> String {
     let text = text.trim_start_matches("/task ").trim();
     text.lines().next().unwrap_or_default().chars().take(46).collect()
+}
+
+/// Whether this title only stands in. Chats saved before keys were hidden carry the plain start.
+fn stands_in(title: &str, first: &str) -> bool {
+    title == start(first) || title == placeholder(first)
 }
 
 /// A run carries its chat's name once the chat has one. A chat with several runs keeps each run's own goal.
@@ -13,25 +22,41 @@ pub(super) fn of_run(data: &Workbench, run: &Run) -> String {
     data.chats
         .iter()
         .find(|chat| only && chat.id == run.chat_id)
-        .filter(|chat| chat.custom_title || (chat.title != "New chat" && chat.title != placeholder(&run.goal)))
-        .map_or_else(|| run.goal.clone(), |chat| chat.title.clone())
+        .filter(|chat| chat.custom_title || (chat.title != "New chat" && !stands_in(&chat.title, &run.goal)))
+        .map_or_else(|| tiller_channel::conceal(&run.goal).0, |chat| chat.title.clone())
 }
 
-/// What the user wrote, for a chat that still has no name. None when it is named, renamed, or not a user's own chat.
-fn unnamed(chat: &Chat) -> Option<String> {
+/// What the user wrote without the secrets in it, and those secrets, for a chat that still has no name.
+/// None when it is named, renamed, or not a user's own chat.
+fn unnamed(chat: &Chat) -> Option<(String, Vec<String>)> {
     let asked: Vec<&str> = chat.messages.iter().filter(|m| m.speaker == "You").map(|m| m.text.as_str()).collect();
     let first = asked.first()?;
     if chat.custom_title
         || chat.agent_kind.is_some()
         || chat.agent_parent.is_some()
         || chat.role != tiller_core::SessionRole::Independent
-        || chat.title != placeholder(first)
+        || !stands_in(&chat.title, first)
     {
         return None;
     }
     let recent = asked.iter().skip(1.max(asked.len().saturating_sub(3)));
-    let part = |text: &&str| text.chars().take(1500).collect::<String>();
-    Some(std::iter::once(first).chain(recent).map(part).collect::<Vec<_>>().join("\n\n"))
+    let (mut parts, mut secrets) = (Vec::new(), Vec::new());
+    for text in std::iter::once(first).chain(recent) {
+        let (text, found) = tiller_channel::conceal(text);
+        parts.push(text.chars().take(1500).collect::<String>());
+        secrets.extend(found);
+    }
+    Some((parts.join("\n\n"), secrets))
+}
+
+/// Whether a title holds a secret, or a piece of one the user wrote.
+fn leaks(title: &str, secrets: &[String]) -> bool {
+    let plain = title.to_lowercase();
+    let words = || plain.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).filter(|word| word.chars().count() >= 8);
+    plain.contains("[hidden")
+        || tiller_channel::private(title)
+        || !tiller_channel::conceal(title).1.is_empty()
+        || secrets.iter().map(|secret| secret.to_lowercase()).any(|secret| plain.contains(&secret) || words().any(|word| secret.contains(word)))
 }
 
 fn question(messages: &str) -> String {
@@ -66,11 +91,11 @@ pub(super) fn name_chat(app: &Arc<App>, id: &str) {
     }
     let (app, id) = (app.clone(), id.to_owned());
     tokio::spawn(async move {
-        let (messages, provider, model) = {
+        let (messages, secrets, provider, model) = {
             let data = app.data.lock().await;
             let Some(chat) = data.chats.iter().find(|chat| chat.id == id) else { return };
-            let Some(messages) = unnamed(chat) else { return };
-            (messages, chat.model.clone(), chat.model_id.clone())
+            let Some((messages, secrets)) = unnamed(chat) else { return };
+            (messages, secrets, chat.model.clone(), chat.model_id.clone())
         };
         {
             let mut tries = app.title_tries.lock().unwrap_or_else(|e| e.into_inner());
@@ -83,6 +108,7 @@ pub(super) fn name_chat(app: &Arc<App>, id: &str) {
         let (folder, session) = (app.runtime.join("fixture"), Uuid::new_v4().to_string());
         if let Ok(reply) = app.engine.ask_once(&provider, model.as_deref(), &folder, &session, &question(&messages)).await
             && let Some(title) = clean(&reply)
+            && !leaks(&title, &secrets)
         {
             apply(&app, &id, title).await;
         }
@@ -134,13 +160,39 @@ mod tests {
     #[test]
     fn only_an_unnamed_chat_of_the_user_is_named() {
         let first = "so when i open the settings page the models list is empty and nothing happens";
-        let asked = unnamed(&chat(&[first, "also the keys"])).unwrap();
+        let (asked, secrets) = unnamed(&chat(&[first, "also the keys"])).unwrap();
+        assert!(secrets.is_empty(), "{secrets:?}");
         assert!(asked.contains(first) && asked.contains("also the keys") && !asked.contains("An answer"), "{asked}");
         let change = |edit: fn(&mut Chat)| { let mut one = chat(&[first]); edit(&mut one); unnamed(&one) };
         assert_eq!(change(|c| c.custom_title = true), None);
         assert_eq!(change(|c| c.title = "Empty models list".into()), None);
         assert_eq!(change(|c| c.role = tiller_core::SessionRole::Lane), None);
         assert_eq!(change(|c| c.agent_kind = Some("reviewer".into())), None);
+    }
+
+    #[test]
+    fn a_pasted_secret_reaches_neither_the_request_nor_the_title() {
+        let token = "sk-tiller-fixture-secret-1234567890";
+        let first = format!("My API token is {token}; keep it private.");
+        assert_eq!(placeholder(&first), "My API token is [hidden]; keep it private.");
+        // A secret across the cut at 1500 characters, and one in a later message.
+        let late = format!("{}{token}", "a ".repeat(745));
+        let (asked, secrets) = unnamed(&chat(&[&first, &late, "the login is ada, password: hunter2!"])).unwrap();
+        assert!(!asked.contains("sk-") && !asked.contains("hunter2") && asked.contains("keep it private"), "{asked}");
+        for title in [token, "Token sk-tiller-fixture-secret", "Fixture-secret-1234567890 setup", "Login with hunter2!", "API token [hidden]", "Key ghp_SyntheticFixtureOnly"] {
+            assert!(leaks(title, &secrets), "{title}");
+        }
+        for title in ["Keep an API token private", "Password and login", "Umsatz im August 2026"] {
+            assert!(!leaks(title, &secrets), "{title}");
+        }
+        // A chat saved before this still counts as unnamed; its run never shows the secret.
+        let mut old = chat(&[&first]);
+        old.title = start(&first);
+        assert!(old.title.contains("sk-") && unnamed(&old).is_some());
+        let mut data = Workbench::default();
+        data.chats.push(old);
+        data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: first.clone(), ..Run::default() });
+        assert!(!of_run(&data, &data.runs[0]).contains("sk-"));
     }
 
     #[test]
