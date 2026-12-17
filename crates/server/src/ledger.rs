@@ -168,7 +168,7 @@ pub(super) async fn page(State(app): State<Arc<App>>, Query(page): Query<Page>) 
                 .as_ref()
                 .is_none_or(|id| c.project_id.as_ref() == Some(id))
         })
-        .map(|c| (c.id.clone(), c.title.clone()))
+        .map(|c| (c.id.clone(), super::chat_titles::shown(&c.title)))
         .collect::<BTreeMap<_, _>>();
     let projects = data
         .projects

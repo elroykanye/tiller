@@ -6,6 +6,12 @@ pub(super) fn placeholder(text: &str) -> String {
     start(&tiller_channel::conceal(text).0)
 }
 
+/// A title or run goal as it may leave this chat: for a phone, another chat or a model. Chats and runs saved before keys
+/// were hidden can still carry one; stored data is left as it is.
+pub(super) fn shown(text: &str) -> String {
+    tiller_channel::conceal(text).0
+}
+
 fn start(text: &str) -> String {
     let text = text.trim_start_matches("/task ").trim();
     text.lines().next().unwrap_or_default().chars().take(46).collect()

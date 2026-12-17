@@ -342,7 +342,7 @@ async fn chats(State(weak): State<WeakApp>, h: HeaderMap) -> ResultJson {
     let app = authorized(weak, &h).await?;
     let data = app.data.lock().await;
     Ok(Json(
-        json!({"chats":data.chats.iter().filter(|c|!c.archived).map(|c|json!({"id":c.id,"title":c.title,"provider":c.model,"busy":c.busy})).collect::<Vec<_>>()}),
+        json!({"chats":data.chats.iter().filter(|c|!c.archived).map(|c|json!({"id":c.id,"title":chat_titles::shown(&c.title),"provider":c.model,"busy":c.busy})).collect::<Vec<_>>()}),
     ))
 }
 async fn transcript(
@@ -358,7 +358,7 @@ async fn transcript(
         .find(|c| c.id == id && !c.archived)
         .ok_or_else(denied)?;
     Ok(Json(
-        json!({"title":c.title,"busy":c.busy,"messages":c.messages.iter().skip(c.messages.len().saturating_sub(60)).map(|m|json!({"speaker":m.speaker,"text":if tiller_channel::private(&m.text){"[private message]"}else{&m.text}})).collect::<Vec<_>>()}),
+        json!({"title":chat_titles::shown(&c.title),"busy":c.busy,"messages":c.messages.iter().skip(c.messages.len().saturating_sub(60)).map(|m|json!({"speaker":m.speaker,"text":if tiller_channel::private(&m.text){"[private message]"}else{&m.text}})).collect::<Vec<_>>()}),
     ))
 }
 #[derive(Deserialize)]
@@ -547,7 +547,7 @@ async fn sessions(State(weak): State<WeakApp>, h: HeaderMap) -> ResultJson {
     let app = authorized(weak, &h).await?;
     let data = app.data.lock().await;
     let registry = app.engine.native_registry();
-    let mut result = json!({"sessions":data.chats.iter().filter(|chat|!chat.archived && registry.get(&chat.id).is_ok()).map(|chat|json!({"id":chat.id,"title":chat.title,"role":chat.role,"projectId":chat.project_id,"busy":chat.busy})).collect::<Vec<_>>()});
+    let mut result = json!({"sessions":data.chats.iter().filter(|chat|!chat.archived && registry.get(&chat.id).is_ok()).map(|chat|json!({"id":chat.id,"title":chat_titles::shown(&chat.title),"role":chat.role,"projectId":chat.project_id,"busy":chat.busy})).collect::<Vec<_>>()});
     redacted(&mut result);
     Ok(Json(result))
 }
@@ -731,6 +731,34 @@ async fn edit_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn phone_never_shows_a_key_kept_in_an_old_title() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let registry = app.engine.native_registry();
+        let session = registry.create(root.path()).unwrap();
+        // A title saved before keys were hidden: the plain start of the first message.
+        let mut chat = new_chat(session.id.clone(), None);
+        chat.title = "Deploy with 0123456789abcdef0123456789abcdefFixture today".into();
+        app.data.lock().await.chats.push(chat);
+        let worker = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        *app.remote.lock().await = Some(Remote { addr: "100.64.0.1:88".into(), login_url: None, status: "ready".into(), run_id: None,
+            failure: None, code: None, expires: 0, key: Some("fixture-key".into()), worker });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "100.64.0.1:88".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://100.64.0.1:88".parse().unwrap());
+        headers.insert("x-tiller-phone", "fixture-key".parse().unwrap());
+        let weak = || Arc::downgrade(&app);
+        let Json(list) = chats(State(weak()), headers.clone()).await.unwrap();
+        let Json(one) = transcript(State(weak()), Path(session.id.clone()), headers.clone()).await.unwrap();
+        let Json(all) = sessions(State(weak()), headers).await.unwrap();
+        for (shown, title) in [(&list, &list["chats"][0]["title"]), (&one, &one["title"]), (&all, &all["sessions"][0]["title"])] {
+            assert_eq!(title, "Deploy with [hidden] today", "{shown}");
+            assert!(!shown.to_string().contains("0123456789abcdef"), "{shown}");
+        }
+        assert!(app.data.lock().await.chats[0].title.contains("0123456789abcdef"), "the stored title is left as it is");
+    }
     #[tokio::test]
     async fn embedded_phone_transport_uses_private_socket_and_stops_cleanly() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

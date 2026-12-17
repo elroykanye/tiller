@@ -1166,7 +1166,7 @@ async fn attach_chat_project(
         .bind_project(&fork, &input.project_id)
         .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     let mut child = new_chat(fork.clone(), Some(input.project_id.clone()));
-    child.title = source.title.clone();
+    child.title = chat_titles::shown(&source.title);
     child.custom_title = source.custom_title;
     child.model = source.model.clone();
     child.model_id = source.model_id.clone();
@@ -1973,7 +1973,7 @@ async fn message_action(
                 id: id.clone(),
                 title: format!(
                     "Branch · {}",
-                    source.title.chars().take(88).collect::<String>()
+                    chat_titles::shown(&source.title).chars().take(88).collect::<String>()
                 ),
                 model: message.speaker.clone(),
                 busy: false,

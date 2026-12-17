@@ -2113,7 +2113,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         }
         "list_agents" => {
             let data=app.data.lock().await;
-            let names=data.chats.iter().map(|c|(c.id.clone(),c.title.clone())).collect();
+            let names=data.chats.iter().map(|c|(c.id.clone(),chat_titles::shown(&c.title))).collect();
             let decisions=decisions::pending_for_ledger(app,&names).map_err(|e|e.to_string())?;
             let rows=data.chats.iter().filter(|chat|!chat.archived &&
                 (chat.project_id.as_ref()==Some(&project)||registry.worktree_peers(source,&chat.id)) &&
@@ -2125,7 +2125,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                         || !native_sessions::pending(&registry,&chat.id).ok()?.is_empty()
                         || !native_sessions::held_messages(&registry,&chat.id).ok()?.is_empty();
                     let activity=native_sessions::lane_activity(&registry,&chat.id,owner.as_ref(),chat.busy,waiting).ok()?;
-                    Some(json!({"activity":activity,"id":chat.id,"name":chat.title,"role":chat.role,"kind":chat.agent_kind,
+                    Some(json!({"activity":activity,"id":chat.id,"name":chat_titles::shown(&chat.title),"role":chat.role,"kind":chat.agent_kind,
                         "usage":registry.usage(&chat.id).ok().flatten(),"parent":chat.agent_parent,"cwd":meta.cwd,"created_at_ms":chat.created_at_ms,
                         "model":owner.as_ref().and_then(|o|o["model"].as_str()).unwrap_or(&chat.model),"owner":owner}))
                 }).collect::<Vec<_>>();

@@ -1067,7 +1067,7 @@ pub(super) fn lane_activity(
 pub(super) async fn overview(State(app): State<Arc<App>>) -> ResultJson {
     let (chats, projects) = {
         let data = app.data.lock().await;
-        (data.chats.iter().map(|c| (c.id.clone(), json!({"id":c.id,"title":c.title,"role":c.role,"model":c.model,"archived":c.archived,"busy":c.busy,"project_id":c.project_id}))).collect::<Vec<_>>(),data.projects.iter().filter(|p|!p.archived).map(|p|p.id.clone()).collect::<Vec<_>>())
+        (data.chats.iter().map(|c| (c.id.clone(), json!({"id":c.id,"title":chat_titles::shown(&c.title),"role":c.role,"model":c.model,"archived":c.archived,"busy":c.busy,"project_id":c.project_id}))).collect::<Vec<_>>(),data.projects.iter().filter(|p|!p.archived).map(|p|p.id.clone()).collect::<Vec<_>>())
     };
     let registry = Registry::at(&app.runtime);
     let rows = tokio::task::spawn_blocking(move || -> io::Result<Vec<Value>> {
@@ -1513,5 +1513,24 @@ mod manager_defect_tests {
         let entry = json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}});
         let row = session_entry_row(&entry, &std::collections::HashMap::new()).unwrap();
         assert_eq!(row["at"], "2026-12-07T23:14:00Z");
+    }
+}
+
+#[cfg(test)]
+mod shown_title_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_command_center_never_shows_a_key_kept_in_an_old_title() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let session = app.engine.native_registry().create(root.path()).unwrap();
+        let mut chat = new_chat(session.id.clone(), None);
+        chat.title = "Deploy with 0123456789abcdef0123456789abcdefFixture today".into();
+        app.data.lock().await.chats.push(chat);
+        let Json(board) = overview(State(app.clone())).await.unwrap();
+        assert!(!board.to_string().contains("0123456789abcdef"), "{board}");
+        assert!(board.to_string().contains("Deploy with [hidden] today"), "{board}");
     }
 }
