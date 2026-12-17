@@ -1,7 +1,7 @@
 'use client';
 // Variables typed for one added local server (decided 16 Dec). A secret goes to the system keyring and comes back as null:
 // the card shows its name only. One marked not secret is saved and shown as plain text.
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button } from '@mantine/core';
 import { Actions, Danger, Field, Text, Toggle } from './settings-parts';
 
@@ -23,6 +23,23 @@ export function variableProblem(name: string): string | null {
 /** Names under which programs usually look for a model provider's key. */
 const PROVIDER_KEY = /^(OPENAI|ANTHROPIC|DEEPSEEK|ZAI|MOONSHOT|KIMI|GEMINI|GOOGLE|XAI|OPENROUTER|GROQ|MISTRAL|CEREBRAS|TOGETHER|FIREWORKS)_API_KEY$/;
 
+/** One variable as it is typed: its name, its value, whether it is secret, and what the name means. `children` is the row's own button. */
+function VariableFields({ label, row, problem, change, children }: {
+  label: string; row: Variable; problem: string | null; change: (next: Partial<Variable>) => void; children?: ReactNode;
+}) {
+  return <>
+    <div className="c-variable-row">
+      <Text label={`${label} name`} value={row.name} onChange={(name) => change({ name: name.trim() })} placeholder="API_TOKEN" autoFocus />
+      <Text label={`${label} value`} type={row.secret ? 'password' : 'text'} value={row.value} onChange={(value) => change({ value })} placeholder="Value" />
+      <span className="c-variable-secret"><Toggle label={`${label} is secret`} checked={row.secret} onChange={(secret) => change({ secret })} /> Secret</span>
+      {children}
+    </div>
+    {problem && <p className="c-meta" role="alert">{problem}</p>}
+    {!row.secret && <p className="c-meta">Stored and shown as plain text.</p>}
+    {PROVIDER_KEY.test(row.name) && <p className="c-meta">This server gets its own copy. Tiller’s provider key is not used.</p>}
+  </>;
+}
+
 const rowProblem = (rows: Variable[], i: number) => !rows[i].name ? null
   : variableProblem(rows[i].name) ?? (rows.slice(0, i).some((row) => row.name === rows[i].name) ? 'This name is already above.' : null);
 export const variablesReady = (rows: Variable[]) => rows.every((row, i) => row.name && row.value && !rowProblem(rows, i));
@@ -33,15 +50,9 @@ export function VariableRows({ rows, onChange }: { rows: Variable[]; onChange: (
     {rows.map((row, i) => {
       const n = i + 1, problem = rowProblem(rows, i);
       return <div key={i} role="group" aria-label={`Variable ${n}`}>
-        <div className="c-variable-row">
-          <Text label={`Variable ${n} name`} value={row.name} onChange={(name) => change(i, { name: name.trim() })} placeholder="API_TOKEN" autoFocus />
-          <Text label={`Variable ${n} value`} type={row.secret ? 'password' : 'text'} value={row.value} onChange={(value) => change(i, { value })} placeholder="Value" />
-          <span className="c-variable-secret"><Toggle label={`Variable ${n} is secret`} checked={row.secret} onChange={(secret) => change(i, { secret })} /> Secret</span>
+        <VariableFields label={`Variable ${n}`} row={row} problem={problem} change={(next) => change(i, next)}>
           <Button variant="default" size="compact-sm" type="button" aria-label={`Remove variable ${n}`} onClick={() => onChange(rows.filter((_, at) => at !== i))}>Remove</Button>
-        </div>
-        {problem && <p className="c-meta" role="alert">{problem}</p>}
-        {!row.secret && <p className="c-meta">Stored and shown as plain text.</p>}
-        {PROVIDER_KEY.test(row.name) && <p className="c-meta">This server gets its own copy. Tiller’s provider key is not used.</p>}
+        </VariableFields>
       </div>;
     })}
     <Actions><Button variant="default" type="button" disabled={rows.length >= 32} onClick={() => onChange([...rows, { name: '', value: '', secret: true }])}>Add variable</Button></Actions>
@@ -54,7 +65,7 @@ export function SavedVariables({ server, variables, busy, act }: {
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [value, setValue] = useState('');
-  // Asked in place: a removed variable cannot be added back to this server, and the next row moves up under the pointer.
+  // Asked in place: a removed secret is gone, and the next row moves up under the pointer.
   const [removing, setRemoving] = useState<string | null>(null);
   const edit = (name: string | null) => { setEditing(name); setRemoving(null); setValue(''); };
   return <ul className="c-conn-list" aria-label={`Variables of ${server}`}>
@@ -65,7 +76,7 @@ export function SavedVariables({ server, variables, busy, act }: {
         <Button variant="filled" size="compact-sm" type="submit" aria-label={`Save ${name}`} disabled={busy || !value}>Save</Button>
         <Button variant="default" size="compact-sm" type="button" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
       </form> : removing === name ? <span className="c-provider-form" role="group" aria-label={`Remove ${name}?`}>
-        <span className="c-meta">Remove {name}? To add it back, add the server again.</span>
+        <span className="c-meta">Remove {name}?</span>
         <Danger disabled={busy} onClick={() => void act({ action: 'remove_variable', variable: name }).then((removed) => { if (removed) setRemoving(null); })}>Remove {name}</Danger>
         <Button variant="default" size="compact-sm" type="button" disabled={busy} autoFocus onClick={() => setRemoving(null)}>Cancel</Button>
       </span> : <span className="c-provider-form">
@@ -74,4 +85,21 @@ export function SavedVariables({ server, variables, busy, act }: {
       </span>}
     </li>)}
   </ul>;
+}
+
+/** Adds one variable to a server that is already there. What was typed stays when it is refused. */
+export function NewVariable({ server, taken, busy, act, close }: {
+  server: string; taken: string[]; busy: boolean; act: (body: object) => Promise<boolean>; close: () => void;
+}) {
+  const [row, setRow] = useState<Variable>({ name: '', value: '', secret: true });
+  const problem = !row.name ? null : variableProblem(row.name) ?? (taken.includes(row.name) ? 'This server already has this variable.' : null);
+  const ready = !!row.name && !!row.value && !problem && !busy;
+  return <form role="group" aria-label={`New variable for ${server}`} onSubmit={(e) => {
+    e.preventDefault();
+    if (ready) void act({ action: 'add_variable', variable: row.name, value: row.value, secret: row.secret }).then((saved) => { if (saved) close(); });
+  }}>
+    <VariableFields label="New variable" row={row} problem={problem} change={(next) => setRow((old) => ({ ...old, ...next }))} />
+    <Actions><Button variant="filled" type="submit" disabled={!ready}>Save variable</Button>
+      <Button variant="default" type="button" disabled={busy} onClick={close}>Cancel</Button></Actions>
+  </form>;
 }

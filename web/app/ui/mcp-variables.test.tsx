@@ -109,3 +109,30 @@ it('replaces and removes a variable on the card, and shows why a server does not
   fireEvent.click(within(within(card).getByRole('group', { name: 'Remove TOKEN?' })).getByRole('button', { name: 'Remove TOKEN' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/images', { action: 'remove_variable', variable: 'TOKEN' }));
 });
+
+it('adds a variable to a server that is already there, and keeps what was typed when it is refused', async () => {
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: { TOKEN: null } }, bare: { name: 'bare', type: 'stdio', command: 'x' }, far: { name: 'far', type: 'http' } };
+  render(<McpSettings />);
+  const card = await screen.findByRole('region', { name: 'images' });
+  expect(screen.getByRole('button', { name: 'Add variable to bare' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Add variable to far' })).toBeNull();
+  fireEvent.click(within(card).getByRole('button', { name: 'Add variable to images' }));
+  const save = () => within(card).getByRole('button', { name: 'Save variable' });
+  expect(save()).toBeDisabled();
+  type('New variable value', 'fixture-later');
+  expect(screen.getByLabelText('New variable value', { selector: 'input' })).toHaveAttribute('type', 'password');
+  type('New variable name', 'TOKEN'); expect(within(card).getByText('This server already has this variable.')).toBeInTheDocument(); expect(save()).toBeDisabled();
+  type('New variable name', 'LD_PRELOAD'); expect(within(card).getByText('This name changes how programs load.')).toBeInTheDocument(); expect(save()).toBeDisabled();
+  type('New variable name', 'LATER');
+  refuse = 'Unlock the system keyring and try again.';
+  fireEvent.click(save());
+  expect(await within(card).findByText(refuse)).toBeInTheDocument();
+  expect(screen.getByLabelText('New variable value', { selector: 'input' })).toHaveValue('fixture-later');
+  refuse = null;
+  await waitFor(() => expect(save()).toBeEnabled());
+  fireEvent.click(save());
+  await waitFor(() => expect(within(card).queryByRole('group', { name: 'New variable for images' })).toBeNull());
+  expect(request).toHaveBeenLastCalledWith('connectors');
+  expect(request).toHaveBeenCalledWith('connectors/server/images', { action: 'add_variable', variable: 'LATER', value: 'fixture-later', secret: true });
+  expect(document.body.innerHTML).not.toContain('fixture-later');
+});

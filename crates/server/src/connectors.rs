@@ -453,6 +453,7 @@ pub enum Action {
     Remove,
     Tools { project: String, tools: Vec<String> },
     SetVariable { variable: String, value: String, #[serde(default = "secret_by_default")] secret: bool },
+    AddVariable { variable: String, value: String, #[serde(default = "secret_by_default")] secret: bool },
     RemoveVariable { variable: String },
 }
 
@@ -568,6 +569,27 @@ pub async fn action(
             catalog.remove(&name);
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             app.connector_sign_in.lock().await.remove(&name);
+            Ok(Json(json!({})))
+        }
+        Action::AddVariable { variable, value, secret } => {
+            // Judged like a new server's variables, and all of it before the keyring is touched.
+            let bad = |message: &str| error(StatusCode::BAD_REQUEST, message);
+            if !variable_value(&value) { return Err(bad(VARIABLE_VALUE)); }
+            let Transport::Stdio { variables, .. } = &mut server.transport else {
+                return Err(bad("Only a local server takes variables."));
+            };
+            if variables.contains_key(&variable) {
+                return Err(error(StatusCode::CONFLICT, "This server already has a variable with that name."));
+            }
+            variables.insert(variable.clone(), (!secret).then(|| value.clone()));
+            server.validate().map_err(bad)?;
+            catalog.servers.insert(name.clone(), server);
+            let (keys, key) = (NamedKeys::servers(&app.runtime), variable_key(&name, &variable));
+            if secret { keys.save(&key, &value).await.map_err(|message| error(StatusCode::SERVICE_UNAVAILABLE, message))?; }
+            if app.connectors.save(&catalog).is_err() {
+                if secret { let _ = keys.delete(&key).await; }
+                return Err(unavailable());
+            }
             Ok(Json(json!({})))
         }
         Action::SetVariable { .. } | Action::RemoveVariable { .. } => {
@@ -1211,6 +1233,19 @@ mod variable_tests {
         assert!(act(app, "one", json!({"action":"set_variable","variable":"OTHER","value":"x","secret":false})).await.is_err());
         let _ = act(app, "one", json!({"action":"remove_variable","variable":"PORT"})).await.unwrap();
         assert_eq!(servers(app).await["one"]["variables"], Value::Null);
+
+        // Added to a server that is already there, under the rules for a new one.
+        let more = |name: &str, value: &str| json!({"action":"add_variable","variable":name,"value":value,"secret":false});
+        let _ = act(app, "one", more("PORT", "5000")).await.unwrap();
+        assert!(said(act(app, "one", more("PORT", "6000")).await).contains("already has"));
+        assert!(said(act(app, "one", more("LD_PRELOAD", "x")).await).contains("how programs load"));
+        assert!(said(act(app, "one", more("OTHER", "two\nlines")).await).contains("one line"));
+        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"5000"}), "a refused variable changed something");
+        for n in 1..32 { let _ = act(app, "one", more(&format!("V{n}"), "x")).await.unwrap(); }
+        assert!(said(act(app, "one", more("ONE_MORE", "x")).await).contains("up to 32"));
+        let remote = serde_json::from_value(json!({"name":"far","type":"http","url":"https://example.com/mcp","piAccount":true})).unwrap();
+        let _ = add(State(app.clone()), origin_headers(), Json(remote)).await.unwrap();
+        assert!(said(act(app, "far", more("PORT", "1")).await).contains("Only a local server"));
     }
 
     #[tokio::test]
@@ -1250,6 +1285,17 @@ mod variable_tests {
         let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"fixture-replaced","secret":true})).await.unwrap();
         assert_eq!(keys.load("one/TOKEN").await.unwrap(), "fixture-replaced");
         assert_eq!(keys.load("two/TOKEN").await.unwrap(), "fixture-value-two");
+        let Json(answer) = act(app, "one", json!({"action":"add_variable","variable":"LATER","value":"fixture-later"})).await.unwrap();
+        assert!(!answer.to_string().contains("fixture-"), "{answer}");
+        assert_eq!(keys.load("one/LATER").await.unwrap(), "fixture-later");
+        assert!(keys.load("two/LATER").await.is_err(), "another server got it");
+        assert_eq!(servers(app).await["one"]["variables"]["LATER"], Value::Null);
+        assert!(servers(app).await["one"]["variables"].as_object().unwrap().contains_key("LATER"));
+        assert_eq!(files_with(&runtime, "fixture-later"), Vec::<std::path::PathBuf>::new());
+        assert!(act(app, "one", json!({"action":"add_variable","variable":"LATER","value":"fixture-other"})).await.is_err());
+        assert_eq!(keys.load("one/LATER").await.unwrap(), "fixture-later", "a refused add replaced the value");
+        let _ = act(app, "one", json!({"action":"remove_variable","variable":"LATER"})).await.unwrap();
+        assert!(keys.load("one/LATER").await.is_err());
         // Turned into plain text: the keyring no longer holds it.
         let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"plain-now","secret":false})).await.unwrap();
         assert!(keys.load("one/TOKEN").await.is_err());
@@ -1283,6 +1329,7 @@ mod variable_tests {
         assert!(said(try_add(app, "new", secret()).await).contains("keyring"));
         assert!(said(act(app, "kept", json!({"action":"remove"})).await).contains("keyring"));
         assert!(said(act(app, "kept", json!({"action":"remove_variable","variable":"TOKEN"})).await).contains("keyring"));
+        assert!(said(act(app, "kept", json!({"action":"add_variable","variable":"LATER","value":"fixture-later"})).await).contains("keyring"));
         let shown = servers(app).await;
         assert_eq!(shown.as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(shown["kept"]["variables"], json!({"TOKEN":null}));

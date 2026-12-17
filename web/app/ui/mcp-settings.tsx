@@ -8,7 +8,7 @@ import { Button, Checkbox } from '@mantine/core';
 import { Actions, Choice, Danger, Field, LongText, Sub, Text, Toggle } from './settings-parts';
 import { READY_SERVERS, addBody, keptKeys, type ReadyServer } from './mcp-catalog';
 import { KeyField } from './ready-connectors';
-import { SavedVariables, VariableRows, variablesReady, type Variable } from './mcp-variables';
+import { NewVariable, SavedVariables, VariableRows, variablesReady, type Variable } from './mcp-variables';
 
 type Server = { name: string; type: 'http' | 'stdio' | 'pi'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown;
   /** null: a secret, kept in the keyring. */ variables?: Record<string, string | null>; variableProblem?: string };
@@ -57,6 +57,7 @@ export function McpSettings() {
   const [args, setArgs] = useState('');
   const [trusted, setTrusted] = useState(false);
   const [variables, setVariables] = useState<Variable[]>([]);
+  const [adding, setAdding] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [project, setProject] = useState('');
   const [grants, setGrants] = useState<string[]>([]);
@@ -204,8 +205,10 @@ export function McpSettings() {
         <b>{server.name}</b><p className="c-meta">{server.type === 'http' ? server.url : server.type === 'pi' ? 'Set up in Pi' : server.command}</p>
         {server.variables && Object.keys(server.variables).length > 0 && <SavedVariables server={server.name} variables={server.variables} busy={busy !== null} act={(body) => changeVariable(server.name, body)} />}
         {server.variableProblem && <p className="c-meta" role="alert">{server.variableProblem}</p>}
+        {adding === server.name && <NewVariable server={server.name} taken={Object.keys(server.variables ?? {})} busy={busy !== null} act={(body) => changeVariable(server.name, body)} close={() => setAdding(null)} />}
         <Actions>
           <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'inspect')}>Inspect {server.name}</Button>
+          {server.type === 'stdio' && adding !== server.name && <Button variant="default" type="button" aria-label={`Add variable to ${server.name}`} disabled={busy !== null || Object.keys(server.variables ?? {}).length >= 32} onClick={() => setAdding(server.name)}>Add variable</Button>}
           {server.type === 'http' && (signIn?.pending
             ? <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'cancel_login')}>Cancel sign-in</Button>
             : <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'login')}>Sign in</Button>)}
