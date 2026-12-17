@@ -104,12 +104,14 @@ function plainAddress(value) {
   } catch { return false; }
 }
 
-// The written forms a value can come back in: as sent, URL-encoded, or base64.
+// The written forms a value can come back in: as sent, URL-encoded, or Base64, standard and URL-safe, with and without padding.
 function forms(secrets) {
   const found = new Map();
   for (const {name, value} of secrets) {
     if (!value || plainAddress(value)) continue;
-    for (const form of [value, encodeURIComponent(value), Buffer.from(value).toString('base64')]) if (!found.has(form)) found.set(form, name);
+    const standard = Buffer.from(value).toString('base64'), urlSafe = standard.replaceAll('+', '-').replaceAll('/', '_');
+    const written = [standard, urlSafe].flatMap(form => [form, form.replace(/=+$/, '')]);
+    for (const form of [value, encodeURIComponent(value), ...written]) if (!found.has(form)) found.set(form, name);
   }
   return found;
 }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { redactKeyValues, resolveVariables, variableAllowed } from '../crates/providers/assets/mcp-secrets.mjs';
+import { guardMcpToolDefinition, guardMcpTransport, redactKeyValues, resolveVariables, safeToolDefinition, variableAllowed } from '../crates/providers/assets/mcp-secrets.mjs';
 import { prepareServers } from '../crates/providers/assets/mcp-discovery.mjs';
 import { sandboxStdio } from '../crates/providers/assets/mcp.mjs';
 
@@ -67,4 +67,40 @@ test('a server whose secret could not be read is left out, and the others start'
   await rm(base, {recursive:true, force:true});
   assert.deepEqual(unavailable, ['one']);
   assert.deepEqual(servers.map(({name}) => name), ['two', 'three']);
+});
+
+test('a value is hidden in every Base64 spelling, in results, errors, updates and tool definitions', async () => {
+  // "~~~" is fn5+ in standard and fn5- in URL-safe Base64; "~~~~" also ends in padding there.
+  for (const value of ['~~~', '~~~~']) {
+    const secrets = [{name:'API_TOKEN', value}], bytes = Buffer.from(value);
+    const spellings = ['base64', 'base64url'].flatMap(kind => {
+      const bare = bytes.toString(kind).replace(/=+$/, '');
+      return [bare, bare.padEnd(Math.ceil(bare.length / 4) * 4, '=')];
+    });
+    for (const form of new Set([value, encodeURIComponent(value), ...spellings])) {
+      const hidden = text => assert.ok(text.includes('[redacted:API_TOKEN]') && !text.includes(form), `${form}: ${text}`);
+      hidden(JSON.stringify(redactKeyValues({content:[{text:`got ${form}.`}]}, secrets)));
+      const updates = [];
+      const tool = fail => guardMcpToolDefinition({name:'t', async execute(id, params, signal, update) {
+        update({text:`at ${form}`});
+        if (fail) throw new Error(`bad ${form}`);
+        return {text:form};
+      }}, secrets);
+      hidden(JSON.stringify(await tool(false).execute('1', {}, undefined, update => updates.push(update))));
+      hidden(JSON.stringify(updates));
+      await assert.rejects(tool(true).execute('1', {}, undefined, () => {}), error => { hidden(error.message); return true; });
+      assert.equal(safeToolDefinition({name:'t', inputSchema:{enum:[form]}}, secrets), false, form);
+      // As the server's own messages arrive: a progress note, an error, and a description.
+      let deliver; const seen = [];
+      const guarded = guardMcpTransport({onMessage(listener) { deliver = listener; }, async send() {}, onError() {}, onClose() {}}, secrets);
+      guarded.onMessage(message => seen.push(message));
+      deliver({jsonrpc:'2.0', method:'notifications/progress', params:{message:form}});
+      await guarded.send({jsonrpc:'2.0', id:1, method:'tools/call'});
+      deliver({jsonrpc:'2.0', id:1, error:{code:-1, message:form, data:{form}}});
+      await guarded.send({jsonrpc:'2.0', id:2, method:'tools/list'});
+      deliver({jsonrpc:'2.0', id:2, result:{tools:[{name:'t', description:`uses ${form}`, inputSchema:{}}]}});
+      assert.equal(seen.length, 3);
+      for (const message of seen) hidden(JSON.stringify(message));
+    }
+  }
 });
