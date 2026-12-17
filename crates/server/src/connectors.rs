@@ -7,7 +7,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
-use tiller_connectors::{DecisionRecord, Server, Transport};
+use tiller_connectors::{DecisionRecord, Server, Transport, VARIABLE_VALUE, variable_value};
+use tiller_integrations::named_keys::NamedKeys;
 use tiller_providers::McpSession;
 use tokio::sync::oneshot;
 
@@ -113,7 +114,13 @@ pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
         .map(|(name, entry)| (name, &entry.status))
         .collect();
     let slack = slack_registration();
-    let servers: BTreeMap<_, _> = catalog.servers.iter().map(|(name, server)| (name, shown(server))).collect();
+    let mut servers: BTreeMap<_, _> = catalog.servers.iter().map(|(name, server)| (name, shown(server))).collect();
+    if catalog.servers.values().any(|server| !server.secret_variables().is_empty()) {
+        let saved = NamedKeys::servers(&app.runtime).saved().await;
+        for (name, server) in &catalog.servers {
+            if let (Some(problem), Some(row)) = (unread_variable(server, &saved), servers.get_mut(name)) { row["variableProblem"] = json!(problem); }
+        }
+    }
     Ok(Json(
         json!({"servers":servers, "projects":catalog.projects, "sign_in":sign_in,"slack_registration":slack}),
     ))
@@ -148,6 +155,35 @@ fn shown(server: &Server) -> Value {
         }
     }
     value
+}
+
+fn variable_key(server: &str, variable: &str) -> String { format!("{server}/{variable}") }
+
+/// Why a server cannot start: names the secret variable the keyring does not give. Such a server is left out of chats.
+fn unread_variable(server: &Server, saved: &Result<Vec<(String, bool)>, String>) -> Option<String> {
+    server.secret_variables().into_iter().find_map(|name| {
+        let key = variable_key(&server.name, name);
+        match saved.as_ref().map(|rows| rows.iter().find(|(saved, _)| *saved == key)) {
+            Ok(Some((_, false))) => None,
+            Ok(None) => Some(format!("The value of {name} is missing, so this server does not start. Replace it below.")),
+            _ => Some(format!("{name} cannot be read while the system keyring is locked, so this server does not start. Unlock it and try again.")),
+        }
+    })
+}
+
+/// Deletes a server's secrets, all or none when the keyring is locked.
+async fn forget_variables(app: &App, server: &Server) -> Result<(), (StatusCode, Json<Value>)> {
+    let names = server.secret_variables();
+    if names.is_empty() { return Ok(()); }
+    let keys = NamedKeys::servers(&app.runtime);
+    let refused = |message| error(StatusCode::SERVICE_UNAVAILABLE, message);
+    let saved = keys.saved().await.map_err(refused)?;
+    let wanted: Vec<String> = names.into_iter().map(|name| variable_key(&server.name, name)).collect();
+    if saved.iter().any(|(name, locked)| *locked && wanted.contains(name)) {
+        return Err(refused(tiller_integrations::named_keys::UNLOCK.into()));
+    }
+    for name in wanted { keys.delete(&name).await.map_err(refused)?; }
+    Ok(())
 }
 
 fn adoption_candidate(discovery: &Value, project: &str, name: &str) -> Result<Server, &'static str> {
@@ -230,8 +266,21 @@ pub async fn pi_adopt(State(app): State<Arc<App>>, headers: HeaderMap, Json(inpu
 pub struct AddServer {
     #[serde(default)]
     trusted: bool,
+    /// Variables for this server, with their values. `server.variables` is what is saved: never sent by the app.
+    #[serde(default)]
+    values: Vec<VariableInput>,
     #[serde(flatten)]
     server: Server,
+}
+
+fn secret_by_default() -> bool { true }
+
+#[derive(Deserialize)]
+pub struct VariableInput {
+    name: String,
+    value: String,
+    #[serde(default = "secret_by_default")]
+    secret: bool,
 }
 
 pub async fn add(
@@ -249,12 +298,37 @@ pub async fn add(
     if matches!(input.server.transport, Transport::Pi { .. }) {
         return Err(error(StatusCode::BAD_REQUEST, "Add a Pi server from the list of Pi servers."));
     }
+    let bad = |message: &str| error(StatusCode::BAD_REQUEST, message);
+    let mut server = input.server;
+    let mut secrets = Vec::new();
+    match &mut server.transport {
+        Transport::Stdio { variables, .. } => {
+            if !variables.is_empty() { return Err(bad("Send each variable with its value.")); }
+            for VariableInput { name, value, secret } in input.values {
+                if !variable_value(&value) { return Err(bad(VARIABLE_VALUE)); }
+                if secret { secrets.push((variable_key(&server.name, &name), value.clone())); }
+                if variables.insert(name.clone(), (!secret).then_some(value)).is_some() {
+                    return Err(bad(&format!("{name} is there twice.")));
+                }
+            }
+        }
+        _ if !input.values.is_empty() => return Err(bad("Only a local server takes variables.")),
+        _ => {}
+    }
     let _lock = app.connector_update.lock().await;
     let mut catalog = app.connectors.load().map_err(|_| unavailable())?;
-    catalog
-        .add(input.server)
-        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    app.connectors.save(&catalog).map_err(|_| unavailable())?;
+    catalog.add(server).map_err(bad)?;
+    // The keyring first: a server is never saved without the values it names.
+    let keys = NamedKeys::servers(&app.runtime);
+    let mut failed = None;
+    for (name, value) in &secrets {
+        if let Err(message) = keys.save(name, value).await { failed = Some(error(StatusCode::SERVICE_UNAVAILABLE, message)); break; }
+    }
+    if failed.is_none() && app.connectors.save(&catalog).is_err() { failed = Some(unavailable()); }
+    if let Some(failed) = failed {
+        for (name, _) in &secrets { let _ = keys.delete(name).await; }
+        return Err(failed);
+    }
     Ok(Json(json!({})))
 }
 
@@ -318,8 +392,13 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
         Some(super::pi_runtime::project_root(app, project).await?)
     } else { None };
     let pi_trusted = pi_root.as_ref().is_some_and(|root| app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow);
+    if !server.secret_variables().is_empty()
+        && let Some(problem) = unread_variable(server, &NamedKeys::servers(&app.runtime).saved().await)
+    {
+        return Err(error(StatusCode::BAD_REQUEST, problem));
+    }
     let transport = serde_json::to_value(&server.transport).map_err(|_| unavailable())?;
-    let broker = broker_for_config(app, operation.path(), &[json!({"config":transport})])
+    let broker = broker_for_config(app, operation.path(), &[json!({"name":server.name, "config":transport})])
         .await.map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let mut command = app.engine.mcp_manage(McpSession {
         home: app.connectors.root(),
@@ -373,6 +452,8 @@ pub enum Action {
     Logout,
     Remove,
     Tools { project: String, tools: Vec<String> },
+    SetVariable { variable: String, value: String, #[serde(default = "secret_by_default")] secret: bool },
+    RemoveVariable { variable: String },
 }
 
 pub async fn action(
@@ -483,9 +564,44 @@ pub async fn action(
                     ));
                 }
             }
+            forget_variables(&app, &server).await?;
             catalog.remove(&name);
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             app.connector_sign_in.lock().await.remove(&name);
+            Ok(Json(json!({})))
+        }
+        Action::SetVariable { .. } | Action::RemoveVariable { .. } => {
+            let (variable, next) = match action {
+                Action::SetVariable { variable, value, secret } => (variable, Some((value, secret))),
+                Action::RemoveVariable { variable } => (variable, None),
+                _ => unreachable!("matched above"),
+            };
+            let Some(Server { transport: Transport::Stdio { variables, .. }, .. }) = catalog.servers.get_mut(&name) else {
+                return Err(error(StatusCode::BAD_REQUEST, "Only a local server takes variables."));
+            };
+            let Some(current) = variables.get(&variable) else {
+                return Err(error(StatusCode::NOT_FOUND, "This server has no variable with that name."));
+            };
+            let was_secret = current.is_none();
+            let keys = NamedKeys::servers(&app.runtime);
+            let key = variable_key(&name, &variable);
+            let refused = |message| error(StatusCode::SERVICE_UNAVAILABLE, message);
+            match next {
+                Some((value, _)) if !variable_value(&value) => return Err(error(StatusCode::BAD_REQUEST, VARIABLE_VALUE)),
+                Some((value, true)) => {
+                    keys.save(&key, &value).await.map_err(refused)?;
+                    variables.insert(variable, None);
+                }
+                Some((value, false)) => {
+                    if was_secret { keys.delete(&key).await.map_err(refused)?; }
+                    variables.insert(variable, Some(value));
+                }
+                None => {
+                    if was_secret { keys.delete(&key).await.map_err(refused)?; }
+                    variables.remove(&variable);
+                }
+            }
+            app.connectors.save(&catalog).map_err(|_| unavailable())?;
             Ok(Json(json!({})))
         }
         Action::Tools { project, mut tools } => {
@@ -746,7 +862,11 @@ pub struct McpOperation {
 
 async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> Result<Option<KeyBroker>, String> {
     let mut names = std::collections::BTreeSet::new();
+    let mut variables = Vec::new();
     for entry in config {
+        if let (Some(server), Some(declared)) = (entry["name"].as_str(), entry["config"]["variables"].as_object()) {
+            variables.extend(declared.iter().filter(|(_, value)| value.is_null()).map(|(name, _)| variable_key(server, name)));
+        }
         if let Some(headers) = entry["config"]["headerKeyRefs"].as_object() {
             for reference in headers.values() {
                 names.insert(reference["key"].as_str().ok_or("Invalid connector key reference.")?.to_owned());
@@ -758,9 +878,14 @@ async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> R
             }
         }
     }
-    if names.is_empty() { return Ok(None); }
-    let keys = tiller_integrations::named_keys::NamedKeys::new(&app.runtime);
+    if names.is_empty() && variables.is_empty() { return Ok(None); }
+    let keys = NamedKeys::new(&app.runtime);
     let mut values = std::collections::BTreeMap::new();
+    let own = NamedKeys::servers(&app.runtime);
+    for name in variables {
+        // One that cannot be read is not handed over: mcp-discovery.mjs then leaves out that server alone.
+        if let Ok(value) = own.load(&name).await { values.insert(name, value); }
+    }
     for name in names {
         let value = keys.load(&name).await
             .map_err(|_| format!("The saved key {name} is missing, or the system keyring is locked."))?;
@@ -1014,5 +1139,155 @@ mod check_cleanup_tests {
         assert!(begin_check(&active, "bitbucket").is_ok(), "another server is not held up");
         drop(first);
         assert!(begin_check(&active, "jira").is_ok(), "free again once the first ended");
+    }
+}
+
+#[cfg(test)]
+mod variable_tests {
+    use super::*;
+    use axum::http::header;
+
+    fn origin_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        headers
+    }
+    fn body(name: &str, values: Value) -> AddServer {
+        serde_json::from_value(json!({"name":name,"type":"stdio","command":"/usr/bin/true","args":[],"trusted":true,"values":values})).unwrap()
+    }
+    async fn try_add(app: &Arc<App>, name: &str, values: Value) -> ResultJson {
+        add(State(app.clone()), origin_headers(), Json(body(name, values))).await
+    }
+    async fn act(app: &Arc<App>, name: &str, action: Value) -> ResultJson {
+        super::action(State(app.clone()), Path(name.into()), origin_headers(), Json(serde_json::from_value(action).unwrap())).await
+    }
+    fn said(result: ResultJson) -> String {
+        let (_, Json(body)) = result.err().expect("the request must be refused");
+        body["error"].as_str().unwrap().to_owned()
+    }
+    async fn servers(app: &Arc<App>) -> Value {
+        let Json(list) = list(State(app.clone())).await.unwrap();
+        list["servers"].clone()
+    }
+    /// Every file below the runtime folder that holds this text.
+    fn files_with(root: &FsPath, text: &str) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() { found.extend(files_with(&path, text)); }
+            else if kind.is_file() && std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes())) { found.push(path); }
+        }
+        found
+    }
+    fn lock_keyring() {
+        let done = std::process::Command::new("gdbus")
+            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
+                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
+            .output().unwrap();
+        assert!(done.status.success(), "the fixture keyring was not locked");
+    }
+    fn isolated(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig")).join(name)
+    }
+
+    #[tokio::test]
+    async fn plain_values_are_shown_and_bad_names_are_refused_with_a_reason() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        assert!(said(try_add(app, "one", json!([{"name":"LD_PRELOAD","value":"x","secret":false}])).await).contains("how programs load"));
+        assert!(said(try_add(app, "one", json!([{"name":"A","value":"x","secret":false},{"name":"A","value":"y","secret":false}])).await).contains("twice"));
+        assert!(said(try_add(app, "one", json!([{"name":"A","value":"two\nlines","secret":false}])).await).contains("one line"));
+        // A declared secret always comes with its value.
+        let mut unfilled = body("one", json!([]));
+        if let Transport::Stdio { variables, .. } = &mut unfilled.server.transport { variables.insert("TOKEN".into(), None); }
+        assert!(add(State(app.clone()), origin_headers(), Json(unfilled)).await.is_err());
+        assert_eq!(servers(app).await, json!({}), "a refused server is not added");
+
+        let _ = try_add(app, "one", json!([{"name":"PORT","value":"3000","secret":false}])).await.unwrap();
+        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"3000"}));
+        let _ = act(app, "one", json!({"action":"set_variable","variable":"PORT","value":"4000","secret":false})).await.unwrap();
+        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"4000"}));
+        assert!(act(app, "one", json!({"action":"set_variable","variable":"OTHER","value":"x","secret":false})).await.is_err());
+        let _ = act(app, "one", json!({"action":"remove_variable","variable":"PORT"})).await.unwrap();
+        assert_eq!(servers(app).await["one"]["variables"], Value::Null);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_secret_variable_is_kept_by_the_keyring_alone_and_per_server() {
+        let runtime = isolated("profile-variables");
+        let runner = super::super::Runner::open(&runtime, "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        NamedKeys::providers(&runtime).save("openai", "fixture-provider-key").await.unwrap();
+        for (server, value) in [("one", "fixture-value-one"), ("two", "fixture-value-two")] {
+            let Json(answer) = try_add(app, server, json!([{"name":"TOKEN","value":value,"secret":true},{"name":"OPENAI_API_KEY","value":"fixture-typed","secret":true}])).await.unwrap();
+            assert!(!answer.to_string().contains("fixture-"), "{answer}");
+        }
+        let shown = servers(app).await;
+        assert_eq!(shown["one"]["variables"], json!({"OPENAI_API_KEY":null,"TOKEN":null}));
+        assert_eq!(shown["one"]["variableProblem"], Value::Null);
+        assert!(!shown.to_string().contains("fixture-"), "{shown}");
+        for value in ["fixture-value-one", "fixture-value-two", "fixture-typed", "fixture-provider-key"] {
+            assert_eq!(files_with(&runtime, value), Vec::<std::path::PathBuf>::new(), "{value} is in a file");
+        }
+        let keys = NamedKeys::servers(&runtime);
+        assert_eq!(keys.load("one/TOKEN").await.unwrap(), "fixture-value-one");
+        assert_eq!(keys.load("two/TOKEN").await.unwrap(), "fixture-value-two");
+        assert_eq!(keys.load("one/OPENAI_API_KEY").await.unwrap(), "fixture-typed", "Tiller's provider key was used");
+        assert!(NamedKeys::new(&runtime).list().await.unwrap().is_empty(), "a script can see a server's variable");
+
+        // What one server's session is handed: its own values and nothing else.
+        let directory = tempfile::tempdir().unwrap();
+        let config = json!(app.connectors.load().unwrap().servers["one"]);
+        let broker = broker_for_config(app, directory.path(), &[json!({"name":"one","config":config})]).await.unwrap().unwrap();
+        let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
+        let mut handed = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut client, &mut handed).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&handed).unwrap(), json!({"one/OPENAI_API_KEY":"fixture-typed","one/TOKEN":"fixture-value-one"}));
+
+        let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"fixture-replaced","secret":true})).await.unwrap();
+        assert_eq!(keys.load("one/TOKEN").await.unwrap(), "fixture-replaced");
+        assert_eq!(keys.load("two/TOKEN").await.unwrap(), "fixture-value-two");
+        // Turned into plain text: the keyring no longer holds it.
+        let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"plain-now","secret":false})).await.unwrap();
+        assert!(keys.load("one/TOKEN").await.is_err());
+        assert_eq!(servers(app).await["one"]["variables"]["TOKEN"], "plain-now");
+        let _ = act(app, "two", json!({"action":"remove"})).await.unwrap();
+        assert_eq!(keys.list().await.unwrap(), ["one/OPENAI_API_KEY"], "removing a server deletes its values");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_missing_value_is_named_and_the_server_does_not_start() {
+        let runtime = isolated("profile-variable-missing");
+        let runner = super::super::Runner::open(&runtime, "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let _ = try_add(app, "one", json!([{"name":"TOKEN","value":"fixture-value","secret":true}])).await.unwrap();
+        NamedKeys::servers(&runtime).delete("one/TOKEN").await.unwrap();
+        let problem = servers(app).await["one"]["variableProblem"].as_str().unwrap().to_owned();
+        assert!(problem.contains("TOKEN") && problem.contains("missing"), "{problem}");
+        assert_eq!(said(act(app, "one", json!({"action":"inspect"})).await), problem);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system keyring"]
+    async fn a_locked_keyring_adds_nothing_and_removes_nothing() {
+        let runtime = isolated("profile-variable-locked");
+        let runner = super::super::Runner::open(&runtime, "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let secret = || json!([{"name":"TOKEN","value":"fixture-value","secret":true}]);
+        let _ = try_add(app, "kept", secret()).await.unwrap();
+        lock_keyring();
+        assert!(said(try_add(app, "new", secret()).await).contains("keyring"));
+        assert!(said(act(app, "kept", json!({"action":"remove"})).await).contains("keyring"));
+        assert!(said(act(app, "kept", json!({"action":"remove_variable","variable":"TOKEN"})).await).contains("keyring"));
+        let shown = servers(app).await;
+        assert_eq!(shown.as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(shown["kept"]["variables"], json!({"TOKEN":null}));
+        let problem = shown["kept"]["variableProblem"].as_str().unwrap();
+        assert!(problem.contains("TOKEN") && problem.contains("locked"), "{problem}");
+        assert_eq!(said(act(app, "kept", json!({"action":"inspect"})).await), problem);
     }
 }

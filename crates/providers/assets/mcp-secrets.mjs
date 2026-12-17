@@ -6,6 +6,32 @@ const forbidden = new Set(['PATH', 'HOME', 'SHELL', 'ENV', 'BASH_ENV', 'SHELLOPT
 const safeKey = key => typeof key === 'string' && /^[A-Z_][A-Z0-9_]{0,63}$/.test(key)
   && !forbidden.has(key) && !/^(LD_|DYLD_|GIT_)/.test(key);
 
+// Names an added server may not be given. The sandbox program receives them too, outside the sandbox. Kept equal to
+// variable_problem in crates/connectors by tests/fixtures/mcp-variable-names.json.
+const refusedVariable = new Set(['GCONV_PATH', 'GLIBC_TUNABLES', 'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'PYTHONHOME',
+  'PYTHONSTARTUP', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'PATH', 'HOME', 'TMPDIR', 'PWD', 'SHELL',
+  'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY', 'CARGO_HOME', 'RUSTUP_HOME']);
+export const variableAllowed = name => typeof name === 'string' && /^[A-Z_][A-Z0-9_]{0,63}$/.test(name) && !name.includes('\n')
+  && !refusedVariable.has(name) && !/^(LD_|DYLD_|TILLER_|WORKBENCH_|PI_|GIT_)/.test(name);
+
+// The saved name of one server's secret. No named key can look like this, so neither can be taken for the other.
+export const variableKey = (server, name) => `${server}/${name}`;
+export const secretVariables = config => Object.keys(config.variables ?? {}).filter(name => config.variables[name] === null);
+
+// Puts the variables typed for this server into its environment, in memory. Every one must be there, or it does not start.
+export function resolveVariables(server, config, keys) {
+  if (!config.variables) return config;
+  const {variables, ...result} = config, env = {...config.env};
+  for (const [name, plain] of Object.entries(variables)) {
+    const value = plain === null ? keys[variableKey(server, name)] : plain;
+    if (!variableAllowed(name) || Object.hasOwn(env, name) || typeof value !== 'string' || !value || /[\0\r\n]/.test(value)) {
+      throw new Error('A variable of this server is missing or not allowed.');
+    }
+    env[name] = literalConfigValue(value);
+  }
+  return {...result, env};
+}
+
 // A secret is {name, value}: the value is never shown, the name is what a reader sees in its place.
 const sensitive = /token|secret|pass|key|auth|cred|sig|cookie|session/i;
 const publicHeader = /^(accept|content-type|user-agent|mcp-protocol-version)$/i;

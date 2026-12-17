@@ -42,6 +42,9 @@ pub enum Transport {
         mounts: Vec<String>,
         #[serde(default, rename = "envKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
         env_key_refs: BTreeMap<String, String>,
+        /// Variables typed for this server alone. None: a secret, kept in the system keyring under this server's name.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        variables: BTreeMap<String, Option<String>>,
     },
     Pi {
         project: String,
@@ -143,6 +146,7 @@ impl Server {
                 args,
                 mounts,
                 env_key_refs,
+                ..
             } if command.trim().is_empty()
                 || command.contains(char::is_control)
                 || command.len() > 512
@@ -161,13 +165,60 @@ impl Server {
             {
                 Err("Enter one executable and its arguments separately.")
             }
-            Transport::Stdio { command, args, .. } => package_pin_problem(command, args).map_or(Ok(()), Err),
+            Transport::Stdio { command, args, env_key_refs, variables, .. } => {
+                if variables.len() > 32 { return Err("A server can have up to 32 variables."); }
+                for (name, value) in variables {
+                    if let Some(problem) = variable_problem(name) { return Err(problem); }
+                    if env_key_refs.contains_key(name) { return Err("This server already gets a variable with this name."); }
+                    if value.as_ref().is_some_and(|value| !variable_value(value)) { return Err(VARIABLE_VALUE); }
+                }
+                package_pin_problem(command, args).map_or(Ok(()), Err)
+            }
+        }
+    }
+
+    /// The variables whose value is in the system keyring.
+    pub fn secret_variables(&self) -> Vec<&str> {
+        match &self.transport {
+            Transport::Stdio { variables, .. } => variables.iter().filter(|(_, value)| value.is_none()).map(|(name, _)| name.as_str()).collect(),
+            _ => Vec::new(),
         }
     }
 
     fn config(&self) -> Value {
         serde_json::to_value(&self.transport).expect("serializable transport")
     }
+}
+
+pub const VARIABLE_VALUE: &str = "Enter the value on one line, under 8 KiB.";
+
+/// Whether a variable can carry this value: not empty, on one line, at most 8 KiB.
+pub fn variable_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 8192 && !value.contains(char::is_control)
+}
+
+/// Why an added server may not be given a variable of this name. The sandbox program itself also receives the
+/// variables, outside the sandbox, so a name that loads code or steers Tiller, Pi or Git is refused.
+/// tests/fixtures/mcp-variable-names.json holds this, mcp-secrets.mjs and the screen to the same answers.
+pub fn variable_problem(name: &str) -> Option<&'static str> {
+    let bytes = name.as_bytes();
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    if bytes.is_empty() || bytes.len() > 64 || bytes[0].is_ascii_digit()
+        || !bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_') {
+        return Some("Use capital letters, numbers and underscores, starting with a letter or underscore, up to 64.");
+    }
+    if starts(&["LD_", "DYLD_"]) || matches!(name, "GCONV_PATH" | "GLIBC_TUNABLES") {
+        return Some("This name changes how programs load.");
+    }
+    if matches!(name, "NODE_OPTIONS" | "NODE_PATH" | "PYTHONPATH" | "PYTHONHOME" | "PYTHONSTARTUP" | "PERL5OPT" | "PERL5LIB" | "RUBYOPT"
+        | "BASH_ENV" | "ENV" | "SHELLOPTS") {
+        return Some("This name makes a program load other code.");
+    }
+    if matches!(name, "PATH" | "HOME" | "TMPDIR" | "PWD" | "SHELL" | "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS" | "DISPLAY" | "WAYLAND_DISPLAY") {
+        return Some("The sandbox sets this name itself.");
+    }
+    (starts(&["TILLER_", "WORKBENCH_", "PI_", "GIT_"]) || matches!(name, "CARGO_HOME" | "RUSTUP_HOME"))
+        .then_some("Tiller, Pi or Git uses this name.")
 }
 
 /// Whether Tiller refuses to run this local command. Servers adopted from Pi follow the same rule as saved ones.
@@ -748,6 +799,7 @@ mod tests {
                 args: args.iter().map(|arg| (*arg).into()).collect(),
                 mounts: vec![],
                 env_key_refs: BTreeMap::new(),
+                variables: BTreeMap::new(),
             },
         }
     }
@@ -867,6 +919,7 @@ mod tests {
                     args: vec![],
                     mounts: vec![],
                     env_key_refs: BTreeMap::new(),
+                variables: BTreeMap::new(),
                 },
             })
             .unwrap();

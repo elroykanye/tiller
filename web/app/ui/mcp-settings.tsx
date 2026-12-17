@@ -8,8 +8,10 @@ import { Button, Checkbox } from '@mantine/core';
 import { Actions, Choice, Danger, Field, LongText, Sub, Text, Toggle } from './settings-parts';
 import { READY_SERVERS, addBody, keptKeys, type ReadyServer } from './mcp-catalog';
 import { KeyField } from './ready-connectors';
+import { SavedVariables, VariableRows, variablesReady, type Variable } from './mcp-variables';
 
-type Server = { name: string; type: 'http' | 'stdio' | 'pi'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown };
+type Server = { name: string; type: 'http' | 'stdio' | 'pi'; url?: string; command?: string; headerKeyRefs?: unknown; envKeyRefs?: unknown;
+  /** null: a secret, kept in the keyring. */ variables?: Record<string, string | null>; variableProblem?: string };
 /** A server already set up in Pi (GET /api/connectors/pi). The engine sends labels only: never an address, arguments or environment. */
 type PiServer = { name: string; transport: string; host?: string | null; executable?: string | null; enabled?: boolean; adopted: boolean; changed?: boolean };
 export function piLabel(server: PiServer): string {
@@ -54,6 +56,7 @@ export function McpSettings() {
   const [command, setCommand] = useState('');
   const [args, setArgs] = useState('');
   const [trusted, setTrusted] = useState(false);
+  const [variables, setVariables] = useState<Variable[]>([]);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [project, setProject] = useState('');
   const [grants, setGrants] = useState<string[]>([]);
@@ -113,13 +116,18 @@ export function McpSettings() {
   const add = async () => {
     setBusy('new'); setProblem(null);
     try {
-      const server = kind === 'http' ? { name, type: 'http', url, piAccount: true } : { name, type: 'stdio', command, args: args.split('\n').filter(Boolean), trusted };
+      const server = kind === 'http' ? { name, type: 'http', url, piAccount: true } : { name, type: 'stdio', command, args: args.split('\n').filter(Boolean), trusted, ...(variables.length ? { values: variables } : {}) };
       await request('connectors', server);
-      setName(''); setUrl(''); setCommand(''); setArgs(''); setTrusted(false);
+      setName(''); setUrl(''); setCommand(''); setArgs(''); setTrusted(false); setVariables([]);
       await read();
     }
     catch (e) { failed('new')(e); }
     finally { setBusy(null); }
+  };
+  const changeVariable = async (server: string, body: object) => {
+    setBusy(server); setProblem(null);
+    try { await request(`connectors/server/${encodeURIComponent(server)}`, body); await read(); return true; }
+    catch (e) { failed(server)(e); return false; } finally { setBusy(null); }
   };
   const switchOn = async (ready: ReadyServer) => {
     setBusy(ready.name); setProblem(null); setNotice(null);
@@ -194,6 +202,8 @@ export function McpSettings() {
       const signIn = catalog.sign_in?.[server.name];
       return <section key={server.name} aria-label={server.name} className="c-sgroup">
         <b>{server.name}</b><p className="c-meta">{server.type === 'http' ? server.url : server.type === 'pi' ? 'Set up in Pi' : server.command}</p>
+        {server.variables && Object.keys(server.variables).length > 0 && <SavedVariables server={server.name} variables={server.variables} busy={busy !== null} act={(body) => changeVariable(server.name, body)} />}
+        {server.variableProblem && <p className="c-meta" role="alert">{server.variableProblem}</p>}
         <Actions>
           <Button variant="default" type="button" disabled={busy !== null} onClick={() => void action(server.name, 'inspect')}>Inspect {server.name}</Button>
           {server.type === 'http' && (signIn?.pending
@@ -230,9 +240,10 @@ export function McpSettings() {
     {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} onChange={setUrl} /></Field> : <>
       <Field label="Executable"><Text label="Executable" value={command} onChange={setCommand} /></Field>
       <Field label="Arguments" hint="One per line."><LongText label="Arguments, one per line" value={args} onChange={setArgs} /></Field>
-      <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings, and no other variables. If it needs a key or a proxy address, set it up in Pi and turn it on under From Pi."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
+      <VariableRows rows={variables} onChange={setVariables} />
+      <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings and the variables above, and no others."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
     </>}
     {problemAt('new')}
-    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
+    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted || !variablesReady(variables)) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
   </section>;
 }

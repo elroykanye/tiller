@@ -44,6 +44,14 @@ fn valid_provider(id: &str) -> bool {
 enum Kind {
     Script,
     Provider,
+    /// A variable of one MCP server, named "server/NAME".
+    Server,
+}
+
+fn valid_server_variable(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(server, variable)| {
+        !server.is_empty() && server.len() <= 48 && server.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) && valid_name(variable)
+    })
 }
 
 pub struct NamedKeys {
@@ -59,8 +67,13 @@ impl NamedKeys {
     pub fn providers(runtime: &Path) -> Self {
         Self::of(runtime, Kind::Provider)
     }
+    /// Variables typed for one MCP server, named "server/NAME". Scripts and providers never see them.
+    pub fn servers(runtime: &Path) -> Self {
+        Self::of(runtime, Kind::Server)
+    }
     fn valid(&self, name: &str) -> bool {
         match self.kind {
+            Kind::Server => valid_server_variable(name),
             Kind::Script => valid_name(name),
             Kind::Provider => valid_provider(name),
         }
@@ -71,7 +84,7 @@ impl NamedKeys {
             && match self.kind {
                 Kind::Script => value.len() <= 16384 && !value.contains('\0'),
                 // The same limits the engine applies before handing a key to Pi.
-                Kind::Provider => value.len() <= 8192 && !value.chars().any(char::is_control),
+                Kind::Provider | Kind::Server => value.len() <= 8192 && !value.chars().any(char::is_control),
             }
     }
     fn of(runtime: &Path, kind: Kind) -> Self {
@@ -91,6 +104,7 @@ impl NamedKeys {
                 match self.kind {
                     Kind::Script => "script-key-v1",
                     Kind::Provider => "provider-key-v1",
+                    Kind::Server => "mcp-variable-v1",
                 },
             ),
             ("profile", self.profile.as_str()),
@@ -144,6 +158,7 @@ impl NamedKeys {
             return Err(match self.kind {
                 Kind::Script => "Choose a valid key name and a non-empty value under 16 KiB.",
                 Kind::Provider => "Enter the provider key on one line, under 8 KiB.",
+                Kind::Server => "Enter the value on one line, under 8 KiB.",
             }
             .into());
         }
@@ -165,6 +180,7 @@ impl NamedKeys {
                             &match self.kind {
                                 Kind::Script => format!("Tiller script key ({name})"),
                                 Kind::Provider => format!("Tiller provider key ({name})"),
+                                Kind::Server => format!("Tiller MCP server variable ({name})"),
                             },
                             attrs,
                             value.as_bytes(),
@@ -268,6 +284,17 @@ mod tests {
         let scripts = NamedKeys::new(Path::new("/nonexistent"));
         assert!(scripts.accepts("JIRA_TOKEN", "two\nlines") && !scripts.accepts("openai", "value"));
         assert_ne!(providers.attrs(None)["kind"], scripts.attrs(None)["kind"]);
+    }
+    #[test]
+    fn a_server_variable_is_named_by_its_server_and_fits_no_other_kind() {
+        let servers = NamedKeys::servers(Path::new("/nonexistent"));
+        assert!(servers.accepts("my-server/API_TOKEN", "value") && servers.accepts("a/_X", "v"));
+        for name in ["API_TOKEN", "/API_TOKEN", "a/", "a/b/C", "a b/C", "a/LD_PRELOAD", "a/token"] {
+            assert!(!servers.accepts(name, "value"), "{name}");
+        }
+        assert!(!servers.accepts("a/TOKEN", "two\nlines"));
+        assert!(!NamedKeys::new(Path::new("/nonexistent")).valid("a/TOKEN") && !NamedKeys::providers(Path::new("/nonexistent")).valid("a/TOKEN"));
+        assert_eq!(servers.attrs(None)["kind"], "mcp-variable-v1");
     }
     // A script connector must never see a provider key, and the other way round.
     #[tokio::test]

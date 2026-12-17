@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readKeyBundle, resolveKeyRefs, resolvePiValues } from './mcp-secrets.mjs';
+import { readKeyBundle, resolveKeyRefs, resolvePiValues, resolveVariables, secretVariables } from './mcp-secrets.mjs';
 
 const configValues = async sdk => (await import(new URL('core/resolve-config-value.js', sdk))).resolveConfigValueOrThrow;
 
@@ -65,13 +65,15 @@ const take = name => { const value = process.env[name]; delete process.env[name]
 export async function prepareServers({sdk, root, servers, project, useAccount, sandboxStdio}) {
   const cwd = take('TILLER_PI_PROJECT_ROOT'), trusted = take('TILLER_PI_PROJECT_TRUST') === 'allow';
   const socket = take('TILLER_MCP_KEY_SOCKET'), nonce = take('TILLER_MCP_KEY_NONCE');
-  const needsKey = ({config}) => Object.keys(config.headerKeyRefs ?? {}).length || Object.keys(config.envKeyRefs ?? {}).length;
+  const needsKey = ({config}) => Object.keys(config.headerKeyRefs ?? {}).length || Object.keys(config.envKeyRefs ?? {}).length
+    || secretVariables(config).length;
   // Only the running app hands over saved keys. A terminal session gets no handoff at all, so the servers that need one
   // are left out by name there. A handoff that was promised and fails still stops the start.
   const handoff = socket !== undefined || nonce !== undefined;
   const keyless = handoff ? [] : servers.filter(needsKey).map(({name}) => name);
   const keys = handoff && servers.some(needsKey) ? await readKeyBundle(socket, nonce) : {};
-  const secrets = Object.entries(keys).map(([name, value]) => ({name, value}));
+  // A variable of one server is handed over as "server/NAME"; a reader sees only NAME in its place.
+  const secrets = Object.entries(keys).map(([name, value]) => ({name:name.slice(name.indexOf('/') + 1), value}));
   let pi;
   const openPi = async () => {
     if (!cwd) throw new Error('The Pi connector project is unavailable.');
@@ -92,7 +94,7 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
         secrets.push(...resolved.secrets);
         config = resolved.config;
       }
-      config = await resolveKeyRefs(config, async name => keys[name]);
+      config = resolveVariables(server.name, await resolveKeyRefs(config, async name => keys[name]), keys);
       useAccount(server.name, config);
       ready.push({...server, config:sandboxStdio(server.name, config, root, config.mounts)});
     } catch { unavailable.push(server.name); }

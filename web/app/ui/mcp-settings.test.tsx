@@ -29,7 +29,7 @@ it('requires explicit trust before adding a local server', async () => {
   fireEvent.change(screen.getByRole('textbox', { name: 'Arguments, one per line' }), { target: { value: 'serve\n--stdio' } });
   expect(screen.getByRole('button', { name: 'Add server' })).toBeDisabled();
   expect(screen.getByText(/not what a script of yours downloads or starts by itself/)).toBeInTheDocument();
-  expect(screen.getByText(/gets this computer’s language, time zone and certificate settings, and no other variables/)).toBeInTheDocument();
+  expect(screen.getByText(/gets this computer’s language, time zone and certificate settings and the variables above, and no others/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('switch', { name: 'I trust this executable' }));
   fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', { name: 'local', type: 'stdio', command: '/usr/bin/example', args: ['serve', '--stdio'], trusted: true }));

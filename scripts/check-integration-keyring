@@ -31,6 +31,9 @@ run sixth provider_keys::tests::a_key_is_saved_listed_by_name_only_and_removed t
 run seventh provider_keys::tests::a_keyring_locked_while_running_is_shown_and_its_keys_stay_in_use tiller-server
 run eighth provider_keys::tests::a_keyring_already_locked_at_start_is_shown tiller-server
 run ninth named_keys::tests::a_missing_key_and_a_locked_keyring_read_differently
+run tenth connectors::variable_tests::a_secret_variable_is_kept_by_the_keyring_alone_and_per_server tiller-server
+run eleventh connectors::variable_tests::a_missing_value_is_named_and_the_server_does_not_start tiller-server
+run twelfth connectors::variable_tests::a_locked_keyring_adds_nothing_and_removes_nothing tiller-server
 
 # No keyring at all: the save must fail and leave the earlier key in use.
 mkdir -m 700 "$scratch/none"
