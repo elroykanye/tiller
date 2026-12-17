@@ -2,6 +2,7 @@ mod agent_profiles;
 mod artifacts;
 mod background;
 mod chat_context;
+mod chat_titles;
 mod chat_workflow;
 mod checkouts;
 mod cluster;
@@ -118,6 +119,7 @@ struct App {
     native_wake_processes: Mutex<HashSet<String>>,
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
     provider_keys: provider_keys::State,
+    title_tries: SyncMutex<HashMap<String, u8>>,
     team_streams: team_streams::TeamStreams,
     team_clock_started: AtomicBool,
     context_storage: SyncMutex<()>,
@@ -1811,13 +1813,7 @@ async fn create_project_run(
             .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
         chat.model_id = Some(model_id.into());
     }
-    chat.title = task
-        .lines()
-        .next()
-        .unwrap_or(task)
-        .chars()
-        .take(46)
-        .collect();
+    chat.title = chat_titles::placeholder(task);
     chat.model = input.model.clone();
     add_message(&mut chat, "You", task, None);
     let references: Vec<_> = input
@@ -1869,6 +1865,7 @@ async fn create_project_run(
         return Err(error);
     }
     drop(data);
+    chat_titles::name_chat(&app, &chat_id);
     schedule(app).await;
     Ok(Json(
         json!({"runId":run_id,"chatId":chat_id,"modelId":input.model_id,"permission":input.permission}),
@@ -2661,7 +2658,7 @@ async fn deliver_message(
     }
     data.chats[chat].model = input.chat_model.clone();
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
-        data.chats[chat].title = text.trim_start_matches("/task ").chars().take(46).collect();
+        data.chats[chat].title = chat_titles::placeholder(text);
     }
     let message_index = existing_request.unwrap_or_else(|| {
         let index = data.chats[chat].messages.len();
@@ -2708,6 +2705,7 @@ async fn deliver_message(
         staged_images.commit();
         drop(data);
         drop(jobs);
+        chat_titles::name_chat(&app, &id);
         schedule(app).await;
         return Ok(Json(json!({"runId":run_id})));
     }
@@ -2727,6 +2725,9 @@ async fn deliver_message(
     }
     staged_images.commit();
     drop(data);
+    if !internal_event {
+        chat_titles::name_chat(&app, &id);
+    }
     launch_chat(
         app.clone(),
         &mut jobs,
@@ -8202,6 +8203,7 @@ impl Runner {
             native_wakes: Default::default(),
             native_wake_processes: Default::default(),
             model_catalog: Default::default(),
+            title_tries: Default::default(),
             provider_keys: Default::default(),
             team_streams: Default::default(),
             team_clock_started: AtomicBool::new(false),

@@ -1753,6 +1753,24 @@ impl Engine {
         .await
     }
 
+    /// One short question to a provider: no tools, no saved session, no thinking. Uses the provider's small model where
+    /// Pi offers one, else `model`, else its default.
+    pub async fn ask_once(&self, provider: &str, model: Option<&str>, dir: &Path, session: &str, prompt: &str) -> Result<String, String> {
+        let models = self.subscription_models().await?;
+        let small = match provider {
+            "Claude" | "claude-code-cli" => models.claude.iter().find(|id| id.contains("haiku")),
+            "GPT" | "openai-codex" => models.gpt.iter().find(|id| id.contains("mini") && !id.contains("gemini")),
+            _ => None,
+        };
+        let model = small.map(String::as_str).or(model);
+        self.call_on_model(
+            provider, dir, session, session, prompt, ToolAccess::Routing, None, &[], None, model, |_, _| {}, |_| {},
+        )
+        .await
+        .map(|response| response.text)
+        .map_err(|problem| problem.to_string())
+    }
+
     /// Route live controls by operation ID while keeping Pi history under its own transcript ID.
     pub async fn call_with_transcript(
         &self,
@@ -1765,6 +1783,28 @@ impl Engine {
         mcp: Option<McpSession<'_>>,
         images: &[ImageAttachment],
         chat_tools: Option<ChatTools<'_>>,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        self.call_on_model(
+            provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model, observe, delta,
+        )
+        .await
+    }
+
+    async fn call_on_model(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        model_override: Option<&str>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
@@ -1842,7 +1882,6 @@ impl Engine {
         } else {
             (provider, None)
         };
-        let model_override = chat_tools.as_ref().and_then(|tools| tools.model);
         let exact = managed
             .as_ref()
             .map(|directory| agent_model(directory, provider))
@@ -1929,8 +1968,9 @@ impl Engine {
         if native_mcp && !settings.extensions {
             command.args(["--extension", "builtin:mcp"]);
         }
-        if let Some(thinking) = profile
-            .and_then(|profile| profile.thinking.flag())
+        if let Some(thinking) = (chat_tools.is_none() && matches!(access, ToolAccess::Routing))
+            .then_some("off")
+            .or_else(|| profile.and_then(|profile| profile.thinking.flag()))
             .or_else(|| settings.thinking.flag())
         {
             command.args(["--thinking", thinking]);
@@ -2023,7 +2063,8 @@ impl Engine {
                 "read_mcp_resource",
             ]);
         }
-        if chat_tools.is_none() {
+        let plain_question = chat_tools.is_none() && matches!(access, ToolAccess::Routing);
+        if chat_tools.is_none() && !plain_question {
             let harness = self.harness_settings();
             let instructions = if matches!(access, ToolAccess::Delegated) {
                 &harness.handoff_prompt
