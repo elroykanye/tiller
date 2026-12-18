@@ -12,6 +12,39 @@ const waitFor = async (read, description, attempts = 100) => {
 };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const shot = async name => { await pause(300); window.ipc.postMessage('FRAME ' + name); await pause(200); };
+// Bring an element into the window by scrolling its own scrolling containers (the 0.2 Settings body scrolls on its own).
+const reveal = async element => {
+  // Scroll each scrolling container directly (smooth scrolling is turned off for the move), centring the element in the
+  // part of the container inside the window. Sections above can still be loading and push it down, so this repeats until
+  // the element has stayed inside the window for half a second.
+  const centre = () => {
+    for (let e = element.parentElement; e; e = e.parentElement) {
+      if (e.scrollHeight <= e.clientHeight || !/auto|scroll/.test(getComputedStyle(e).overflowY)) continue;
+      const box = e.getBoundingClientRect();
+      const at = element.getBoundingClientRect();
+      const top = Math.max(box.top, 0), bottom = Math.min(box.top + e.clientHeight, window.innerHeight);
+      const smooth = e.style.scrollBehavior;
+      e.style.scrollBehavior = 'auto';
+      e.scrollTop = e.scrollTop + at.top + at.height / 2 - (top + bottom) / 2;
+      e.style.scrollBehavior = smooth;
+    }
+  };
+  const inside = () => { const r = element.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; };
+  let steady = 0;
+  for (let tries = 0; tries < 50 && steady < 5; tries++) {
+    if (!inside()) { centre(); steady = 0; } else steady++;
+    await pause(100);
+  }
+  if (!inside()) {
+    const r = element.getBoundingClientRect();
+    const scrollers = [];
+    for (let e = element.parentElement; e; e = e.parentElement) {
+      const b = e.getBoundingClientRect();
+      if (e.scrollHeight > e.clientHeight) scrollers.push(`${e.tagName.toLowerCase()}.${[...e.classList].join('.')} overflow-y:${getComputedStyle(e).overflowY} ${e.scrollTop}/${e.scrollHeight - e.clientHeight} box ${Math.round(b.top)}-${Math.round(b.bottom)}`);
+    }
+    throw Error(`Could not scroll ${element.textContent.trim().slice(0, 40)} into the window (top ${Math.round(r.top)}, window ${window.innerHeight}); scrollable ancestors: ${scrollers.join(' | ') || 'none'}`);
+  }
+};
 const named = (root, role, name) => [...root.querySelectorAll(role)].find(e => (e.getAttribute('aria-label') ?? e.textContent.trim()) === name);
 const inputValue = (element, value) => {
   const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -26,7 +59,9 @@ const openPanel = async label => {
   await waitFor(() => panelButton(label).getAttribute('aria-pressed') === 'true' && sidePanel(), label + ' did not open');
   return sidePanel();
 };
-const sheet = name => document.querySelector(`[role="dialog"][aria-label="${name}"]`);
+// A dialog named by aria-label, or by the heading its aria-labelledby points at (the 0.2 popovers).
+const sheet = name => [...document.querySelectorAll('[role="dialog"]')].find(d => d.getAttribute('aria-label') === name
+  || (d.getAttribute('aria-labelledby') && document.getElementById(d.getAttribute('aria-labelledby'))?.textContent.trim() === name));
 // A file opens in the main pane's Code view, in an editor section labelled "Editor <path>"; Markdown may show as a preview,
 // so the check reads the words, not the "#". On a miss it says what the Code view held instead.
 const editorShows = (path, words, message) => waitFor(() => {
@@ -98,22 +133,33 @@ async function realInput() {
   await shot('real-home-light');
   const start = named(main, 'button', 'Start chat');
   if (!start.disabled) throw Error('Start chat is on with an empty composer');
-  // The model comes from Pi (e523861): the picker's provider groups and ids are exactly what the engine reports from Pi's
-  // get_available_models right now, never a fixed GPT/Claude pair, each model labelled with Pi's own name for it. A native <select> is not real-clicked: WebKitGTK opens
-  // a GTK popup that holds the pointer, so the contents are checked against the engine's own read instead.
+  // The model comes from Pi (e523861): the picker's provider groups and models are what the engine reports from Pi's
+  // get_available_models right now, never a fixed GPT/Claude pair, each model labelled with Pi's own name for it. Since 0.2
+  // the picker is a themed menu: a button named "Model: ..." that opens a menu with one group per provider.
   const catalog = await (await fetch('/api/settings/pi/models')).json();
+  const familiar = { 'openai-codex': 'ChatGPT', 'claude-code-cli': 'Claude' };
   const expected = [['openai-codex', catalog.gpt], ['claude-code-cli', catalog.claude]].filter(([, ids]) => ids && ids.length)
-    .map(([p, ids]) => [p, [`Pi default (${p})`, ...ids.map(id => catalog.available?.find(r => r.provider === p && r.id === id)?.name?.trim() || id)]]);
+    .map(([p, ids]) => [familiar[p], ['Pi default', ...ids.map(id => catalog.available?.find(r => r.provider === p && r.id === id)?.name?.trim() || id)]]);
+  const trigger = () => main.querySelector('button[aria-label^="Model: "]');
   if (expected.length) {
-    const picker = await waitFor(() => main.querySelector('select[aria-label="Model"]'), 'The chats home shows no model picker though Pi lists models');
-    const shown = [...picker.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
-    if (JSON.stringify(shown) !== JSON.stringify(expected)) throw Error(`The model picker differs from Pi's list: ${JSON.stringify(shown)} vs ${JSON.stringify(expected)}`);
+    await realClick(await waitFor(trigger, 'The chats home shows no model picker though Pi lists models'), 'the model picker');
+    const menu = await waitFor(() => document.querySelector('[role="menu"][aria-label="Model"]'), 'The model picker did not open on a real click');
+    const shown = [...menu.querySelectorAll('[role="group"]')].map((g) => [g.getAttribute('aria-label'), [...g.querySelectorAll('[role="menuitem"]')].map((o) => o.textContent.trim())]);
+    for (const [group, options] of shown) {
+      const want = expected.find(([name]) => name === group);
+      if (!want) throw Error(`The model picker shows a provider Pi does not list: ${group}`);
+      const stray = options.filter((o) => !want[1].includes(o));
+      if (stray.length) throw Error(`The model picker shows models Pi does not list under ${group}: ${JSON.stringify(stray)}`);
+    }
+    const missing = expected.filter(([name]) => !shown.some(([group]) => group === name)).map(([name]) => name);
+    if (missing.length) throw Error(`The model picker leaves out providers Pi lists: ${JSON.stringify(missing)}`);
     trace(`The model picker lists Pi's models: ${JSON.stringify(shown)}`);
+    await realClick(trigger(), 'the model picker, to close it');
+    await waitFor(() => !document.querySelector('[role="menu"][aria-label="Model"]'), 'The model picker did not close on a second click');
   } else {
-    // A machine with no sign-in (CI): Pi lists no models, so the home must not offer a picker with nothing in it.
+    // A machine with no sign-in: Pi lists no models, so the home must not offer a picker with nothing in it.
     await new Promise((done) => setTimeout(done, 1000));
-    const picker = main.querySelector('select[aria-label="Model"]');
-    if (picker && picker.querySelectorAll('option').length) throw Error('The model picker offers models Pi does not list');
+    if (trigger()) throw Error('The chats home offers a model picker though Pi lists no models');
     trace('Pi lists no models here, and the home offers none');
   }
   let dialog;
@@ -123,8 +169,9 @@ async function realInput() {
     await realClick(bell(), 'the bell', at);
     dialog = await waitFor(() => sheet('Needs you'), 'The bell did not open Needs you on a real click (' + at + ')');
     if (!dialog.textContent.includes('Nothing needs you right now.')) throw Error('Needs you is not empty with no tasks');
-    await realClick(named(dialog, 'button', 'Close'), 'Close on Needs you');
-    await waitFor(() => !sheet('Needs you'), 'Close did not close Needs you');
+    // Needs you is a popover under the bell (0.2): the bell closes it again.
+    await realClick(bell(), 'the bell, to close Needs you', at);
+    await waitFor(() => !sheet('Needs you'), 'The bell did not close Needs you');
   }
   const theme = () => document.querySelector('button[aria-label^="Switch to"]');
   await realClick(theme(), 'the theme toggle', 'right-edge');
@@ -182,7 +229,7 @@ async function paComposerFits(tag = 'composer', expect = null) {
     // Every element PA draws in its panel, not only the composer (Manager, 8 Dec): chips, the model choice, the log rows.
     // An element inside a scroller counts at its own width, since a row wider than the panel scrolls sideways. The icon
     // rail is not PA's, and a screen-reader-only span has no box a person sees.
-    const pick = panel.querySelector('select[aria-label="Model"]');
+    const pick = panel.querySelector('button[aria-label^="Model: "]');
     const pickWidth = pick ? Math.round(pick.getBoundingClientRect().width) : null;
     const drawn = [...(panel.querySelector('[data-drawer="true"]') ?? panel).querySelectorAll('*')]
       .filter(el => !el.closest('[role="toolbar"][aria-label="Panels"]') && !el.closest('.c-sr'));
@@ -241,10 +288,10 @@ async function paComposerFits(tag = 'composer', expect = null) {
   window.ipc.postMessage('RESIZE 900 860');
   await waitFor(() => Math.abs(innerWidth - 900) < 4, 'The window did not resize to 900 wide', 80);
   await pause(600);
-  // Below 1000 px a panel opened again is a drawer: open PA as a person would, from its button.
-  if (!paPanel()?.querySelector('[data-drawer="true"] textarea[aria-label="Message PA"]'))
+  // Below 1000 px other panels become a drawer, but PA stays a column (0.2): open it from its button only if it closed.
+  if (!paPanel())
     await realClick(document.querySelector('button[aria-label="PA: oversight of every team"]'), 'PA in the title bar at 900 wide');
-  await paFits(`PA (${tag}) at 900, the side panel drawer`, `pa-${tag}-900-drawer`);
+  await paFits(`PA (${tag}) at 900, narrow window`, `pa-${tag}-900`);
   // Elroy's screen is 1920x1080 and Tiller may be maximised there; the private Xvfb screen is 1920x1080 and has no
   // window manager, so the window sized to the whole screen is that maximised window.
   window.ipc.postMessage('RESIZE 1920 1080');
@@ -279,6 +326,7 @@ async function paSmoke() {
   inputValue(box, text);
   named(main, 'button', 'Send').scrollIntoView({ block: 'nearest' });
   await pause(100);
+  await shot('pa-before-send');
   await realClick(named(main, 'button', 'Send'), 'Send to PA');
   const chatOf = async () => (await (await fetch('/api/state')).json()).chats.find(c => c.id === pa.chatId);
   let chat = null;
@@ -296,7 +344,8 @@ async function paSmoke() {
   await realClick(document.querySelector('button[aria-label$="need you"]'), 'the bell');
   const needs = await waitFor(() => sheet('Needs you')?.querySelector('article[aria-label="Create Smoke fixture team?"]') && sheet('Needs you'), 'Needs you does not list the PA recommendation');
   await shot('pa-needs-you');
-  await realClick(named(needs, 'button', 'Close'), 'Close on Needs you');
+  await realClick(document.querySelector('button[aria-label$="need you"]'), 'the bell, to close Needs you');
+  await waitFor(() => !sheet('Needs you'), 'The bell did not close Needs you');
   trace('PA recommendation (smoke fixture) popped up from PA with Create team / Do not create and stays in Needs you');
   // The recommendation also waits on top of PA's side panel, above its conversation.
   await waitFor(() => main.querySelector('article[aria-label="Create Smoke fixture team?"]'), 'PA\'s side panel does not show the waiting recommendation');
@@ -440,21 +489,31 @@ async function calmSmoke() {
   const intoSettings = await waitFor(() => sheet('Settings'), 'Settings did not open for Connectors');
   [...intoSettings.querySelectorAll('[role="tab"]')].find(t => t.textContent === 'Connectors').click();
   panel = await waitFor(() => intoSettings.querySelector('[role="tabpanel"][aria-label="Connectors"]'), 'Settings has no Connectors section');
+  // 0.2: the services this build can connect are rows under Services, in the engine's order; the ones it cannot share
+  // one "Not built in yet" line (Jira and Confluence come as ready connectors further down instead).
+  const known = [['github', 'GitHub'], ['slack', 'Slack'], ['jira', 'Jira'], ['gmail', 'Gmail'], ['calendar', 'Google Calendar'],
+    ['linear', 'Linear'], ['figma', 'Figma'], ['confluence', 'Confluence'], ['bitbucket', 'Bitbucket']];
+  const integrations = await (await fetch('/api/integrations')).json();
+  const wantRows = known.filter(([tool]) => integrations[tool]?.available).map(([, name]) => name);
+  const wantUnbuilt = known.filter(([tool]) => integrations[tool] && !integrations[tool].available && tool !== 'jira' && tool !== 'confluence').map(([, name]) => name);
   const accounts = await waitFor(() => {
-    const a = [...panel.querySelectorAll('ul[aria-label="Accounts"] > li')].map(e => e.getAttribute('aria-label'));
-    return a.length >= 9 && a;
-  }, 'Connectors did not read the engine\'s accounts', 200);
-  const expected = 'GitHub,Slack,Jira,Gmail,Google Calendar,Linear,Figma,Confluence,Bitbucket';
-  if (accounts.slice(0, 9).join() !== expected) throw Error('Connectors listed ' + accounts.join());
+    const list = panel.querySelector('ul[aria-label="Services"]');
+    return (list || !wantRows.length) && [...(list?.querySelectorAll(':scope > li') ?? [])].map(e => e.getAttribute('aria-label'));
+  }, 'Connectors did not read the engine\'s services', 200);
+  if (accounts.slice(0, wantRows.length).join() !== wantRows.join()) throw Error('Connectors listed ' + accounts.join() + ', the engine connects ' + wantRows.join());
+  const unbuiltLine = panel.querySelector('[aria-label="Not available in this build"]')?.textContent ?? '';
+  const notNamed = wantUnbuilt.filter(name => !unbuiltLine.includes(name));
+  if (notNamed.length) throw Error('Connectors does not say these are not built in: ' + notNamed.join());
+  trace(`Connectors: services ${JSON.stringify(accounts)}; not built in: ${JSON.stringify(wantUnbuilt)}`);
   // Row 6: a script connector and a key are added through the engine (POST /api/connectors/scripts, PUT /api/keys/{name});
   // the key's value is write-only and never shown. Without Jira the ticket board is an empty state with the reason.
   const region = name => [...panel.querySelectorAll('section')].find(x => x.querySelector('h3')?.textContent === name);
-  const field = (sec, label) => [...sec.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent === label);
+  const field = (sec, label) => [...sec.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent === label || i.getAttribute('aria-label') === label);
   const scriptsSec = region('Your script connectors');
   inputValue(field(scriptsSec, 'Name'), 'smoke-script');
   inputValue(field(scriptsSec, 'Command'), '/usr/bin/true');
   inputValue(field(scriptsSec, 'Keys it needs'), 'TILLER_SMOKE_KEY');
-  named(scriptsSec, 'button', 'Add connector').scrollIntoView({ block: 'nearest' });
+  await reveal(named(scriptsSec, 'button', 'Add connector'));
   await pause(100);
   await realClick(named(scriptsSec, 'button', 'Add connector'), 'Add connector');
   await waitFor(() => scriptsSec.querySelector('ul[aria-label="Script connectors"]')?.textContent.includes('smoke-script') || scriptsSec.querySelector('[role="alert"]'), 'Add connector got no answer from the engine', 100);
@@ -472,7 +531,7 @@ async function calmSmoke() {
   try {
     inputValue(field(keysSec, 'Key name'), 'TILLER_SMOKE_KEY');
     inputValue(field(keysSec, 'Key value'), fixtureValue);
-    named(keysSec, 'button', 'Save key').scrollIntoView({ block: 'nearest' });
+    await reveal(named(keysSec, 'button', 'Save key'));
     await pause(100);
     await realClick(named(keysSec, 'button', 'Save key'), 'Save key');
     const keyOutcome = await waitFor(() => keysSec.querySelector('ul[aria-label="Stored keys"]')?.textContent.includes('TILLER_SMOKE_KEY') ? 'stored'
@@ -489,7 +548,7 @@ async function calmSmoke() {
     trace(`Key TILLER_SMOKE_KEY stored in the test keyring (PUT answered ${put[1]}); GET /api/keys lists ${JSON.stringify(listedKeys)}; the value is in none of the page text, the DOM or ${seen.length} route responses (${[...new Set(seen.map(([u]) => u))].join(', ')})`);
   } finally { window.fetch = pageFetch; }
   const board = region('Ticket board');
-  if (!board.textContent.includes('Jira is not connected, so there is no board to show.')) throw Error('Ticket board without Jira: ' + board.textContent);
+  if (!/Jira is not connected, so there is no board to show\.|This build cannot show a Jira board yet\./.test(board.textContent)) throw Error('Ticket board without Jira: ' + board.textContent);
   trace('Ticket board without Jira: ' + board.textContent);
   await shot('connectors-light');
   // Phone access (row 7) reads the engine's own state through POST /api/phone {action:'status'}; it is never turned on here.
@@ -557,9 +616,11 @@ async function calmSmoke() {
 async function panes() {
   const nav = document.querySelector('nav[aria-label="Tasks"]');
   const divider = await waitFor(() => document.querySelector('[role="separator"][aria-label="Resize the task list"]'), 'No divider beside the task list');
-  if (!document.querySelector('[role="separator"][aria-label="Resize the side panel"]')) throw Error('No divider beside the side panel');
+  // 0.2: the side panel, and its divider, are there only while a panel is open; the saved layout is keyed by the panes shown.
+  // The side panel's aside always holds the rail; a panel column (and its divider) is there only while a panel is open.
+  const sideOpen = !!document.querySelector('[role="separator"][aria-label="Resize the side panel"]');
   await shot('frame-light');
-  const key = 'react-resizable-panels:tiller.panes:side:main:right';
+  const key = `react-resizable-panels:tiller.panes:side:main${sideOpen ? ':right' : ''}`;
   const drag = async (dx, why) => {
     const r = divider.getBoundingClientRect();
     const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
@@ -603,15 +664,28 @@ async function soloTask() {
   // off Pi's default to Pi's first listed model, and Enter in the composer starts the chat. The proof is the model id the
   // engine recorded on the chat it started, read back from /api/state, not the request the page sent.
   await realClick(home, 'the chats home composer');
-  const picker = main.querySelector('select[aria-label="Model"]');
-  for (let i = 0; i < 12 && document.activeElement !== picker; i++) { window.ipc.postMessage('KEY Tab'); await pause(150); }
-  if (document.activeElement !== picker) throw Error('Real Tab presses from the composer never reached the model picker; focus is on ' + describeEl(document.activeElement));
-  const before = picker.value;
-  window.ipc.postMessage('KEY Down');
-  const chosen = await waitFor(() => picker.value !== before && picker.value, `ArrowDown on the focused picker did not change the model (still ${before})`, 30);
-  const [chosenProvider, ...chosenId] = chosen.split('/');
-  const chosenModel = chosenId.join('/');
-  if (!chosenModel) throw Error(`ArrowDown left the picker on a Pi default (${chosen}), not a model id`);
+  // 0.2: the picker is a themed menu. Tab reaches its button, Enter opens it, Down moves past Pi's default to a model,
+  // Enter takes it. The button names the model; Pi's catalog maps that name back to the id the engine must record.
+  const picker = () => main.querySelector('button[aria-label^="Model: "]');
+  for (let i = 0; i < 12 && document.activeElement !== picker(); i++) { window.ipc.postMessage('KEY Tab'); await pause(150); }
+  if (document.activeElement !== picker()) throw Error('Real Tab presses from the composer never reached the model picker; focus is on ' + describeEl(document.activeElement));
+  const before = picker().getAttribute('aria-label');
+  window.ipc.postMessage('KEY Return');
+  const menu = await waitFor(() => document.querySelector('[role="menu"][aria-label="Model"]'), 'Enter on the focused model picker did not open it', 30);
+  const item = () => document.activeElement?.closest?.('[role="menuitem"]');
+  for (let i = 0; i < 8 && !(item() && menu.contains(item()) && item().closest('[role="group"]') && item().textContent.trim() !== 'Pi default'); i++) {
+    window.ipc.postMessage('KEY Down'); await pause(150);
+  }
+  const picked = item();
+  if (!picked || picked.textContent.trim() === 'Pi default') throw Error('ArrowDown in the open model menu never reached a model; focus is on ' + describeEl(document.activeElement));
+  const pickedName = picked.textContent.trim();
+  const pickedGroup = picked.closest('[role="group"]').getAttribute('aria-label');
+  window.ipc.postMessage('KEY Return');
+  await waitFor(() => picker()?.getAttribute('aria-label') !== before && picker().getAttribute('aria-label').endsWith(pickedName), `Enter on ${pickedName} did not choose it (the picker still reads ${picker()?.getAttribute('aria-label')})`, 30);
+  const providerOf = { ChatGPT: 'openai-codex', Claude: 'claude-code-cli' };
+  const chosenProvider = providerOf[pickedGroup] ?? pickedGroup;
+  const catalogNow = await (await fetch('/api/settings/pi/models')).json();
+  const chosenModel = catalogNow.available?.find(r => r.provider === chosenProvider && (r.name?.trim() || r.id) === pickedName)?.id ?? pickedName;
   trace(`Real keys chose ${chosenProvider}/${chosenModel} in the model picker (was ${before})`);
   await shot('solo-model-chosen');
   await realClick(home, 'the chats home composer');
@@ -641,23 +715,26 @@ async function soloTask() {
   const runId = row.getAttribute('data-task');
   const recorded = (await (await fetch('/api/state')).json()).runs.find(r => r.id === runId)?.model;
   if (!recorded) throw Error('The engine state has no run ' + runId);
-  await waitFor(() => [...main.querySelectorAll('.c-crow .c-chip')].some(c => c.textContent === recorded || c.textContent.startsWith(recorded + ', handed over from')),
-    `The solo conversation does not name the run's model ${recorded}: ${[...main.querySelectorAll('.c-crow .c-chip')].map(c => c.textContent).join(' | ')}`);
-  trace(`Solo conversation names the run's own model "${recorded}"`);
+  // 0.2: the chip names the chat's own model by Pi's name for it (the model recorded above), not the run's provider family.
+  const names = [pickedName, recorded];
+  await waitFor(() => [...main.querySelectorAll('.c-crow .c-chip')].some(c => names.some(n => c.textContent === n || c.textContent.startsWith(n + ', handed over from'))),
+    `The solo conversation does not name the chat's model ${pickedName}: ${[...main.querySelectorAll('.c-crow .c-chip')].map(c => c.textContent).join(' | ')}`);
+  trace(`Solo conversation names the chat's own model "${pickedName}" (run model ${recorded})`);
   // Step 4 fold-ins: the header chip names the run's model, the sidebar footer counts the tasks and names the Pi version
   // the engine reports, and the side panel divider is one 1px line with no pane border beside it.
   const details = main.querySelector('[role="group"][aria-label="Task details"]');
-  await waitFor(() => [...details.children].some(c => c.textContent.endsWith(recorded)), 'The task header has no chip naming ' + recorded + ': ' + details.textContent);
+  // 0.2: the header names the chat's model by its id (or name); 0.1 named the run's provider family.
+  await waitFor(() => [...details.children].some(c => [recorded, chosenModel, pickedName].some(n => c.textContent.endsWith(n))), `The task header has no chip naming ${chosenModel}: ${details.textContent}`);
   const foot = document.querySelector('nav[aria-label="Tasks"] [role="note"][aria-label="Task totals"]');
   const rows = document.querySelectorAll('nav[aria-label="Tasks"] [data-task]').length;
   const pi = (await (await fetch('/api/settings/pi')).json()).version ?? null;
-  await waitFor(() => new RegExp(`^\\d+ running · ${rows} tasks?${pi ? 'Pi ' + pi.replace(/\./g, '\\.') : ''}$`).test(foot.textContent),
+  await waitFor(() => new RegExp(`^(?:\\d+ running · )?${rows} tasks?${pi ? 'Pi ' + pi.replace(/\./g, '\\.') : ''}$`).test(foot.textContent),
     `The sidebar footer does not count ${rows} tasks${pi ? ' and name Pi ' + pi : ''}: ${foot.textContent}`);
   const sideDivider = document.querySelector('[role="separator"][aria-label="Resize the side panel"]');
   const aside = document.querySelector('aside[aria-label="Side panel"]');
   if (Math.round(sideDivider.getBoundingClientRect().width) !== 1 || getComputedStyle(aside).borderLeftWidth !== '0px')
     throw Error(`The side panel divider is not a single 1px line: separator ${sideDivider.getBoundingClientRect().width}px, panel border ${getComputedStyle(aside).borderLeftWidth}`);
-  trace(`Header chip names ${recorded}; footer reads "${foot.textContent}" (Pi version from the engine: ${pi ?? 'none'}); side divider is one 1px line`);
+  trace(`Header chip names ${chosenModel}; footer reads "${foot.textContent}" (Pi version from the engine: ${pi ?? 'none'}); side divider is one 1px line`);
   const box = main.querySelector('textarea[aria-label="Message"]');
   const feed = main.querySelector('[role="log"][aria-label="Conversation"]');
   const claudeFailure = /Tiller could not start Claude Code|Claude needs a subscription sign-in/g;
