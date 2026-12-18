@@ -628,4 +628,30 @@ describe('changing an open chat’s model and name', () => {
     await act(() => result.current.routes.onSend!('r2', 'go on'));
     expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ chat_model: 'zai', run_model: 'zai' }));
   });
+
+  // Reviewer, 18 Dec: a read begun before the change, or a failed one after it, must not bring the old model back for
+  // the next message, which would move the chat back to it on the engine.
+  it('keeps a saved change over a read that began before it, and over a failed read after it', async () => {
+    const c = withModels();
+    type Read = { runs: unknown[]; chats: Array<Record<string, unknown>> };
+    const base = (await c.chats()) as unknown as Read;
+    const old: Read = { ...base, chats: base.chats.map((chat) => ({ ...chat })) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: null }));
+    let release: (value: never) => void = () => {};
+    c.chats.mockImplementationOnce(() => new Promise<never>((resolve) => { release = resolve; }));
+    let renamed: Promise<unknown> = Promise.resolve();
+    act(() => { renamed = Promise.resolve(result.current.routes.onRenameChat('chat:c7', 'Plants')).catch(() => {}); });
+    await waitFor(() => expect(c.chats).toHaveBeenCalledTimes(3));
+    await act(async () => { await result.current.routes.onChatModel('chat:c7', { provider: 'claude-code-cli', id: 'sonnet' }); });
+    await act(async () => { release(old as never); await renamed; });
+    expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'claude-code-cli', id: 'sonnet' });
+    c.chats.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await result.current.routes.onSend!('chat:c7', 'go on'); });
+    expect(c.sendChat).toHaveBeenLastCalledWith('c7', expect.objectContaining({ chat_model: 'Claude', run_model: 'Claude' }));
+    // A read begun after the change is the engine's word again.
+    c.chats.mockResolvedValueOnce({ ...old, chats: old.chats.map((chat) => chat.id === 'c7' ? { ...chat, model: 'GPT', model_id: 'gpt-5.6-luna' } : chat) } as never);
+    await act(async () => { await result.current.routes.onRenameChat('chat:c7', 'Plants again'); });
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: 'gpt-5.6-luna' }));
+  });
 });

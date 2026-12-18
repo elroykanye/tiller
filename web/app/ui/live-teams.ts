@@ -108,6 +108,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // another session, and keeps what was last read. A poll tick starts nothing while a board read is still out, and a
   // session already being read is not read again (audit 4a4824d #7).
   const reads = useRef({ next: 0, published: 0, boardOut: false, sessionOut: new Set<string>(), sessionRead: {} as Record<string, number> });
+  // A chat's model as the engine saved it on a change. Until a read that began after the change arrives, it wins over
+  // what reads say: an older read could still bring the old model back, and the next message would then send it and
+  // undo the change (Reviewer, 18 Dec). `after` is the read number current when the change was saved.
+  const chosen = useRef<Record<string, { model: string; id: string; after: number }>>({});
+  const modelOf = (chatId: string) => chosen.current[chatId] ?? state.current.loose.models?.[chatId];
   const refresh = useCallback(async (fromPoll = false) => {
     const r = reads.current;
     if (fromPoll && r.boardOut) return;
@@ -153,7 +158,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       ...(client.chats ? [readOne('loose-chats', async () => ({ ...(await client.chats!()), pa: client.paChatId ? await client.paChatId().catch(() => null) : null }), (read) => setLoose({
         chats: read.chats.filter((c) => !c.project_id && !c.archived && c.id !== read.pa), runs: read.runs.filter((r) => !r.project_id),
         modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])),
-        models: Object.fromEntries(read.chats.map((c) => [c.id, { model: c.model, id: c.model_id ?? null }])) }))] : []),
+        models: Object.fromEntries(read.chats.map((c) => {
+          const saved = chosen.current[c.id];
+          if (saved && mine > saved.after) delete chosen.current[c.id];
+          return [c.id, saved && mine <= saved.after ? { model: saved.model, id: saved.id } : { model: c.model, id: c.model_id ?? null }];
+        })) }))] : []),
     ]);
   }, [client, project]);
 
@@ -228,7 +237,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
   const sendSolo = async (solo: SoloTask, text: string) => {
-    const model = state.current.loose.models?.[solo.chatId]?.model ?? state.current.solos[solo.id]?.model;
+    const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
     await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
@@ -240,7 +249,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const sendLoose = async (chat: Chat, text: string) => {
     if (!client.sendChat) throw new Error('This engine cannot send to a chat.');
     await intent(`chat|${chat.id}|${text}`, (request_id) => client.sendChat!(chat.id,
-      { text, chat_model: chat.model, run_model: chat.model, auto: false, manual: false, request_id }));
+      { text, chat_model: modelOf(chat.id)?.model ?? chat.model, run_model: modelOf(chat.id)?.model ?? chat.model, auto: false, manual: false, request_id }));
   };
   const stopChatWriter = async (projectId: string, sessionId: string) => {
     const current = await client.session(projectId, sessionId);
@@ -342,7 +351,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }),
     chatPick: (taskId) => {
       const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
-      const known = chatId ? state.current.loose.models?.[chatId] : undefined;
+      const known = chatId ? modelOf(chatId) : undefined;
       const provider = known && providerOfFamily(known.model);
       return provider ? { provider, id: known.id } : null;
     },
@@ -354,7 +363,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       // The route needs Pi's exact id, so Pi's default on a subscription is sent as the model Pi is set to there.
       const id = pick.id ?? (family === 'GPT' ? defaults.current.gpt : family === 'Claude' ? defaults.current.claude : null);
       if (!id) throw new Error('Pi names no default model for this provider. Choose one of its models.');
-      await client.setChatModel(chatId, family, id);
+      const saved = await client.setChatModel(chatId, family, id);
+      chosen.current[chatId] = { model: saved.model, id: saved.model_id, after: reads.current.next };
+      setLoose((all) => ({ ...all, models: { ...all.models, [chatId]: { model: saved.model, id: saved.model_id } } }));
     }),
     onRenameChat: (taskId, title) => post(async () => {
       const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;

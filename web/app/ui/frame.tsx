@@ -1022,7 +1022,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                         setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),
                         clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts),
                         send: chatSends[current.id],
-                        beginSend: (kind) => { setLocalNotice((note) => note === MODEL_NOTE ? null : note); return beginSend(current.id, kind); },
+                        // The model note goes once a message is accepted, sent or queued: a refused or failed send keeps it (Reviewer, 18 Dec).
+                        beginSend: (kind) => {
+                          const done = beginSend(current.id, kind);
+                          return done && ((error?: string) => { if (error === undefined) setLocalNotice((note) => note === MODEL_NOTE ? null : note); done(error); });
+                        },
                       }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                       onModeChange={(next) => {
@@ -1048,9 +1052,12 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                       onAnswer={answerEntry}
                       modelControl={(() => {
                         const chosen = routes.chatPick?.(current.id);
-                        if (!chosen || !routes.onChatModel) return undefined;
+                        if (!chosen || !routes.onChatModel || !piModels.length) return undefined;
                         const task = current.id;
-                        return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pickIn(piModels, chosen)}
+                        // The chat's own model, also when Pi does not list it now: never a fallback the chat is not using (Reviewer, 18 Dec).
+                        const listed = pickIn(piModels, chosen);
+                        const unlisted = !listed || listed.provider !== chosen.provider || listed.id !== chosen.id;
+                        return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={chosen} unlisted={unlisted}
                           onPick={(next) => { setLocalNotice(null); void Promise.resolve(routes.onChatModel!(task, next)).then(() => setLocalNotice(MODEL_NOTE), () => {}); }} />;
                       })()}
                       {...chatRoutes} sendBlocked={sendBlocked} />

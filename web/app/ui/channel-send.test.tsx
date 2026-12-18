@@ -107,4 +107,3 @@ describe('writing a message of several lines', () => {
     expect(dispatch).toHaveBeenCalledWith({ kind: 'message', to: 'team', text: 'first line\nsecond line' });
   });
 });
-

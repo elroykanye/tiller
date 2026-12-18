@@ -62,6 +62,33 @@ describe('an open chat of its own', () => {
     expect(screen.queryByText('The new model answers from the next message.')).toBeNull();
   });
 
+  it('keeps the model note when the next message is refused', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => { throw new Error('The engine is busy.'); });
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team}
+      routes={{ chatPick: () => ({ provider: 'openai-codex', id: 'gpt-5-codex' }), onChatModel: vi.fn(async () => {}), onSend }} />);
+    await openExplain(user);
+    pickModel('sonnet', 'Claude');
+    expect(await screen.findByText('The new model answers from the next message.')).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Go on{Enter}');
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(screen.getByText('The new model answers from the next message.')).toBeInTheDocument();
+  });
+
+  // Reviewer, 18 Dec: the chip describes the chat, so a model Pi does not list now is shown as it is, never replaced.
+  it('names the chat’s own model when Pi does not list it now, and lists it again once Pi does', async () => {
+    const user = userEvent.setup();
+    const routes = { chatPick: () => ({ provider: 'claude-code-cli', id: 'claude-retired' }), onChatModel: vi.fn(async () => {}) };
+    const view = render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team} routes={routes} />);
+    await openExplain(user);
+    expect(modelButton()).toHaveAccessibleName(/claude-retired · not available now/);
+    expect(modelButton()).not.toHaveAccessibleName(/ChatGPT|gpt-5-codex/);
+    const later = { ...team, models: [...team.models, { provider: 'claude-code-cli', id: 'claude-retired' }] };
+    view.rerender(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={later} routes={routes} />);
+    expect(modelButton()).toHaveAccessibleName(/claude-retired/);
+    expect(modelButton()).not.toHaveAccessibleName(/not available now/);
+  });
+
   it('shows the model as a plain chip where the task is no chat of its own', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team} routes={{ chatPick: () => null, onChatModel: vi.fn() }} />);

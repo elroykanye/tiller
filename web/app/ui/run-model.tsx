@@ -84,9 +84,10 @@ export const providerName = (provider: string, names?: Record<string, string>) =
 /** The model choice, or the empty state with Pi's reason when Pi lists nothing the engine can start. A themed menu (sweep
  *  M1, P3): a native select drew its list in GTK's white and blue, and its chip cut "Pi default (claude-code-…" short. The
  *  closed chip names the provider and the model; its hint holds the whole name when the chip is cut. */
-export function ModelPicker({ models, names, problem, pick, onPick, disabled, chip }: {
+export function ModelPicker({ models, names, problem, pick, onPick, disabled, chip, unlisted }: {
   models: Model[]; /** Pi's display names (namesOf); an id with none shows as itself. */ names?: Record<string, string>; problem?: string | null; pick: RunPick | null; onPick: (p: RunPick) => void; disabled?: boolean;
   /** Drawn as the chats' model chip (a composer row), which shrinks to its row and cuts a long name short. */ chip?: boolean;
+  /** An open chat's own model that Pi does not list now: shown as it is, marked, never swapped for another. */ unlisted?: boolean;
 }) {
   const providers = providersOf(models);
   if (!providers.length || !pick) {
@@ -99,7 +100,7 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
   ] }));
   return (
     <ChoiceMenu label="Model" value={`${pick.provider}/${pick.id ?? ''}`} groups={groups} disabled={disabled}
-      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}`} brief={chip && pick.id !== null ? label(pick.provider, pick.id) : undefined} chip={chip} more={{ label: 'Add other models…', onClick: () => window.dispatchEvent(new Event(ADD_MODELS)) }} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
+      find="Find a model" shown={`${providerName(pick.provider, names)} · ${label(pick.provider, pick.id)}${unlisted ? ' · not available now' : ''}`} brief={chip && (pick.id !== null || unlisted) ? `${label(pick.provider, pick.id)}${unlisted ? ' · not available now' : ''}` : undefined} chip={chip} more={{ label: 'Add other models…', onClick: () => window.dispatchEvent(new Event(ADD_MODELS)) }} className={chip ? 'c-chip c-model-chip' : 'c-model-pick'}
       onChange={(value) => { const [provider, ...id] = value.split('/'); onPick({ provider, id: id.join('/') || null }); }} />
   );
 }
