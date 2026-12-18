@@ -654,4 +654,28 @@ describe('changing an open chat’s model and name', () => {
     await act(async () => { await result.current.routes.onRenameChat('chat:c7', 'Plants again'); });
     await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: 'gpt-5.6-luna' }));
   });
+
+  it('sends two quick changes in order, so the later one is what the chat keeps (Reviewer, 18 Dec)', async () => {
+    const c = withModels();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: null }));
+    // The fake engine keeps the last change it finished, as the real one does.
+    const base = (await c.chats()) as unknown as { runs: unknown[]; chats: Array<Record<string, unknown>> };
+    c.chats.mockImplementation(async () => {
+      const last = c.setChatModel.mock.calls.at(-1);
+      return { ...base, chats: base.chats.map((chat) => chat.id === 'c7' && last ? { ...chat, model: last[1], model_id: last[2] } : chat) } as never;
+    });
+    let answer: (value: { model: string; model_id: string }) => void = () => {};
+    c.setChatModel.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    let first: Promise<unknown> = Promise.resolve(), second: Promise<unknown> = Promise.resolve();
+    act(() => { first = Promise.resolve(result.current.routes.onChatModel('chat:c7', { provider: 'claude-code-cli', id: 'sonnet' })); });
+    act(() => { second = Promise.resolve(result.current.routes.onChatModel('chat:c7', { provider: 'claude-code-cli', id: 'haiku' })); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    // The later change waits for the earlier answer; sent together, the engine could finish them in either order.
+    expect(c.setChatModel).toHaveBeenCalledTimes(1);
+    await act(async () => { answer({ model: 'Claude', model_id: 'sonnet' }); await first; await second; });
+    expect(c.setChatModel).toHaveBeenCalledTimes(2);
+    expect(c.setChatModel).toHaveBeenLastCalledWith('c7', 'Claude', 'haiku');
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'claude-code-cli', id: 'haiku' }));
+  });
 });

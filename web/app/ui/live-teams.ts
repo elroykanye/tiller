@@ -113,6 +113,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // undo the change (Reviewer, 18 Dec). `after` is the read number current when the change was saved.
   const chosen = useRef<Record<string, { model: string; id: string; after: number }>>({});
   const modelOf = (chatId: string) => chosen.current[chatId] ?? state.current.loose.models?.[chatId];
+  // One model change per chat at a time: the next waits for the last answer, so the engine keeps the latest pick (Reviewer, 18 Dec).
+  const changing = useRef<Record<string, Promise<unknown>>>({});
   const refresh = useCallback(async (fromPoll = false) => {
     const r = reads.current;
     if (fromPoll && r.boardOut) return;
@@ -363,7 +365,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       // The route needs Pi's exact id, so Pi's default on a subscription is sent as the model Pi is set to there.
       const id = pick.id ?? (family === 'GPT' ? defaults.current.gpt : family === 'Claude' ? defaults.current.claude : null);
       if (!id) throw new Error('Pi names no default model for this provider. Choose one of its models.');
-      const saved = await client.setChatModel(chatId, family, id);
+      const set = client.setChatModel;
+      const turn = (changing.current[chatId] ?? Promise.resolve()).catch(() => {}).then(() => set(chatId, family, id));
+      changing.current[chatId] = turn;
+      const saved = await turn;
       chosen.current[chatId] = { model: saved.model, id: saved.model_id, after: reads.current.next };
       setLoose((all) => ({ ...all, models: { ...all.models, [chatId]: { model: saved.model, id: saved.model_id } } }));
     }),

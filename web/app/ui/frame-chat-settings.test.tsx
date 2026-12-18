@@ -89,6 +89,16 @@ describe('an open chat of its own', () => {
     expect(modelButton()).not.toHaveAccessibleName(/not available now/);
   });
 
+  it('names the chat’s own model, never the old run’s, when Pi lists no models at all', async () => {
+    const user = userEvent.setup();
+    const routes = { chatPick: () => ({ provider: 'claude-code-cli', id: 'claude-own' }), onChatModel: vi.fn(async () => {}) };
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={{ ...team, models: [], modelsProblem: 'Pi is not signed in.' }} routes={routes} />);
+    await openExplain(user);
+    const chip = screen.getByRole('note', { name: /claude-own · not available now/ });
+    expect(chip).toHaveAccessibleDescription(/Pi is not signed in/);
+    expect(document.querySelector('.c-crow')).not.toHaveTextContent('gpt-5-codex');
+  });
+
   it('shows the model as a plain chip where the task is no chat of its own', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team} routes={{ chatPick: () => null, onChatModel: vi.fn() }} />);

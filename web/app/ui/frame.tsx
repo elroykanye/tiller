@@ -1052,7 +1052,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                       onAnswer={answerEntry}
                       modelControl={(() => {
                         const chosen = routes.chatPick?.(current.id);
-                        if (!chosen || !routes.onChatModel || !piModels.length) return undefined;
+                        if (!chosen || !routes.onChatModel) return undefined;
                         const task = current.id;
                         // The chat's own model, also when Pi does not list it now: never a fallback the chat is not using (Reviewer, 18 Dec).
                         const listed = pickIn(piModels, chosen);

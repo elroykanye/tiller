@@ -90,10 +90,17 @@ export function ModelPicker({ models, names, problem, pick, onPick, disabled, ch
   /** An open chat's own model that Pi does not list now: shown as it is, marked, never swapped for another. */ unlisted?: boolean;
 }) {
   const providers = providersOf(models);
+  const label = (p: string, id: string | null) => id === null ? 'Pi default' : names?.[`${p}/${id}`] ?? id;
+  // An open chat keeps naming its own model when Pi lists none, never the old run's (Reviewer, 18 Dec).
+  if (!providers.length && pick && unlisted) {
+    const reason = noModelsText(problem);
+    const name = `${label(pick.provider, pick.id)} · not available now`;
+    return <span className="c-chip c-model-chip" role="note" aria-label={name} aria-describedby="c-model-chip-why" data-tip={reason}>
+      {name}<span id="c-model-chip-why" className="c-sr">{reason}</span></span>;
+  }
   if (!providers.length || !pick) {
     return <span className="c-meta c-model-empty" role="note">{noModelsText(problem)}</span>;
   }
-  const label = (p: string, id: string | null) => id === null ? 'Pi default' : names?.[`${p}/${id}`] ?? id;
   const groups = providers.map((p) => ({ label: providerName(p, names), options: [
     ...(FAMILY[p] ? [{ value: `${p}/`, label: 'Pi default' }] : []),
     ...models.filter((m) => m.provider === p).map((m) => ({ value: `${p}/${m.id}`, label: label(p, m.id) })),
