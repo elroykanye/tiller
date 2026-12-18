@@ -35,6 +35,8 @@ export interface TeamsClient {
   setChatMode?(chatId: string, mode: Permission): Promise<Permission | null>;
   /** Moves a chat to a model for its next turn (POST /api/chats/{id} action model, crates/server/src/lib.rs:1379-1449); the engine needs Pi's model id. */
   setChatModel?(chatId: string, provider: string, modelId: string): Promise<{ model: string; model_id: string }>;
+  /** Names a chat (POST /api/chats/{id} action rename); the engine keeps the name from then on. */
+  renameChat?(chatId: string, title: string): Promise<{ title: string }>;
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
@@ -99,6 +101,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
+    renameChat: async (chat, title) => (await call<{ chat: { title: string } }>(`/api/chats/${e(chat)}`, { action: 'rename', title })).chat,
     liveReply: async (chat) => {
       const r = await call<{ text?: string | null; activity?: string | null; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
       const steps = readSteps(r.steps);

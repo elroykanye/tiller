@@ -197,8 +197,10 @@ export function Stalled({ model, onStop, onRetry }: { model?: string | null; onS
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false, sendBlocked }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
   conversation: Conversation;
+  /** The model menu of a chat of its own; without it the model is shown as a chip. */
+  modelControl?: ReactNode;
   /** The engine's live report on the running turn: its activity text and the reply so far. */
   live?: LiveReply | null;
   /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
@@ -328,7 +330,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
                 <span className={`c-dot c-dot-${modePending ?? policy.mode}`} aria-hidden="true" />{modePending ? `Changing to ${label(modePending)}…` : label(policy.mode)}
               </button>
             ) : policy ? <span className="c-chip c-chip-mode">{label(policy.mode)}</span> : null}
-            {conversation.model && <span className="c-chip">{conversation.model}</span>}
+            {modelControl ?? (conversation.model && <span className="c-chip">{conversation.model}</span>)}
             {onSend && (
               // prototype "@ Context": starts a mention in the message, as typing @ does.
               <button type="button" className="c-chip c-chip-mode" aria-label="Add context with @"

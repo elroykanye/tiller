@@ -169,8 +169,9 @@ button.c-lname:hover { color: var(--teal); }
 .c-msg-w { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c-msg-w[data-who='you'] { color: var(--teal); }
 .c-msg-w small { font-weight: 400; color: var(--ink-3); }
-.c-chan-c { display: flex; gap: 8px; align-items: center; padding: 8px 16px 10px; }
-.c-chan-c input { flex: 1; }
+.c-chan-c { display: flex; gap: 8px; align-items: flex-end; padding: 8px 16px 10px; }
+/* Grows with its lines up to about eight, then scrolls. */
+.c-chan-c textarea { flex: 1; resize: none; field-sizing: content; min-height: 36px; max-height: 12em; overflow-y: auto; font: inherit; line-height: 1.4; }
 .c-chan-err { padding: 0 16px 8px; font-size: 12px; color: var(--red); }
 
 /* lane panel (proto .lp 434-440/605) */

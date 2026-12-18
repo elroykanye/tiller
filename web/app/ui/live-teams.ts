@@ -3,7 +3,7 @@
 // to the engine. Every route exists here because the engine has it; the frame disables a control only when its route
 // is missing. After each post the state is read again, so what the screen shows is what the engine holds.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MODELS_CHANGED, modelsOf, modelsProblemOf, namesOf } from './run-model';
+import { MODELS_CHANGED, modelsOf, modelsProblemOf, namesOf, providerOfFamily, startArgs, type RunPick } from './run-model';
 import type { Command, Model, NativeConversation, Snapshot, SoloConversation, SoloTask, Team } from '../../lib/teams-api';
 import type { TaskChanges } from './changes';
 import type { Conversation, Policy } from './conversation';
@@ -48,7 +48,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [solos, setSolos] = useState<Record<string, SoloConversation>>({});
   // Chats with no folder (managed Pi chats): not in any project's snapshot, read from the engine state.
   // Chats outside any folder, and every chat's own mode as the engine reports it (solo chats included).
-  const [loose, setLoose] = useState<{ chats: Chat[]; runs: Run[]; modes: Record<string, ChatMode | undefined> }>({ chats: [], runs: [], modes: {} });
+  // models: every chat's own model as the engine reports it, solo chats included. A message carries it, because a message
+  // that names another provider moves the chat back to that provider's default (lib.rs send_chat).
+  const [loose, setLoose] = useState<{ chats: Chat[]; runs: Run[]; modes: Record<string, ChatMode | undefined>; models?: Record<string, { model: string; id: string | null }> }>({ chats: [], runs: [], modes: {} });
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
@@ -57,6 +59,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [models, setModels] = useState<Model[]>([]);
   // Why Pi's list is empty, as the engine said it; shown where the model is chosen, never replaced by a fixed list.
   const [modelsProblem, setModelsProblem] = useState<string | null>(null);
+  // The model Pi is set to on each subscription, which a chat moved to "Pi default" is given by its exact id.
+  const defaults = useRef<{ gpt: string | null; claude: string | null }>({ gpt: null, claude: null });
   // Pi's display name per "provider/id", kept apart from the models so a team command carries only provider and id.
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -72,6 +76,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const mine = ++newest;
       list().then((m) => {
         if (!live || mine !== newest) return;
+        defaults.current = { gpt: m.default_gpt || null, claude: m.default_claude || null };
         setModels(modelsOf(m));
         setModelsProblem(modelsProblemOf(m));
         void namesOf(m, client).then((names) => { if (live && mine === newest) setModelNames(names); });
@@ -147,7 +152,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       // PA configuration; a chat merely titled "PA" stays.
       ...(client.chats ? [readOne('loose-chats', async () => ({ ...(await client.chats!()), pa: client.paChatId ? await client.paChatId().catch(() => null) : null }), (read) => setLoose({
         chats: read.chats.filter((c) => !c.project_id && !c.archived && c.id !== read.pa), runs: read.runs.filter((r) => !r.project_id),
-        modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])) }))] : []),
+        modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])),
+        models: Object.fromEntries(read.chats.map((c) => [c.id, { model: c.model, id: c.model_id ?? null }])) }))] : []),
     ]);
   }, [client, project]);
 
@@ -222,7 +228,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
   const sendSolo = async (solo: SoloTask, text: string) => {
-    const model = state.current.solos[solo.id]?.model;
+    const model = state.current.loose.models?.[solo.chatId]?.model ?? state.current.solos[solo.id]?.model;
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
     await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
@@ -333,6 +339,28 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         const word = (m: ChatMode | null) => CHAT_MODES.find((c) => c.value === m)?.label ?? 'its default mode';
         throw new Error(`The engine kept the chat in ${word(applied)}, not ${word(mode)}.`);
       }
+    }),
+    chatPick: (taskId) => {
+      const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      const known = chatId ? state.current.loose.models?.[chatId] : undefined;
+      const provider = known && providerOfFamily(known.model);
+      return provider ? { provider, id: known.id } : null;
+    },
+    onChatModel: (taskId, pick) => post(async () => {
+      const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      if (!chatId) throw new Error('This task has no chat of its own; its model is set in its lane settings.');
+      if (!client.setChatModel) throw new Error('This engine cannot change a chat’s model.');
+      const [family] = startArgs(pick);
+      // The route needs Pi's exact id, so Pi's default on a subscription is sent as the model Pi is set to there.
+      const id = pick.id ?? (family === 'GPT' ? defaults.current.gpt : family === 'Claude' ? defaults.current.claude : null);
+      if (!id) throw new Error('Pi names no default model for this provider. Choose one of its models.');
+      await client.setChatModel(chatId, family, id);
+    }),
+    onRenameChat: (taskId, title) => post(async () => {
+      const chatId = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      if (!chatId) throw new Error('This task has no chat of its own to rename.');
+      if (!client.renameChat) throw new Error('This engine cannot rename a chat.');
+      await client.renameChat(chatId, title);
     }),
   };
 

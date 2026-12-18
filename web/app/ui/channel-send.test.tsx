@@ -2,7 +2,7 @@
 // to reflect on the UI that something is happening." A message you send shows at once, marked as sending, until the
 // engine's own letter replaces it; and the newest row stays in view whenever anything new appears, unless you scrolled up.
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from './test-render';
+import { act, fireEvent, render, screen, within } from './test-render';
 import type { Letter, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import { TeamChannel } from './channel';
@@ -24,7 +24,8 @@ describe('a message you send to the team', () => {
   it('shows at once, marked as sending, before the engine answers', async () => {
     render(<TeamChannel team={base()} dispatch={() => new Promise(() => {})} />);
     await type('Hello');
-    const row = screen.getByText('Hello').closest('li')!;
+    // The words stay in the box until the engine takes them, so the row is looked for in the message list.
+    const row = within(list()).getByText('Hello').closest('li')!;
     expect(row).toHaveAttribute('data-pending', 'true');
     expect(screen.getByText('Sending…')).toBeInTheDocument();
   });
@@ -92,3 +93,18 @@ describe('the channel keeps the newest row in view', () => {
     expect(ol.scrollTop).toBe(200);
   });
 });
+
+// Elroy, 18 Dec: "Shift+Enter when i am texting the manager just sends the message bruh."
+describe('writing a message of several lines', () => {
+  it('starts a new line on Shift+Enter and sends on Enter', async () => {
+    const dispatch = vi.fn(async () => {});
+    render(<TeamChannel team={base()} dispatch={dispatch} />);
+    fireEvent.change(box(), { target: { value: 'first line' } });
+    await act(async () => { fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true }); });
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.change(box(), { target: { value: 'first line\nsecond line' } });
+    await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }); });
+    expect(dispatch).toHaveBeenCalledWith({ kind: 'message', to: 'team', text: 'first line\nsecond line' });
+  });
+});
+

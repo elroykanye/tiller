@@ -109,8 +109,8 @@ export function McpSettings() {
   };
   const saveTools = async () => {
     if (!grantServer || !project) return;
-    setBusy(grantServer); setProblem(null);
-    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); }
+    setBusy(grantServer); setProblem(null); setNotice(null);
+    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); setNotice(`Saved tool access for ${grantServer}.`); }
     catch (e) { failed(grantServer)(e); }
     finally { setBusy(null); }
   };

@@ -122,7 +122,7 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   // its failure letter is shown by this banner instead of as a row.
   const planStopped = team.state === 'planning' && !team.plan && team.planningStopped === true;
   const sending = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
   const threads = useThreads(team);
@@ -136,6 +136,8 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
     setError(null);
   }, [prefill?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (prefill && !min) input.current?.focus(); }, [prefill?.nonce, min]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The box grows with its lines (the CSS caps it): WebKitGTK has no field-sizing.
+  useEffect(() => { const box = input.current; if (!box) return; box.style.height = 'auto'; box.style.height = `${box.scrollHeight}px`; }, [draft]);
 
   // The engine's letter has arrived: the echo gives way to it.
   useEffect(() => { if (pending && sameWords(pending.text) > pending.seen) setPending(null); }, [team.channel, pending]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -345,10 +347,11 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
           </ol>
           <div>
             <div className="c-chan-c">
-              <input ref={input} className="c-field" aria-label="Message the team" autoComplete="off" value={draft}
+              {/* Enter sends; Shift+Enter starts a new line (Elroy, 18 Dec: a one-line field sent on Shift+Enter too). */}
+              <textarea ref={input} className="c-field" aria-label="Message the team" autoComplete="off" value={draft} rows={1}
                 placeholder={team.lanes[0] ? `Message the manager, or start with @${team.lanes[0].name} to message a lane directly` : 'Message the manager'}
                 onChange={(e) => { setDraft(e.target.value); setError(null); }}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } }} />
               <Button variant="filled" type="button" onClick={send}><Icon name="send" /> Send</Button>
             </div>
             {error && <div className="c-chan-err" role="alert">{error}</div>}

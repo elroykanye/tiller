@@ -5,9 +5,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Bell, ChartColumn, ChevronDown, Code2, FileStack, Folder, Gauge, GitBranch, Globe, History, Kanban, MessageSquare, MessageSquareText, Moon, NotebookText, Sparkles,
-  PanelLeft, PanelRightClose, PanelRightOpen, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
+  PanelLeft, PanelRightClose, PanelRightOpen, Pencil, Plus, Search, SlidersHorizontal, Sun, SquareTerminal, X } from 'lucide-react';
 import { useLocalStorage } from '@mantine/hooks';
-import { ActionIcon, Badge, Box, Button, Group, Popover, ScrollArea, Tabs, Text, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Badge, Box, Button, Group, Popover, ScrollArea, Tabs, Text, TextInput, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { Group as PanelGroup, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import classes from './frame.module.css';
 import { EmptyState } from './layout-parts';
@@ -179,6 +179,12 @@ export type ChatRoutes = {
   chatModes?: boolean;
   /** Changes an open chat's own mode (a solo or folderless chat); resolves once the engine applied it. */
   onChatMode?: (taskId: string, mode: ChatMode) => Done;
+  /** The model an open chat of its own runs on, as the engine reports it; null where the task is no chat of its own. */
+  chatPick?: (taskId: string) => RunPick | null;
+  /** Moves an open chat of its own to another model from its next turn. */
+  onChatModel?: (taskId: string, pick: RunPick) => Done;
+  /** Names an open chat of its own. */
+  onRenameChat?: (taskId: string, title: string) => Done;
 };
 
 /** The team screens' data: snapshot teams and templates, the models a lane may use, and pending edit prompts. */
@@ -356,7 +362,13 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   // The model comes from Pi's list (run-model.tsx); taskPick is the user's choice, pick the one in force.
-  const [taskPick, setTaskPick] = useState<RunPick | null>(null);
+  const [taskPick, setTaskPickState] = useState<RunPick | null>(null);
+  // The model chosen last is kept for the next start, also after a restart; pickIn falls back when Pi no longer lists it.
+  useEffect(() => { const saved = readPick(); if (saved) setTaskPickState(saved); }, []);
+  const setTaskPick = useCallback((next: RunPick) => {
+    setTaskPickState(next);
+    try { localStorage.setItem(PICK_KEY, JSON.stringify(next)); } catch { /* Kept for this window only. */ }
+  }, []);
   const piModels = team?.models ?? [];
   const pick = pickIn(piModels, taskPick);
   const noModels = noModelsText(team?.modelsProblem);
@@ -972,7 +984,8 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             {current && (
               <>
                 <div className={classes.mainHead}>
-                  <Title order={1} className={classes.headline}>{current.title}</Title>
+                  <ChatTitle key={current.id} title={current.title} className={classes.headline}
+                    onRename={routes.onRenameChat && routes.chatPick?.(current.id) ? (title) => routes.onRenameChat!(current.id, title) : undefined} />
                   <Group gap={6} mb={10} wrap="nowrap" role="group" aria-label="Task details" className={classes.taskDetails}>
                     <Badge {...CHIP}><StateSymbol state={current.state} />{STATE_WORD[current.state]}</Badge>
                     {laneModel && <Badge {...CHIP}>{laneModel}</Badge>}
@@ -1032,6 +1045,13 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                           .catch(() => setModeAsked((all) => { const { [task]: _gone, ...rest } = all; return rest; }));
                       }}
                       onAnswer={answerEntry}
+                      modelControl={(() => {
+                        const chosen = routes.chatPick?.(current.id);
+                        if (!chosen || !routes.onChatModel) return undefined;
+                        const task = current.id;
+                        return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pickIn(piModels, chosen)}
+                          onPick={(next) => { setLocalNotice(null); void Promise.resolve(routes.onChatModel!(task, next)).then(() => setLocalNotice('The new model answers from the next message.'), () => {}); }} />;
+                      })()}
                       {...chatRoutes} sendBlocked={sendBlocked} />
                   ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
@@ -1230,4 +1250,42 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       )}
     </Box>
   );
+}
+
+const PICK_KEY = 'tiller.model-pick.v1';
+/** The model saved by the last choice, or null when there is none or it cannot be read. */
+function readPick(): RunPick | null {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(PICK_KEY) ?? 'null');
+    if (!saved || typeof saved !== 'object') return null;
+    const { provider, id } = saved as { provider?: unknown; id?: unknown };
+    return typeof provider === 'string' && provider && (id === null || typeof id === 'string') ? { provider, id } : null;
+  } catch { return null; }
+}
+
+/** An open chat's name. A chat of its own can be renamed in place: Enter saves, Escape keeps the name. */
+function ChatTitle({ title, className, onRename }: { title: string; className?: string; onRename?: (title: string) => Done }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const next = (draft ?? '').trim();
+    if (!next || next === title) { setDraft(null); setProblem(null); return; }
+    if (next.length > 100) { setProblem('Use at most 100 characters.'); return; }
+    setBusy(true); setProblem(null);
+    try { await onRename!(next); setDraft(null); }
+    catch (err) { setProblem(err instanceof Error ? err.message : String(err)); }
+    finally { setBusy(false); }
+  };
+  if (draft !== null) {
+    return <div className={className}>
+      <TextInput aria-label="Chat name" value={draft} autoFocus disabled={busy} maxLength={100} error={problem}
+        onChange={(event) => setDraft(event.currentTarget.value)} onBlur={() => { if (!busy) void save(); }}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void save(); } else if (event.key === 'Escape') { setDraft(null); setProblem(null); } }} />
+    </div>;
+  }
+  return <Group gap={6} wrap="nowrap" className={classes.titleRow}>
+    <Title order={1} className={className}>{title}</Title>
+    {onRename && <Tooltip label="Rename chat" openDelay={300}><ActionIcon variant="subtle" color="gray" aria-label="Rename chat" onClick={() => setDraft(title)}><Pencil size={16} aria-hidden="true" /></ActionIcon></Tooltip>}
+  </Group>;
 }

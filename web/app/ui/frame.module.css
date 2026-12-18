@@ -71,6 +71,8 @@
 .mainHead { padding: 14px 22px 0; border-bottom: 1px solid var(--line); container-type: inline-size; }
 .headline { /* A long title wraps (as in the prototype) but stops at two lines, so the chips and tabs below it stay put. */
   margin: 0 0 8px; font: 600 19px/1.25 var(--sans); letter-spacing: -.005em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-overflow: ellipsis; }
+.titleRow { /* The name and its rename button: the button sits on the name's first line. */ align-items: flex-start; min-width: 0; }
+.titleRow > .headline { min-width: 0; }
 .chip { height: 24px; padding: 0 8px; background: var(--surface); border-color: transparent; color: var(--ink-2); font-size: 12px; font-weight: 400; text-transform: none; }
 .chip :global(.c-sym) { margin-right: 6px; }
 .chipBranch { /* A lane branch (tiller/lane-<uuid>) ends in an ellipsis instead of wrapping the task details (tour 144); the full name is the chip's tooltip. */ max-width: 240px; }

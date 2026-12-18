@@ -586,3 +586,46 @@ describe('a chat’s running turn (Elroy, 7 Dec: a sign of life while waiting)',
     expect(c.replyAction.mock.calls).toEqual([['c7', { action: 'stop' }], ['c7', { action: 'retry', model: 'GPT' }]]);
   });
 });
+
+// Elroy, 18 Dec: "You can't change the model inside a chat that has already started. You can't rename a chat yet."
+describe('changing an open chat’s model and name', () => {
+  const withModels = () => Object.assign(fake(), {
+    models: vi.fn(async () => ({ gpt: ['gpt-5.6-luna'], claude: [], default_gpt: 'gpt-5.6-luna', default_claude: '' })),
+    setChatModel: vi.fn(async (_c: string, provider: string, id: string) => ({ model: provider, model_id: id })),
+    renameChat: vi.fn(async (_c: string, title: string) => ({ title })),
+  });
+
+  it('reports the chat’s own model and moves it, sending Pi’s exact id for its default', async () => {
+    const c = withModels();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: null }));
+    await waitFor(() => expect(result.current.team?.models.length).toBeGreaterThan(0));
+    await act(async () => { await result.current.routes.onChatModel('chat:c7', { provider: 'openai-codex', id: null }); });
+    expect(c.setChatModel).toHaveBeenLastCalledWith('c7', 'GPT', 'gpt-5.6-luna');
+    await act(async () => { await result.current.routes.onChatModel('chat:c7', { provider: 'zai', id: 'glm-5' }); });
+    expect(c.setChatModel).toHaveBeenLastCalledWith('c7', 'zai', 'glm-5');
+    expect(result.current.routes.chatPick('no-such-task')).toBeNull();
+  });
+
+  it('renames the chat through the engine', async () => {
+    const c = withModels();
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
+    await act(async () => { await result.current.routes.onRenameChat('chat:c7', 'Plants and light'); });
+    expect(c.renameChat).toHaveBeenCalledWith('c7', 'Plants and light');
+  });
+
+  it('sends a project task’s next message with its chat’s current model, so a change is not undone', async () => {
+    // A message naming another provider moves the chat back to that provider's default (lib.rs send_chat).
+    const soloSnap = { ...mockSnapshot, soloTasks: [{ id: 'r2', chatId: 'c2', title: 'Second', status: 'Completed', reviewPending: false }] };
+    const c = Object.assign(fake(soloSnap), {
+      soloConversation: vi.fn(async () => ({ runId: 'r2', chatId: 'c2', status: 'Completed', reviewPending: false, review: null, model: 'Claude', patch: '', messages: [] } as never)),
+      sendChat: vi.fn(async (_chat: string, _body: ChatMessage) => ({})),
+      chats: vi.fn(async () => ({ runs: [], chats: [{ id: 'c2', project_id: 'pi-workbench', title: 'Second', model: 'zai', model_id: 'glm-5', busy: false, messages: [] }] as never })),
+    });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.routes.chatPick('r2')).toEqual({ provider: 'zai', id: 'glm-5' }));
+    await act(() => result.current.routes.onSend!('r2', 'go on'));
+    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ chat_model: 'zai', run_model: 'zai' }));
+  });
+});
