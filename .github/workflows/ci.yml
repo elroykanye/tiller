@@ -75,4 +75,5 @@ jobs:
           GSETTINGS_BACKEND: memory
           LIBGL_ALWAYS_SOFTWARE: 1
           WEBKIT_DISABLE_COMPOSITING_MODE: 1
-        run: xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --locked -p tiller-desktop --test native-smoke
+        # On a private D-Bus session with a throwaway unlocked keyring: the smoke test saves a fixture key.
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' scripts/check-native-smoke

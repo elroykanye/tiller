@@ -107,7 +107,7 @@ Register these applications once for a Tiller distribution. Tiller keeps browser
 | `npm test --prefix web` | The Vitest suite for the interface (about 1,070 tests; CI does not run it yet) |
 | `cargo test --locked --workspace` | Every Rust crate |
 | `node --test tests/*.test.mjs` | Guard, sandbox and provider-key tests, including real Bubblewrap runs |
-| `scripts/check-native-smoke` | The real desktop window under Xvfb (CI runs `cargo test -p tiller-desktop --test native-smoke`) |
+| `scripts/check-native-smoke` | The real desktop window, on a private D-Bus session with a throwaway keyring. Run it under a display: `TILLER_NATIVE_SMOKE=1 xvfb-run -a scripts/check-native-smoke` (CI does) |
 | `scripts/check-native-tour` | A walk through every screen against the design, with frames and a report |
 
 Native checks refuse display `:0` and run on a private X display, so they never touch your own screen.
