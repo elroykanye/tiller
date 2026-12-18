@@ -53,7 +53,8 @@ it('saves the selected tools for a chosen project', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save tool access' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/server/demo', { action: 'tools', project: 'p1', tools: ['read', 'search'] }));
   // Elroy, 18 Dec: no notice said it was saved.
-  expect(await screen.findByRole('status')).toHaveTextContent('Saved tool access for demo.');
+  // Next to the server's own Save button, not at the top of the long page.
+  expect(await within(screen.getByRole('region', { name: 'demo' })).findByRole('status')).toHaveTextContent('Saved tool access for demo.');
 });
 
 type Routes = { servers?: Record<string, object>; keys?: string[]; pi?: object | Error; projects?: object[] };

@@ -64,6 +64,8 @@ export function McpSettings() {
   const [grantServer, setGrantServer] = useState<string | null>(null);
   const [stored, setStored] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  // Shown in the server's own section, where the Save button was: the page notice sits far above it (on-screen check, 18 Dec).
+  const [savedTools, setSavedTools] = useState<string | null>(null);
   const [piRoots, setPiRoots] = useState<Project[]>([]);
   const [piRoot, setPiRoot] = useState('');
   const [piServers, setPiServers] = useState<PiServer[] | null>(null);
@@ -104,13 +106,13 @@ export function McpSettings() {
     try {
       const workspace = await request<{ projects: Project[] }>('state');
       setProjects(workspace.projects.filter((item) => !item.archived));
-      setProject(''); setGrants([]); setGrantServer(server);
+      setProject(''); setGrants([]); setGrantServer(server); setSavedTools(null);
     } catch (e) { failed(server)(e); }
   };
   const saveTools = async () => {
     if (!grantServer || !project) return;
-    setBusy(grantServer); setProblem(null); setNotice(null);
-    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); setNotice(`Saved tool access for ${grantServer}.`); }
+    setBusy(grantServer); setProblem(null); setNotice(null); setSavedTools(null);
+    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); setSavedTools(grantServer); }
     catch (e) { failed(grantServer)(e); }
     finally { setBusy(null); }
   };
@@ -216,6 +218,7 @@ export function McpSettings() {
           <Button variant="default" data-tone="danger" type="button" disabled={busy !== null} onClick={() => setRemove({ name: server.name, at: server.name })}>Remove</Button>
         </Actions>
         {confirmAt(server.name)}{problemAt(server.name)}
+        {savedTools === server.name && <p className="c-meta" role="status">Saved tool access for {server.name}.</p>}
         {signIn?.pending && <p className="c-meta">Waiting for sign-in…</p>}
         {signIn?.finished && <p className="c-meta">Sign-in finished.</p>}
         {signIn?.error && <p role="alert" className="c-meta">{signIn.error}</p>}

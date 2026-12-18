@@ -49,6 +49,19 @@ describe('an open chat of its own', () => {
     expect(await screen.findByText('The new model answers from the next message.')).toBeInTheDocument();
   });
 
+  it('drops the model notice once that next message is sent', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => {});
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team}
+      routes={{ chatPick: () => ({ provider: 'openai-codex', id: 'gpt-5-codex' }), onChatModel: vi.fn(async () => {}), onSend }} />);
+    await openExplain(user);
+    pickModel('sonnet', 'Claude');
+    expect(await screen.findByText('The new model answers from the next message.')).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'Go on{Enter}');
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(screen.queryByText('The new model answers from the next message.')).toBeNull();
+  });
+
   it('shows the model as a plain chip where the task is no chat of its own', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team} routes={{ chatPick: () => null, onChatModel: vi.fn() }} />);

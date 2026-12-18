@@ -446,6 +446,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   const taskTeam = current?.team ? team?.teams.find((item) => item.id === current.team) : undefined;
   const teamTask = taskTeam?.tasks.find((item) => item.id === current?.id);
+  useEffect(() => { setLocalNotice((note) => note === MODEL_NOTE ? null : note); }, [current?.id]);
   const taskRetry = taskTeam && teamTask ? retryTaskCommand(taskTeam, teamTask) : null;
   const sendBlocked = teamTask?.state === 'stopped' || (teamTask?.state === 'blocked' && (teamTask.editApproval || taskRetry))
     ? taskRetry ? 'Retry this task before sending a message.' : 'This task is stopped. Your draft stays here.'
@@ -1021,7 +1022,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                         setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),
                         clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts),
                         send: chatSends[current.id],
-                        beginSend: (kind) => beginSend(current.id, kind),
+                        beginSend: (kind) => { setLocalNotice((note) => note === MODEL_NOTE ? null : note); return beginSend(current.id, kind); },
                       }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
                       onModeChange={(next) => {
@@ -1050,7 +1051,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                         if (!chosen || !routes.onChatModel) return undefined;
                         const task = current.id;
                         return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pickIn(piModels, chosen)}
-                          onPick={(next) => { setLocalNotice(null); void Promise.resolve(routes.onChatModel!(task, next)).then(() => setLocalNotice('The new model answers from the next message.'), () => {}); }} />;
+                          onPick={(next) => { setLocalNotice(null); void Promise.resolve(routes.onChatModel!(task, next)).then(() => setLocalNotice(MODEL_NOTE), () => {}); }} />;
                       })()}
                       {...chatRoutes} sendBlocked={sendBlocked} />
                   ) : view === 'changes' ? (
@@ -1252,6 +1253,8 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   );
 }
 
+// Shown after a model change in an open chat; gone once that next message is sent or another chat opens.
+const MODEL_NOTE = 'The new model answers from the next message.';
 const PICK_KEY = 'tiller.model-pick.v1';
 /** The model saved by the last choice, or null when there is none or it cannot be read. */
 function readPick(): RunPick | null {
