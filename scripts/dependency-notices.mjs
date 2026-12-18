@@ -116,6 +116,11 @@ function npmComponents(project, embeddedBrowser, directory=join(repo,project)) {
   const result = [];
   for (const [key, entry] of Object.entries(readJson(join(repo,project,'package-lock.json')).packages)) {
     if (!key) continue;
+    // A local package (file:) is locked twice: as a link under node_modules with no version, and under its own folder
+    // with one. The folder's entry is checked and listed; the link adds nothing.
+    if (entry.link) continue;
+    // Test tools (vitest, jsdom, testing-library) are not part of the static export.
+    if (embeddedBrowser && entry.dev) continue;
     const path = join(directory,key);
     const manifest = join(path,'package.json');
     if (!existsSync(manifest)) {
