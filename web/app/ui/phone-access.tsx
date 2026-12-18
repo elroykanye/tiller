@@ -55,7 +55,7 @@ export function PhoneAccess() {
       </section>
       <section aria-labelledby="c-ts-h">
         <Sub id="c-ts-h">Tailscale</Sub>
-        <p id="c-ts-why" className="c-meta">Tiller uses this computer&apos;s Tailscale for now. Signing in from Tiller itself needs Tailscale built into Tiller, which comes after 0.1.0.</p>
+        <p id="c-ts-why" className="c-meta">Tiller uses this computer&apos;s Tailscale for now. Signing in from Tiller itself needs Tailscale built into Tiller, which comes in a later version.</p>
         <Actions><Button variant="default" type="button" disabled aria-describedby="c-ts-why">Sign in to Tailscale</Button></Actions>
       </section>
     </div>

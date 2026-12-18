@@ -14,7 +14,7 @@ describe('gaming mode', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     const row = screen.getByRole('group', { name: 'Gaming mode' });
     expect(row).toHaveTextContent('Not in this version');
-    expect(row).toHaveTextContent(/comes after 0\.1\.0/);
+    expect(row).toHaveTextContent(/comes in a later version/);
   });
 });
 describe('updates', () => {
@@ -22,7 +22,7 @@ describe('updates', () => {
     render(<Updates />);
     const check = screen.getByRole('button', { name: 'Check for updates' });
     expect(check).toBeDisabled();
-    expect(check).toHaveAccessibleDescription(/comes after 0\.1\.0/);
+    expect(check).toHaveAccessibleDescription(/comes in a later version/);
     expect(check).not.toHaveAccessibleDescription(/yet/);
   });
 });
