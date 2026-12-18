@@ -32,8 +32,40 @@ async fn call(router: &Router, path: &str, input: Option<Value>) -> (StatusCode,
     )
 }
 
+/// Pi lists Claude's models only when Claude Code is installed and signed in. A subprocess with a fixture that reports a
+/// signed-in subscription keeps the check the same on a machine with Claude Code and on CI, which has none (18 Dec).
 #[tokio::test]
 async fn bundled_catalog_and_launch_preferences_are_available_and_persisted() {
+    const CHILD: &str = "TILLER_TEST_CATALOG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let claude = folder.path().join("fixture-claude-auth");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 42\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bundled_catalog_and_launch_preferences_are_available_and_persisted",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("WORKBENCH_CLAUDE", &claude)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "isolated catalog test failed:\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        return;
+    }
+
     let state = tempfile::tempdir().unwrap();
     let open = || {
         Runner::open_with_pi(
