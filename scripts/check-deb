@@ -85,8 +85,23 @@ if [ "${TILLER_DEB_SMOKE:-0}" = 1 ]; then
     fi
     sleep 1
   done
-  pi_cli=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/pi-coding-agent/dist/bundle/cli.js')
-  node=$(find "$XDG_DATA_HOME/tiller/bundles" -path '*/node-linux-*/bin/node')
+  # The window can appear before the bundled Pi has finished unpacking. Tiller renames the staging folder
+  # (.<id>-unpacking) into place only when the archive is complete, so wait for that and never look inside the stage.
+  bundles=$XDG_DATA_HOME/tiller/bundles
+  pi_cli=
+  node=
+  for attempt in $(seq 1 120); do
+    pi_cli=$(find "$bundles" -name '.*-unpacking' -prune -o -path '*/pi-coding-agent/dist/bundle/cli.js' -print 2>/dev/null || :)
+    node=$(find "$bundles" -name '.*-unpacking' -prune -o -path '*/node-linux-*/bin/node' -print 2>/dev/null || :)
+    [ -z "$pi_cli" ] || [ -z "$node" ] || break
+    kill -0 "$app_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if [ -z "$pi_cli" ] || [ -z "$node" ]; then
+    printf '%s\n' 'The packaged desktop did not finish unpacking its bundled Pi.' >&2
+    cat "$work/application.log" >&2
+    exit 1
+  fi
   pi_version=$("$node" "$pi_cli" --version)
   test -n "$pi_version"
   printf 'Packaged desktop started with Pi %s\n' "$pi_version"
