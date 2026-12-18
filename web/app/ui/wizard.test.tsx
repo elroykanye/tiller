@@ -1,6 +1,6 @@
 // The New team wizard and Team settings sheet (prototype: newTeam, saveTeam, authTable, deleteTeam).
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from './test-render';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import type { Command, Team, Template } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
@@ -343,6 +343,9 @@ describe('a built-in starter exactly as the engine sends it', () => {
     expect(p.dispatch).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent('Pick a model for Lane B.');
     expect(screen.getByRole('heading', { name: 'Lanes' })).toBeTruthy();
+    // Picking it takes the message away; it does not stay red over a lane that has its model (on-screen check, 18 Dec).
+    await choose('Model', 'gpt-6', 1);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 });
 

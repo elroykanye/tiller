@@ -124,24 +124,33 @@ export function TeamWizard(props: TeamWizardProps) {
   };
 
   // The budget is asked for on the page you are on when it has the picker: the first page of a starter without one, or Limits.
-  const check = (budgetStep = 4): boolean => {
-    if (!w.managerModel || blank(w.managerModel)) { setError(modelsProblem ?? 'Pick a manager model. No models are available until a provider is signed in.'); up({ step: 1 }); return false; }
+  // Pure, so the sheet can tell when the problem it showed has been fixed (below).
+  const problem = (budgetStep = 4): { text: string; step: number } | null => {
+    if (!w.managerModel || blank(w.managerModel)) return { text: modelsProblem ?? 'Pick a manager model. No models are available until a provider is signed in.', step: 1 };
     const names = w.lanes.map((l) => l.name.trim());
     const low = names.map((n) => n.toLowerCase());
     const dup = names.find((n, i) => !n || low.indexOf(n.toLowerCase()) !== i || n.toLowerCase() === 'manager');
-    if (dup !== undefined) {
-      setError(dup ? `Lane names must be unique: “${dup}” is used twice, or is reserved.` : 'Lane names must be unique: one lane has no name.');
-      up({ step: 2 }); return false;
-    }
+    if (dup !== undefined) return { text: dup ? `Lane names must be unique: “${dup}” is used twice, or is reserved.` : 'Lane names must be unique: one lane has no name.', step: 2 };
     const unnamed = w.lanes.filter((l) => blank(l.model)).map((l) => l.name);
-    if (unnamed.length) { setError(`Pick a model for ${unnamed.join(', ')}.`); up({ step: 2 }); return false; }
-    if (!w.dailyTokens) { setError('Choose a daily token budget for the team.'); up({ step: budgetStep }); return false; }
+    if (unnamed.length) return { text: `Pick a model for ${unnamed.join(', ')}.`, step: 2 };
+    if (!w.dailyTokens) return { text: 'Choose a daily token budget for the team.', step: budgetStep };
     if (w.exhaustion === 'smaller') {
       const missing = providersInUse.filter((p) => !w.smallerModels[p]);
-      if (missing.length) { setError(`Pick the smaller model for ${missing.join(', ')}.`); up({ step: 4 }); return false; }
+      if (missing.length) return { text: `Pick the smaller model for ${missing.join(', ')}.`, step: 4 };
     }
-    return true;
+    return null;
   };
+  const checked = useRef<string | null>(null);
+  const check = (budgetStep = 4): boolean => {
+    const found = problem(budgetStep);
+    if (!found) return true;
+    checked.current = found.text; setError(found.text); up({ step: found.step }); return false;
+  };
+  // A form problem goes as soon as it is fixed: "Pick a model for Build." stayed red after Build had one (on-screen check, 18 Dec).
+  const current = problem()?.text ?? null;
+  useEffect(() => {
+    if (checked.current !== null && error === checked.current && current !== error) { checked.current = null; setError(null); }
+  }, [current, error]);
 
   const spec = (): TeamSpec => ({
     name: w.name.trim() || 'New team', managerModel: w.managerModel!, source: source(), jobs: w.jobs, rules: w.rules,
