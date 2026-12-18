@@ -15,6 +15,10 @@ Two known limits remain:
 - **Extensions run inside Pi.** An extension can read any key Pi holds, so install only extensions you trust.
 - **Other programs running as you.** Tiller does not protect against a program under your own user account reading Pi's memory, for example through `ptrace` or `/proc/<pid>/mem`. Whether that is possible depends on your system's settings, and Tiller's tests do not cover it.
 
+## What Pi can read
+
+Pi's read, list and search tools run on your machine, outside the sandbox. Since 0.2.0 they can read outside the project, so the model can look at other folders without a grant. Tiller refuses locations that hold secrets: `~/.ssh`, `~/.gnupg`, cloud, Kubernetes, Docker, GitHub and gcloud sign-ins, Claude and Codex folders, keyrings, browser profiles, Tiller's data, any `.env`, `.git`, key or credentials file, and `/proc`, `/sys`, `/dev`, `/run` and `/root`. Paths are checked both as given and after following links. A file with a second name (a hard link) is refused. A search outside the project must name a single file. The list is a deny list, so a secret kept somewhere unusual is readable. Keep secrets in the usual places or in the keyring. Edits and commands stay inside the project and the folders you grant, and commands run in Bubblewrap.
+
 ## Local MCP servers
 
 Local MCP servers run under Bubblewrap. A server sees read-only system folders, a private writable folder of its own, a fresh `/tmp` and the network. Tiller's data folder, Pi's and Claude's credential folders, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, the keyrings folder, `~/.netrc`, `~/.npmrc` and `~/.gitconfig` are hidden from it, and so is the rest of your home folder. A server's own variables can carry secrets from the keyring. Every tool call asks for your approval with its exact arguments unless you allowed that tool for the project.

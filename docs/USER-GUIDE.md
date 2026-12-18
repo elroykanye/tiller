@@ -63,7 +63,9 @@ The activity rail on the right opens side panels:
 | Preview | A local development server page, sandboxed |
 | Records | The activity ledger, decisions, handovers and rules for the project |
 
-**Settings → Project overrides** can grant Pi folders outside the project. Each folder has **Read**, **Edit** and **Run** switches, and all three start off.
+Pi can read files and list folders anywhere on your computer, like Claude Code, except places that hold secrets: SSH and GPG keys, cloud and GitHub sign-ins, keyrings, browser profiles, `.env` and key files, Tiller's own data, and `/proc`, `/sys`, `/dev` and `/run`. A search outside the project must name a file, not a folder. Reading never changes anything.
+
+Editing and running commands stay inside the project. **Settings → Project overrides** can grant Pi folders outside the project. Each folder has **Read**, **Edit** and **Run** switches, and all three start off. Turning a folder off takes away editing and running there; Pi can still read it like any other folder.
 
 ## Teams
 

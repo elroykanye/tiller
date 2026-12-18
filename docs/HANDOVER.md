@@ -53,6 +53,9 @@ Read-only folders a user adds to a local server (`mounts`) are still checked by 
 
 - After a restart, **Choose project tools** for a local server needs **Inspect** first.
 - Files given to a local server must be in the home folder or `/tmp`.
+- **Reads outside the project** were allowed in 0.2.0 (`outsideReadable` in `crates/providers/assets/guard.ts`), with a deny list of secret locations. The list is the security boundary for reads; extend it when you find another place that holds sign-ins. Turning a granted folder off now only removes edit and run access.
+- The Manager's session profile has no `git_inspect`, so it is refused with "This tool is outside the session profile". That is by design (workers inspect), but the refusal could say who can do it instead.
+- **Tests and the developer's home folder:** several Rust tests used to pass only because the developer's Pi was signed in or Claude Code was installed. CI now runs them with `WORKBENCH_CLAUDE=tests/fixtures/claude-signed-in`, a stand-in that only answers `auth status`. To run the suite like CI, set the same variable. The CI workflow also lets Bubblewrap create namespaces before the tests (`kernel.apparmor_restrict_unprivileged_userns=0`), because Pi's tool sandbox needs its own network namespace.
 - A report that sending a message while an agent was thinking got "blocked" was never reproduced; nobody captured the exact text. Try sending and queueing during a long reply and check the message is accepted or queued, with a clear notice if not.
 - Several documents in `docs/` describe 0.1 or the planning of 0.2 and are kept as history: `HARNESS-STATUS.md`, `PRODUCT-AUDIT.md`, `RELEASE-AUDIT-0.1.0.md`, `ARCHITECTURE-CURRENT.md`, `DESIGN-MULTI-SESSION.md` and `TILLER-PI-OVERLAP.md`. Update or remove them as you go.
 - CI does not run the Vitest suite (`npm test --prefix web`). It passes locally; adding it to `ci.yml` would catch interface regressions.
@@ -86,7 +89,7 @@ To replace the packages on an existing release, run the **Linux packages** workf
 
 ## The website
 
-`site/` is a static page with no build step: `index.html` and `style.css`. The **Pages** workflow copies `site/` and `docs/screenshots/` into one artifact and deploys it. To preview locally, run `python3 -m http.server -d site` after copying `docs/screenshots` to `site/screenshots`.
+`site/` is a static page with no build step: `index.html` and `style.css`. It is kept deliberately plain: one column, what Tiller does in concrete terms, two screenshots, install, and an honest "Not there yet" list. Update that list when you fix something on it. The **Pages** workflow copies `site/` and `docs/screenshots/` into one artifact and deploys it. To preview locally, run `python3 -m http.server -d site` after copying `docs/screenshots` to `site/screenshots`.
 
 ## How the code is laid out
 

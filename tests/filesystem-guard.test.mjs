@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import guard, { authorizePath } from '../crates/providers/assets/guard.ts';
@@ -99,5 +99,55 @@ test('native discovery leaves ungranted MCP actions behind the project approval 
     assert.match(denial.reason,/approval/);
   } finally {
     for(const [key,value] of previous){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  }
+});
+
+test('project and review sessions can read outside the project but never secrets, edits or system state', () => {
+  const keys = ['TILLER_TOOL_ACCESS', 'TILLER_NATIVE_SESSION_DIR', 'HOME'];
+  const previous = keys.map(key => [key, process.env[key]]);
+  const fixture = mkdtempSync(join(tmpdir(), 'tiller-outside-'));
+  const home = join(fixture, 'home');
+  const sibling = join(home, 'other-repo');
+  const cwd = process.cwd();
+  try {
+    mkdirSync(join(home, '.ssh'), {recursive:true});
+    mkdirSync(join(home, '.config', 'gh'), {recursive:true});
+    mkdirSync(join(sibling, 'src'), {recursive:true});
+    writeFileSync(join(sibling, 'src', 'main.rs'), 'fn main() {}');
+    writeFileSync(join(sibling, '.env'), 'fixture-secret');
+    writeFileSync(join(home, '.ssh', 'id_ed25519'), 'fixture-secret');
+    writeFileSync(join(home, '.config', 'gh', 'hosts.yml'), 'fixture-secret');
+    symlinkSync(join(home, '.ssh', 'id_ed25519'), join(sibling, 'innocent.txt'));
+    linkSync(join(home, '.config', 'gh', 'hosts.yml'), join(sibling, 'hard.txt'));
+    process.env.HOME = home;
+    for (const access of ['project', 'review']) {
+      process.env.TILLER_TOOL_ACCESS = access;
+      delete process.env.TILLER_NATIVE_SESSION_DIR;
+      let call;
+      guard({getCommands: () => [], on: (_, handler) => { call = handler; }});
+      const allowed = (toolName, path) => call({toolName, input:{path}}) === undefined;
+      assert.equal(allowed('read', join(sibling, 'src', 'main.rs')), true, access + ' reads a sibling file');
+      assert.equal(allowed('ls', sibling), true, access + ' lists a sibling folder');
+      assert.equal(allowed('grep', join(sibling, 'src', 'main.rs')), true, access + ' greps a sibling file');
+      assert.equal(allowed('grep', sibling), false, 'a folder grep outside could read secrets inside it');
+      assert.equal(allowed('write', join(sibling, 'src', 'main.rs')), false, 'edits stay inside the grant');
+      assert.equal(allowed('edit', join(sibling, 'src', 'main.rs')), false, 'edits stay inside the grant');
+      assert.equal(allowed('read', join(sibling, '.env')), false);
+      assert.equal(allowed('read', join(home, '.ssh', 'id_ed25519')), false);
+      assert.equal(allowed('ls', join(home, '.ssh')), false);
+      assert.equal(allowed('read', join(home, '.config', 'gh', 'hosts.yml')), false);
+      assert.equal(allowed('read', join(sibling, 'innocent.txt')), false, 'a link to a secret is refused');
+      assert.equal(allowed('read', join(sibling, 'hard.txt')), false, 'a hard link to a secret is refused');
+      assert.equal(allowed('read', '/proc/self/environ'), false, 'process environments carry keys');
+      assert.equal(allowed('read', '~/other-repo/src/main.rs'), false, 'Pi expands ~ itself, so the guard cannot check it');
+      assert.equal(allowed('read', join(sibling, 'missing.rs')), false, 'Pi may read a look-alike name for a missing path');
+    }
+  } finally {
+    process.chdir(cwd);
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(fixture, {recursive:true, force:true});
   }
 });

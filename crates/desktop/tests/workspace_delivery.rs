@@ -2967,8 +2967,15 @@ fn roots_fixture_response(
     }
     if input.contains("Check revoked project folders") {
         return match turn.len() {
-            0 => action("read", json!({"path":root.join("worktree/main.txt")})),
-            1 => action("read", json!({"path":root.join("evidence/guide.txt")})),
+            0 => action(
+                "edit",
+                json!({"path":root.join("worktree/main.txt"),
+                "edits":[{"oldText":"Delegated marker","newText":"Revoked marker"}]}),
+            ),
+            1 => action(
+                "write",
+                json!({"path":root.join("worktree/revoked.txt"),"content":"Should not be written"}),
+            ),
             _ => (None, "Revocation checked."),
         };
     }
@@ -3225,7 +3232,7 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
             .map(|row| row["error"].as_bool().unwrap())
             .collect::<Vec<_>>(),
         [
-            false, false, false, false, true, true, true, true, false, false, false, false
+            false, false, false, false, true, true, false, false, false, false, false, false
         ],
         "{history}"
     );
@@ -3235,6 +3242,16 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
             .unwrap()
             .contains("Evidence instructions")
     );
+    // Reading outside the granted folders is allowed (edits are not), directly and through a link.
+    for index in [6, 7] {
+        assert!(
+            tools[index]["text"]
+                .as_str()
+                .unwrap()
+                .contains("UNGRANTED_FIXTURE"),
+            "{history}"
+        );
+    }
     assert!(
         tools[8]["text"]
             .as_str()
@@ -3266,10 +3283,7 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
         fs::read_to_string(evidence.join("guide.txt")).unwrap(),
         "Evidence instructions\n"
     );
-    assert!(
-        !history.to_string().contains("PRIVATE_FIXTURE")
-            && !history.to_string().contains("UNGRANTED_FIXTURE")
-    );
+    assert!(!history.to_string().contains("PRIVATE_FIXTURE"));
     let manager = request(
         router,
         "/api/chats",
@@ -3392,8 +3406,14 @@ async fn project_roots_fixture(router: &Router, root: &std::path::Path) {
         .take(2)
         .collect::<Vec<_>>();
     assert_eq!(tools.len(), 2);
+    // A revoked folder can no longer be edited or have commands run in it. Reading it is allowed like any other
+    // folder outside the project.
     assert!(tools.iter().all(|row| row["error"] == true), "{history}");
-    assert!(!history.to_string().contains("REPLACED_FIXTURE"));
+    assert_eq!(
+        fs::read_to_string(worktree.join("main.txt")).unwrap(),
+        "Delegated marker\n"
+    );
+    assert!(!worktree.join("revoked.txt").exists());
 }
 
 async fn manager_plan_fixture(router: &Router, root: &std::path::Path) {
@@ -10413,7 +10433,7 @@ async fn managed_terminal_loop_registers_once_in_the_desktop_calendar() {
     .unwrap()
     .with_pi(pi);
     let mut cmd = engine
-        .terminal_session_resolved(&cwd, id, "GPT", false, None)
+        .terminal_session_resolved(&cwd, id, "Claude", false, None)
         .await
         .unwrap();
     let mut child = cmd

@@ -41,6 +41,41 @@ function checkPath(root: string, input: string, tool: string, access: string): b
   return false;
 }
 
+// Folders under the home folder that hold sign-ins, keys or browser data. Reads outside the project never reach them.
+const homeSecrets = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".pki", ".mozilla",
+  ".git-credentials", ".pypirc", ".vault-token", ".claude.json", ".claude", ".codex", ".cargo/credentials",
+  ".cargo/credentials.toml", ".config/gh", ".config/gcloud", ".config/google-chrome", ".config/chromium",
+  ".config/BraveSoftware", ".config/tiller", ".local/share/keyrings", ".local/share/tiller"];
+const systemState = ["/proc", "/sys", "/dev", "/run", "/var/run", "/root", "/etc/shadow", "/etc/gshadow", "/etc/sudoers"];
+
+function within(path: string, folder: string) {
+  return path === folder || path.startsWith(folder + sep);
+}
+
+function secretLocation(path: string) {
+  const home = process.env.HOME && isAbsolute(process.env.HOME) ? resolve(process.env.HOME) : undefined;
+  if (systemState.some(folder => within(path, folder))) return true;
+  if (home && homeSecrets.some(folder => within(path, resolve(home, folder)))) return true;
+  return path.split(sep).some(reserved);
+}
+
+// Reading outside the project: Pi reads, lists and searches on the host, so the path it is given must be the exact
+// file checked here. Pi expands "~" and "@" and tries look-alike names for a missing path, so only a plain path that
+// exists is accepted. The path and the file it really is (after links) must both be outside every secret location, a
+// file must have one name (a hard link could be a key's second name), and a search must name a file, because a
+// search of a folder would read whatever secrets sit inside it. Edits never leave the granted folders.
+function outsideReadable(input: string, target: string, tool: string) {
+  if (!["read", "ls", "grep"].includes(tool) || input.includes("\0") || /^(?:~|@|file:\/\/)/.test(input)
+    || /[  -   　‘’]/.test(input)) return false;
+  let real: string;
+  let item;
+  try { real = realpathSync(target); item = lstatSync(real); }
+  catch { return false; }
+  if (secretLocation(target) || secretLocation(real)) return false;
+  if (tool === "ls") return item.isDirectory();
+  return item.isFile() && item.nlink === 1;
+}
+
 export function authorizePath(root: string, input: string, tool: string, access: string) {
   return checkPath(root, input, tool, access) === true;
 }
@@ -85,6 +120,9 @@ export default function guard(pi) {
       return { block: true, reason: "Tiller's private state is outside the permissions for this run." };
     }
     if (toolName === "ls" && (access === "project" || access === "review") && isProjectDirectory(root, target)) return;
+    const rel = relative(root, target);
+    const outside = rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel);
+    if (outside && (access === "project" || access === "review") && outsideReadable(path, target, toolName)) return;
     if (toolName === "read" && access !== "fixture" && isDiscoveredSkillFile(pi, target)) return;
     const permission = access !== "unscoped" && checkPath(root, path, toolName === "grep" ? "read" : toolName, access);
     if (permission === "missing") return { block:true, missing:true, reason:"The requested file does not exist in the working directory." };
