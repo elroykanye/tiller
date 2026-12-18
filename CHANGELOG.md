@@ -40,6 +40,7 @@ Tiller 0.2 is a new app on the same engine. The classic interface is gone. Tille
 - A send or retry made while a model change is saving waits for it, and quick model changes are applied in order.
 - With an empty model catalog, a chat keeps naming its own model instead of showing an old run's.
 - Shift Enter makes a new line in the team channel instead of sending.
+- In PA's narrow side panel the send arrow stays inside the message box; it used to sit over the panel rail, where a click missed it.
 - One broken MCP server no longer stops a chat or silently drops tools, and the chat says when a server was left out for want of its key.
 - Keys are hidden in chat titles, messages, run goals and tool output, including percent-encoded and URL-safe Base64 forms.
 - Typed text is kept until the engine accepts it, and drafts survive project switches and restarts.
