@@ -9,6 +9,8 @@ export function preparationReason(error) {
   const said = String(error?.message ?? '');
   if (/executable was not found/.test(said)) return 'program';
   if (/connector path could not be found/.test(said)) return 'folder';
+  if (error?.fileProblem === 'missing') return 'file';
+  if (error?.fileProblem === 'refused') return 'file-refused';
   if (/named key|variable of this server/.test(said)) return 'key';
   if (/not authorized for this project/.test(said)) return 'trust';
   if (/Pi connector/.test(said)) return 'pi';

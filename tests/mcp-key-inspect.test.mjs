@@ -103,3 +103,18 @@ test('a local server that stops at once is told apart from a remote one, without
     assert.equal((await list({type:'http',url:'http://127.0.0.1:1/mcp'})).error, 'Could not connect.');
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+// "python3 /path/server.py" with the file gone said only "did not start" (on-screen check, 18 Dec). The check names
+// the argument's place; never its text, which can hold a key (Reviewer, 18 Dec).
+test('inspection names the place of a file missing from a local server command, not the argument', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-mcp-missing-'));
+  try {
+    await mkdir(join(dir,'stdio'));
+    const gone = '/nonexistent-tiller-check/sk-fixture-0123456789abcdef'; // a made-up, key-shaped placeholder
+    await writeFile(join(dir,'mcp.json'), JSON.stringify({mcpServers:{local:{type:'stdio',command:'/bin/sh',args:['-e', gone]}}}));
+    const result = await run(process.execPath,[manage,'list','--json'],{timeout:12000,env:{...process.env,
+      WORKBENCH_PI_SDK:sdk,TILLER_MCP_HOME:dir,TILLER_MCP_OPERATION:dir}}).catch(error => error);
+    assert.doesNotMatch(result.stdout, /sk-fixture/);
+    assert.deepEqual(JSON.parse(result.stdout).servers[0], {name:'local', state:'unavailable', tools:[], file:{problem:'missing', argument:2}});
+  } finally { await rm(dir, {recursive:true, force:true}); }
+});

@@ -1,4 +1,5 @@
-import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
@@ -124,11 +125,52 @@ export function sandboxStdio(name, config, root, mounts = []) {
     }
     args.push("--ro-bind", source, target);
   }
+  // A file the command names ("python3 /path/server.py") reaches the server as a read-only copy at the same path, never
+  // its folder (on-screen check, 18 Dec). Tiller opens the file itself and copies what it opened, so a later swap of the
+  // path cannot change what the sandbox gets; links and files with a second name are refused, because the name checked
+  // would not be the only way in (Reviewer, 18 Dec). Only regular files of this user, in the home folder or /tmp.
+  const passed = (config.args ?? []).map((arg, index) => {
+    if (typeof arg !== "string" || !(arg.startsWith("/") || arg.startsWith("~/"))) return arg;
+    const target = resolve(expandHome(arg));
+    const fault = kind => Object.assign(new Error(kind === "missing" ? "A file named in the command was not found."
+      : "A file named in the command cannot be given to the server."), { fileProblem: kind, argument: index + 1 });
+    let link;
+    try { link = lstatSync(target); } catch {
+      // The sandbox has a /tmp of its own, so a path there can be one the server makes.
+      if (inside(target, "/tmp")) return target;
+      throw fault("missing");
+    }
+    if (link.isDirectory()) return target;
+    let real;
+    try { real = realpathSync(target); } catch { throw fault("refused"); }
+    if (real === target && systemPaths.some(directory => inside(target, directory))) return target;
+    const home = realpathSync(homedir());
+    if (link.isSymbolicLink() || !link.isFile() || real !== target || !(inside(target, home) || inside(target, "/tmp"))
+        || blocked.some(directory => inside(target, directory) || inside(directory, target))) throw fault("refused");
+    let fd;
+    try { fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw fault("refused"); }
+    let copy;
+    try {
+      const opened = fstatSync(fd);
+      let at;
+      try { at = readlinkSync(`/proc/self/fd/${fd}`); } catch { at = null; }
+      if (!opened.isFile() || opened.nlink !== 1 || opened.uid !== process.getuid() || opened.size > 16 * 1024 * 1024
+          || opened.ino !== link.ino || opened.dev !== link.dev || at !== target) throw fault("refused");
+      const bytes = readFileSync(fd);
+      const files = join(root, "stdio-files", name);
+      mkdirSync(files, { recursive: true, mode: 0o700 });
+      copy = join(files, `${createHash("sha256").update(bytes).digest("hex")}-${opened.mode & 0o555}`);
+      writeFileSync(`${copy}.${process.pid}`, bytes, { mode: (opened.mode & 0o555) | 0o400 });
+      renameSync(`${copy}.${process.pid}`, copy);
+    } finally { closeSync(fd); }
+    args.push("--ro-bind", copy, target);
+    return target;
+  });
   args.push(
     "--bind", storage, work, "--chdir", work, "--setenv", "HOME", work, "--setenv", "TMPDIR", "/tmp",
     "--setenv", "PATH", dirname(node) + ":/usr/local/bin:/usr/bin:/bin",
     "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
-    "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...(config.args ?? []),
+    "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...passed,
   );
   return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
 }

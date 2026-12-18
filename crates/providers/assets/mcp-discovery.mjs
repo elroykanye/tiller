@@ -83,7 +83,7 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
     ]);
     return {loaded:loadMcpConfig({agentDir:getAgentDir(), cwd, projectTrusted:trusted}), resolveValue, key};
   };
-  const ready = [], unavailable = [], reasons = new Map();
+  const ready = [], unavailable = [], reasons = new Map(), files = new Map();
   for (const server of servers) {
     if (keyless.includes(server.name)) { unavailable.push(server.name); reasons.set(server.name, 'key'); continue; }
     try {
@@ -98,10 +98,14 @@ export async function prepareServers({sdk, root, servers, project, useAccount, s
       config = resolveVariables(server.name, await resolveKeyRefs(config, async name => keys[name]), keys);
       useAccount(server.name, config);
       ready.push({...server, config:sandboxStdio(server.name, config, root, config.mounts)});
-    } catch (error) { unavailable.push(server.name); reasons.set(server.name, preparationReason(error)); }
+    } catch (error) {
+      unavailable.push(server.name); reasons.set(server.name, preparationReason(error));
+      // Which argument, and whether it is missing or refused: never the argument itself, which can hold a credential.
+      if (Number.isInteger(error?.argument) && ['missing', 'refused'].includes(error?.fileProblem)) files.set(server.name, {problem:error.fileProblem, argument:error.argument});
+    }
   }
   for (const name of Object.keys(keys)) delete keys[name];
-  return {servers:ready, secrets, unavailable, keyless, reasons};
+  return {servers:ready, secrets, unavailable, keyless, reasons, files};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

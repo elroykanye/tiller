@@ -333,20 +333,27 @@ pub async fn add(
 }
 
 /// Says in fixed words why a check failed and what to do. The server's own words may hold a key, so they never appear.
-fn inspect_problem(report: &Value) -> Option<&'static str> {
+fn inspect_problem(report: &Value) -> Option<String> {
     if report["state"] == "unavailable" {
-        return Some("Tiller could not prepare this server. Check that its key is saved, or check its setup in Pi.");
+        // Which argument and what is wrong with it, never its text: a local argument can hold a credential (see above).
+        let argument = report["file"]["argument"].as_u64().filter(|n| (1..=1000).contains(n));
+        match (report["file"]["problem"].as_str(), argument) {
+            (Some("missing"), Some(n)) => return Some(format!("Argument {n} of this server's command names a file that was not found. Check the path, then add the server again.")),
+            (Some("refused"), Some(n)) => return Some(format!("Argument {n} of this server's command names a file Tiller will not give to the server: a link, a file with a second name, a file of another user, or one outside your home folder. Name the file itself, in your home folder.")),
+            _ => {}
+        }
+        return Some("Tiller could not prepare this server. Check that its key is saved, or check its setup in Pi.".into());
     }
     let message = report["error"].as_str()?;
     if message.contains("bwrap:") && (message.contains("namespace")
         || message.contains("Permission denied") || message.contains("Operation not permitted")) {
-        return Some("Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.");
+        return Some("Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.".into());
     }
     match (report["state"].as_str(), message) {
         // Signing in is the answer here, and the state already says so.
         (Some("needs-auth"), _) => None,
-        (_, "Did not start.") => Some("The server did not start. Run its command in a terminal to see why."),
-        _ => Some("Tiller could not connect to the server. Check its address and your connection."),
+        (_, "Did not start.") => Some("The server did not start. Run its command in a terminal to see why.".into()),
+        _ => Some("Tiller could not connect to the server. Check its address and your connection.".into()),
     }
 }
 
@@ -914,6 +921,8 @@ fn left_out_text(server: &str, reason: &str) -> String {
         "slow" => return format!("The MCP server {server} is still starting, so its tools may be missing from this reply."),
         "program" => "its program was not found on this computer. Install it, or add the server again with the right program.",
         "folder" => "a folder it may read was not found. Put the folder back, or add the server again.",
+        "file" => "a file named in its command was not found. Press Inspect in Settings, MCP servers, to see which.",
+        "file-refused" => "a file named in its command is a link, has a second name, belongs to another user or is outside your home folder. Press Inspect in Settings, MCP servers, to see which.",
         "key" => "a saved key or value of it could not be read. Check it in Settings, MCP servers.",
         "trust" => "it comes from this project's Pi setup, and this project is not trusted.",
         "pi" => "its setup in Pi was changed, turned off or removed. Check it in Pi, then remove it in Settings, MCP servers, and add it again.",
@@ -1176,6 +1185,13 @@ mod pi_adoption_tests {
         assert!(said(json!({"state":"failed","error":"Could not connect."})).unwrap().contains("Check its address"));
         assert!(said(json!({"state":"failed","error":"bwrap: namespace"})).unwrap().contains("Bubblewrap"));
         assert!(said(json!({"state":"unavailable"})).unwrap().contains("key is saved"));
+        // A file problem names the argument's place, never its text (Reviewer, 18 Dec: an argument can hold a key).
+        let missing = said(json!({"state":"unavailable","file":{"problem":"missing","argument":2}})).unwrap();
+        assert!(missing.starts_with("Argument 2 of this server's command names a file that was not found"), "{missing}");
+        assert!(said(json!({"state":"unavailable","file":{"problem":"refused","argument":1}})).unwrap().contains("Argument 1"));
+        for odd in [json!({"problem":"missing","argument":0}), json!({"problem":"missing","argument":"/x/sk-fixture"}), json!({"problem":"other","argument":1})] {
+            assert!(said(json!({"state":"unavailable","file":odd})).unwrap().contains("key is saved"));
+        }
         assert_eq!(said(json!({"state":"needs-auth","error":"Could not connect."})), None);
         assert_eq!(said(json!({"state":"connected","tools":[]})), None);
         assert!(!said(json!({"state":"failed","error":"denied tok_FAKE123"})).unwrap().contains("tok_FAKE123"));
@@ -1413,7 +1429,7 @@ mod variable_tests {
         let source = include_str!("../../providers/assets/mcp-left-out.mjs");
         let other = left_out_text("one", "setup");
         let mut seen = HashSet::new();
-        for reason in ["slow", "program", "folder", "key", "trust", "pi", "sandbox", "not-started", "not-reached", "sign-in", "refused"] {
+        for reason in ["slow", "program", "folder", "file", "file-refused", "key", "trust", "pi", "sandbox", "not-started", "not-reached", "sign-in", "refused"] {
             assert!(source.contains(&format!("'{reason}'")), "{reason} is not a reason the session writes");
             let text = left_out_text("one", reason);
             assert!(text != other && text.contains("server one") && seen.insert(text.clone()), "{reason}: {text}");

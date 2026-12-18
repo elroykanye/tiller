@@ -28,10 +28,10 @@ if (args[0] === "list") {
   // enter that file.
   try {
     const saved = Object.entries(config.mcpServers).map(([name, entry]) => ({name, config:entry}));
-    const { servers, secrets, unavailable } = await prepareServers({sdk, root, servers:saved,
+    const { servers, secrets, unavailable, files } = await prepareServers({sdk, root, servers:saved,
       project:saved.find(({config}) => config.type === "pi")?.config.project, useAccount, sandboxStdio});
     const { McpServerConnection, createDefaultTransport } = await import(new URL("extensions/mcp/runtime.js", sdk));
-    const reports = unavailable.map(name => ({name, state:"unavailable", tools:[]}));
+    const reports = unavailable.map(name => ({name, state:"unavailable", tools:[], ...(files.has(name) ? {file:files.get(name)} : {})}));
     for (const {name, config} of servers) {
       let raw;
       // The first start of an npx or uvx server downloads it, which Pi's usual minute does not always cover.

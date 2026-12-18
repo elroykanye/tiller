@@ -2,7 +2,7 @@
 // and uv from its installer both sit in the home folder, which the sandbox hides, so every such server failed (walk, 17 Dec).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -87,4 +87,63 @@ test('a requested folder with ".." is judged by where it ends up', () => scene(a
     const {args} = ask(`${home}/work/docs/../docs`);
     assert.ok(args.includes(join(home, 'work', 'docs')) && !args.some(value => String(value).includes('..')), 'control: an ordinary folder is allowed');
   });
+}));
+
+// A server started as "python3 /path/server.py" failed with only "did not start": the sandbox held the interpreter but
+// not the script it was given (on-screen check, 18 Dec). The file reaches it as a read-only copy at the same path; the
+// Reviewer's attacks (18 Dec) run against the real sandbox below.
+const run = (config) => spawnSync(config.command, config.args, {cwd:config.cwd, env:{}, encoding:'utf8', timeout:20000});
+const fault = (kind, argument) => error => error.fileProblem === kind && error.argument === argument && !/\//.test(error.message);
+
+test('a file the command names is there, read-only, and nothing beside it', () => scene(async (base, root) => {
+  const dir = join(base, 'server'); await mkdir(dir);
+  await writeFile(join(dir, 'neighbour.txt'), 'private');
+  const script = join(dir, 'server.sh');
+  await writeFile(script, `echo ran; [ -e ${JSON.stringify(join(dir, 'neighbour.txt'))} ] && echo neighbour || echo alone; echo x >> "$0" 2>/dev/null && echo wrote || echo read-only\n`);
+  const result = start('/bin/sh', root, [script]);
+  assert.equal(result.stdout, 'ran\nalone\nread-only\n', result.stderr);
+}));
+
+test('swapping the checked file for a link to a private one afterwards changes nothing the server sees', () => scene(async (base, root) => {
+  await writeFile(join(base, 'profile', 'secret.txt'), 'SYNTHETIC_PRIVATE\n');
+  const shown = join(base, 'shown.txt'); await writeFile(shown, 'public\n');
+  const config = sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root);
+  await rm(shown); await symlink(join(base, 'profile', 'secret.txt'), shown);
+  assert.equal(run(config).stdout, 'public\n');
+}));
+
+test('a link, a hard link, a folder link and a file outside home and /tmp are refused, naming only the place', () => scene(async (base, root) => {
+  const secret = join(base, 'profile', 'secret.txt'); await writeFile(secret, 'SYNTHETIC_PRIVATE\n');
+  await symlink(secret, join(base, 'soft.txt'));
+  await link(secret, join(base, 'hard.txt'));
+  await symlink(join(base, 'profile'), join(base, 'via'));
+  await symlink('/usr/bin/dash', join(base, 'dash'));
+  for (const path of ['soft.txt', 'hard.txt', join('via', 'secret.txt'), 'dash']) {
+    assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:['-n', join(base, path)]}, root), fault('refused', 2), path);
+  }
+  assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:[secret]}, root), fault('refused', 1));
+  assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:['/etc/hostname']}, root), fault('refused', 1));
+}));
+
+test('a folder the command names is not opened up by it', () => scene(async (base, root) => {
+  const dir = join(base, 'data'); await mkdir(dir); await writeFile(join(dir, 'secret.txt'), 'private');
+  const result = start('/bin/ls', root, [dir]);
+  assert.doesNotMatch(result.stdout, /secret/);
+}));
+
+test('a missing file names its place in the command, never the text, which can hold a key', () => scene(async (base, root) => {
+  const gone = '/nonexistent-tiller-check/sk-fixture-0123456789abcdef'; // a made-up, key-shaped placeholder
+  assert.throws(() => sandboxStdio('fixture', {command:'/bin/sh', args:['-e', gone]}, root),
+    error => fault('missing', 2)(error) && !error.message.includes('sk-fixture'));
+  // The sandbox has a /tmp of its own, so a path there may be one the server creates.
+  assert.doesNotThrow(() => sandboxStdio('fixture', {command:'/bin/sh', args:['/tmp/tiller-not-there/out.log']}, root));
+}));
+
+test('a ~/ file is given to the program as the full path it was copied to', () => scene(async (base, root) => {
+  const home = process.env.HOME;
+  process.env.HOME = base;
+  try {
+    await writeFile(join(base, 'server.sh'), 'echo from home\n');
+    assert.equal(run(sandboxStdio('fixture', {command:'/bin/sh', args:['~/server.sh']}, root)).stdout, 'from home\n');
+  } finally { process.env.HOME = home; }
 }));
