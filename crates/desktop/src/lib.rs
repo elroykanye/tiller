@@ -654,8 +654,12 @@ pub fn webview<'a>(
 
 /// The WebKit setting the window starts with. WebKitGTK's DMA-BUF renderer glitches on NVIDIA under X11 while a reply
 /// streams in (Elroy, 15 Dec), so it is off unless the person set WEBKIT_DISABLE_DMABUF_RENDERER themselves.
-pub fn webkit_render_env(current: Option<std::ffi::OsString>) -> Option<(&'static str, &'static str)> {
-    current.is_none().then_some(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"))
+pub fn webkit_render_env(
+    current: Option<std::ffi::OsString>,
+) -> Option<(&'static str, &'static str)> {
+    current
+        .is_none()
+        .then_some(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"))
 }
 
 #[cfg(test)]

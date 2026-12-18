@@ -44,14 +44,27 @@ fn an_adopted_pi_server_is_a_bound_reference_and_stays_in_its_scope() {
     }
     for project in ["project-1", "other"] {
         let grants = catalog.projects.entry(project.into()).or_default();
-        for name in ["local", "shared"] { grants.insert(name.into(), vec!["read".into()]); }
+        for name in ["local", "shared"] {
+            grants.insert(name.into(), vec!["read".into()]);
+        }
     }
-    let names = |project: &str| catalog.session_config(project).iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let names = |project: &str| {
+        catalog
+            .session_config(project)
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(names("project-1"), ["local", "shared"]);
     assert_eq!(names("other"), ["shared"]);
     let mut unbound = serde_json::to_value(pi("local", "project")).unwrap();
     unbound["binding"] = json!("");
-    assert!(serde_json::from_value::<Server>(unbound).unwrap().validate().is_err());
+    assert!(
+        serde_json::from_value::<Server>(unbound)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
 }
 
 #[test]
@@ -61,18 +74,48 @@ fn taking_trust_back_refuses_a_waiting_request_and_marks_only_that_projects_sess
     let mut catalog = tiller_connectors::Catalog::default();
     catalog.add(pi("local", "project")).unwrap();
     catalog.add(pi("shared", "global")).unwrap();
-    catalog.projects.entry("project-1".into()).or_default().insert("local".into(), vec!["read".into()]);
-    catalog.projects.entry("other".into()).or_default().insert("shared".into(), vec!["read".into()]);
+    catalog
+        .projects
+        .entry("project-1".into())
+        .or_default()
+        .insert("local".into(), vec!["read".into()]);
+    catalog
+        .projects
+        .entry("other".into())
+        .or_default()
+        .insert("shared".into(), vec!["read".into()]);
     store.save(&catalog).unwrap();
     let open = |project: &str| {
-        let lease = store.session(&store.load().unwrap().session_config(project), project, "chat", "chat").unwrap();
-        std::fs::write(lease.path().join("request.json"), json!({"nonce":"n","tool":"mcp__x","input":{}}).to_string()).unwrap();
+        let lease = store
+            .session(
+                &store.load().unwrap().session_config(project),
+                project,
+                "chat",
+                "chat",
+            )
+            .unwrap();
+        std::fs::write(
+            lease.path().join("request.json"),
+            json!({"nonce":"n","tool":"mcp__x","input":{}}).to_string(),
+        )
+        .unwrap();
         lease
     };
     let (ours, other) = (open("project-1"), open("other"));
-    let id = |lease: &tempfile::TempDir| lease.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let id = |lease: &tempfile::TempDir| {
+        lease
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
     store.revoke_project("project-1").unwrap();
-    assert!(!store.decide(&id(&ours), "n", true).unwrap(), "approved after trust was taken back");
+    assert!(
+        !store.decide(&id(&ours), "n", true).unwrap(),
+        "approved after trust was taken back"
+    );
     assert!(ours.path().join("revoked").exists());
     assert!(!other.path().join("revoked").exists());
     assert!(store.decide(&id(&other), "n", true).unwrap());

@@ -183,7 +183,11 @@ pub(super) async fn page(State(app): State<Arc<App>>, Query(page): Query<Page>) 
         matching_runs.extend(
             data.runs
                 .iter()
-                .filter(|r| super::chat_titles::shown(&r.goal).to_lowercase().contains(&needle))
+                .filter(|r| {
+                    super::chat_titles::shown(&r.goal)
+                        .to_lowercase()
+                        .contains(&needle)
+                })
                 .map(|r| r.id.clone()),
         );
         matching_chats.extend(

@@ -62,7 +62,9 @@ impl TeamStreams {
         } else if state.active.len() >= 128 {
             return Err("Too many live team replies".into());
         }
-        let lowercase: Vec<_> = tiller_channel::readings(text).map(|text| text.to_lowercase()).collect();
+        let lowercase: Vec<_> = tiller_channel::readings(text)
+            .map(|text| text.to_lowercase())
+            .collect();
         let sensitive = tiller_channel::private(text)
             || [
                 "api_key",
@@ -169,7 +171,12 @@ mod tests {
                 .contains("0123")
         );
         publish(4, "ghp%5F0123");
-        assert!(!streams.channel("project", "team")[0]["text"].as_str().unwrap().contains("0123"));
+        assert!(
+            !streams.channel("project", "team")[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("0123")
+        );
         streams.finish("session", "turn");
         publish(5, "Late text");
         assert!(streams.channel("project", "team").is_empty());

@@ -349,9 +349,12 @@ pub(super) async fn serve(
                     result
                 }
             }
-            Some(Request::ListChats { query }) if can_ask => {
-                Ok(list_chats(&*app.data.lock().await, source, settings.project_only, query.as_deref()))
-            }
+            Some(Request::ListChats { query }) if can_ask => Ok(list_chats(
+                &*app.data.lock().await,
+                source,
+                settings.project_only,
+                query.as_deref(),
+            )),
             Some(Request::AskChat {
                 chat_id,
                 question,
@@ -602,7 +605,10 @@ async fn start(
         }
         let run = next.runs.last_mut().expect("enqueue added a run");
         run.assigned_by = Some(source.into());
-        run.events[0] = format!("Assigned by {} to {lane_title}.", super::chat_titles::shown(&manager.title));
+        run.events[0] = format!(
+            "Assigned by {} to {lane_title}.",
+            super::chat_titles::shown(&manager.title)
+        );
         linked(next.chats[lane].messages.last_mut(), source);
         add_message(
             &mut next.chats[index],
@@ -1342,7 +1348,11 @@ fn exchange_message(
     add_message(
         chat,
         "Tiller",
-        format!("{prefix} {} ({}):\n\n{question}", super::chat_titles::shown(&peer.title), peer.model),
+        format!(
+            "{prefix} {} ({}):\n\n{question}",
+            super::chat_titles::shown(&peer.title),
+            peer.model
+        ),
         None,
     );
     if let Some(message) = chat.messages.last_mut() {
@@ -1466,7 +1476,9 @@ async fn ask(
         .map_err(|_| "The other chat is still working. Its reply will appear on the session exchange card.")?
         .map_err(|_| "The other chat stopped before replying.")??;
     let reply: String = reply.chars().take(settings.reply_limit).collect();
-    Ok(json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"reply":reply}))
+    Ok(
+        json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"reply":reply}),
+    )
 }
 
 async fn reply_peer(
@@ -1597,7 +1609,8 @@ async fn begin_exchange(
     if from_workflow && permission_relay(question) {
         let warning = format!(
             "A request to repeat a refused action was blocked between {} and {}.",
-            super::chat_titles::shown(&data.chats[from].title), super::chat_titles::shown(&data.chats[to].title)
+            super::chat_titles::shown(&data.chats[from].title),
+            super::chat_titles::shown(&data.chats[to].title)
         );
         let mut next = data.clone();
         for i in [from, to] {
@@ -2133,8 +2146,8 @@ mod team_review_wake_tests {
 
 #[cfg(test)]
 mod shown_title_tests {
-    use super::*;
     use super::super::new_chat;
+    use super::*;
 
     #[test]
     fn other_chats_are_listed_without_the_keys_in_old_titles_and_goals() {
@@ -2143,13 +2156,28 @@ mod shown_title_tests {
         let mut old = new_chat("old".into(), None);
         old.title = "Deploy with 0123456789abcdef0123456789abcdefFixture today".into();
         data.chats.push(old);
-        data.runs.push(Run { id: "r1".into(), chat_id: "old".into(), status: "Paused".into(), goal: "Use 0123456789abcdef0123456789abcdefFixture for the deploy".into(), ..Run::default() });
+        data.runs.push(Run {
+            id: "r1".into(),
+            chat_id: "old".into(),
+            status: "Paused".into(),
+            goal: "Use 0123456789abcdef0123456789abcdefFixture for the deploy".into(),
+            ..Run::default()
+        });
         let listed = list_chats(&data, "asker", false, None);
         assert_eq!(listed["chats"][0]["title"], "Deploy with [hidden] today");
-        assert_eq!(listed["chats"][0]["runs"][0]["goal"], "Use [hidden] for the deploy");
+        assert_eq!(
+            listed["chats"][0]["runs"][0]["goal"],
+            "Use [hidden] for the deploy"
+        );
         assert!(!listed.to_string().contains("0123456789abcdef"), "{listed}");
         // A search cannot find a chat by the key in its title.
-        assert_eq!(list_chats(&data, "asker", false, Some("0123456789abcdef"))["chats"], json!([]));
-        assert_eq!(list_chats(&data, "asker", false, Some("deploy with"))["chats"][0]["id"], "old");
+        assert_eq!(
+            list_chats(&data, "asker", false, Some("0123456789abcdef"))["chats"],
+            json!([])
+        );
+        assert_eq!(
+            list_chats(&data, "asker", false, Some("deploy with"))["chats"][0]["id"],
+            "old"
+        );
     }
 }

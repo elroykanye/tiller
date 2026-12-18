@@ -1150,7 +1150,8 @@ async fn desired_model(
         let author: tiller_teams::Model =
             serde_json::from_value(author.clone()).map_err(|_| "Missing author model")?;
         let settings = app.engine.settings();
-        let (provider, name, default_key, choices_key) = if opposite(&author, catalog)? == "Claude" {
+        let (provider, name, default_key, choices_key) = if opposite(&author, catalog)? == "Claude"
+        {
             (
                 "claude-code-cli",
                 settings
@@ -4907,18 +4908,26 @@ mod manager_defect_tests {
         assert_eq!(starters.len(), 3);
         for (n, starter) in starters.iter().enumerate() {
             let mut spec = starter["spec"].clone();
-            assert!(send("here", &format!("unset-{n}"), spec.clone()).await.is_err());
+            assert!(
+                send("here", &format!("unset-{n}"), spec.clone())
+                    .await
+                    .is_err()
+            );
             spec["limits"]["dailyTokens"] = json!(1_000_000);
             let Json(receipt) = send("here", &format!("create-{n}"), spec.clone())
                 .await
                 .unwrap_or_else(|(_, Json(e))| panic!("{}: {e}", starter["name"]));
             assert!(receipt["teamId"].is_string());
             // A team whose folder is gone could never start its manager, so it is refused instead of created.
-            let (status, Json(problem)) = send("gone", &format!("gone-{n}"), spec)
-                .await
-                .unwrap_err();
+            let (status, Json(problem)) =
+                send("gone", &format!("gone-{n}"), spec).await.unwrap_err();
             assert_eq!(status, StatusCode::CONFLICT);
-            assert!(problem["error"].as_str().unwrap().contains("/nonexistent/tiller-project, is missing"));
+            assert!(
+                problem["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("/nonexistent/tiller-project, is missing")
+            );
         }
         let Json(gone) = read(app, "gone", |store| store.snapshot("gone"))
             .await

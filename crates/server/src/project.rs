@@ -2114,7 +2114,11 @@ mod tests {
             "Signature: 8a477f597d28d172789f06886806bc55",
         )
         .unwrap();
-        fs::write(root.path().join("target-p10/debug/deps/pi_settings-30f9.d"), "x").unwrap();
+        fs::write(
+            root.path().join("target-p10/debug/deps/pi_settings-30f9.d"),
+            "x",
+        )
+        .unwrap();
         fs::create_dir_all(root.path().join("web/node_modules/pkg")).unwrap();
         fs::write(root.path().join("web/node_modules/pkg/pi_settings.js"), "x").unwrap();
         let result = super::find_files(root.path(), "pi_settings").unwrap();

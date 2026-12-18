@@ -28,10 +28,15 @@ fn builtin_with(interpreter: &str) -> Script {
     let found = fs::canonicalize(interpreter).ok();
     Script {
         name: ATLASSIAN_NAME.into(),
-        command: format!("{} -I -B -", found.as_deref().unwrap_or(Path::new(interpreter)).display()),
+        command: format!(
+            "{} -I -B -",
+            found.as_deref().unwrap_or(Path::new(interpreter)).display()
+        ),
         keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
         builtin: true,
-        unavailable: found.is_none().then(|| format!("Needs Python 3 at {interpreter}, which is not installed.")),
+        unavailable: found
+            .is_none()
+            .then(|| format!("Needs Python 3 at {interpreter}, which is not installed.")),
     }
 }
 
@@ -221,23 +226,44 @@ impl Script {
             inode: meta.ino(),
             sha256: format!("{:x}", hash.finalize()),
             asset_sha256: reserved_name(&self.name).then(|| sha256(ATLASSIAN_SOURCE)),
-            files: if self.builtin { Vec::new() } else { named_files(&args)? },
+            files: if self.builtin {
+                Vec::new()
+            } else {
+                named_files(&args)?
+            },
         })
     }
 }
 
 /// Fingerprints what the executable is told to run. Approving "python3 /path/tool.py" approves tool.py as it is now.
 fn named_files(args: &[String]) -> Result<Vec<(String, String)>, String> {
-    let program = Path::new(&args[0]).file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let interpreter = ["python", "node", "bash", "dash", "sh", "zsh", "ruby", "perl", "deno", "bun", "php"].iter().any(|name| {
-        program.strip_prefix(name).is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    let program = Path::new(&args[0])
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let interpreter = [
+        "python", "node", "bash", "dash", "sh", "zsh", "ruby", "perl", "deno", "bun", "php",
+    ]
+    .iter()
+    .any(|name| {
+        program
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
     });
-    if interpreter && !args[1..].iter().any(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file()) {
+    if interpreter
+        && !args[1..]
+            .iter()
+            .any(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file())
+    {
         return Err("Give the script's full path after the interpreter, so Tiller can check that it has not changed.".into());
     }
     let mut files = Vec::new();
-    for arg in args[1..].iter().filter(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file()) {
-        let file = fs::File::open(arg).map_err(|_| "Could not read a file named in the script command.")?;
+    for arg in args[1..]
+        .iter()
+        .filter(|arg| Path::new(arg).is_absolute() && Path::new(arg).is_file())
+    {
+        let file = fs::File::open(arg)
+            .map_err(|_| "Could not read a file named in the script command.")?;
         let mut bytes = Vec::new();
         file.take(64 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
@@ -480,22 +506,50 @@ async fn capture(mut input: impl tokio::io::AsyncRead + Unpin) -> std::io::Resul
 /// carries anything more, such as a webhook's path, is treated as one.
 fn plain_address(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|url| {
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
-            && url.query().is_none() && url.fragment().is_none() && matches!(url.path(), "" | "/" | "/wiki" | "/wiki/")
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && matches!(url.path(), "" | "/" | "/wiki" | "/wiki/")
     })
 }
 
 /// Replaces every saved value, as written, with %XX escapes or in Base64, with its key's name. The longest form wins,
 /// and a replacement is never searched again. A word still encoded after the last round of decoding is hidden too.
 fn redact_keys(text: &str, values: &[(String, String)]) -> String {
-    use base64::{Engine, engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}};
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    };
     let mut forms: Vec<(String, &str)> = Vec::new();
-    for (name, value) in values.iter().filter(|(_, value)| !value.is_empty() && !plain_address(value)) {
-        let encode = |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+    for (name, value) in values
+        .iter()
+        .filter(|(_, value)| !value.is_empty() && !plain_address(value))
+    {
+        let encode =
+            |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
         // What a decoded reading leaves of a value with letters outside ASCII.
-        let partly = value.chars().map(|c| if c.is_ascii() { c.to_string() } else { encode(&c.to_string()) }).collect();
-        for form in [value.clone(), encode(value).replace('+', "%20"), encode(value), partly, STANDARD.encode(value),
-            STANDARD_NO_PAD.encode(value), URL_SAFE.encode(value), URL_SAFE_NO_PAD.encode(value)] {
+        let partly = value
+            .chars()
+            .map(|c| {
+                if c.is_ascii() {
+                    c.to_string()
+                } else {
+                    encode(&c.to_string())
+                }
+            })
+            .collect();
+        for form in [
+            value.clone(),
+            encode(value).replace('+', "%20"),
+            encode(value),
+            partly,
+            STANDARD.encode(value),
+            STANDARD_NO_PAD.encode(value),
+            URL_SAFE.encode(value),
+            URL_SAFE_NO_PAD.encode(value),
+        ] {
             forms.push((form, name));
         }
     }
@@ -503,22 +557,36 @@ fn redact_keys(text: &str, values: &[(String, String)]) -> String {
     let find = |text: &str| {
         let (mut found, mut at) = (Vec::new(), 0);
         while let Some(next) = text[at..].chars().next() {
-            let form = forms.iter().find(|(form, _)| text[at..].starts_with(form.as_str()));
-            if let Some((form, name)) = form { found.push((at, at + form.len(), format!("[redacted:{name}]"))); }
+            let form = forms
+                .iter()
+                .find(|(form, _)| text[at..].starts_with(form.as_str()));
+            if let Some((form, name)) = form {
+                found.push((at, at + form.len(), format!("[redacted:{name}]")));
+            }
             at += form.map_or(next.len_utf8(), |(form, _)| form.len());
         }
         found
     };
     let mut spans = find(text);
     for (reading, at) in tiller_channel::decoded(text) {
-        spans.extend(find(&reading).into_iter().map(|(start, end, name)| (at[start], at[end], name)));
+        spans.extend(
+            find(&reading)
+                .into_iter()
+                .map(|(start, end, name)| (at[start], at[end], name)),
+        );
     }
     // Still encoded after the last round: it could be any key.
-    spans.extend(tiller_channel::undecoded(text).into_iter().map(|span| (span.start, span.end, "[redacted]".to_owned())));
+    spans.extend(
+        tiller_channel::undecoded(text)
+            .into_iter()
+            .map(|span| (span.start, span.end, "[redacted]".to_owned())),
+    );
     spans.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let (mut output, mut done) = (String::with_capacity(text.len()), 0);
     for (start, end, mark) in spans {
-        if end <= done { continue; }
+        if end <= done {
+            continue;
+        }
         if start >= done {
             output.push_str(&text[done..start]);
             output.push_str(&mark);
@@ -733,13 +801,31 @@ mod execution_tests {
             ("ATLASSIAN_SITE", "http://fixture.invalid"),
             ("ATLASSIAN_EMAIL", "fixture@example.test"),
             ("ATLASSIAN_API_TOKEN", "fake-token-0000"),
-        ].map(|(name, value)| (name.into(), value.into())).into();
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
         // The script refuses a site without https before any call, so this proves it ran without needing a network.
-        let result = execute(&script, &pin, &["whoami".into()], &values, root.path(), std::time::Duration::from_secs(10)).await.unwrap();
+        let result = execute(
+            &script,
+            &pin,
+            &["whoami".into()],
+            &values,
+            root.path(),
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.exit_code, Some(1));
-        assert!(result.stderr.contains("must be an https site address"), "{}", result.stderr);
+        assert!(
+            result.stderr.contains("must be an https site address"),
+            "{}",
+            result.stderr
+        );
         script.keys.clear();
-        assert!(script.pin().is_err(), "the built-in script's keys are fixed");
+        assert!(
+            script.pin().is_err(),
+            "the built-in script's keys are fixed"
+        );
     }
 
     #[test]
@@ -749,9 +835,14 @@ mod execution_tests {
             ("HOOK_URL", "https://hooks.example.test/services/T0/secret"),
             ("ATLASSIAN_API_TOKEN", "tok FAKE/123"),
             ("OTHER", "ATLASSIAN"),
-        ].map(|(name, value)| (name.into(), value.into())).into();
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
         assert_eq!(
-            redact_keys("https://fixture.atlassian.net/browse/A-1 tok FAKE/123 tok%20FAKE%2F123 tok+FAKE%2F123 dG9rIEZBS0UvMTIz https://hooks.example.test/services/T0/secret é", &values),
+            redact_keys(
+                "https://fixture.atlassian.net/browse/A-1 tok FAKE/123 tok%20FAKE%2F123 tok+FAKE%2F123 dG9rIEZBS0UvMTIz https://hooks.example.test/services/T0/secret é",
+                &values
+            ),
             "https://fixture.atlassian.net/browse/A-1 [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:ATLASSIAN_API_TOKEN] [redacted:HOOK_URL] é"
         );
     }
@@ -763,14 +854,34 @@ mod execution_tests {
         let values = [("TOKEN".to_owned(), key.to_owned())];
         let escaped: String = key.bytes().map(|b| format!("%{b:02x}")).collect();
         let twice: String = escaped.bytes().map(|b| format!("%{b:02X}")).collect();
-        for form in [escaped, twice, "tok~~~FAKE%3f/123".into(), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key)] {
-            assert_eq!(redact_keys(&format!("é {form} ok 5%"), &values), "é [redacted:TOKEN] ok 5%", "{form}");
+        for form in [
+            escaped,
+            twice,
+            "tok~~~FAKE%3f/123".into(),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key),
+        ] {
+            assert_eq!(
+                redact_keys(&format!("é {form} ok 5%"), &values),
+                "é [redacted:TOKEN] ok 5%",
+                "{form}"
+            );
         }
-        let layers = |n: usize| (0..n).fold(key.to_owned(), |text, _| text.bytes().map(|b| format!("%{b:02x}")).collect());
+        let layers = |n: usize| {
+            (0..n).fold(key.to_owned(), |text, _| {
+                text.bytes().map(|b| format!("%{b:02x}")).collect()
+            })
+        };
         for n in [4, 6] {
-            assert_eq!(redact_keys(&format!("é {} ok", layers(n)), &values), "é [redacted:TOKEN] ok", "{n}");
+            assert_eq!(
+                redact_keys(&format!("é {} ok", layers(n)), &values),
+                "é [redacted:TOKEN] ok",
+                "{n}"
+            );
         }
-        assert_eq!(redact_keys(&format!("é {} ok", layers(10)), &values), "é [redacted] ok");
+        assert_eq!(
+            redact_keys(&format!("é {} ok", layers(10)), &values),
+            "é [redacted] ok"
+        );
     }
 
     #[tokio::test]
@@ -779,14 +890,38 @@ mod execution_tests {
         let tool = dir.path().join("tool.sh");
         fs::write(&tool, "echo one").unwrap();
         let shell = fs::canonicalize("/bin/sh").unwrap();
-        let script = |command: String| Script { name: "tool".into(), command, keys: vec![], builtin: false, unavailable: None };
+        let script = |command: String| Script {
+            name: "tool".into(),
+            command,
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        };
         let ours = script(format!("{} {}", shell.display(), tool.display()));
         let pin = ours.pin().unwrap();
-        let run = || execute(&ours, &pin, &[], &[], dir.path(), std::time::Duration::from_secs(5));
+        let run = || {
+            execute(
+                &ours,
+                &pin,
+                &[],
+                &[],
+                dir.path(),
+                std::time::Duration::from_secs(5),
+            )
+        };
         assert_eq!(run().await.unwrap().stdout, "one\n");
         fs::write(&tool, "echo two").unwrap();
-        assert!(run().await.is_err_and(|error| error.contains("approve it again")));
-        assert!(script(format!("{} tool.sh", shell.display())).pin().is_err(), "a relative script cannot be checked");
+        assert!(
+            run()
+                .await
+                .is_err_and(|error| error.contains("approve it again"))
+        );
+        assert!(
+            script(format!("{} tool.sh", shell.display()))
+                .pin()
+                .is_err(),
+            "a relative script cannot be checked"
+        );
     }
 
     #[tokio::test]

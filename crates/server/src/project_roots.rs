@@ -25,7 +25,9 @@ pub(super) fn grant_epoch(project_id: Option<&str>) -> u64 {
 }
 
 fn record_grant_change(project_id: &str) {
-    let mut epochs = GRANT_EPOCHS.lock().unwrap_or_else(|error| error.into_inner());
+    let mut epochs = GRANT_EPOCHS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let epoch = epochs.entry(project_id.to_owned()).or_insert(0);
     // A u64 moved once per user grant change cannot wrap within a process lifetime; saturate anyway.
     *epoch = epoch.saturating_add(1);
@@ -381,7 +383,15 @@ mod grant_counting {
     use super::*;
 
     fn grant(id: &str, edit: bool) -> ProjectRoot {
-        ProjectRoot { id: id.into(), path: "/srv/code".into(), device: "1".into(), inode: "2".into(), read: true, edit, command: false }
+        ProjectRoot {
+            id: id.into(),
+            path: "/srv/code".into(),
+            device: "1".into(),
+            inode: "2".into(),
+            read: true,
+            edit,
+            command: false,
+        }
     }
 
     // Each test uses its own project ids: the epochs are process-wide state shared by parallel tests.
@@ -389,7 +399,10 @@ mod grant_counting {
     fn clearing_grants_counts_only_when_something_was_granted() {
         let before = grant_epoch(Some("clear-p"));
         let mut empty: Vec<ProjectRoot> = Vec::new();
-        assert!(!clear("clear-p", &mut empty), "clearing nothing is not a change");
+        assert!(
+            !clear("clear-p", &mut empty),
+            "clearing nothing is not a change"
+        );
         assert_eq!(grant_epoch(Some("clear-p")), before);
         let mut granted = vec![grant("a", false)];
         assert!(clear("clear-p", &mut granted));
@@ -406,7 +419,10 @@ mod grant_counting {
         assert_eq!(grant_epoch(Some("noop-p")), before);
         let mut edited = grants.clone();
         edited[0] = grant("b", true);
-        assert!(note_change("noop-p", &shape(&grants), &edited), "a changed grant counts");
+        assert!(
+            note_change("noop-p", &shape(&grants), &edited),
+            "a changed grant counts"
+        );
         assert_eq!(grant_epoch(Some("noop-p")), before + 1);
     }
 
@@ -419,7 +435,11 @@ mod grant_counting {
         assert!(clear("iso-a", &mut a));
         let a_grants = vec![grant("a2", true)];
         assert!(note_change("iso-a", &shape(&[]), &a_grants));
-        assert_eq!(grant_epoch(Some("iso-b")), start, "project A's grant changes moved project B's epoch");
+        assert_eq!(
+            grant_epoch(Some("iso-b")),
+            start,
+            "project A's grant changes moved project B's epoch"
+        );
         assert!(!crate::workspace_change::turn_changed(
             &(Some("same".into()), start),
             &(Some("same".into()), grant_epoch(Some("iso-b")))
@@ -446,7 +466,11 @@ mod grant_counting {
         clear_copy(&mut copy);
         assert!(copy.is_empty());
         assert_eq!(grant_epoch(Some("copy-p")), before);
-        assert_eq!(grant_epoch(None), 0, "a turn without a project never changes epoch");
+        assert_eq!(
+            grant_epoch(None),
+            0,
+            "a turn without a project never changes epoch"
+        );
     }
 
     // Grants may change only through update() and clear(), so no change escapes the count.
@@ -459,8 +483,18 @@ mod grant_counting {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            for pattern in ["extra_roots.clear(", "extra_roots.retain(", "extra_roots.push(", "extra_roots.iter_mut(", "extra_roots = "] {
-                assert!(!text.contains(pattern), "{} changes grants directly ({pattern}); use project_roots", path.display());
+            for pattern in [
+                "extra_roots.clear(",
+                "extra_roots.retain(",
+                "extra_roots.push(",
+                "extra_roots.iter_mut(",
+                "extra_roots = ",
+            ] {
+                assert!(
+                    !text.contains(pattern),
+                    "{} changes grants directly ({pattern}); use project_roots",
+                    path.display()
+                );
             }
         }
     }

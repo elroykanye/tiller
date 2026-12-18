@@ -640,11 +640,20 @@ impl Engine {
             ("lifecycle.mjs", include_str!("../assets/lifecycle.mjs")),
             ("mcp.mjs", include_str!("../assets/mcp.mjs")),
             ("mcp-secrets.mjs", include_str!("../assets/mcp-secrets.mjs")),
-            ("mcp-approval.mjs", include_str!("../assets/mcp-approval.mjs")),
-            ("mcp-discovery.mjs", include_str!("../assets/mcp-discovery.mjs")),
+            (
+                "mcp-approval.mjs",
+                include_str!("../assets/mcp-approval.mjs"),
+            ),
+            (
+                "mcp-discovery.mjs",
+                include_str!("../assets/mcp-discovery.mjs"),
+            ),
             ("mcp-manage.mjs", include_str!("../assets/mcp-manage.mjs")),
             ("mcp-session.mjs", include_str!("../assets/mcp-session.mjs")),
-            ("mcp-left-out.mjs", include_str!("../assets/mcp-left-out.mjs")),
+            (
+                "mcp-left-out.mjs",
+                include_str!("../assets/mcp-left-out.mjs"),
+            ),
             ("context.ts", include_str!("../assets/context.ts")),
             ("pi-runtime.mjs", include_str!("../assets/pi-runtime.mjs")),
             (
@@ -1503,13 +1512,19 @@ impl Engine {
             .env("TILLER_MCP_OPERATION", mcp.operation)
             .env_remove("TILLER_MCP_KEY_SOCKET")
             .env_remove("TILLER_MCP_KEY_NONCE");
-        command.env_remove("TILLER_PI_PROJECT_ROOT").env_remove("TILLER_PI_PROJECT_TRUST");
+        command
+            .env_remove("TILLER_PI_PROJECT_ROOT")
+            .env_remove("TILLER_PI_PROJECT_TRUST");
         if let Some(root) = mcp.pi_root {
-            command.env("TILLER_PI_PROJECT_ROOT", root)
-                .env("TILLER_PI_PROJECT_TRUST", if mcp.pi_trusted { "allow" } else { "deny" });
+            command.env("TILLER_PI_PROJECT_ROOT", root).env(
+                "TILLER_PI_PROJECT_TRUST",
+                if mcp.pi_trusted { "allow" } else { "deny" },
+            );
         }
         if let (Some(path), Some(nonce)) = (mcp.key_socket, mcp.key_nonce) {
-            command.env("TILLER_MCP_KEY_SOCKET", path).env("TILLER_MCP_KEY_NONCE", nonce);
+            command
+                .env("TILLER_MCP_KEY_SOCKET", path)
+                .env("TILLER_MCP_KEY_NONCE", nonce);
         }
     }
 
@@ -1523,20 +1538,34 @@ impl Engine {
     }
 
     /// Pi's own MCP servers for a project. The answer can hold a local server's arguments: callers pass on labels only.
-    pub async fn pi_mcp_discovery(&self, home: &Path, root: &Path, trusted: bool) -> Result<serde_json::Value, String> {
+    pub async fn pi_mcp_discovery(
+        &self,
+        home: &Path,
+        root: &Path,
+        trusted: bool,
+    ) -> Result<serde_json::Value, String> {
         let pi = self.pi.as_ref().ok_or("Pi is unavailable.")?;
         let mut command = self.command(self.bundled_node().unwrap_or_else(|| Path::new("node")));
-        command.current_dir(root).env("WORKBENCH_PI_SDK", &pi.sdk).env("TILLER_MCP_HOME", home)
-            .env("TILLER_PI_PROJECT_TRUST", if trusted { "allow" } else { "deny" })
+        command
+            .current_dir(root)
+            .env("WORKBENCH_PI_SDK", &pi.sdk)
+            .env("TILLER_MCP_HOME", home)
+            .env(
+                "TILLER_PI_PROJECT_TRUST",
+                if trusted { "allow" } else { "deny" },
+            )
             .arg(self.assets.join("mcp-discovery.mjs"))
-            .stdin(Stdio::null()).stderr(Stdio::null());
-        let output = tokio::time::timeout(Duration::from_secs(10), command.output()).await
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+            .await
             .map_err(|_| "Pi connector discovery timed out.")?
             .map_err(|_| "Pi connector discovery failed.")?;
         if !output.status.success() || output.stdout.len() > 1024 * 1024 {
             return Err("Pi connector discovery failed.".into());
         }
-        serde_json::from_slice(&output.stdout).map_err(|_| "Pi connector discovery returned invalid data.".into())
+        serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Pi connector discovery returned invalid data.".into())
     }
 
     pub async fn ready(&self, provider: &str) -> bool {
@@ -1757,16 +1786,37 @@ impl Engine {
 
     /// One short question to a provider: no tools, no saved session, no thinking. Uses the provider's small model where
     /// Pi offers one, else `model`, else its default.
-    pub async fn ask_once(&self, provider: &str, model: Option<&str>, dir: &Path, session: &str, prompt: &str) -> Result<String, String> {
+    pub async fn ask_once(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+    ) -> Result<String, String> {
         let models = self.subscription_models().await?;
         let small = match provider {
             "Claude" | "claude-code-cli" => models.claude.iter().find(|id| id.contains("haiku")),
-            "GPT" | "openai-codex" => models.gpt.iter().find(|id| id.contains("mini") && !id.contains("gemini")),
+            "GPT" | "openai-codex" => models
+                .gpt
+                .iter()
+                .find(|id| id.contains("mini") && !id.contains("gemini")),
             _ => None,
         };
         let model = small.map(String::as_str).or(model);
         self.call_on_model(
-            provider, dir, session, session, prompt, ToolAccess::Routing, None, &[], None, model, |_, _| {}, |_| {},
+            provider,
+            dir,
+            session,
+            session,
+            prompt,
+            ToolAccess::Routing,
+            None,
+            &[],
+            None,
+            model,
+            |_, _| {},
+            |_| {},
         )
         .await
         .map(|response| response.text)
@@ -1790,7 +1840,8 @@ impl Engine {
     ) -> Result<Response, TurnError> {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         self.call_on_model(
-            provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model, observe, delta,
+            provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model,
+            observe, delta,
         )
         .await
     }
@@ -2916,13 +2967,20 @@ fn provider_usage_limit(message: &Value) -> bool {
 /// Why a provider that takes an API key turned the request away, as a fixed sentence. Pi's message starts with the HTTP
 /// status; its other words may hold account details, so they are never shown.
 fn key_refusal(message: &Value) -> Option<&'static str> {
-    if matches!(message["provider"].as_str(), None | Some("openai-codex" | "claude-code-cli")) {
+    if matches!(
+        message["provider"].as_str(),
+        None | Some("openai-codex" | "claude-code-cli")
+    ) {
         return None;
     }
     let error = message["errorMessage"].as_str()?.trim();
     match error.split(|c: char| !c.is_ascii_digit()).next()? {
-        "401" => Some("The provider refused the API key. Check the key in Settings, Models, then send again."),
-        "402" => Some("The provider says this account has no credit left. Add credit with the provider, then send again."),
+        "401" => Some(
+            "The provider refused the API key. Check the key in Settings, Models, then send again.",
+        ),
+        "402" => Some(
+            "The provider says this account has no credit left. Add credit with the provider, then send again.",
+        ),
         _ => None,
     }
 }
@@ -3969,7 +4027,11 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             events.record(&serde_json::json!({"type":"agent_settled"}));
             events.finish(true, None).err().unwrap().to_string()
         };
-        for error in ["401 Authentication Fails, Your api key: ****walk is invalid", "401: {\"error\":\"private_fixture\"}", "401 status code (no body)"] {
+        for error in [
+            "401 Authentication Fails, Your api key: ****walk is invalid",
+            "401: {\"error\":\"private_fixture\"}",
+            "401 status code (no body)",
+        ] {
             assert_eq!(
                 said("deepseek", error),
                 "The provider refused the API key. Check the key in Settings, Models, then send again."
@@ -3979,8 +4041,15 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             said("deepseek", "402 Insufficient Balance"),
             "The provider says this account has no credit left. Add credit with the provider, then send again."
         );
-        for (provider, error) in [("zai", "4010 private_fixture"), ("zai", "Invalid model 401"), ("openai-codex", "401 private_fixture")] {
-            assert!(said(provider, error).starts_with("Pi did not complete"), "{provider}: {error}");
+        for (provider, error) in [
+            ("zai", "4010 private_fixture"),
+            ("zai", "Invalid model 401"),
+            ("openai-codex", "401 private_fixture"),
+        ] {
+            assert!(
+                said(provider, error).starts_with("Pi did not complete"),
+                "{provider}: {error}"
+            );
         }
     }
 

@@ -6,7 +6,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path as FsPath, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path as FsPath,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 use tiller_connectors::{DecisionRecord, Server, Transport, VARIABLE_VALUE, variable_value};
 use tiller_integrations::named_keys::NamedKeys;
 use tiller_providers::McpSession;
@@ -21,7 +27,9 @@ struct KeyBroker {
 }
 
 impl Drop for KeyBroker {
-    fn drop(&mut self) { self.task.abort(); }
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 fn key_broker(directory: &FsPath, data: String) -> std::io::Result<KeyBroker> {
@@ -37,21 +45,28 @@ fn key_broker(directory: &FsPath, data: String) -> std::io::Result<KeyBroker> {
                 let ok = tokio::time::timeout(Duration::from_secs(2), async {
                     let mut used = 0;
                     while used < bytes.len() {
-                        if stream.read(&mut bytes[used..used + 1]).await? == 0 { break; }
+                        if stream.read(&mut bytes[used..used + 1]).await? == 0 {
+                            break;
+                        }
                         used += 1;
-                        if bytes[used - 1] == b'\n' { break; }
+                        if bytes[used - 1] == b'\n' {
+                            break;
+                        }
                     }
                     Ok::<usize, std::io::Error>(used)
-                }).await;
+                })
+                .await;
                 if matches!(ok, Ok(Ok(n)) if n == expected.len() + 1)
                     && bytes.get(expected.len()) == Some(&b'\n')
-                    && bytes.get(..expected.len()) == Some(expected.as_bytes()) {
+                    && bytes.get(..expected.len()) == Some(expected.as_bytes())
+                {
                     let _ = stream.write_all(data.as_bytes()).await;
                     let _ = stream.shutdown().await;
                     break;
                 }
             }
-        }).await;
+        })
+        .await;
     });
     Ok(KeyBroker { path, nonce, task })
 }
@@ -114,11 +129,23 @@ pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
         .map(|(name, entry)| (name, &entry.status))
         .collect();
     let slack = slack_registration();
-    let mut servers: BTreeMap<_, _> = catalog.servers.iter().map(|(name, server)| (name, shown(server))).collect();
-    if catalog.servers.values().any(|server| !server.secret_variables().is_empty()) {
+    let mut servers: BTreeMap<_, _> = catalog
+        .servers
+        .iter()
+        .map(|(name, server)| (name, shown(server)))
+        .collect();
+    if catalog
+        .servers
+        .values()
+        .any(|server| !server.secret_variables().is_empty())
+    {
         let saved = NamedKeys::servers(&app.runtime).saved().await;
         for (name, server) in &catalog.servers {
-            if let (Some(problem), Some(row)) = (unread_variable(server, &saved), servers.get_mut(name)) { row["variableProblem"] = json!(problem); }
+            if let (Some(problem), Some(row)) =
+                (unread_variable(server, &saved), servers.get_mut(name))
+            {
+                row["variableProblem"] = json!(problem);
+            }
         }
     }
     Ok(Json(
@@ -157,7 +184,9 @@ fn shown(server: &Server) -> Value {
     value
 }
 
-fn variable_key(server: &str, variable: &str) -> String { format!("{server}/{variable}") }
+fn variable_key(server: &str, variable: &str) -> String {
+    format!("{server}/{variable}")
+}
 
 /// Why a server cannot start: names the secret variable the keyring does not give. Such a server is left out of chats.
 fn unread_variable(server: &Server, saved: &Result<Vec<(String, bool)>, String>) -> Option<String> {
@@ -174,31 +203,66 @@ fn unread_variable(server: &Server, saved: &Result<Vec<(String, bool)>, String>)
 /// Deletes a server's secrets, all or none when the keyring is locked.
 async fn forget_variables(app: &App, server: &Server) -> Result<(), (StatusCode, Json<Value>)> {
     let names = server.secret_variables();
-    if names.is_empty() { return Ok(()); }
+    if names.is_empty() {
+        return Ok(());
+    }
     let keys = NamedKeys::servers(&app.runtime);
     let refused = |message| error(StatusCode::SERVICE_UNAVAILABLE, message);
     let saved = keys.saved().await.map_err(refused)?;
-    let wanted: Vec<String> = names.into_iter().map(|name| variable_key(&server.name, name)).collect();
-    if saved.iter().any(|(name, locked)| *locked && wanted.contains(name)) {
+    let wanted: Vec<String> = names
+        .into_iter()
+        .map(|name| variable_key(&server.name, name))
+        .collect();
+    if saved
+        .iter()
+        .any(|(name, locked)| *locked && wanted.contains(name))
+    {
         return Err(refused(tiller_integrations::named_keys::UNLOCK.into()));
     }
-    for name in wanted { keys.delete(&name).await.map_err(refused)?; }
+    for name in wanted {
+        keys.delete(&name).await.map_err(refused)?;
+    }
     Ok(())
 }
 
-fn adoption_candidate(discovery: &Value, project: &str, name: &str) -> Result<Server, &'static str> {
-    let entries = discovery["servers"].as_array().ok_or("Pi connector discovery failed.")?;
-    let entry = entries.iter().find(|entry| entry["name"].as_str() == Some(name))
+fn adoption_candidate(
+    discovery: &Value,
+    project: &str,
+    name: &str,
+) -> Result<Server, &'static str> {
+    let entries = discovery["servers"]
+        .as_array()
+        .ok_or("Pi connector discovery failed.")?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some(name))
         .ok_or("Pi connector was not found.")?;
-    if entry["enabled"].as_bool() != Some(true) { return Err("Enable this connector in Pi first."); }
-    let text = |key: &str| entry[key].as_str().map(str::to_owned).ok_or("Pi connector details are unavailable.");
-    if let Some(command) = entry["run"]["command"].as_str() {
-        let args: Vec<String> = serde_json::from_value(entry["run"]["args"].clone()).map_err(|_| "Pi connector details are unavailable.")?;
-        if let Some(problem) = tiller_connectors::runner_problem(command, &args) { return Err(problem); }
+    if entry["enabled"].as_bool() != Some(true) {
+        return Err("Enable this connector in Pi first.");
     }
-    let server = Server { name:name.to_owned(), transport:Transport::Pi {
-        project:project.to_owned(), pi_name:name.to_owned(), scope:text("scope")?, kind:text("transport")?, binding:text("binding")?,
-    }};
+    let text = |key: &str| {
+        entry[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("Pi connector details are unavailable.")
+    };
+    if let Some(command) = entry["run"]["command"].as_str() {
+        let args: Vec<String> = serde_json::from_value(entry["run"]["args"].clone())
+            .map_err(|_| "Pi connector details are unavailable.")?;
+        if let Some(problem) = tiller_connectors::runner_problem(command, &args) {
+            return Err(problem);
+        }
+    }
+    let server = Server {
+        name: name.to_owned(),
+        transport: Transport::Pi {
+            project: project.to_owned(),
+            pi_name: name.to_owned(),
+            scope: text("scope")?,
+            kind: text("transport")?,
+            binding: text("binding")?,
+        },
+    };
     server.validate()?;
     Ok(server)
 }
@@ -206,28 +270,47 @@ fn adoption_candidate(discovery: &Value, project: &str, name: &str) -> Result<Se
 /// One of Pi's servers as the app may see it, built from named fields so nothing else can pass.
 fn pi_row(entry: &Value, project: &str, catalog: &tiller_connectors::Catalog) -> Value {
     let name = entry["name"].as_str().unwrap_or_default();
-    let saved = catalog.servers.get(name).and_then(|server| match &server.transport {
-        Transport::Pi { project: source, scope, binding, .. } if scope == "global" || source == project => Some(binding),
-        _ => None,
-    });
+    let saved = catalog
+        .servers
+        .get(name)
+        .and_then(|server| match &server.transport {
+            Transport::Pi {
+                project: source,
+                scope,
+                binding,
+                ..
+            } if scope == "global" || source == project => Some(binding),
+            _ => None,
+        });
     let same = saved.is_some_and(|binding| entry["binding"].as_str() == Some(binding));
     json!({"name":name, "transport":entry["transport"], "host":entry["host"], "executable":entry["executable"],
         "enabled":entry["enabled"], "adopted":same, "changed":saved.is_some() && !same})
 }
 
 #[derive(Deserialize)]
-pub struct PiQuery { project: String }
+pub struct PiQuery {
+    project: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PiAdoption { project: String, name: String }
+pub struct PiAdoption {
+    project: String,
+    name: String,
+}
 
-async fn selected_pi_project(app: &App, requested: &str) -> Result<(String, std::path::PathBuf, bool), (StatusCode, Json<Value>)> {
+async fn selected_pi_project(
+    app: &App,
+    requested: &str,
+) -> Result<(String, std::path::PathBuf, bool), (StatusCode, Json<Value>)> {
     let id = {
         let data = app.data.lock().await;
-        data.projects.iter().find(|p| p.root == requested && !p.archived && p.backup_folder.is_none())
+        data.projects
+            .iter()
+            .find(|p| p.root == requested && !p.archived && p.backup_folder.is_none())
             .map(|p| p.id.clone())
-    }.ok_or_else(|| error(StatusCode::NOT_FOUND, "Open a local project first."))?;
+    }
+    .ok_or_else(|| error(StatusCode::NOT_FOUND, "Open a local project first."))?;
     let root = super::pi_runtime::project_root(app, &id).await?;
     let trusted = app.engine.project_trust(&root) == tiller_providers::ProjectTrust::Allow;
     Ok((id, root, trusted))
@@ -235,29 +318,62 @@ async fn selected_pi_project(app: &App, requested: &str) -> Result<(String, std:
 
 pub async fn pi_list(State(app): State<Arc<App>>, Query(query): Query<PiQuery>) -> ResultJson {
     let (project, root, trusted) = selected_pi_project(&app, &query.project).await?;
-    let found = app.engine.pi_mcp_discovery(app.connectors.root(), &root, trusted).await
-        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not read Pi connectors."))?;
+    let found = app
+        .engine
+        .pi_mcp_discovery(app.connectors.root(), &root, trusted)
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not read Pi connectors.",
+            )
+        })?;
     let catalog = app.connectors.load().map_err(|_| unavailable())?;
-    let servers: Vec<_> = found["servers"].as_array().into_iter().flatten().map(|entry| pi_row(entry, &project, &catalog)).collect();
-    Ok(Json(json!({"servers":servers, "invalid":found["invalid"] == true, "projectTrusted":trusted})))
+    let servers: Vec<_> = found["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| pi_row(entry, &project, &catalog))
+        .collect();
+    Ok(Json(
+        json!({"servers":servers, "invalid":found["invalid"] == true, "projectTrusted":trusted}),
+    ))
 }
 
-pub async fn pi_adopt(State(app): State<Arc<App>>, headers: HeaderMap, Json(input): Json<PiAdoption>) -> ResultJson {
+pub async fn pi_adopt(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<PiAdoption>,
+) -> ResultJson {
     origin(&app, &headers)?;
     let (project, root, trusted) = selected_pi_project(&app, &input.project).await?;
     let _guard = app.connector_update.lock().await;
-    app.connectors.ensure_adoption_key().map_err(|_| unavailable())?;
-    let result = app.engine.pi_mcp_discovery(app.connectors.root(), &root, trusted).await
-        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not read Pi connectors."))?;
+    app.connectors
+        .ensure_adoption_key()
+        .map_err(|_| unavailable())?;
+    let result = app
+        .engine
+        .pi_mcp_discovery(app.connectors.root(), &root, trusted)
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not read Pi connectors.",
+            )
+        })?;
     let server = adoption_candidate(&result, &project, &input.name)
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let mut catalog = app.connectors.load().map_err(|_| unavailable())?;
     // Adopting again accepts a changed setup. Its tools are chosen again too: they may not be the same tools.
-    if catalog.servers.get(&input.name).is_some_and(|saved| matches!(&saved.transport,
-        Transport::Pi { project: source, scope, .. } if scope == "global" || source == &project)) {
+    if catalog.servers.get(&input.name).is_some_and(|saved| {
+        matches!(&saved.transport,
+        Transport::Pi { project: source, scope, .. } if scope == "global" || source == &project)
+    }) {
         catalog.remove(&input.name);
     }
-    catalog.add(server).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    catalog
+        .add(server)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     app.connectors.save(&catalog).map_err(|_| unavailable())?;
     Ok(Json(json!({"adopted":true})))
 }
@@ -273,7 +389,9 @@ pub struct AddServer {
     server: Server,
 }
 
-fn secret_by_default() -> bool { true }
+fn secret_by_default() -> bool {
+    true
+}
 
 #[derive(Deserialize)]
 pub struct VariableInput {
@@ -296,18 +414,35 @@ pub async fn add(
         ));
     }
     if matches!(input.server.transport, Transport::Pi { .. }) {
-        return Err(error(StatusCode::BAD_REQUEST, "Add a Pi server from the list of Pi servers."));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Add a Pi server from the list of Pi servers.",
+        ));
     }
     let bad = |message: &str| error(StatusCode::BAD_REQUEST, message);
     let mut server = input.server;
     let mut secrets = Vec::new();
     match &mut server.transport {
         Transport::Stdio { variables, .. } => {
-            if !variables.is_empty() { return Err(bad("Send each variable with its value.")); }
-            for VariableInput { name, value, secret } in input.values {
-                if !variable_value(&value) { return Err(bad(VARIABLE_VALUE)); }
-                if secret { secrets.push((variable_key(&server.name, &name), value.clone())); }
-                if variables.insert(name.clone(), (!secret).then_some(value)).is_some() {
+            if !variables.is_empty() {
+                return Err(bad("Send each variable with its value."));
+            }
+            for VariableInput {
+                name,
+                value,
+                secret,
+            } in input.values
+            {
+                if !variable_value(&value) {
+                    return Err(bad(VARIABLE_VALUE));
+                }
+                if secret {
+                    secrets.push((variable_key(&server.name, &name), value.clone()));
+                }
+                if variables
+                    .insert(name.clone(), (!secret).then_some(value))
+                    .is_some()
+                {
                     return Err(bad(&format!("{name} is there twice.")));
                 }
             }
@@ -322,11 +457,18 @@ pub async fn add(
     let keys = NamedKeys::servers(&app.runtime);
     let mut failed = None;
     for (name, value) in &secrets {
-        if let Err(message) = keys.save(name, value).await { failed = Some(error(StatusCode::SERVICE_UNAVAILABLE, message)); break; }
+        if let Err(message) = keys.save(name, value).await {
+            failed = Some(error(StatusCode::SERVICE_UNAVAILABLE, message));
+            break;
+        }
     }
-    if failed.is_none() && app.connectors.save(&catalog).is_err() { failed = Some(unavailable()); }
+    if failed.is_none() && app.connectors.save(&catalog).is_err() {
+        failed = Some(unavailable());
+    }
     if let Some(failed) = failed {
-        for (name, _) in &secrets { let _ = keys.delete(name).await; }
+        for (name, _) in &secrets {
+            let _ = keys.delete(name).await;
+        }
         return Err(failed);
     }
     Ok(Json(json!({})))
@@ -335,17 +477,26 @@ pub async fn add(
 /// Says in fixed words why a check failed and what to do. The server's own words may hold a key, so they never appear.
 fn inspect_problem(report: &Value) -> Option<&'static str> {
     if report["state"] == "unavailable" {
-        return Some("Tiller could not prepare this server. Check that its key is saved, or check its setup in Pi.");
+        return Some(
+            "Tiller could not prepare this server. Check that its key is saved, or check its setup in Pi.",
+        );
     }
     let message = report["error"].as_str()?;
-    if message.contains("bwrap:") && (message.contains("namespace")
-        || message.contains("Permission denied") || message.contains("Operation not permitted")) {
-        return Some("Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.");
+    if message.contains("bwrap:")
+        && (message.contains("namespace")
+            || message.contains("Permission denied")
+            || message.contains("Operation not permitted"))
+    {
+        return Some(
+            "Linux refused to start the Bubblewrap sandbox. Check the system’s Bubblewrap configuration.",
+        );
     }
     match (report["state"].as_str(), message) {
         // Signing in is the answer here, and the state already says so.
         (Some("needs-auth"), _) => None,
-        (_, "Did not start.") => Some("The server did not start. Run its command in a terminal to see why."),
+        (_, "Did not start.") => {
+            Some("The server did not start. Run its command in a terminal to see why.")
+        }
         _ => Some("Tiller could not connect to the server. Check its address and your connection."),
     }
 }
@@ -357,12 +508,27 @@ struct Checking<'a> {
 }
 
 impl Drop for Checking<'_> {
-    fn drop(&mut self) { self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(self.name); }
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.name);
+    }
 }
 
-fn begin_check<'a>(active: &'a SyncMutex<HashSet<String>>, name: &'a str) -> Result<Checking<'a>, (StatusCode, Json<Value>)> {
-    if !active.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned()) {
-        return Err(error(StatusCode::CONFLICT, "This server is already being checked. Wait for that to finish."));
+fn begin_check<'a>(
+    active: &'a SyncMutex<HashSet<String>>,
+    name: &'a str,
+) -> Result<Checking<'a>, (StatusCode, Json<Value>)> {
+    if !active
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_owned())
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This server is already being checked. Wait for that to finish.",
+        ));
     }
     Ok(Checking { active, name })
 }
@@ -374,34 +540,61 @@ impl Drop for CheckGroup {
     fn drop(&mut self) {
         // Only the group this check was started in. Pi gives a local server a group of its own; that one is always in
         // the sandbox, which ends with the process that started it (--die-with-parent).
-        unsafe { libc::kill(-self.0, libc::SIGKILL); }
+        unsafe {
+            libc::kill(-self.0, libc::SIGKILL);
+        }
     }
 }
 
 /// What a check printed, or None when it took longer than `limit`.
-async fn check_output(mut command: tokio::process::Command, limit: Duration) -> Option<std::io::Result<std::process::Output>> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
-    let child = match command.spawn() { Ok(child) => child, Err(failed) => return Some(Err(failed)) };
+async fn check_output(
+    mut command: tokio::process::Command,
+    limit: Duration,
+) -> Option<std::io::Result<std::process::Output>> {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(failed) => return Some(Err(failed)),
+    };
     let _group = child.id().map(|id| CheckGroup(id as i32));
-    tokio::time::timeout(limit, child.wait_with_output()).await.ok()
+    tokio::time::timeout(limit, child.wait_with_output())
+        .await
+        .ok()
 }
 
 async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<Value>)> {
     let operation = app.connectors.probe(server).map_err(|_| unavailable())?;
     let pi_root = if let Transport::Pi { project, .. } = &server.transport {
         Some(super::pi_runtime::project_root(app, project).await?)
-    } else { None };
-    let pi_trusted = pi_root.as_ref().is_some_and(|root| app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow);
+    } else {
+        None
+    };
+    let pi_trusted = pi_root.as_ref().is_some_and(|root| {
+        app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow
+    });
     if !server.secret_variables().is_empty()
-        && let Some(problem) = unread_variable(server, &NamedKeys::servers(&app.runtime).saved().await)
+        && let Some(problem) =
+            unread_variable(server, &NamedKeys::servers(&app.runtime).saved().await)
     {
         return Err(error(StatusCode::BAD_REQUEST, problem));
     }
     let transport = serde_json::to_value(&server.transport).map_err(|_| unavailable())?;
-    let (broker, unread) = broker_for_config(app, operation.path(), &[json!({"name":server.name, "config":transport})])
-        .await.map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let (broker, unread) = broker_for_config(
+        app,
+        operation.path(),
+        &[json!({"name":server.name, "config":transport})],
+    )
+    .await
+    .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     if let Some(Unread { name, .. }) = unread.get(&server.name) {
-        return Err(error(StatusCode::BAD_REQUEST, format!("The saved key {name} is missing, or the system keyring is locked.")));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            format!("The saved key {name} is missing, or the system keyring is locked."),
+        ));
     }
     let mut command = app.engine.mcp_manage(McpSession {
         home: app.connectors.root(),
@@ -413,7 +606,11 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
     });
     command.args(["list", "--json"]);
     // A local server may download itself first; mcp-manage.mjs gives it 150 seconds and then says it did not start.
-    let limit = Duration::from_secs(if matches!(server.transport, Transport::Http { .. }) { 20 } else { 170 });
+    let limit = Duration::from_secs(if matches!(server.transport, Transport::Http { .. }) {
+        20
+    } else {
+        170
+    });
     let output = check_output(command, limit)
         .await
         .ok_or_else(|| {
@@ -454,10 +651,25 @@ pub enum Action {
     CancelLogin,
     Logout,
     Remove,
-    Tools { project: String, tools: Vec<String> },
-    SetVariable { variable: String, value: String, #[serde(default = "secret_by_default")] secret: bool },
-    AddVariable { variable: String, value: String, #[serde(default = "secret_by_default")] secret: bool },
-    RemoveVariable { variable: String },
+    Tools {
+        project: String,
+        tools: Vec<String>,
+    },
+    SetVariable {
+        variable: String,
+        value: String,
+        #[serde(default = "secret_by_default")]
+        secret: bool,
+    },
+    AddVariable {
+        variable: String,
+        value: String,
+        #[serde(default = "secret_by_default")]
+        secret: bool,
+    },
+    RemoveVariable {
+        variable: String,
+    },
 }
 
 pub async fn action(
@@ -487,8 +699,13 @@ pub async fn action(
             "Sign-in is already in progress.",
         ));
     }
-    if matches!(action, Action::Login | Action::Logout) && matches!(server.transport, Transport::Pi { .. }) {
-        return Err(error(StatusCode::BAD_REQUEST, "Sign in to this server in Pi."));
+    if matches!(action, Action::Login | Action::Logout)
+        && matches!(server.transport, Transport::Pi { .. })
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Sign in to this server in Pi.",
+        ));
     }
     let slack = matches!(&server.transport, Transport::Http { url, .. } if url=="https://mcp.slack.com/mcp");
     if matches!(action, Action::Login)
@@ -574,55 +791,93 @@ pub async fn action(
             app.connector_sign_in.lock().await.remove(&name);
             Ok(Json(json!({})))
         }
-        Action::AddVariable { variable, value, secret } => {
+        Action::AddVariable {
+            variable,
+            value,
+            secret,
+        } => {
             // Judged like a new server's variables, and all of it before the keyring is touched.
             let bad = |message: &str| error(StatusCode::BAD_REQUEST, message);
-            if !variable_value(&value) { return Err(bad(VARIABLE_VALUE)); }
+            if !variable_value(&value) {
+                return Err(bad(VARIABLE_VALUE));
+            }
             let Transport::Stdio { variables, .. } = &mut server.transport else {
                 return Err(bad("Only a local server takes variables."));
             };
             if variables.contains_key(&variable) {
-                return Err(error(StatusCode::CONFLICT, "This server already has a variable with that name."));
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This server already has a variable with that name.",
+                ));
             }
             variables.insert(variable.clone(), (!secret).then(|| value.clone()));
             server.validate().map_err(bad)?;
             catalog.servers.insert(name.clone(), server);
-            let (keys, key) = (NamedKeys::servers(&app.runtime), variable_key(&name, &variable));
-            if secret { keys.save(&key, &value).await.map_err(|message| error(StatusCode::SERVICE_UNAVAILABLE, message))?; }
+            let (keys, key) = (
+                NamedKeys::servers(&app.runtime),
+                variable_key(&name, &variable),
+            );
+            if secret {
+                keys.save(&key, &value)
+                    .await
+                    .map_err(|message| error(StatusCode::SERVICE_UNAVAILABLE, message))?;
+            }
             if app.connectors.save(&catalog).is_err() {
-                if secret { let _ = keys.delete(&key).await; }
+                if secret {
+                    let _ = keys.delete(&key).await;
+                }
                 return Err(unavailable());
             }
             Ok(Json(json!({})))
         }
         Action::SetVariable { .. } | Action::RemoveVariable { .. } => {
             let (variable, next) = match action {
-                Action::SetVariable { variable, value, secret } => (variable, Some((value, secret))),
+                Action::SetVariable {
+                    variable,
+                    value,
+                    secret,
+                } => (variable, Some((value, secret))),
                 Action::RemoveVariable { variable } => (variable, None),
                 _ => unreachable!("matched above"),
             };
-            let Some(Server { transport: Transport::Stdio { variables, .. }, .. }) = catalog.servers.get_mut(&name) else {
-                return Err(error(StatusCode::BAD_REQUEST, "Only a local server takes variables."));
+            let Some(Server {
+                transport: Transport::Stdio { variables, .. },
+                ..
+            }) = catalog.servers.get_mut(&name)
+            else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Only a local server takes variables.",
+                ));
             };
             let Some(current) = variables.get(&variable) else {
-                return Err(error(StatusCode::NOT_FOUND, "This server has no variable with that name."));
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "This server has no variable with that name.",
+                ));
             };
             let was_secret = current.is_none();
             let keys = NamedKeys::servers(&app.runtime);
             let key = variable_key(&name, &variable);
             let refused = |message| error(StatusCode::SERVICE_UNAVAILABLE, message);
             match next {
-                Some((value, _)) if !variable_value(&value) => return Err(error(StatusCode::BAD_REQUEST, VARIABLE_VALUE)),
+                Some((value, _)) if !variable_value(&value) => {
+                    return Err(error(StatusCode::BAD_REQUEST, VARIABLE_VALUE));
+                }
                 Some((value, true)) => {
                     keys.save(&key, &value).await.map_err(refused)?;
                     variables.insert(variable, None);
                 }
                 Some((value, false)) => {
-                    if was_secret { keys.delete(&key).await.map_err(refused)?; }
+                    if was_secret {
+                        keys.delete(&key).await.map_err(refused)?;
+                    }
                     variables.insert(variable, Some(value));
                 }
                 None => {
-                    if was_secret { keys.delete(&key).await.map_err(refused)?; }
+                    if was_secret {
+                        keys.delete(&key).await.map_err(refused)?;
+                    }
                     variables.remove(&variable);
                 }
             }
@@ -892,49 +1147,101 @@ pub struct McpOperation {
 type LeftOut = std::collections::BTreeMap<String, String>;
 
 /// A saved value the keyring did not give to a server.
-struct Unread { name: String, missing: bool, variable: bool }
+struct Unread {
+    name: String,
+    missing: bool,
+    variable: bool,
+}
 
 impl Unread {
     fn chat_text(&self, server: &str) -> String {
-        let Self { name, missing, variable } = self;
+        let Self {
+            name,
+            missing,
+            variable,
+        } = self;
         let why = match (missing, variable) {
-            (true, true) => format!("the value of {name} is missing. Enter it in Settings, MCP servers, then send a message again."),
-            (true, false) => format!("the saved key {name} is missing. Save it in Settings, Connectors, then send a message again."),
-            _ => format!("{name} cannot be read while the system keyring is locked. Unlock the keyring, then send a message again."),
+            (true, true) => format!(
+                "the value of {name} is missing. Enter it in Settings, MCP servers, then send a message again."
+            ),
+            (true, false) => format!(
+                "the saved key {name} is missing. Save it in Settings, Connectors, then send a message again."
+            ),
+            _ => format!(
+                "{name} cannot be read while the system keyring is locked. Unlock the keyring, then send a message again."
+            ),
         };
         not_available(server, &why)
     }
 }
 
-fn not_available(server: &str, why: &str) -> String { format!("The tools of the MCP server {server} are not available: {why}") }
+fn not_available(server: &str, why: &str) -> String {
+    format!("The tools of the MCP server {server} are not available: {why}")
+}
 
 /// The words for a reason that mcp-left-out.mjs wrote down. A server's own words never get here: they can hold a key.
 fn left_out_text(server: &str, reason: &str) -> String {
-    not_available(server, match reason {
-        "slow" => return format!("The MCP server {server} is still starting, so its tools may be missing from this reply."),
-        "program" => "its program was not found on this computer. Install it, or add the server again with the right program.",
-        "folder" => "a folder it may read was not found. Put the folder back, or add the server again.",
-        "key" => "a saved key or value of it could not be read. Check it in Settings, MCP servers.",
-        "trust" => "it comes from this project's Pi setup, and this project is not trusted.",
-        "pi" => "its setup in Pi was changed, turned off or removed. Check it in Pi, then remove it in Settings, MCP servers, and add it again.",
-        "sandbox" => "Linux refused to start the Bubblewrap sandbox. Check the system's Bubblewrap configuration.",
-        "not-started" => "it did not start. Press Inspect in Settings, MCP servers, to check it.",
-        "not-reached" => "Tiller could not connect to it. Check its address and your connection.",
-        "sign-in" => "it needs you to sign in. Press Sign in in Settings, MCP servers.",
-        "refused" => "it refused the saved key. Check that key in Settings, Connectors.",
-        _ => "its setup could not be used. Press Inspect in Settings, MCP servers, to check it.",
-    })
+    not_available(
+        server,
+        match reason {
+            "slow" => {
+                return format!(
+                    "The MCP server {server} is still starting, so its tools may be missing from this reply."
+                );
+            }
+            "program" => {
+                "its program was not found on this computer. Install it, or add the server again with the right program."
+            }
+            "folder" => {
+                "a folder it may read was not found. Put the folder back, or add the server again."
+            }
+            "key" => {
+                "a saved key or value of it could not be read. Check it in Settings, MCP servers."
+            }
+            "trust" => "it comes from this project's Pi setup, and this project is not trusted.",
+            "pi" => {
+                "its setup in Pi was changed, turned off or removed. Check it in Pi, then remove it in Settings, MCP servers, and add it again."
+            }
+            "sandbox" => {
+                "Linux refused to start the Bubblewrap sandbox. Check the system's Bubblewrap configuration."
+            }
+            "not-started" => {
+                "it did not start. Press Inspect in Settings, MCP servers, to check it."
+            }
+            "not-reached" => {
+                "Tiller could not connect to it. Check its address and your connection."
+            }
+            "sign-in" => "it needs you to sign in. Press Sign in in Settings, MCP servers.",
+            "refused" => "it refused the saved key. Check that key in Settings, Connectors.",
+            _ => {
+                "its setup could not be used. Press Inspect in Settings, MCP servers, to check it."
+            }
+        },
+    )
 }
 
 /// What the session wrote down about its servers, once it has. Only servers of this session count.
 fn session_left_out(directory: &FsPath) -> Option<LeftOut> {
-    let read = |name: &str| std::fs::read(directory.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let read = |name: &str| {
+        std::fs::read(directory.join(name))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    };
     let written = read("left-out.json")?;
     let session = read("session.json")?;
-    Some(session["servers"].as_array()?.iter().filter_map(|server| {
-        let name = server["name"].as_str()?;
-        Some((name.to_owned(), left_out_text(name, written[name].as_str()?)))
-    }).collect())
+    Some(
+        session["servers"]
+            .as_array()?
+            .iter()
+            .filter_map(|server| {
+                let name = server["name"].as_str()?;
+                Some((
+                    name.to_owned(),
+                    left_out_text(name, written[name].as_str()?),
+                ))
+            })
+            .collect(),
+    )
 }
 
 /// Says in the chat which servers are left out and why: once for each server and reason, for as long as it lasts.
@@ -946,12 +1253,22 @@ async fn say_left_out(app: &App, chat_id: &str, known: &LeftOut, session: Option
     let fresh = {
         let mut told = app.left_out_told.lock().unwrap_or_else(|e| e.into_inner());
         let before = told.entry(chat_id.to_owned()).or_default();
-        let fresh: Vec<String> = now.iter().filter(|(server, text)| before.get(*server) != Some(*text)).map(|(_, text)| text.clone()).collect();
+        let fresh: Vec<String> = now
+            .iter()
+            .filter(|(server, text)| before.get(*server) != Some(*text))
+            .map(|(_, text)| text.clone())
+            .collect();
         // A server that is not mentioned works again only when the session has reported.
-        if complete { *before = now; } else { before.extend(now); }
+        if complete {
+            *before = now;
+        } else {
+            before.extend(now);
+        }
         fresh
     };
-    if fresh.is_empty() { return; }
+    if fresh.is_empty() {
+        return;
+    }
     let mut data = app.data.lock().await;
     if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
         super::add_message(chat, "Tiller", fresh.join("\n\n"), None);
@@ -961,14 +1278,29 @@ async fn say_left_out(app: &App, chat_id: &str, known: &LeftOut, session: Option
 
 /// Runs one turn and tells the chat about servers that are left out: as soon as the session reports them, or at the
 /// turn's end when it never did.
-pub async fn telling<T>(app: &App, chat_id: &str, operation: Option<&McpOperation>, turn: impl Future<Output = T>) -> T {
-    let Some(operation) = operation else { return turn.await };
+pub async fn telling<T>(
+    app: &App,
+    chat_id: &str,
+    operation: Option<&McpOperation>,
+    turn: impl Future<Output = T>,
+) -> T {
+    let Some(operation) = operation else {
+        return turn.await;
+    };
     let directory = operation.directory.path();
     let report = async {
         if operation.offers {
-            while !directory.join("left-out.json").exists() { tokio::time::sleep(Duration::from_millis(250)).await; }
+            while !directory.join("left-out.json").exists() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
         }
-        say_left_out(app, chat_id, &operation.left_out, session_left_out(directory)).await;
+        say_left_out(
+            app,
+            chat_id,
+            &operation.left_out,
+            session_left_out(directory),
+        )
+        .await;
     };
     tokio::pin!(turn, report);
     tokio::select! {
@@ -983,35 +1315,86 @@ pub async fn telling<T>(app: &App, chat_id: &str, operation: Option<&McpOperatio
 
 /// The handoff of saved keys. A key that cannot be read is not handed over, so mcp-discovery.mjs leaves out the servers
 /// that need it and starts the others.
-async fn broker_for_config(app: &App, directory: &FsPath, config: &[Value]) -> Result<(Option<KeyBroker>, std::collections::BTreeMap<String, Unread>), String> {
+async fn broker_for_config(
+    app: &App,
+    directory: &FsPath,
+    config: &[Value],
+) -> Result<
+    (
+        Option<KeyBroker>,
+        std::collections::BTreeMap<String, Unread>,
+    ),
+    String,
+> {
     let mut wanted = Vec::new();
     for entry in config {
-        let Some(server) = entry["name"].as_str() else { continue };
+        let Some(server) = entry["name"].as_str() else {
+            continue;
+        };
         let of = |field: &str| entry["config"][field].as_object().into_iter().flatten();
-        wanted.extend(of("variables").filter(|(_, value)| value.is_null()).map(|(name, _)| (server, name.as_str(), true)));
-        for reference in of("headerKeyRefs").map(|(_, value)| &value["key"]).chain(of("envKeyRefs").map(|(_, value)| value)) {
-            wanted.push((server, reference.as_str().ok_or("Invalid connector key reference.")?, false));
+        wanted.extend(
+            of("variables")
+                .filter(|(_, value)| value.is_null())
+                .map(|(name, _)| (server, name.as_str(), true)),
+        );
+        for reference in of("headerKeyRefs")
+            .map(|(_, value)| &value["key"])
+            .chain(of("envKeyRefs").map(|(_, value)| value))
+        {
+            wanted.push((
+                server,
+                reference
+                    .as_str()
+                    .ok_or("Invalid connector key reference.")?,
+                false,
+            ));
         }
     }
     let mut unread = std::collections::BTreeMap::new();
-    if wanted.is_empty() { return Ok((None, unread)); }
-    let (named, own) = (NamedKeys::new(&app.runtime), NamedKeys::servers(&app.runtime));
+    if wanted.is_empty() {
+        return Ok((None, unread));
+    }
+    let (named, own) = (
+        NamedKeys::new(&app.runtime),
+        NamedKeys::servers(&app.runtime),
+    );
     let mut values = std::collections::BTreeMap::new();
     for (server, name, variable) in wanted {
-        let (keys, key) = if variable { (&own, variable_key(server, name)) } else { (&named, name.to_owned()) };
-        if values.contains_key(&key) { continue; }
+        let (keys, key) = if variable {
+            (&own, variable_key(server, name))
+        } else {
+            (&named, name.to_owned())
+        };
+        if values.contains_key(&key) {
+            continue;
+        }
         match keys.load(&key).await {
-            Ok(value) => { values.insert(key, value); }
+            Ok(value) => {
+                values.insert(key, value);
+            }
             Err(_) if unread.contains_key(server) => {}
             Err(_) => {
                 // Judged as in Settings: missing only when the keyring answers and does not have it.
-                let missing = keys.saved().await.is_ok_and(|rows| rows.iter().all(|(saved, _)| *saved != key));
-                unread.insert(server.to_owned(), Unread { name: name.to_owned(), missing, variable });
+                let missing = keys
+                    .saved()
+                    .await
+                    .is_ok_and(|rows| rows.iter().all(|(saved, _)| *saved != key));
+                unread.insert(
+                    server.to_owned(),
+                    Unread {
+                        name: name.to_owned(),
+                        missing,
+                        variable,
+                    },
+                );
             }
         }
     }
     let data = serde_json::to_string(&values).map_err(|_| "Could not prepare connector keys.")?;
-    Ok((Some(key_broker(directory, data).map_err(|_| "Could not prepare connector keys.")?), unread))
+    Ok((
+        Some(key_broker(directory, data).map_err(|_| "Could not prepare connector keys.")?),
+        unread,
+    ))
 }
 
 pub async fn operation(
@@ -1029,14 +1412,29 @@ pub async fn operation(
     prepare(app, project, owner, kind).await
 }
 
-async fn prepare(app: &App, project: &str, owner: &str, kind: &str) -> Result<Option<McpOperation>, String> {
+async fn prepare(
+    app: &App,
+    project: &str,
+    owner: &str,
+    kind: &str,
+) -> Result<Option<McpOperation>, String> {
     let catalog = app
         .connectors
         .load()
         .map_err(|_| "Could not read project connector permissions.")?;
     let config = catalog.session_config(project);
-    let mut left_out: LeftOut = catalog.refused(project).into_iter()
-        .map(|(server, why)| (server.to_owned(), not_available(server, &format!("its saved setup is no longer allowed. {why}"))))
+    let mut left_out: LeftOut = catalog
+        .refused(project)
+        .into_iter()
+        .map(|(server, why)| {
+            (
+                server.to_owned(),
+                not_available(
+                    server,
+                    &format!("its saved setup is no longer allowed. {why}"),
+                ),
+            )
+        })
         .collect();
     if config.is_empty() && left_out.is_empty() {
         return Ok(None);
@@ -1045,24 +1443,46 @@ async fn prepare(app: &App, project: &str, owner: &str, kind: &str) -> Result<Op
     let pi_root = if has_pi {
         // Without it only the servers set up in Pi are left out.
         super::pi_runtime::project_root(app, project).await.ok()
-    } else { None };
-    let directory = app.connectors
+    } else {
+        None
+    };
+    let directory = app
+        .connectors
         .session(&config, project, owner, kind)
         .map_err(|_| "Could not start project connector session.")?;
     let (broker, unread) = broker_for_config(app, directory.path(), &config).await?;
-    left_out.extend(unread.into_iter().map(|(server, why)| { let text = why.chat_text(&server); (server, text) }));
-    Ok(Some(McpOperation { broker, directory, pi_root, offers: !config.is_empty(), left_out }))
+    left_out.extend(unread.into_iter().map(|(server, why)| {
+        let text = why.chat_text(&server);
+        (server, text)
+    }));
+    Ok(Some(McpOperation {
+        broker,
+        directory,
+        pi_root,
+        offers: !config.is_empty(),
+        left_out,
+    }))
 }
 
 pub fn session<'a>(app: &'a App, operation: Option<&'a McpOperation>) -> Option<McpSession<'a>> {
-    operation.filter(|operation| operation.offers).map(|operation| McpSession {
-        home: app.connectors.root(),
-        operation: operation.directory.path(),
-        key_socket: operation.broker.as_ref().map(|broker| broker.path.as_path()),
-        key_nonce: operation.broker.as_ref().map(|broker| broker.nonce.as_str()),
-        pi_root: operation.pi_root.as_deref(),
-        pi_trusted: operation.pi_root.as_ref().is_some_and(|root| app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow),
-    })
+    operation
+        .filter(|operation| operation.offers)
+        .map(|operation| McpSession {
+            home: app.connectors.root(),
+            operation: operation.directory.path(),
+            key_socket: operation
+                .broker
+                .as_ref()
+                .map(|broker| broker.path.as_path()),
+            key_nonce: operation
+                .broker
+                .as_ref()
+                .map(|broker| broker.nonce.as_str()),
+            pi_root: operation.pi_root.as_deref(),
+            pi_trusted: operation.pi_root.as_ref().is_some_and(|root| {
+                app.engine.project_trust(root) == tiller_providers::ProjectTrust::Allow
+            }),
+        })
 }
 
 #[cfg(test)]
@@ -1105,20 +1525,34 @@ mod key_broker_tests {
     #[tokio::test]
     async fn key_broker_delivers_once_without_a_secret_file() {
         let dir = tempfile::tempdir().unwrap();
-        let broker = super::key_broker(dir.path(), r#"{"TOKEN":"synthetic-value"}"#.into()).unwrap();
+        let broker =
+            super::key_broker(dir.path(), r#"{"TOKEN":"synthetic-value"}"#.into()).unwrap();
         let mut wrong = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
         wrong.write_all(b"wrong-nonce\n").await.unwrap();
         let mut rejected = String::new();
         wrong.read_to_string(&mut rejected).await.unwrap();
         assert!(rejected.is_empty());
         let mut stream = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
-        stream.write_all(format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
+        stream
+            .write_all(format!("{}\n", broker.nonce).as_bytes())
+            .await
+            .unwrap();
         let mut data = String::new();
         stream.read_to_string(&mut data).await.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["TOKEN"], "synthetic-value");
+        assert_eq!(
+            serde_json::from_str::<Value>(&data).unwrap()["TOKEN"],
+            "synthetic-value"
+        );
         for entry in std::fs::read_dir(dir.path()).unwrap() {
             let path = entry.unwrap().path();
-            if path.is_file() { assert!(!std::fs::read(path).unwrap().windows(15).any(|x| x == b"synthetic-value")); }
+            if path.is_file() {
+                assert!(
+                    !std::fs::read(path)
+                        .unwrap()
+                        .windows(15)
+                        .any(|x| x == b"synthetic-value")
+                );
+            }
         }
     }
 }
@@ -1137,16 +1571,31 @@ mod pi_adoption_tests {
         let (old, new) = ("ab".repeat(32), "cd".repeat(32));
         let discovery = json!({"servers":[found(&old)]});
         let server = adoption_candidate(&discovery, "project-1", "fixture").unwrap();
-        assert!(!serde_json::to_string(&server).unwrap().contains("tok_FAKE123"));
+        assert!(
+            !serde_json::to_string(&server)
+                .unwrap()
+                .contains("tok_FAKE123")
+        );
         let mut catalog = tiller_connectors::Catalog::default();
         catalog.add(server).unwrap();
         let row = pi_row(&found(&old), "project-1", &catalog);
-        assert_eq!((&row["adopted"], &row["changed"]), (&json!(true), &json!(false)));
+        assert_eq!(
+            (&row["adopted"], &row["changed"]),
+            (&json!(true), &json!(false))
+        );
         let text = row.to_string();
-        for hidden in ["tok_FAKE123", "/opt/private", old.as_str()] { assert!(!text.contains(hidden), "{hidden}"); }
+        for hidden in ["tok_FAKE123", "/opt/private", old.as_str()] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
         let row = pi_row(&found(&new), "project-1", &catalog);
-        assert_eq!((&row["adopted"], &row["changed"]), (&json!(false), &json!(true)));
-        assert_eq!(pi_row(&found(&old), "project-2", &catalog)["adopted"], false);
+        assert_eq!(
+            (&row["adopted"], &row["changed"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(
+            pi_row(&found(&old), "project-2", &catalog)["adopted"],
+            false
+        );
     }
 
     #[test]
@@ -1156,29 +1605,70 @@ mod pi_adoption_tests {
         assert!(adoption_candidate(&json!({"servers":[entry]}), "p", "fixture").is_err());
         let mut entry = found(&"ab".repeat(32));
         entry["run"] = json!({"command":"npx","args":["-y","some-server"]});
-        assert!(adoption_candidate(&json!({"servers":[entry]}), "p", "fixture").is_err_and(|e| e.contains("npx")));
+        assert!(
+            adoption_candidate(&json!({"servers":[entry]}), "p", "fixture")
+                .is_err_and(|e| e.contains("npx"))
+        );
     }
 
     #[test]
     fn a_saved_server_is_listed_without_its_query_or_arguments() {
-        let server = |value: Value| shown(&serde_json::from_value::<Server>(value).unwrap()).to_string();
-        let http = server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp?token=tok_FAKE123#tok_FAKE123"}));
-        assert!(http.contains("https://example.invalid/mcp?[redacted]") && !http.contains("tok_FAKE123"), "{http}");
-        assert!(server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp"})).contains(r#""https://example.invalid/mcp""#));
-        let stdio = server(json!({"name":"a","type":"stdio","command":"node","args":["--token","tok_FAKE123"]}));
-        assert!(stdio.contains(r#""argumentCount":2"#) && !stdio.contains("tok_FAKE123"), "{stdio}");
+        let server =
+            |value: Value| shown(&serde_json::from_value::<Server>(value).unwrap()).to_string();
+        let http = server(
+            json!({"name":"a","type":"http","url":"https://example.invalid/mcp?token=tok_FAKE123#tok_FAKE123"}),
+        );
+        assert!(
+            http.contains("https://example.invalid/mcp?[redacted]")
+                && !http.contains("tok_FAKE123"),
+            "{http}"
+        );
+        assert!(
+            server(json!({"name":"a","type":"http","url":"https://example.invalid/mcp"}))
+                .contains(r#""https://example.invalid/mcp""#)
+        );
+        let stdio = server(
+            json!({"name":"a","type":"stdio","command":"node","args":["--token","tok_FAKE123"]}),
+        );
+        assert!(
+            stdio.contains(r#""argumentCount":2"#) && !stdio.contains("tok_FAKE123"),
+            "{stdio}"
+        );
     }
 
     #[test]
     fn a_failed_check_says_what_to_do_and_never_the_servers_own_words() {
         let said = |value: Value| inspect_problem(&value);
-        assert!(said(json!({"state":"failed","error":"Did not start."})).unwrap().contains("Run its command in a terminal"));
-        assert!(said(json!({"state":"failed","error":"Could not connect."})).unwrap().contains("Check its address"));
-        assert!(said(json!({"state":"failed","error":"bwrap: namespace"})).unwrap().contains("Bubblewrap"));
-        assert!(said(json!({"state":"unavailable"})).unwrap().contains("key is saved"));
-        assert_eq!(said(json!({"state":"needs-auth","error":"Could not connect."})), None);
+        assert!(
+            said(json!({"state":"failed","error":"Did not start."}))
+                .unwrap()
+                .contains("Run its command in a terminal")
+        );
+        assert!(
+            said(json!({"state":"failed","error":"Could not connect."}))
+                .unwrap()
+                .contains("Check its address")
+        );
+        assert!(
+            said(json!({"state":"failed","error":"bwrap: namespace"}))
+                .unwrap()
+                .contains("Bubblewrap")
+        );
+        assert!(
+            said(json!({"state":"unavailable"}))
+                .unwrap()
+                .contains("key is saved")
+        );
+        assert_eq!(
+            said(json!({"state":"needs-auth","error":"Could not connect."})),
+            None
+        );
         assert_eq!(said(json!({"state":"connected","tools":[]})), None);
-        assert!(!said(json!({"state":"failed","error":"denied tok_FAKE123"})).unwrap().contains("tok_FAKE123"));
+        assert!(
+            !said(json!({"state":"failed","error":"denied tok_FAKE123"}))
+                .unwrap()
+                .contains("tok_FAKE123")
+        );
     }
 }
 
@@ -1188,7 +1678,14 @@ mod check_cleanup_tests {
 
     fn alive(pid: i32) -> bool {
         // A zombie has ended; only its parent has not asked yet.
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z')
+        })
     }
 
     /// The check, a helper it started, and a server as Pi starts one: in its own process group, inside the sandbox, with
@@ -1208,10 +1705,18 @@ mod check_cleanup_tests {
     async fn started(dir: &FsPath) -> Vec<(&'static str, i32)> {
         for _ in 0..100 {
             let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-            let sandbox = read("sandbox").and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v["child-pid"].as_i64());
-            let pids: Vec<_> = ["check", "helper", "server"].into_iter().filter_map(|name| Some((name, read(name)?.trim().parse().ok()?))).collect();
+            let sandbox = read("sandbox")
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|v| v["child-pid"].as_i64());
+            let pids: Vec<_> = ["check", "helper", "server"]
+                .into_iter()
+                .filter_map(|name| Some((name, read(name)?.trim().parse().ok()?)))
+                .collect();
             if let (Some(inner), 3) = (sandbox, pids.len()) {
-                return pids.into_iter().chain([("inside the sandbox", inner as i32)]).collect();
+                return pids
+                    .into_iter()
+                    .chain([("inside the sandbox", inner as i32)])
+                    .collect();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1221,11 +1726,23 @@ mod check_cleanup_tests {
     async fn ended(pids: &[(&'static str, i32)]) -> Vec<&'static str> {
         let mut left = Vec::new();
         for _ in 0..40 {
-            left = pids.iter().filter(|(_, pid)| alive(*pid)).map(|(name, _)| *name).collect();
-            if left.is_empty() { break; }
+            left = pids
+                .iter()
+                .filter(|(_, pid)| alive(*pid))
+                .map(|(name, _)| *name)
+                .collect();
+            if left.is_empty() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        for (_, pid) in pids { if alive(*pid) { unsafe { libc::kill(*pid, libc::SIGKILL); } } }
+        for (_, pid) in pids {
+            if alive(*pid) {
+                unsafe {
+                    libc::kill(*pid, libc::SIGKILL);
+                }
+            }
+        }
         left
     }
 
@@ -1235,7 +1752,10 @@ mod check_cleanup_tests {
         let path = dir.path().to_owned();
         let running = tokio::spawn(check_output(check(&path), Duration::from_secs(2)));
         let pids = started(&path).await;
-        assert!(pids.iter().all(|(_, pid)| alive(*pid)), "control: all run before the limit");
+        assert!(
+            pids.iter().all(|(_, pid)| alive(*pid)),
+            "control: all run before the limit"
+        );
         assert!(running.await.unwrap().is_none());
         assert_eq!(ended(&pids).await, Vec::<&str>::new(), "still running");
     }
@@ -1254,8 +1774,14 @@ mod check_cleanup_tests {
     async fn a_check_in_time_returns_what_it_printed() {
         let mut command = tokio::process::Command::new("/bin/sh");
         command.args(["-c", "printf report; exit 1"]);
-        let output = check_output(command, Duration::from_secs(10)).await.unwrap().unwrap();
-        assert_eq!((output.stdout.as_slice(), output.status.code()), (&b"report"[..], Some(1)));
+        let output = check_output(command, Duration::from_secs(10))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (output.stdout.as_slice(), output.status.code()),
+            (&b"report"[..], Some(1))
+        );
     }
 
     #[test]
@@ -1263,10 +1789,22 @@ mod check_cleanup_tests {
         let active = SyncMutex::new(HashSet::new());
         let first = begin_check(&active, "jira").unwrap();
         let (status, Json(body)) = begin_check(&active, "jira").err().unwrap();
-        assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("This server is already being checked. Wait for that to finish.")));
-        assert!(begin_check(&active, "bitbucket").is_ok(), "another server is not held up");
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (
+                StatusCode::CONFLICT,
+                Some("This server is already being checked. Wait for that to finish.")
+            )
+        );
+        assert!(
+            begin_check(&active, "bitbucket").is_ok(),
+            "another server is not held up"
+        );
         drop(first);
-        assert!(begin_check(&active, "jira").is_ok(), "free again once the first ended");
+        assert!(
+            begin_check(&active, "jira").is_ok(),
+            "free again once the first ended"
+        );
     }
 }
 
@@ -1284,10 +1822,21 @@ mod variable_tests {
         serde_json::from_value(json!({"name":name,"type":"stdio","command":"/usr/bin/true","args":[],"trusted":true,"values":values})).unwrap()
     }
     async fn try_add(app: &Arc<App>, name: &str, values: Value) -> ResultJson {
-        add(State(app.clone()), origin_headers(), Json(body(name, values))).await
+        add(
+            State(app.clone()),
+            origin_headers(),
+            Json(body(name, values)),
+        )
+        .await
     }
     async fn act(app: &Arc<App>, name: &str, action: Value) -> ResultJson {
-        super::action(State(app.clone()), Path(name.into()), origin_headers(), Json(serde_json::from_value(action).unwrap())).await
+        super::action(
+            State(app.clone()),
+            Path(name.into()),
+            origin_headers(),
+            Json(serde_json::from_value(action).unwrap()),
+        )
+        .await
     }
     fn said(result: ResultJson) -> String {
         let (_, Json(body)) = result.err().expect("the request must be refused");
@@ -1302,20 +1851,43 @@ mod variable_tests {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
             let (path, kind) = (entry.path(), entry.file_type().unwrap());
-            if kind.is_dir() { found.extend(files_with(&path, text)); }
-            else if kind.is_file() && std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes())) { found.push(path); }
+            if kind.is_dir() {
+                found.extend(files_with(&path, text));
+            } else if kind.is_file()
+                && std::fs::read(&path).is_ok_and(|bytes| {
+                    bytes
+                        .windows(text.len())
+                        .any(|part| part == text.as_bytes())
+                })
+            {
+                found.push(path);
+            }
         }
         found
     }
     fn lock_keyring() {
         let done = std::process::Command::new("gdbus")
-            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
-                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
-            .output().unwrap();
+            .args([
+                "call",
+                "--session",
+                "-d",
+                "org.freedesktop.secrets",
+                "-o",
+                "/org/freedesktop/secrets",
+                "-m",
+                "org.freedesktop.Secret.Service.Lock",
+                "['/org/freedesktop/secrets/collection/login']",
+            ])
+            .output()
+            .unwrap();
         assert!(done.status.success(), "the fixture keyring was not locked");
     }
     fn isolated(name: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig")).join(name)
+        std::path::PathBuf::from(
+            std::env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+                .expect("run under the isolated keyring rig"),
+        )
+        .join(name)
     }
 
     #[tokio::test]
@@ -1323,21 +1895,83 @@ mod variable_tests {
         let runtime = tempfile::tempdir().unwrap();
         let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let app = &runner.app;
-        assert!(said(try_add(app, "one", json!([{"name":"LD_PRELOAD","value":"x","secret":false}])).await).contains("how programs load"));
+        assert!(
+            said(
+                try_add(
+                    app,
+                    "one",
+                    json!([{"name":"LD_PRELOAD","value":"x","secret":false}])
+                )
+                .await
+            )
+            .contains("how programs load")
+        );
         assert!(said(try_add(app, "one", json!([{"name":"A","value":"x","secret":false},{"name":"A","value":"y","secret":false}])).await).contains("twice"));
-        assert!(said(try_add(app, "one", json!([{"name":"A","value":"two\nlines","secret":false}])).await).contains("one line"));
+        assert!(
+            said(
+                try_add(
+                    app,
+                    "one",
+                    json!([{"name":"A","value":"two\nlines","secret":false}])
+                )
+                .await
+            )
+            .contains("one line")
+        );
         // A declared secret always comes with its value.
         let mut unfilled = body("one", json!([]));
-        if let Transport::Stdio { variables, .. } = &mut unfilled.server.transport { variables.insert("TOKEN".into(), None); }
-        assert!(add(State(app.clone()), origin_headers(), Json(unfilled)).await.is_err());
-        assert_eq!(servers(app).await, json!({}), "a refused server is not added");
+        if let Transport::Stdio { variables, .. } = &mut unfilled.server.transport {
+            variables.insert("TOKEN".into(), None);
+        }
+        assert!(
+            add(State(app.clone()), origin_headers(), Json(unfilled))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            servers(app).await,
+            json!({}),
+            "a refused server is not added"
+        );
 
-        let _ = try_add(app, "one", json!([{"name":"PORT","value":"3000","secret":false}])).await.unwrap();
-        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"3000"}));
-        let _ = act(app, "one", json!({"action":"set_variable","variable":"PORT","value":"4000","secret":false})).await.unwrap();
-        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"4000"}));
-        assert!(act(app, "one", json!({"action":"set_variable","variable":"OTHER","value":"x","secret":false})).await.is_err());
-        let _ = act(app, "one", json!({"action":"remove_variable","variable":"PORT"})).await.unwrap();
+        let _ = try_add(
+            app,
+            "one",
+            json!([{"name":"PORT","value":"3000","secret":false}]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            servers(app).await["one"]["variables"],
+            json!({"PORT":"3000"})
+        );
+        let _ = act(
+            app,
+            "one",
+            json!({"action":"set_variable","variable":"PORT","value":"4000","secret":false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            servers(app).await["one"]["variables"],
+            json!({"PORT":"4000"})
+        );
+        assert!(
+            act(
+                app,
+                "one",
+                json!({"action":"set_variable","variable":"OTHER","value":"x","secret":false})
+            )
+            .await
+            .is_err()
+        );
+        let _ = act(
+            app,
+            "one",
+            json!({"action":"remove_variable","variable":"PORT"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(servers(app).await["one"]["variables"], Value::Null);
 
         // Added to a server that is already there, under the rules for a new one.
@@ -1346,23 +1980,55 @@ mod variable_tests {
         assert!(said(act(app, "one", more("PORT", "6000")).await).contains("already has"));
         assert!(said(act(app, "one", more("LD_PRELOAD", "x")).await).contains("how programs load"));
         assert!(said(act(app, "one", more("OTHER", "two\nlines")).await).contains("one line"));
-        assert_eq!(servers(app).await["one"]["variables"], json!({"PORT":"5000"}), "a refused variable changed something");
-        for n in 1..32 { let _ = act(app, "one", more(&format!("V{n}"), "x")).await.unwrap(); }
+        assert_eq!(
+            servers(app).await["one"]["variables"],
+            json!({"PORT":"5000"}),
+            "a refused variable changed something"
+        );
+        for n in 1..32 {
+            let _ = act(app, "one", more(&format!("V{n}"), "x")).await.unwrap();
+        }
         assert!(said(act(app, "one", more("ONE_MORE", "x")).await).contains("up to 32"));
-        let remote = serde_json::from_value(json!({"name":"far","type":"http","url":"https://example.com/mcp","piAccount":true})).unwrap();
-        let _ = add(State(app.clone()), origin_headers(), Json(remote)).await.unwrap();
+        let remote = serde_json::from_value(
+            json!({"name":"far","type":"http","url":"https://example.com/mcp","piAccount":true}),
+        )
+        .unwrap();
+        let _ = add(State(app.clone()), origin_headers(), Json(remote))
+            .await
+            .unwrap();
         assert!(said(act(app, "far", more("PORT", "1")).await).contains("Only a local server"));
     }
 
     async fn chat_lines(app: &App, id: &str) -> Vec<String> {
         let data = app.data.lock().await;
-        data.chats.iter().find(|chat| chat.id == id).unwrap().messages.iter().map(|m| format!("{}: {}", m.speaker, m.text)).collect()
+        data.chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| format!("{}: {}", m.speaker, m.text))
+            .collect()
     }
     fn turn_of(app: &App, left_out: &[(&str, &str)], written: Option<Value>) -> McpOperation {
-        let servers: Vec<Value> = ["one", "two"].iter().map(|name| json!({"name":name,"config":{}})).collect();
+        let servers: Vec<Value> = ["one", "two"]
+            .iter()
+            .map(|name| json!({"name":name,"config":{}}))
+            .collect();
         let directory = app.connectors.session(&servers, "p", "c", "chat").unwrap();
-        if let Some(written) = written { std::fs::write(directory.path().join("left-out.json"), written.to_string()).unwrap(); }
-        McpOperation { broker: None, directory, pi_root: None, offers: true, left_out: left_out.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect() }
+        if let Some(written) = written {
+            std::fs::write(directory.path().join("left-out.json"), written.to_string()).unwrap();
+        }
+        McpOperation {
+            broker: None,
+            directory,
+            pi_root: None,
+            offers: true,
+            left_out: left_out
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect(),
+        }
     }
 
     #[tokio::test]
@@ -1370,23 +2036,66 @@ mod variable_tests {
         let runtime = tempfile::tempdir().unwrap();
         let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let app = &runner.app;
-        app.data.lock().await.chats = vec![super::super::new_chat("c".into(), None), super::super::new_chat("d".into(), None)];
+        app.data.lock().await.chats = vec![
+            super::super::new_chat("c".into(), None),
+            super::super::new_chat("d".into(), None),
+        ];
         let turn = async |left_out: &[(&str, &str)], written: Option<Value>| {
-            assert_eq!(telling(app, "c", Some(&turn_of(app, left_out, written)), async { "answer" }).await, "answer");
+            assert_eq!(
+                telling(app, "c", Some(&turn_of(app, left_out, written)), async {
+                    "answer"
+                })
+                .await,
+                "answer"
+            );
             chat_lines(app, "c").await
         };
-        assert!(turn(&[], Some(json!({}))).await.is_empty(), "control: every server takes part");
-        let first = turn(&[("one", "one has no key")], Some(json!({"one":"key","two":"program","stranger":"program"}))).await;
+        assert!(
+            turn(&[], Some(json!({}))).await.is_empty(),
+            "control: every server takes part"
+        );
+        let first = turn(
+            &[("one", "one has no key")],
+            Some(json!({"one":"key","two":"program","stranger":"program"})),
+        )
+        .await;
         assert_eq!(first.len(), 1, "one message for both: {first:?}");
-        assert!(first[0].starts_with("Tiller: one has no key\n\n") && first[0].contains("server two") && first[0].contains("program was not found"), "{first:?}");
-        assert!(!first[0].contains("stranger") && !first[0].contains("saved key or value"), "{first:?}");
-        assert_eq!(turn(&[("one", "one has no key")], Some(json!({"one":"key","two":"program"}))).await.len(), 1, "said again");
+        assert!(
+            first[0].starts_with("Tiller: one has no key\n\n")
+                && first[0].contains("server two")
+                && first[0].contains("program was not found"),
+            "{first:?}"
+        );
+        assert!(
+            !first[0].contains("stranger") && !first[0].contains("saved key or value"),
+            "{first:?}"
+        );
+        assert_eq!(
+            turn(
+                &[("one", "one has no key")],
+                Some(json!({"one":"key","two":"program"}))
+            )
+            .await
+            .len(),
+            1,
+            "said again"
+        );
         // One of them is repaired: the other is no news. A different problem is, and so is one that comes back.
         assert_eq!(turn(&[], Some(json!({"two":"program"}))).await.len(), 1);
         assert!(turn(&[], Some(json!({"two":"not-started"}))).await[1].contains("did not start"));
-        assert_eq!(turn(&[("one", "one has no key")], Some(json!({"one":"key","two":"not-started"}))).await[2], "Tiller: one has no key");
+        assert_eq!(
+            turn(
+                &[("one", "one has no key")],
+                Some(json!({"one":"key","two":"not-started"}))
+            )
+            .await[2],
+            "Tiller: one has no key"
+        );
         // Pi stopped before it could report: what the engine knows is said, and nothing counts as repaired.
-        assert_eq!(turn(&[("two", "two has no key")], None).await[3], "Tiller: two has no key");
+        assert_eq!(
+            turn(&[("two", "two has no key")], None).await[3],
+            "Tiller: two has no key"
+        );
         assert_eq!(turn(&[("one", "one has no key")], None).await.len(), 4);
         assert!(chat_lines(app, "d").await.is_empty(), "another chat got it");
     }
@@ -1402,9 +2111,14 @@ mod variable_tests {
         telling(app, "c", Some(&operation), async {
             std::fs::write(&file, r#"{"two":"refused"}"#).unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
-                while chat_lines(app, "c").await.is_empty() { tokio::time::sleep(Duration::from_millis(20)).await; }
-            }).await.expect("nothing was said before the turn ended");
-        }).await;
+                while chat_lines(app, "c").await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("nothing was said before the turn ended");
+        })
+        .await;
         assert_eq!(chat_lines(app, "c").await.len(), 1);
     }
 
@@ -1413,10 +2127,28 @@ mod variable_tests {
         let source = include_str!("../../providers/assets/mcp-left-out.mjs");
         let other = left_out_text("one", "setup");
         let mut seen = HashSet::new();
-        for reason in ["slow", "program", "folder", "key", "trust", "pi", "sandbox", "not-started", "not-reached", "sign-in", "refused"] {
-            assert!(source.contains(&format!("'{reason}'")), "{reason} is not a reason the session writes");
+        for reason in [
+            "slow",
+            "program",
+            "folder",
+            "key",
+            "trust",
+            "pi",
+            "sandbox",
+            "not-started",
+            "not-reached",
+            "sign-in",
+            "refused",
+        ] {
+            assert!(
+                source.contains(&format!("'{reason}'")),
+                "{reason} is not a reason the session writes"
+            );
             let text = left_out_text("one", reason);
-            assert!(text != other && text.contains("server one") && seen.insert(text.clone()), "{reason}: {text}");
+            assert!(
+                text != other && text.contains("server one") && seen.insert(text.clone()),
+                "{reason}: {text}"
+            );
         }
     }
 
@@ -1426,18 +2158,43 @@ mod variable_tests {
         let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let app = &runner.app;
         let mut catalog = app.connectors.load().unwrap();
-        catalog.servers.insert("old".into(), serde_json::from_value(json!({"name":"old","type":"stdio","command":"npx","args":["-y","some-server"]})).unwrap());
-        catalog.projects.insert("p".into(), [("old".to_owned(), vec!["read".to_owned()])].into());
+        catalog.servers.insert(
+            "old".into(),
+            serde_json::from_value(
+                json!({"name":"old","type":"stdio","command":"npx","args":["-y","some-server"]}),
+            )
+            .unwrap(),
+        );
+        catalog.projects.insert(
+            "p".into(),
+            [("old".to_owned(), vec!["read".to_owned()])].into(),
+        );
         app.connectors.save(&catalog).unwrap();
         let operation = prepare(app, "p", "c", "chat").await.unwrap().unwrap();
-        assert!(session(app, Some(&operation)).is_none(), "nothing to offer, so no connector session");
-        assert!(operation.left_out["old"].contains("server old") && operation.left_out["old"].contains("no longer allowed"), "{:?}", operation.left_out);
+        assert!(
+            session(app, Some(&operation)).is_none(),
+            "nothing to offer, so no connector session"
+        );
+        assert!(
+            operation.left_out["old"].contains("server old")
+                && operation.left_out["old"].contains("no longer allowed"),
+            "{:?}",
+            operation.left_out
+        );
     }
 
     async fn left_out(app: &App, name: &str) -> String {
         let config = json!(app.connectors.load().unwrap().servers[name]);
         let directory = tempfile::tempdir().unwrap();
-        broker_for_config(app, directory.path(), &[json!({"name":name,"config":config})]).await.unwrap().1[name].chat_text(name)
+        broker_for_config(
+            app,
+            directory.path(),
+            &[json!({"name":name,"config":config})],
+        )
+        .await
+        .unwrap()
+        .1[name]
+            .chat_text(name)
     }
 
     #[tokio::test]
@@ -1446,56 +2203,136 @@ mod variable_tests {
         let runtime = isolated("profile-variables");
         let runner = super::super::Runner::open(&runtime, "tiller://app".into()).unwrap();
         let app = &runner.app;
-        NamedKeys::providers(&runtime).save("openai", "fixture-provider-key").await.unwrap();
+        NamedKeys::providers(&runtime)
+            .save("openai", "fixture-provider-key")
+            .await
+            .unwrap();
         for (server, value) in [("one", "fixture-value-one"), ("two", "fixture-value-two")] {
             let Json(answer) = try_add(app, server, json!([{"name":"TOKEN","value":value,"secret":true},{"name":"OPENAI_API_KEY","value":"fixture-typed","secret":true}])).await.unwrap();
             assert!(!answer.to_string().contains("fixture-"), "{answer}");
         }
         let shown = servers(app).await;
-        assert_eq!(shown["one"]["variables"], json!({"OPENAI_API_KEY":null,"TOKEN":null}));
+        assert_eq!(
+            shown["one"]["variables"],
+            json!({"OPENAI_API_KEY":null,"TOKEN":null})
+        );
         assert_eq!(shown["one"]["variableProblem"], Value::Null);
         assert!(!shown.to_string().contains("fixture-"), "{shown}");
-        for value in ["fixture-value-one", "fixture-value-two", "fixture-typed", "fixture-provider-key"] {
-            assert_eq!(files_with(&runtime, value), Vec::<std::path::PathBuf>::new(), "{value} is in a file");
+        for value in [
+            "fixture-value-one",
+            "fixture-value-two",
+            "fixture-typed",
+            "fixture-provider-key",
+        ] {
+            assert_eq!(
+                files_with(&runtime, value),
+                Vec::<std::path::PathBuf>::new(),
+                "{value} is in a file"
+            );
         }
         let keys = NamedKeys::servers(&runtime);
         assert_eq!(keys.load("one/TOKEN").await.unwrap(), "fixture-value-one");
         assert_eq!(keys.load("two/TOKEN").await.unwrap(), "fixture-value-two");
-        assert_eq!(keys.load("one/OPENAI_API_KEY").await.unwrap(), "fixture-typed", "Tiller's provider key was used");
-        assert!(NamedKeys::new(&runtime).list().await.unwrap().is_empty(), "a script can see a server's variable");
+        assert_eq!(
+            keys.load("one/OPENAI_API_KEY").await.unwrap(),
+            "fixture-typed",
+            "Tiller's provider key was used"
+        );
+        assert!(
+            NamedKeys::new(&runtime).list().await.unwrap().is_empty(),
+            "a script can see a server's variable"
+        );
 
         // What one server's session is handed: its own values and nothing else.
         let directory = tempfile::tempdir().unwrap();
         let config = json!(app.connectors.load().unwrap().servers["one"]);
-        let broker = broker_for_config(app, directory.path(), &[json!({"name":"one","config":config})]).await.unwrap();
+        let broker = broker_for_config(
+            app,
+            directory.path(),
+            &[json!({"name":"one","config":config})],
+        )
+        .await
+        .unwrap();
         assert!(broker.1.is_empty());
         let broker = broker.0.unwrap();
         let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
-        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes())
+            .await
+            .unwrap();
         let mut handed = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut client, &mut handed).await.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&handed).unwrap(), json!({"one/OPENAI_API_KEY":"fixture-typed","one/TOKEN":"fixture-value-one"}));
+        tokio::io::AsyncReadExt::read_to_string(&mut client, &mut handed)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&handed).unwrap(),
+            json!({"one/OPENAI_API_KEY":"fixture-typed","one/TOKEN":"fixture-value-one"})
+        );
 
         let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"fixture-replaced","secret":true})).await.unwrap();
         assert_eq!(keys.load("one/TOKEN").await.unwrap(), "fixture-replaced");
         assert_eq!(keys.load("two/TOKEN").await.unwrap(), "fixture-value-two");
-        let Json(answer) = act(app, "one", json!({"action":"add_variable","variable":"LATER","value":"fixture-later"})).await.unwrap();
+        let Json(answer) = act(
+            app,
+            "one",
+            json!({"action":"add_variable","variable":"LATER","value":"fixture-later"}),
+        )
+        .await
+        .unwrap();
         assert!(!answer.to_string().contains("fixture-"), "{answer}");
         assert_eq!(keys.load("one/LATER").await.unwrap(), "fixture-later");
-        assert!(keys.load("two/LATER").await.is_err(), "another server got it");
+        assert!(
+            keys.load("two/LATER").await.is_err(),
+            "another server got it"
+        );
         assert_eq!(servers(app).await["one"]["variables"]["LATER"], Value::Null);
-        assert!(servers(app).await["one"]["variables"].as_object().unwrap().contains_key("LATER"));
-        assert_eq!(files_with(&runtime, "fixture-later"), Vec::<std::path::PathBuf>::new());
-        assert!(act(app, "one", json!({"action":"add_variable","variable":"LATER","value":"fixture-other"})).await.is_err());
-        assert_eq!(keys.load("one/LATER").await.unwrap(), "fixture-later", "a refused add replaced the value");
-        let _ = act(app, "one", json!({"action":"remove_variable","variable":"LATER"})).await.unwrap();
+        assert!(
+            servers(app).await["one"]["variables"]
+                .as_object()
+                .unwrap()
+                .contains_key("LATER")
+        );
+        assert_eq!(
+            files_with(&runtime, "fixture-later"),
+            Vec::<std::path::PathBuf>::new()
+        );
+        assert!(
+            act(
+                app,
+                "one",
+                json!({"action":"add_variable","variable":"LATER","value":"fixture-other"})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            keys.load("one/LATER").await.unwrap(),
+            "fixture-later",
+            "a refused add replaced the value"
+        );
+        let _ = act(
+            app,
+            "one",
+            json!({"action":"remove_variable","variable":"LATER"}),
+        )
+        .await
+        .unwrap();
         assert!(keys.load("one/LATER").await.is_err());
         // Turned into plain text: the keyring no longer holds it.
-        let _ = act(app, "one", json!({"action":"set_variable","variable":"TOKEN","value":"plain-now","secret":false})).await.unwrap();
+        let _ = act(
+            app,
+            "one",
+            json!({"action":"set_variable","variable":"TOKEN","value":"plain-now","secret":false}),
+        )
+        .await
+        .unwrap();
         assert!(keys.load("one/TOKEN").await.is_err());
         assert_eq!(servers(app).await["one"]["variables"]["TOKEN"], "plain-now");
         let _ = act(app, "two", json!({"action":"remove"})).await.unwrap();
-        assert_eq!(keys.list().await.unwrap(), ["one/OPENAI_API_KEY"], "removing a server deletes its values");
+        assert_eq!(
+            keys.list().await.unwrap(),
+            ["one/OPENAI_API_KEY"],
+            "removing a server deletes its values"
+        );
     }
 
     #[tokio::test]
@@ -1504,28 +2341,74 @@ mod variable_tests {
         let runtime = isolated("profile-variable-missing");
         let runner = super::super::Runner::open(&runtime, "tiller://app".into()).unwrap();
         let app = &runner.app;
-        let _ = try_add(app, "one", json!([{"name":"TOKEN","value":"fixture-value","secret":true}])).await.unwrap();
-        NamedKeys::servers(&runtime).delete("one/TOKEN").await.unwrap();
-        let problem = servers(app).await["one"]["variableProblem"].as_str().unwrap().to_owned();
-        assert!(problem.contains("TOKEN") && problem.contains("missing"), "{problem}");
-        assert_eq!(said(act(app, "one", json!({"action":"inspect"})).await), problem);
+        let _ = try_add(
+            app,
+            "one",
+            json!([{"name":"TOKEN","value":"fixture-value","secret":true}]),
+        )
+        .await
+        .unwrap();
+        NamedKeys::servers(&runtime)
+            .delete("one/TOKEN")
+            .await
+            .unwrap();
+        let problem = servers(app).await["one"]["variableProblem"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            problem.contains("TOKEN") && problem.contains("missing"),
+            "{problem}"
+        );
+        assert_eq!(
+            said(act(app, "one", json!({"action":"inspect"})).await),
+            problem
+        );
         let told = left_out(app, "one").await;
-        assert!(told.contains("server one") && told.contains("TOKEN is missing") && !told.contains("fixture"), "{told}");
+        assert!(
+            told.contains("server one")
+                && told.contains("TOKEN is missing")
+                && !told.contains("fixture"),
+            "{told}"
+        );
 
         // A saved key that is missing leaves out the server that uses it; the other server still gets its key.
-        NamedKeys::new(&runtime).save("KEPT_TOKEN", "fixture-kept").await.unwrap();
+        NamedKeys::new(&runtime)
+            .save("KEPT_TOKEN", "fixture-kept")
+            .await
+            .unwrap();
         let uses = |name: &str, key: &str| json!({"name":name,"config":{"type":"stdio","envKeyRefs":{"TOKEN":key}}});
         let directory = tempfile::tempdir().unwrap();
-        let (broker, unread) = broker_for_config(app, directory.path(), &[uses("gone", "GONE_TOKEN"), uses("also", "GONE_TOKEN"), uses("works", "KEPT_TOKEN")]).await.unwrap();
+        let (broker, unread) = broker_for_config(
+            app,
+            directory.path(),
+            &[
+                uses("gone", "GONE_TOKEN"),
+                uses("also", "GONE_TOKEN"),
+                uses("works", "KEPT_TOKEN"),
+            ],
+        )
+        .await
+        .unwrap();
         assert_eq!(unread.keys().collect::<Vec<_>>(), ["also", "gone"]);
         let told = unread["gone"].chat_text("gone");
-        assert!(told.contains("saved key GONE_TOKEN is missing") && told.contains("Connectors"), "{told}");
+        assert!(
+            told.contains("saved key GONE_TOKEN is missing") && told.contains("Connectors"),
+            "{told}"
+        );
         let broker = broker.unwrap();
         let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
-        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes()).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes())
+            .await
+            .unwrap();
         let mut handed = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut client, &mut handed).await.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&handed).unwrap(), json!({"KEPT_TOKEN":"fixture-kept"}));
+        tokio::io::AsyncReadExt::read_to_string(&mut client, &mut handed)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&handed).unwrap(),
+            json!({"KEPT_TOKEN":"fixture-kept"})
+        );
     }
 
     #[tokio::test]
@@ -1539,15 +2422,50 @@ mod variable_tests {
         lock_keyring();
         assert!(said(try_add(app, "new", secret()).await).contains("keyring"));
         assert!(said(act(app, "kept", json!({"action":"remove"})).await).contains("keyring"));
-        assert!(said(act(app, "kept", json!({"action":"remove_variable","variable":"TOKEN"})).await).contains("keyring"));
-        assert!(said(act(app, "kept", json!({"action":"add_variable","variable":"LATER","value":"fixture-later"})).await).contains("keyring"));
+        assert!(
+            said(
+                act(
+                    app,
+                    "kept",
+                    json!({"action":"remove_variable","variable":"TOKEN"})
+                )
+                .await
+            )
+            .contains("keyring")
+        );
+        assert!(
+            said(
+                act(
+                    app,
+                    "kept",
+                    json!({"action":"add_variable","variable":"LATER","value":"fixture-later"})
+                )
+                .await
+            )
+            .contains("keyring")
+        );
         let shown = servers(app).await;
-        assert_eq!(shown.as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(
+            shown.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["kept"]
+        );
         assert_eq!(shown["kept"]["variables"], json!({"TOKEN":null}));
         let problem = shown["kept"]["variableProblem"].as_str().unwrap();
-        assert!(problem.contains("TOKEN") && problem.contains("locked"), "{problem}");
-        assert_eq!(said(act(app, "kept", json!({"action":"inspect"})).await), problem);
+        assert!(
+            problem.contains("TOKEN") && problem.contains("locked"),
+            "{problem}"
+        );
+        assert_eq!(
+            said(act(app, "kept", json!({"action":"inspect"})).await),
+            problem
+        );
         let told = left_out(app, "kept").await;
-        assert!(told.contains("server kept") && told.contains("TOKEN") && told.contains("locked") && !told.contains("fixture"), "{told}");
+        assert!(
+            told.contains("server kept")
+                && told.contains("TOKEN")
+                && told.contains("locked")
+                && !told.contains("fixture"),
+            "{told}"
+        );
     }
 }

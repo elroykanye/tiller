@@ -36,7 +36,11 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 fn valid_provider(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Which keys a store holds. Every lookup carries the kind, so script connectors never see a provider key.
@@ -50,7 +54,12 @@ enum Kind {
 
 fn valid_server_variable(name: &str) -> bool {
     name.split_once('/').is_some_and(|(server, variable)| {
-        !server.is_empty() && server.len() <= 48 && server.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) && valid_name(variable)
+        !server.is_empty()
+            && server.len() <= 48
+            && server
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            && valid_name(variable)
     })
 }
 
@@ -84,7 +93,9 @@ impl NamedKeys {
             && match self.kind {
                 Kind::Script => value.len() <= 16384 && !value.contains('\0'),
                 // The same limits the engine applies before handing a key to Pi.
-                Kind::Provider | Kind::Server => value.len() <= 8192 && !value.chars().any(char::is_control),
+                Kind::Provider | Kind::Server => {
+                    value.len() <= 8192 && !value.chars().any(char::is_control)
+                }
             }
     }
     fn of(runtime: &Path, kind: Kind) -> Self {
@@ -289,18 +300,30 @@ mod tests {
     fn a_server_variable_is_named_by_its_server_and_fits_no_other_kind() {
         let servers = NamedKeys::servers(Path::new("/nonexistent"));
         assert!(servers.accepts("my-server/API_TOKEN", "value") && servers.accepts("a/_X", "v"));
-        for name in ["API_TOKEN", "/API_TOKEN", "a/", "a/b/C", "a b/C", "a/LD_PRELOAD", "a/token"] {
+        for name in [
+            "API_TOKEN",
+            "/API_TOKEN",
+            "a/",
+            "a/b/C",
+            "a b/C",
+            "a/LD_PRELOAD",
+            "a/token",
+        ] {
             assert!(!servers.accepts(name, "value"), "{name}");
         }
         assert!(!servers.accepts("a/TOKEN", "two\nlines"));
-        assert!(!NamedKeys::new(Path::new("/nonexistent")).valid("a/TOKEN") && !NamedKeys::providers(Path::new("/nonexistent")).valid("a/TOKEN"));
+        assert!(
+            !NamedKeys::new(Path::new("/nonexistent")).valid("a/TOKEN")
+                && !NamedKeys::providers(Path::new("/nonexistent")).valid("a/TOKEN")
+        );
         assert_eq!(servers.attrs(None)["kind"], "mcp-variable-v1");
     }
     // A script connector must never see a provider key, and the other way round.
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
     async fn provider_keys_and_script_keys_never_see_each_other() {
-        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
         let home = std::path::PathBuf::from(&root).join("profile-kinds");
         std::fs::create_dir_all(&home).unwrap();
         let (scripts, providers) = (NamedKeys::new(&home), NamedKeys::providers(&home));
@@ -309,7 +332,9 @@ mod tests {
         assert_eq!(providers.list().await.unwrap(), ["openai"]);
         assert_eq!(scripts.list().await.unwrap(), ["JIRA_TOKEN"]);
         assert_eq!(providers.load("openai").await.unwrap(), "fixture-provider");
-        assert!(scripts.load("openai").await.is_err() && providers.load("JIRA_TOKEN").await.is_err());
+        assert!(
+            scripts.load("openai").await.is_err() && providers.load("JIRA_TOKEN").await.is_err()
+        );
         providers.delete("openai").await.unwrap();
         assert!(providers.list().await.unwrap().is_empty());
         assert_eq!(scripts.list().await.unwrap(), ["JIRA_TOKEN"]);
@@ -337,19 +362,41 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
     async fn a_missing_key_and_a_locked_keyring_read_differently() {
-        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let root = std::env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
         let home = std::path::PathBuf::from(&root).join("profile-words");
         std::fs::create_dir_all(&home).unwrap();
         let keys = NamedKeys::new(&home);
         keys.save("JIRA_TOKEN", "fixture-value").await.unwrap();
         let missing = keys.load("OTHER_TOKEN").await.unwrap_err();
-        assert!(missing.contains("OTHER_TOKEN") && missing.contains("missing") && !missing.contains("locked"), "{missing}");
+        assert!(
+            missing.contains("OTHER_TOKEN")
+                && missing.contains("missing")
+                && !missing.contains("locked"),
+            "{missing}"
+        );
         let locked = std::process::Command::new("gdbus")
-            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
-                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
-            .output().unwrap();
-        assert!(locked.status.success(), "the fixture keyring was not locked");
+            .args([
+                "call",
+                "--session",
+                "-d",
+                "org.freedesktop.secrets",
+                "-o",
+                "/org/freedesktop/secrets",
+                "-m",
+                "org.freedesktop.Secret.Service.Lock",
+                "['/org/freedesktop/secrets/collection/login']",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            locked.status.success(),
+            "the fixture keyring was not locked"
+        );
         let locked = keys.load("JIRA_TOKEN").await.unwrap_err();
-        assert!(locked.contains("locked") && !locked.contains("missing"), "{locked}");
+        assert!(
+            locked.contains("locked") && !locked.contains("missing"),
+            "{locked}"
+        );
     }
 }

@@ -25,7 +25,12 @@ pub(super) fn shown_view(view: &mut Value) {
 
 fn start(text: &str) -> String {
     let text = text.trim_start_matches("/task ").trim();
-    text.lines().next().unwrap_or_default().chars().take(46).collect()
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(46)
+        .collect()
 }
 
 /// Whether this title only stands in. Chats saved before keys were hidden carry the plain start.
@@ -35,18 +40,30 @@ fn stands_in(title: &str, first: &str) -> bool {
 
 /// A run carries its chat's name once the chat has one. A chat with several runs keeps each run's own goal.
 pub(super) fn of_run(data: &Workbench, run: &Run) -> String {
-    let only = data.runs.iter().filter(|other| other.chat_id == run.chat_id).count() == 1;
+    let only = data
+        .runs
+        .iter()
+        .filter(|other| other.chat_id == run.chat_id)
+        .count()
+        == 1;
     data.chats
         .iter()
         .find(|chat| only && chat.id == run.chat_id)
-        .filter(|chat| chat.custom_title || (chat.title != "New chat" && !stands_in(&chat.title, &run.goal)))
+        .filter(|chat| {
+            chat.custom_title || (chat.title != "New chat" && !stands_in(&chat.title, &run.goal))
+        })
         .map_or_else(|| shown(&run.goal), |chat| shown(&chat.title))
 }
 
 /// What the user wrote without the secrets in it, and those secrets, for a chat that still has no name.
 /// None when it is named, renamed, or not a user's own chat.
 fn unnamed(chat: &Chat) -> Option<(String, Vec<String>)> {
-    let asked: Vec<&str> = chat.messages.iter().filter(|m| m.speaker == "You").map(|m| m.text.as_str()).collect();
+    let asked: Vec<&str> = chat
+        .messages
+        .iter()
+        .filter(|m| m.speaker == "You")
+        .map(|m| m.text.as_str())
+        .collect();
     let first = asked.first()?;
     if chat.custom_title
         || chat.agent_kind.is_some()
@@ -68,14 +85,24 @@ fn unnamed(chat: &Chat) -> Option<(String, Vec<String>)> {
 
 /// Whether a title holds a secret, or a piece of one the user wrote, as written or with %XX escapes.
 fn leaks(title: &str, secrets: &[String]) -> bool {
-    !tiller_channel::conceal(title).1.is_empty() || tiller_channel::private(title) || tiller_channel::readings(title).any(|title| repeats(&title, secrets))
+    !tiller_channel::conceal(title).1.is_empty()
+        || tiller_channel::private(title)
+        || tiller_channel::readings(title).any(|title| repeats(&title, secrets))
 }
 
 fn repeats(title: &str, secrets: &[String]) -> bool {
     let plain = title.to_lowercase();
-    let words = || plain.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).filter(|word| word.chars().count() >= 8);
+    let words = || {
+        plain
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+            .filter(|word| word.chars().count() >= 8)
+    };
     plain.contains("[hidden")
-        || secrets.iter().map(|secret| secret.to_lowercase()).any(|secret| plain.contains(&secret) || words().any(|word| secret.contains(word)))
+        || secrets
+            .iter()
+            .map(|secret| secret.to_lowercase())
+            .any(|secret| plain.contains(&secret) || words().any(|word| secret.contains(word)))
 }
 
 fn question(messages: &str) -> String {
@@ -93,7 +120,10 @@ fn clean(reply: &str) -> Option<String> {
     let line = reply.lines().map(str::trim).find(|line| !line.is_empty())?;
     let line = line.trim_start_matches(['#', ' ']);
     let line = line.strip_prefix("Title:").unwrap_or(line);
-    let line = line.trim_matches(|c: char| c.is_whitespace() || "\"'`*“”‘’„«»".contains(c)).trim_end_matches('.').trim();
+    let line = line
+        .trim_matches(|c: char| c.is_whitespace() || "\"'`*“”‘’„«»".contains(c))
+        .trim_end_matches('.')
+        .trim();
     let usable = !line.is_empty()
         && line.chars().count() <= 70
         && line.split_whitespace().count() <= 12
@@ -112,8 +142,12 @@ pub(super) fn name_chat(app: &Arc<App>, id: &str) {
     tokio::spawn(async move {
         let (messages, secrets, provider, model) = {
             let data = app.data.lock().await;
-            let Some(chat) = data.chats.iter().find(|chat| chat.id == id) else { return };
-            let Some((messages, secrets)) = unnamed(chat) else { return };
+            let Some(chat) = data.chats.iter().find(|chat| chat.id == id) else {
+                return;
+            };
+            let Some((messages, secrets)) = unnamed(chat) else {
+                return;
+            };
             (messages, secrets, chat.model.clone(), chat.model_id.clone())
         };
         {
@@ -125,7 +159,16 @@ pub(super) fn name_chat(app: &Arc<App>, id: &str) {
             *tries += 1;
         }
         let (folder, session) = (app.runtime.join("fixture"), Uuid::new_v4().to_string());
-        if let Ok(reply) = app.engine.ask_once(&provider, model.as_deref(), &folder, &session, &question(&messages)).await
+        if let Ok(reply) = app
+            .engine
+            .ask_once(
+                &provider,
+                model.as_deref(),
+                &folder,
+                &session,
+                &question(&messages),
+            )
+            .await
             && let Some(title) = clean(&reply)
             && !leaks(&title, &secrets)
         {
@@ -137,7 +180,9 @@ pub(super) fn name_chat(app: &Arc<App>, id: &str) {
 /// Sets the title unless the chat was renamed or removed while the model answered.
 async fn apply(app: &Arc<App>, id: &str, title: String) {
     let mut data = app.data.lock().await;
-    let Some(index) = data.chats.iter().position(|chat| chat.id == id) else { return };
+    let Some(index) = data.chats.iter().position(|chat| chat.id == id) else {
+        return;
+    };
     if unnamed(&data.chats[index]).is_none() {
         return;
     }
@@ -165,12 +210,18 @@ mod tests {
     fn a_reply_becomes_a_title_only_when_it_is_one() {
         for (reply, title) in [
             ("Connector login errors", Some("Connector login errors")),
-            ("\n**\"Fix the Jira connector.\"**\n\nBecause", Some("Fix the Jira connector")),
+            (
+                "\n**\"Fix the Jira connector.\"**\n\nBecause",
+                Some("Fix the Jira connector"),
+            ),
             ("# Title: Umsatz im August", Some("Umsatz im August")),
             ("NONE", None),
             ("none.", None),
             ("", None),
-            ("I would be happy to help you with that, but first I need to know which one you mean", None),
+            (
+                "I would be happy to help you with that, but first I need to know which one you mean",
+                None,
+            ),
         ] {
             assert_eq!(clean(reply).as_deref(), title, "{reply}");
         }
@@ -181,8 +232,17 @@ mod tests {
         let first = "so when i open the settings page the models list is empty and nothing happens";
         let (asked, secrets) = unnamed(&chat(&[first, "also the keys"])).unwrap();
         assert!(secrets.is_empty(), "{secrets:?}");
-        assert!(asked.contains(first) && asked.contains("also the keys") && !asked.contains("An answer"), "{asked}");
-        let change = |edit: fn(&mut Chat)| { let mut one = chat(&[first]); edit(&mut one); unnamed(&one) };
+        assert!(
+            asked.contains(first)
+                && asked.contains("also the keys")
+                && !asked.contains("An answer"),
+            "{asked}"
+        );
+        let change = |edit: fn(&mut Chat)| {
+            let mut one = chat(&[first]);
+            edit(&mut one);
+            unnamed(&one)
+        };
         assert_eq!(change(|c| c.custom_title = true), None);
         assert_eq!(change(|c| c.title = "Empty models list".into()), None);
         assert_eq!(change(|c| c.role = tiller_core::SessionRole::Lane), None);
@@ -193,15 +253,39 @@ mod tests {
     fn a_pasted_secret_reaches_neither_the_request_nor_the_title() {
         let token = "sk-tiller-fixture-secret-1234567890";
         let first = format!("My API token is {token}; keep it private.");
-        assert_eq!(placeholder(&first), "My API token is [hidden]; keep it private.");
+        assert_eq!(
+            placeholder(&first),
+            "My API token is [hidden]; keep it private."
+        );
         // A secret across the cut at 1500 characters, and one in a later message.
         let late = format!("{}{token}", "a ".repeat(745));
-        let (asked, secrets) = unnamed(&chat(&[&first, &late, "the login is ada, password: hunter2!"])).unwrap();
-        assert!(!asked.contains("sk-") && !asked.contains("hunter2") && asked.contains("keep it private"), "{asked}");
-        for title in [token, "Token sk-tiller-fixture-secret", "Fixture-secret-1234567890 setup", "Login with hunter2!", "API token [hidden]", "Key ghp_SyntheticFixtureOnly"] {
+        let (asked, secrets) = unnamed(&chat(&[
+            &first,
+            &late,
+            "the login is ada, password: hunter2!",
+        ]))
+        .unwrap();
+        assert!(
+            !asked.contains("sk-")
+                && !asked.contains("hunter2")
+                && asked.contains("keep it private"),
+            "{asked}"
+        );
+        for title in [
+            token,
+            "Token sk-tiller-fixture-secret",
+            "Fixture-secret-1234567890 setup",
+            "Login with hunter2!",
+            "API token [hidden]",
+            "Key ghp_SyntheticFixtureOnly",
+        ] {
             assert!(leaks(title, &secrets), "{title}");
         }
-        for title in ["Keep an API token private", "Password and login", "Umsatz im August 2026"] {
+        for title in [
+            "Keep an API token private",
+            "Password and login",
+            "Umsatz im August 2026",
+        ] {
             assert!(!leaks(title, &secrets), "{title}");
         }
         // A chat saved before this still counts as unnamed; its run never shows the secret.
@@ -210,20 +294,43 @@ mod tests {
         assert!(old.title.contains("sk-") && unnamed(&old).is_some());
         let mut data = Workbench::default();
         data.chats.push(old);
-        data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: first.clone(), ..Run::default() });
+        data.runs.push(Run {
+            id: "r1".into(),
+            chat_id: "c".into(),
+            goal: first.clone(),
+            ..Run::default()
+        });
         assert!(!of_run(&data, &data.runs[0]).contains("sk-"));
     }
 
     #[test]
     fn a_percent_encoded_secret_reaches_neither_the_request_nor_the_title() {
-        let escaped = |text: &str| text.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+        let escaped = |text: &str| {
+            text.bytes()
+                .map(|b| format!("%{b:02X}"))
+                .collect::<String>()
+        };
         let (token, word) = ("sk-tiller-fixture-secret-1234567890", "hunter2-fixture");
         let first = format!("My API token is {} thanks", escaped(token));
         assert_eq!(placeholder(&first), "My API token is [hidden] thanks");
-        let (asked, secrets) = unnamed(&chat(&[&first, &escaped(&format!("password: {word}")), "the other password is swordfish-77"])).unwrap();
-        assert!(!asked.contains(&escaped(token)) && !asked.contains(&escaped(word)), "{asked}");
+        let (asked, secrets) = unnamed(&chat(&[
+            &first,
+            &escaped(&format!("password: {word}")),
+            "the other password is swordfish-77",
+        ]))
+        .unwrap();
+        assert!(
+            !asked.contains(&escaped(token)) && !asked.contains(&escaped(word)),
+            "{asked}"
+        );
         // Repeated as written, decoded, or encoded by the model.
-        for title in [escaped(token), format!("Use {token}"), escaped(word), format!("Login {word}"), format!("Login {}", escaped("swordfish-77"))] {
+        for title in [
+            escaped(token),
+            format!("Use {token}"),
+            escaped(word),
+            format!("Login {word}"),
+            format!("Login {}", escaped("swordfish-77")),
+        ] {
             assert!(leaks(&title, &secrets), "{title}");
         }
         assert!(!leaks("Keep an API token private", &secrets));
@@ -231,7 +338,10 @@ mod tests {
         for n in [4, 6, 10] {
             let first = format!("token {} here", layers(n));
             let (asked, secrets) = unnamed(&chat(&[&first])).unwrap();
-            assert!(!asked.contains("%25") && !secrets.is_empty(), "{n}: {asked}");
+            assert!(
+                !asked.contains("%25") && !secrets.is_empty(),
+                "{n}: {asked}"
+            );
             assert!(leaks(&layers(n), &secrets), "{n}");
         }
     }
@@ -239,26 +349,90 @@ mod tests {
     /// Reads of a stored title or goal that may stay plain, each with its reason. Every other read in the server must go
     /// through `shown`, so that a key kept in an old title or goal never leaves the chat.
     const PLAIN: &[(&str, &str, &str)] = &[
-        ("artifacts.rs", "d.title", "a document's own title, not a chat"),
+        (
+            "artifacts.rs",
+            "d.title",
+            "a document's own title, not a chat",
+        ),
         ("notebook.rs", "claim.title", "a notebook claim, not a chat"),
-        ("release_verdict.rs", "input.title", "a release verdict's input, not a chat"),
-        ("teams.rs", "issue.title", "an issue from the tracker, not a chat"),
-        ("chat_context.rs", "\"goal\":run.goal", "hashed into a stamp, never sent"),
-        ("chat_titles.rs", "chat.title != \"New chat\" && !stands_in(&chat.title, &run.goal)", "compared, never sent"),
-        ("chat_titles.rs", "!stands_in(&chat.title, first)", "compared, never sent"),
-        ("chat_titles.rs", "std::mem::replace(&mut data.chats[index].title, title)", "kept to undo a failed save"),
-        ("chat_workflow.rs", "run.goal.eq_ignore_ascii_case(goal)", "compared, never sent"),
-        ("chat_workflow.rs", "task.goal.trim()", "a new task as the user wrote it, not a stored one"),
-        ("lib.rs", "chat.title.clone(),", "kept to undo a failed change"),
+        (
+            "release_verdict.rs",
+            "input.title",
+            "a release verdict's input, not a chat",
+        ),
+        (
+            "teams.rs",
+            "issue.title",
+            "an issue from the tracker, not a chat",
+        ),
+        (
+            "chat_context.rs",
+            "\"goal\":run.goal",
+            "hashed into a stamp, never sent",
+        ),
+        (
+            "chat_titles.rs",
+            "chat.title != \"New chat\" && !stands_in(&chat.title, &run.goal)",
+            "compared, never sent",
+        ),
+        (
+            "chat_titles.rs",
+            "!stands_in(&chat.title, first)",
+            "compared, never sent",
+        ),
+        (
+            "chat_titles.rs",
+            "std::mem::replace(&mut data.chats[index].title, title)",
+            "kept to undo a failed save",
+        ),
+        (
+            "chat_workflow.rs",
+            "run.goal.eq_ignore_ascii_case(goal)",
+            "compared, never sent",
+        ),
+        (
+            "chat_workflow.rs",
+            "task.goal.trim()",
+            "a new task as the user wrote it, not a stored one",
+        ),
+        (
+            "lib.rs",
+            "chat.title.clone(),",
+            "kept to undo a failed change",
+        ),
         ("lib.rs", "chat.title,", "put back after a failed save"),
-        ("lib.rs", "data.chats[chat].title == \"New chat\"", "compared, never sent"),
-        ("lib.rs", "goal: source.goal.clone()", "copied into the retried run, stored"),
+        (
+            "lib.rs",
+            "data.chats[chat].title == \"New chat\"",
+            "compared, never sent",
+        ),
+        (
+            "lib.rs",
+            "goal: source.goal.clone()",
+            "copied into the retried run, stored",
+        ),
         // The run's own model gets the task in the user's own words, as it gets the chat message they came from.
         ("lib.rs", "run.goal, context", "the run's own prompt"),
-        ("lib.rs", "direct_build_prompt(&run.goal", "the run's own prompt"),
-        ("lib.rs", "workspace_prompt(&run.mode, &run.goal", "the run's own prompt"),
-        ("lib.rs", "initial_prompt(&run.mode, &run.goal", "the run's own prompt"),
-        ("lib.rs", "problem.message, run.goal", "the run's own repair prompt"),
+        (
+            "lib.rs",
+            "direct_build_prompt(&run.goal",
+            "the run's own prompt",
+        ),
+        (
+            "lib.rs",
+            "workspace_prompt(&run.mode, &run.goal",
+            "the run's own prompt",
+        ),
+        (
+            "lib.rs",
+            "initial_prompt(&run.mode, &run.goal",
+            "the run's own prompt",
+        ),
+        (
+            "lib.rs",
+            "problem.message, run.goal",
+            "the run's own repair prompt",
+        ),
     ];
 
     /// Each read of `.title` or `.goal` outside test modules: the file and the trimmed line.
@@ -267,7 +441,9 @@ mod tests {
         let mut found = Vec::new();
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_none_or(|e| e != "rs") { continue; }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             let (mut depth, mut skipping, mut marked) = (0i32, false, false);
             for line in fs::read_to_string(&path).unwrap().lines() {
@@ -277,7 +453,10 @@ mod tests {
                     skipping = depth > 0;
                     continue;
                 }
-                if line.trim() == "#[cfg(test)]" { marked = true; continue; }
+                if line.trim() == "#[cfg(test)]" {
+                    marked = true;
+                    continue;
+                }
                 if std::mem::take(&mut marked) && line.trim_start().starts_with("mod ") {
                     depth = braces;
                     skipping = depth > 0;
@@ -287,13 +466,18 @@ mod tests {
                     line.match_indices(&format!(".{field}")).any(|(at, form)| {
                         let after = &line[at + form.len()..];
                         let whole = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-                        let written = after.trim_start().starts_with('=') && !after.trim_start().starts_with("==");
+                        let written = after.trim_start().starts_with('=')
+                            && !after.trim_start().starts_with("==");
                         let before = &line[..at];
-                        let routed = before.rfind("shown(&").is_some_and(|open| !before[open..].contains(')'));
+                        let routed = before
+                            .rfind("shown(&")
+                            .is_some_and(|open| !before[open..].contains(')'));
                         whole && !written && !routed
                     })
                 });
-                if read { found.push((name.clone(), line.trim().to_owned())); }
+                if read {
+                    found.push((name.clone(), line.trim().to_owned()));
+                }
             }
         }
         found
@@ -302,14 +486,30 @@ mod tests {
     #[test]
     fn every_stored_title_and_goal_that_leaves_a_chat_is_shown() {
         let found = reads();
-        assert!(found.len() > 10, "the scan reads the server's source: {found:?}");
-        let unexplained: Vec<_> = found.iter()
-            .filter(|(file, line)| !PLAIN.iter().any(|(at, text, _)| file == at && line.contains(text)))
+        assert!(
+            found.len() > 10,
+            "the scan reads the server's source: {found:?}"
+        );
+        let unexplained: Vec<_> = found
+            .iter()
+            .filter(|(file, line)| {
+                !PLAIN
+                    .iter()
+                    .any(|(at, text, _)| file == at && line.contains(text))
+            })
             .collect();
-        assert!(unexplained.is_empty(), "Route these through chat_titles::shown, or add them to PLAIN with a reason: {unexplained:#?}");
+        assert!(
+            unexplained.is_empty(),
+            "Route these through chat_titles::shown, or add them to PLAIN with a reason: {unexplained:#?}"
+        );
         // Every exception still matches a line, so the list cannot hide a new read under an old reason.
         for (at, text, why) in PLAIN {
-            assert!(found.iter().any(|(file, line)| file == at && line.contains(text)), "{at}: {text} ({why}) no longer exists");
+            assert!(
+                found
+                    .iter()
+                    .any(|(file, line)| file == at && line.contains(text)),
+                "{at}: {text} ({why}) no longer exists"
+            );
         }
     }
 
@@ -320,7 +520,12 @@ mod tests {
         let mut old = new_chat("c".into(), None);
         old.title = format!("Deploy with {key} today");
         data.chats.push(old);
-        data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: format!("Use {key} now"), ..Run::default() });
+        data.runs.push(Run {
+            id: "r1".into(),
+            chat_id: "c".into(),
+            goal: format!("Use {key} now"),
+            ..Run::default()
+        });
         let mut view = serde_json::to_value(&data).unwrap();
         shown_view(&mut view);
         assert_eq!(view["chats"][0]["title"], "Deploy with [hidden] today");
@@ -333,11 +538,21 @@ mod tests {
         let goal = "so when i open the settings page the models list is empty and nothing happens";
         let mut data = Workbench::default();
         data.chats.push(chat(&[goal]));
-        data.runs.push(Run { id: "r1".into(), chat_id: "c".into(), goal: goal.into(), ..Run::default() });
+        data.runs.push(Run {
+            id: "r1".into(),
+            chat_id: "c".into(),
+            goal: goal.into(),
+            ..Run::default()
+        });
         assert_eq!(of_run(&data, &data.runs[0]), goal, "control: no title yet");
         data.chats[0].title = "Empty models list".into();
         assert_eq!(of_run(&data, &data.runs[0]), "Empty models list");
-        data.runs.push(Run { id: "r2".into(), chat_id: "c".into(), goal: "Second task".into(), ..Run::default() });
+        data.runs.push(Run {
+            id: "r2".into(),
+            chat_id: "c".into(),
+            goal: "Second task".into(),
+            ..Run::default()
+        });
         assert_eq!(of_run(&data, &data.runs[1]), "Second task");
     }
 
@@ -348,7 +563,11 @@ mod tests {
         runner.app.data.lock().await.chats = vec![chat(&["why is the list empty"])];
         apply(&runner.app, "c", "Empty list".into()).await;
         assert_eq!(runner.app.data.lock().await.chats[0].title, "Empty list");
-        { let mut data = runner.app.data.lock().await; data.chats[0].title = "Mine".into(); data.chats[0].custom_title = true; }
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats[0].title = "Mine".into();
+            data.chats[0].custom_title = true;
+        }
         apply(&runner.app, "c", "Other".into()).await;
         assert_eq!(runner.app.data.lock().await.chats[0].title, "Mine");
     }

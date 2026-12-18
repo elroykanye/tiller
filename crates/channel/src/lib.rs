@@ -39,7 +39,9 @@ pub fn private(text: &str) -> bool {
 }
 /// Whether decoding the text once more would change it.
 fn escaped(text: &str) -> bool {
-    text.as_bytes().windows(3).any(|w| w[0] == b'%' && (b'0'..=b'7').contains(&w[1]) && w[2].is_ascii_hexdigit())
+    text.as_bytes()
+        .windows(3)
+        .any(|w| w[0] == b'%' && (b'0'..=b'7').contains(&w[1]) && w[2].is_ascii_hexdigit())
 }
 /// The text with its ASCII %XX escapes decoded once; `at` gets the place where each byte began. Other escapes only get
 /// upper-case digits, so the result stays valid text. None when nothing changes.
@@ -75,15 +77,22 @@ fn unescape(text: &str, mut at: impl FnMut(usize)) -> Option<String> {
 const DEPTH: usize = 8;
 /// The text as written, then with its %XX escapes decoded again and again, as far as that changes it and DEPTH allows.
 pub fn readings(text: &str) -> impl Iterator<Item = Cow<'_, str>> {
-    std::iter::successors(Some(Cow::Borrowed(text)), |text| unescape(text, |_| ()).map(Cow::Owned)).take(DEPTH + 1)
+    std::iter::successors(Some(Cow::Borrowed(text)), |text| {
+        unescape(text, |_| ()).map(Cow::Owned)
+    })
+    .take(DEPTH + 1)
 }
 /// The decoded readings, each with the place in the text where every byte of it began.
 pub fn decoded(text: &str) -> Vec<(String, Vec<usize>)> {
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     while found.len() < DEPTH {
-        let (last, before) = found.last().map_or((text, None), |(text, at)| (text.as_str(), Some(at)));
+        let (last, before) = found
+            .last()
+            .map_or((text, None), |(text, at)| (text.as_str(), Some(at)));
         let mut at = Vec::new();
-        let Some(plain) = unescape(last, |i| at.push(before.map_or(i, |before| before[i]))) else { break };
+        let Some(plain) = unescape(last, |i| at.push(before.map_or(i, |before| before[i]))) else {
+            break;
+        };
         found.push((plain, at));
     }
     found
@@ -94,14 +103,21 @@ pub fn undecoded(text: &str) -> Vec<Range<usize>> {
     undecoded_in(&decoded(text))
 }
 fn undecoded_in(layers: &[(String, Vec<usize>)]) -> Vec<Range<usize>> {
-    let Some((last, at)) = layers.last().filter(|(last, _)| escaped(last)) else { return Vec::new() };
+    let Some((last, at)) = layers.last().filter(|(last, _)| escaped(last)) else {
+        return Vec::new();
+    };
     let mut spans = Vec::new();
     let mut word = None;
-    for (i, c) in last.char_indices().chain(std::iter::once((last.len(), ' '))) {
+    for (i, c) in last
+        .char_indices()
+        .chain(std::iter::once((last.len(), ' ')))
+    {
         match (word, c.is_whitespace()) {
             (None, false) => word = Some(i),
             (Some(start), true) => {
-                if escaped(&last[start..i]) { spans.push(at[start]..at[i]); }
+                if escaped(&last[start..i]) {
+                    spans.push(at[start]..at[i]);
+                }
                 word = None;
             }
             _ => (),
@@ -128,7 +144,9 @@ pub fn conceal(text: &str) -> (String, Vec<String>) {
     spans.sort_by_key(|span| (span.start, span.end));
     let (mut shown, mut values, mut at) = (String::new(), Vec::new(), 0);
     for span in spans {
-        if span.end <= at { continue; }
+        if span.end <= at {
+            continue;
+        }
         let start = span.start.max(at);
         // A span that only continues the one before it is already covered by its mark.
         if span.start >= at {
@@ -140,7 +158,9 @@ pub fn conceal(text: &str) -> (String, Vec<String>) {
     }
     shown.push_str(&text[at..]);
     for value in plain {
-        if !values.contains(&value) { values.push(value); }
+        if !values.contains(&value) {
+            values.push(value);
+        }
     }
     (shown, values)
 }
@@ -153,20 +173,40 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
             // A private key runs to its closing line, or to the end when that is missing.
             end = text[end..].find("-----END").map_or(text.len(), |at| {
                 let close = end + at;
-                text[close..].find('\n').map_or(text.len(), |line| close + line)
+                text[close..]
+                    .find('\n')
+                    .map_or(text.len(), |line| close + line)
             });
         } else {
             // The label stays, the value goes, with the rest of its word.
-            start += found.as_str().rfind([':', '=', '"', ' ']).map_or(0, |at| at + 1);
-            end += text[end..].find(|c: char| c.is_whitespace() || "\"'`,;)}]".contains(c)).unwrap_or(text.len() - end);
+            start += found
+                .as_str()
+                .rfind([':', '=', '"', ' '])
+                .map_or(0, |at| at + 1);
+            end += text[end..]
+                .find(|c: char| c.is_whitespace() || "\"'`,;)}]".contains(c))
+                .unwrap_or(text.len() - end);
         }
         spans.push(start..end);
     }
     for found in SPOKEN.captures_iter(text) {
         let digit = |value: &str| value.bytes().any(|b| b.is_ascii_digit());
-        if let Some(value) = found.name("value").filter(|v| digit(v.as_str()) || v.as_str().contains(['@', '#', '$', '%', '&'])) {
-            spans.push(value.start()..value.start() + value.as_str().trim_end_matches([';', ',', '.', ')', ']', '}']).len());
-        } else if let Some(long) = found.name("long").filter(|v| digit(v.as_str()) && v.as_str().bytes().any(|b| b.is_ascii_alphabetic())) {
+        if let Some(value) = found
+            .name("value")
+            .filter(|v| digit(v.as_str()) || v.as_str().contains(['@', '#', '$', '%', '&']))
+        {
+            spans.push(
+                value.start()
+                    ..value.start()
+                        + value
+                            .as_str()
+                            .trim_end_matches([';', ',', '.', ')', ']', '}'])
+                            .len(),
+            );
+        } else if let Some(long) = found
+            .name("long")
+            .filter(|v| digit(v.as_str()) && v.as_str().bytes().any(|b| b.is_ascii_alphabetic()))
+        {
             spans.push(long.start()..long.end());
         }
     }

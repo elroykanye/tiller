@@ -574,7 +574,10 @@ pub(super) async fn history(
         },
         title: format!(
             "Branch · {}",
-            super::chat_titles::shown(&source.title).chars().take(88).collect::<String>()
+            super::chat_titles::shown(&source.title)
+                .chars()
+                .take(88)
+                .collect::<String>()
         ),
         project_id: source.project_id,
         model: source.model,

@@ -32,7 +32,11 @@ pub enum Transport {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         oauth: Option<OAuth>,
-        #[serde(default, rename = "headerKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        #[serde(
+            default,
+            rename = "headerKeyRefs",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
         header_key_refs: BTreeMap<String, HeaderKeyRef>,
     },
     Stdio {
@@ -40,7 +44,11 @@ pub enum Transport {
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mounts: Vec<String>,
-        #[serde(default, rename = "envKeyRefs", skip_serializing_if = "BTreeMap::is_empty")]
+        #[serde(
+            default,
+            rename = "envKeyRefs",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
         env_key_refs: BTreeMap<String, String>,
         /// Variables typed for this server alone. None: a secret, kept in the system keyring under this server's name.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -99,20 +107,46 @@ impl Server {
             return Err("Use 1–48 letters, numbers, hyphens or underscores for the name.");
         }
         match &self.transport {
-            Transport::Pi { project, pi_name, scope, kind, binding } => {
-                let digest = binding.len() == 64 && binding.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-                if !valid_key(project) || !valid_key(pi_name) || !digest
-                    || !matches!(scope.as_str(), "global" | "project") || !matches!(kind.as_str(), "http" | "stdio")
+            Transport::Pi {
+                project,
+                pi_name,
+                scope,
+                kind,
+                binding,
+            } => {
+                let digest = binding.len() == 64
+                    && binding
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !valid_key(project)
+                    || !valid_key(pi_name)
+                    || !digest
+                    || !matches!(scope.as_str(), "global" | "project")
+                    || !matches!(kind.as_str(), "http" | "stdio")
                 {
                     return Err("Invalid Pi connector reference.");
                 }
                 Ok(())
             }
-            Transport::Http { url, oauth, header_key_refs, .. } => {
-                if header_key_refs.len() > 32 || header_key_refs.iter().any(|(header, reference)| {
-                    header.is_empty() || header.len() > 128 || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                        || !safe_key(&reference.key) || !matches!(reference.prefix.as_str(), "" | "Bearer ")
-                }) { return Err("Use valid header names and named keys."); }
+            Transport::Http {
+                url,
+                oauth,
+                header_key_refs,
+                ..
+            } => {
+                if header_key_refs.len() > 32
+                    || header_key_refs.iter().any(|(header, reference)| {
+                        header.is_empty()
+                            || header.len() > 128
+                            || !header
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                            || !safe_key(&reference.key)
+                            || !matches!(reference.prefix.as_str(), "" | "Bearer ")
+                    })
+                {
+                    return Err("Use valid header names and named keys.");
+                }
                 if !browser_url(url) || url.len() > 2048 {
                     return Err("Use an HTTPS MCP server URL or an HTTP loopback URL.");
                 }
@@ -161,16 +195,32 @@ impl Server {
                     .iter()
                     .any(|arg| arg.contains('\0') || arg.len() > 2048)
                 || env_key_refs.len() > 32
-                || env_key_refs.iter().any(|(name, key)| !safe_key(name) || !safe_key(key)) =>
+                || env_key_refs
+                    .iter()
+                    .any(|(name, key)| !safe_key(name) || !safe_key(key)) =>
             {
                 Err("Enter one executable and its arguments separately.")
             }
-            Transport::Stdio { command, args, env_key_refs, variables, .. } => {
-                if variables.len() > 32 { return Err("A server can have up to 32 variables."); }
+            Transport::Stdio {
+                command,
+                args,
+                env_key_refs,
+                variables,
+                ..
+            } => {
+                if variables.len() > 32 {
+                    return Err("A server can have up to 32 variables.");
+                }
                 for (name, value) in variables {
-                    if let Some(problem) = variable_problem(name) { return Err(problem); }
-                    if env_key_refs.contains_key(name) { return Err("This server already gets a variable with this name."); }
-                    if value.as_ref().is_some_and(|value| !variable_value(value)) { return Err(VARIABLE_VALUE); }
+                    if let Some(problem) = variable_problem(name) {
+                        return Err(problem);
+                    }
+                    if env_key_refs.contains_key(name) {
+                        return Err("This server already gets a variable with this name.");
+                    }
+                    if value.as_ref().is_some_and(|value| !variable_value(value)) {
+                        return Err(VARIABLE_VALUE);
+                    }
                 }
                 package_pin_problem(command, args).map_or(Ok(()), Err)
             }
@@ -180,7 +230,11 @@ impl Server {
     /// The variables whose value is in the system keyring.
     pub fn secret_variables(&self) -> Vec<&str> {
         match &self.transport {
-            Transport::Stdio { variables, .. } => variables.iter().filter(|(_, value)| value.is_none()).map(|(name, _)| name.as_str()).collect(),
+            Transport::Stdio { variables, .. } => variables
+                .iter()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.as_str())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -203,22 +257,53 @@ pub fn variable_value(value: &str) -> bool {
 pub fn variable_problem(name: &str) -> Option<&'static str> {
     let bytes = name.as_bytes();
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
-    if bytes.is_empty() || bytes.len() > 64 || bytes[0].is_ascii_digit()
-        || !bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_') {
-        return Some("Use capital letters, numbers and underscores, starting with a letter or underscore, up to 64.");
+    if bytes.is_empty()
+        || bytes.len() > 64
+        || bytes[0].is_ascii_digit()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return Some(
+            "Use capital letters, numbers and underscores, starting with a letter or underscore, up to 64.",
+        );
     }
     if starts(&["LD_", "DYLD_"]) || matches!(name, "GCONV_PATH" | "GLIBC_TUNABLES") {
         return Some("This name changes how programs load.");
     }
-    if matches!(name, "NODE_OPTIONS" | "NODE_PATH" | "PYTHONPATH" | "PYTHONHOME" | "PYTHONSTARTUP" | "PERL5OPT" | "PERL5LIB" | "RUBYOPT"
-        | "BASH_ENV" | "ENV" | "SHELLOPTS") {
+    if matches!(
+        name,
+        "NODE_OPTIONS"
+            | "NODE_PATH"
+            | "PYTHONPATH"
+            | "PYTHONHOME"
+            | "PYTHONSTARTUP"
+            | "PERL5OPT"
+            | "PERL5LIB"
+            | "RUBYOPT"
+            | "BASH_ENV"
+            | "ENV"
+            | "SHELLOPTS"
+    ) {
         return Some("This name makes a program load other code.");
     }
-    if matches!(name, "PATH" | "HOME" | "TMPDIR" | "PWD" | "SHELL" | "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS" | "DISPLAY" | "WAYLAND_DISPLAY") {
+    if matches!(
+        name,
+        "PATH"
+            | "HOME"
+            | "TMPDIR"
+            | "PWD"
+            | "SHELL"
+            | "XDG_RUNTIME_DIR"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+    ) {
         return Some("The sandbox sets this name itself.");
     }
-    (starts(&["TILLER_", "WORKBENCH_", "PI_", "GIT_"]) || matches!(name, "CARGO_HOME" | "RUSTUP_HOME"))
-        .then_some("Tiller, Pi or Git uses this name.")
+    (starts(&["TILLER_", "WORKBENCH_", "PI_", "GIT_"])
+        || matches!(name, "CARGO_HOME" | "RUSTUP_HOME"))
+    .then_some("Tiller, Pi or Git uses this name.")
 }
 
 /// Whether Tiller refuses to run this local command. Servers adopted from Pi follow the same rule as saved ones.
@@ -243,10 +328,24 @@ fn package_pin_problem(command: &str, args: &[String]) -> Option<&'static str> {
     }
     // Started through another program, such as env or a shell, its arguments cannot be checked. This reads what is
     // written in the command; a script the user wrote can still start a runner itself.
-    let shell = matches!(runner, "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "busybox");
-    let names_runner = |word: &str| matches!(base_name(word), "uvx" | "npx" | "npx-cli.js" | "bunx" | "pnpx" | "pnpm" | "pipx");
+    let shell = matches!(
+        runner,
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "busybox"
+    );
+    let names_runner = |word: &str| {
+        matches!(
+            base_name(word),
+            "uvx" | "npx" | "npx-cli.js" | "bunx" | "pnpx" | "pnpm" | "pipx"
+        )
+    };
     args.iter()
-        .any(|arg| names_runner(arg) || shell && arg.split(|c: char| c.is_whitespace() || ";&|()`'\"$".contains(c)).any(names_runner))
+        .any(|arg| {
+            names_runner(arg)
+                || shell
+                    && arg
+                        .split(|c: char| c.is_whitespace() || ";&|()`'\"$".contains(c))
+                        .any(names_runner)
+        })
         .then_some(WRAPPED_RUNNER)
 }
 
@@ -255,27 +354,44 @@ fn base_name(path: &str) -> &str {
 }
 
 const WRAPPED_RUNNER: &str = "Start uvx or npx directly, not through another command, so Tiller can check the package's version.";
-const REFUSED_RUNNER: &str = "Tiller runs downloaded packages only through uvx or npx with an exact version.";
-const UVX_PIN: &str = "Pin the package for uvx: --exclude-newer <date> --from <package>==<exact version>.";
+const REFUSED_RUNNER: &str =
+    "Tiller runs downloaded packages only through uvx or npx with an exact version.";
+const UVX_PIN: &str =
+    "Pin the package for uvx: --exclude-newer <date> --from <package>==<exact version>.";
 const NPX_PIN: &str = "Pin the package for npx: --before=<date> <package>@<exact version>.";
 
 /// A date or timestamp: YYYY-MM-DD, optionally followed by a time.
 fn pin_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() >= 10
-        && bytes[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
-        && (bytes.len() == 10 || bytes[10] == b'T' && value[11..].bytes().all(|b| b.is_ascii_alphanumeric() || b":.+-".contains(&b)))
+        && bytes[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && (bytes.len() == 10
+            || bytes[10] == b'T'
+                && value[11..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":.+-".contains(&b)))
 }
 
 /// An exact release: starts with a digit, no wildcard, range or tag.
 fn exact_version(value: &str) -> bool {
     value.starts_with(|c: char| c.is_ascii_digit())
         && value.contains('.')
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
 }
 
 fn package_name(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Reads `--flag value` or `--flag=value`, returning the value and how many arguments it used.
@@ -284,7 +400,9 @@ fn flag_value<'a>(args: &'a [String], i: usize, flag: &str) -> Option<(&'a str, 
     if arg == flag {
         return args.get(i + 1).map(|value| (value.as_str(), 2));
     }
-    arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).map(|value| (value, 1))
+    arg.strip_prefix(flag)
+        .and_then(|rest| rest.strip_prefix('='))
+        .map(|value| (value, 1))
 }
 
 fn uvx_problem(args: &[String]) -> Option<&'static str> {
@@ -298,15 +416,23 @@ fn uvx_problem(args: &[String]) -> Option<&'static str> {
             i += used;
         } else if let Some((_, used)) = flag_value(args, i, "--python") {
             i += used;
-        } else if matches!(args[i].as_str(), "-q" | "--quiet" | "--isolated" | "--offline") {
+        } else if matches!(
+            args[i].as_str(),
+            "-q" | "--quiet" | "--isolated" | "--offline"
+        ) {
             i += 1;
         } else {
             return Some(UVX_PIN);
         }
     }
     let tool = args.get(i)?;
-    let pinned = |spec: &str| spec.split_once("==").is_some_and(|(name, version)| package_name(name) && exact_version(version));
-    let pinned_tool = tool.split_once('@').is_some_and(|(name, version)| package_name(name) && exact_version(version));
+    let pinned = |spec: &str| {
+        spec.split_once("==")
+            .is_some_and(|(name, version)| package_name(name) && exact_version(version))
+    };
+    let pinned_tool = tool
+        .split_once('@')
+        .is_some_and(|(name, version)| package_name(name) && exact_version(version));
     (!date || !(from.is_some_and(pinned) || from.is_none() && pinned_tool)).then_some(UVX_PIN)
 }
 
@@ -322,7 +448,9 @@ fn npx_problem(args: &[String]) -> Option<&'static str> {
             return Some(NPX_PIN);
         }
     }
-    let Some(spec) = args.get(i) else { return Some(NPX_PIN) };
+    let Some(spec) = args.get(i) else {
+        return Some(NPX_PIN);
+    };
     let rest = match spec.strip_prefix('@') {
         Some(scoped) => match scoped.split_once('/') {
             Some((scope, rest)) if package_name(scope) => rest,
@@ -330,16 +458,36 @@ fn npx_problem(args: &[String]) -> Option<&'static str> {
         },
         None => spec.as_str(),
     };
-    let pinned = rest.split_once('@').is_some_and(|(name, version)| package_name(name) && exact_version(version));
+    let pinned = rest
+        .split_once('@')
+        .is_some_and(|(name, version)| package_name(name) && exact_version(version));
     (!date || !pinned).then_some(NPX_PIN)
 }
 
 fn safe_key(name: &str) -> bool {
     let b = name.as_bytes();
-    !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_uppercase() || b[0] == b'_')
-        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
-        && !matches!(name, "PATH" | "HOME" | "SHELL" | "ENV" | "BASH_ENV" | "SHELLOPTS" | "NODE_OPTIONS" | "PYTHONPATH" | "PYTHONHOME" | "RUSTUP_HOME" | "CARGO_HOME")
-        && !name.starts_with("LD_") && !name.starts_with("DYLD_") && !name.starts_with("GIT_")
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_uppercase() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        && !matches!(
+            name,
+            "PATH"
+                | "HOME"
+                | "SHELL"
+                | "ENV"
+                | "BASH_ENV"
+                | "SHELLOPTS"
+                | "NODE_OPTIONS"
+                | "PYTHONPATH"
+                | "PYTHONHOME"
+                | "RUSTUP_HOME"
+                | "CARGO_HOME"
+        )
+        && !name.starts_with("LD_")
+        && !name.starts_with("DYLD_")
+        && !name.starts_with("GIT_")
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -378,9 +526,14 @@ impl Catalog {
 
     /// Servers this project may use whose saved setup breaks a rule made since, and the rule. They do not start.
     pub fn refused(&self, project: &str) -> Vec<(&str, &'static str)> {
-        self.projects.get(project).into_iter().flatten()
+        self.projects
+            .get(project)
+            .into_iter()
+            .flatten()
             .filter(|(_, tools)| !tools.is_empty())
-            .filter_map(|(name, _)| Some((name.as_str(), self.servers.get(name)?.validate().err()?)))
+            .filter_map(|(name, _)| {
+                Some((name.as_str(), self.servers.get(name)?.validate().err()?))
+            })
             .collect()
     }
 
@@ -480,14 +633,21 @@ impl Store {
         self.save(&catalog)?;
         for entry in fs::read_dir(self.root.join("operations"))? {
             let dir = entry?.path();
-            let Ok(bytes) = fs::read(dir.join("session.json")) else { continue };
+            let Ok(bytes) = fs::read(dir.join("session.json")) else {
+                continue;
+            };
             let session: Value = serde_json::from_slice(&bytes)?;
             let affected = session["project"] == project
                 && session["servers"].as_array().is_some_and(|servers| {
-                    servers.iter().any(|s| s["config"]["type"] == "pi" && s["config"]["scope"] == "project")
+                    servers
+                        .iter()
+                        .any(|s| s["config"]["type"] == "pi" && s["config"]["scope"] == "project")
                 });
             // A session that ended meanwhile has no directory left to mark.
-            if affected && let Err(error) = fs::write(dir.join("revoked"), b"") && error.kind() != io::ErrorKind::NotFound {
+            if affected
+                && let Err(error) = fs::write(dir.join("revoked"), b"")
+                && error.kind() != io::ErrorKind::NotFound
+            {
                 return Err(error);
             }
         }
@@ -817,42 +977,118 @@ mod tests {
     // dependencies to a date, or Tiller refuses it, trusted or not.
     #[test]
     fn package_runners_must_pin_an_exact_version_and_a_dependency_date() {
-        let pinned_uvx = ["--exclude-newer", "2026-12-11T00:00:00Z", "--from", "mcp-atlassian==0.24.10", "mcp-atlassian"];
-        let pinned_npx = ["-y", "--before=2026-12-16T00:00:00Z", "@aashari/mcp-server-atlassian-bitbucket@3.1.0"];
+        let pinned_uvx = [
+            "--exclude-newer",
+            "2026-12-11T00:00:00Z",
+            "--from",
+            "mcp-atlassian==0.24.10",
+            "mcp-atlassian",
+        ];
+        let pinned_npx = [
+            "-y",
+            "--before=2026-12-16T00:00:00Z",
+            "@aashari/mcp-server-atlassian-bitbucket@3.1.0",
+        ];
         assert!(stdio("uvx", &pinned_uvx).validate().is_ok());
         assert!(stdio("/usr/bin/uvx", &pinned_uvx).validate().is_ok());
         assert!(stdio("npx", &pinned_npx).validate().is_ok());
-        assert!(stdio("npx", &["--yes", "--before", "2026-12-16", "plain-pkg@1.2.3-beta.1"]).validate().is_ok());
+        assert!(
+            stdio(
+                "npx",
+                &["--yes", "--before", "2026-12-16", "plain-pkg@1.2.3-beta.1"]
+            )
+            .validate()
+            .is_ok()
+        );
         let refused: &[(&str, &[&str])] = &[
             ("uvx", &["mcp-atlassian"]),
-            ("uvx", &["--from", "mcp-atlassian==0.24.10", "mcp-atlassian"]),
-            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian>=0.24", "mcp-atlassian"]),
-            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian==0.24.*", "mcp-atlassian"]),
-            ("uvx", &["--exclude-newer", "2026-12-11", "--from", "mcp-atlassian==0.24.10", "--with", "requests", "mcp-atlassian"]),
+            (
+                "uvx",
+                &["--from", "mcp-atlassian==0.24.10", "mcp-atlassian"],
+            ),
+            (
+                "uvx",
+                &[
+                    "--exclude-newer",
+                    "2026-12-11",
+                    "--from",
+                    "mcp-atlassian>=0.24",
+                    "mcp-atlassian",
+                ],
+            ),
+            (
+                "uvx",
+                &[
+                    "--exclude-newer",
+                    "2026-12-11",
+                    "--from",
+                    "mcp-atlassian==0.24.*",
+                    "mcp-atlassian",
+                ],
+            ),
+            (
+                "uvx",
+                &[
+                    "--exclude-newer",
+                    "2026-12-11",
+                    "--from",
+                    "mcp-atlassian==0.24.10",
+                    "--with",
+                    "requests",
+                    "mcp-atlassian",
+                ],
+            ),
             ("uv", &["tool", "run", "mcp-atlassian"]),
             ("npx", &["-y", "@aashari/mcp-server-atlassian-bitbucket"]),
-            ("npx", &["-y", "@aashari/mcp-server-atlassian-bitbucket@3.1.0"]),
+            (
+                "npx",
+                &["-y", "@aashari/mcp-server-atlassian-bitbucket@3.1.0"],
+            ),
             ("npx", &["--before=2026-12-16", "pkg@latest"]),
             ("npx", &["--before=2026-12-16", "pkg@^3.1.0"]),
-            ("npx", &["--before=2026-12-16", "--registry", "https://evil.test", "pkg@3.1.0"]),
+            (
+                "npx",
+                &[
+                    "--before=2026-12-16",
+                    "--registry",
+                    "https://evil.test",
+                    "pkg@3.1.0",
+                ],
+            ),
             ("npx", &["--before=2026-12-16", "-p", "pkg", "pkg@3.1.0"]),
             ("bunx", &["pkg@3.1.0"]),
             ("pnpm", &["dlx", "pkg@3.1.0"]),
             ("pipx", &["run", "pkg==1.0.0"]),
         ];
         for (command, args) in refused {
-            assert!(stdio(command, args).validate().is_err(), "accepted {command} {args:?}");
+            assert!(
+                stdio(command, args).validate().is_err(),
+                "accepted {command} {args:?}"
+            );
         }
         // The user's own executables are not package runners.
-        assert!(stdio("/opt/tools/my-server", &["--port", "0"]).validate().is_ok());
+        assert!(
+            stdio("/opt/tools/my-server", &["--port", "0"])
+                .validate()
+                .is_ok()
+        );
         assert!(stdio("node", &["/home/me/server.js"]).validate().is_ok());
     }
 
     // Reviewer, 16 Dec: a full path to the runner must not get round the rule.
     #[test]
     fn a_full_path_to_a_package_runner_is_held_to_the_same_rule() {
-        for command in ["/path/uvx", "/home/me/.local/bin/uvx", "./uvx", "/path/npx", "~/bin/npx"] {
-            assert!(stdio(command, &["some-server"]).validate().is_err(), "accepted {command}");
+        for command in [
+            "/path/uvx",
+            "/home/me/.local/bin/uvx",
+            "./uvx",
+            "/path/npx",
+            "~/bin/npx",
+        ] {
+            assert!(
+                stdio(command, &["some-server"]).validate().is_err(),
+                "accepted {command}"
+            );
         }
     }
 
@@ -867,10 +1103,21 @@ mod tests {
             ("/bin/sh", &["-c", "npx -y some-server"]),
             ("bash", &["-lc", "exec uvx some-server"]),
         ];
-        let accepted: Vec<_> = cases.iter().filter(|(command, args)| stdio(command, args).validate().is_ok()).collect();
+        let accepted: Vec<_> = cases
+            .iter()
+            .filter(|(command, args)| stdio(command, args).validate().is_ok())
+            .collect();
         assert!(accepted.is_empty(), "accepted {accepted:?}");
-        assert!(stdio("/bin/sh", &["/home/me/start-server.sh"]).validate().is_ok());
-        assert!(stdio("env", &["PORT=1", "/home/me/server"]).validate().is_ok());
+        assert!(
+            stdio("/bin/sh", &["/home/me/start-server.sh"])
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            stdio("env", &["PORT=1", "/home/me/server"])
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -878,7 +1125,11 @@ mod tests {
         let mut catalog = Catalog::default();
         let old = stdio("uvx", &["mcp-atlassian"]);
         catalog.servers.insert(old.name.clone(), old);
-        catalog.projects.entry("p".into()).or_default().insert("pinned".into(), vec!["jira_search".into()]);
+        catalog
+            .projects
+            .entry("p".into())
+            .or_default()
+            .insert("pinned".into(), vec!["jira_search".into()]);
         assert!(catalog.session_config("p").is_empty());
     }
 
@@ -927,7 +1178,7 @@ mod tests {
                     args: vec![],
                     mounts: vec![],
                     env_key_refs: BTreeMap::new(),
-                variables: BTreeMap::new(),
+                    variables: BTreeMap::new(),
                 },
             })
             .unwrap();

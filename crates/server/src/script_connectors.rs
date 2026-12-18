@@ -40,7 +40,11 @@ pub(super) async fn delete_script(
 /// Whether an MCP server takes this saved key, as a variable or in a header.
 fn names_key(server: &tiller_connectors::Server, key: &str) -> bool {
     let saved = serde_json::to_value(&server.transport).unwrap_or_default();
-    let any = |field: &str, found: fn(&Value) -> Option<&str>| saved[field].as_object().is_some_and(|refs| refs.values().any(|value| found(value) == Some(key)));
+    let any = |field: &str, found: fn(&Value) -> Option<&str>| {
+        saved[field]
+            .as_object()
+            .is_some_and(|refs| refs.values().any(|value| found(value) == Some(key)))
+    };
     any("envKeyRefs", Value::as_str) || any("headerKeyRefs", |value| value["key"].as_str())
 }
 pub(super) async fn keys(State(app): State<Arc<App>>) -> ResultJson {
@@ -49,12 +53,30 @@ pub(super) async fn keys(State(app): State<Arc<App>>) -> ResultJson {
         .list()
         .await
         .map_err(|e| error(StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let servers = app.connectors.load().map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not read the MCP servers."))?;
-    let rows = names.into_iter().map(|name| {
-        let mut used: Vec<&str> = scripts.iter().filter(|script| script.keys.contains(&name)).map(|script| script.name.as_str()).collect();
-        used.extend(servers.servers.values().filter(|server| names_key(server, &name)).map(|server| server.name.as_str()));
-        json!({"usedBy":used,"name":name})
-    }).collect::<Vec<_>>();
+    let servers = app.connectors.load().map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not read the MCP servers.",
+        )
+    })?;
+    let rows = names
+        .into_iter()
+        .map(|name| {
+            let mut used: Vec<&str> = scripts
+                .iter()
+                .filter(|script| script.keys.contains(&name))
+                .map(|script| script.name.as_str())
+                .collect();
+            used.extend(
+                servers
+                    .servers
+                    .values()
+                    .filter(|server| names_key(server, &name))
+                    .map(|server| server.name.as_str()),
+            );
+            json!({"usedBy":used,"name":name})
+        })
+        .collect::<Vec<_>>();
     Ok(Json(json!({"keys":rows})))
 }
 #[derive(Deserialize)]
@@ -201,7 +223,7 @@ mod tests {
                 command: "/usr/bin/true".into(),
                 keys: vec!["JIRA_TOKEN".into()],
                 builtin: false,
-            unavailable: None,
+                unavailable: None,
             }),
         )
         .await
@@ -230,10 +252,17 @@ mod tests {
     // Walk of 17 Dec: the Bitbucket server's own token read "Not used by any script", which invites removing it.
     #[test]
     fn a_key_an_mcp_server_takes_counts_as_used() {
-        let server = |value: Value| serde_json::from_value::<tiller_connectors::Server>(value).unwrap();
-        let local = server(json!({"name":"bitbucket","type":"stdio","command":"node","args":[],"envKeyRefs":{"ATLASSIAN_API_TOKEN":"BITBUCKET_API_TOKEN"}}));
-        assert!(names_key(&local, "BITBUCKET_API_TOKEN") && !names_key(&local, "ATLASSIAN_API_TOKEN"));
-        let remote = server(json!({"name":"github","type":"http","url":"https://example.test/mcp","headerKeyRefs":{"Authorization":{"key":"GITHUB_TOKEN","prefix":"Bearer "}}}));
+        let server =
+            |value: Value| serde_json::from_value::<tiller_connectors::Server>(value).unwrap();
+        let local = server(
+            json!({"name":"bitbucket","type":"stdio","command":"node","args":[],"envKeyRefs":{"ATLASSIAN_API_TOKEN":"BITBUCKET_API_TOKEN"}}),
+        );
+        assert!(
+            names_key(&local, "BITBUCKET_API_TOKEN") && !names_key(&local, "ATLASSIAN_API_TOKEN")
+        );
+        let remote = server(
+            json!({"name":"github","type":"http","url":"https://example.test/mcp","headerKeyRefs":{"Authorization":{"key":"GITHUB_TOKEN","prefix":"Bearer "}}}),
+        );
         assert!(names_key(&remote, "GITHUB_TOKEN") && !names_key(&remote, "Bearer "));
     }
 }

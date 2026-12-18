@@ -70,7 +70,11 @@ async fn locked(app: &App) -> Vec<String> {
     let mut problem = app.provider_keys.0.lock().await;
     match NamedKeys::providers(&app.runtime).saved().await {
         Ok(saved) => {
-            let locked: Vec<String> = saved.into_iter().filter(|(_, locked)| *locked).map(|(name, _)| name).collect();
+            let locked: Vec<String> = saved
+                .into_iter()
+                .filter(|(_, locked)| *locked)
+                .map(|(name, _)| name)
+                .collect();
             if !locked.is_empty() {
                 *problem = Some(UNLOCK.into());
             }
@@ -189,13 +193,25 @@ mod tests {
         let app = &runner.app;
         let ok = |id: &str| (id.to_string(), Ok("fixture-key".to_string()));
         let bad = |id: &str| (id.to_string(), Err("unreadable".to_string()));
-        assert!(hand_over(app, vec![ok("openrouter"), bad("groq")]).is_err_and(|problem| problem.contains("groq")));
+        assert!(
+            hand_over(app, vec![ok("openrouter"), bad("groq")])
+                .is_err_and(|problem| problem.contains("groq"))
+        );
         assert_eq!(app.engine.keyed_providers(), ["openrouter"]);
-        assert!(hand_over(app, vec![bad("openrouter"), bad("groq")]).is_err_and(|problem| problem.contains("openrouter")));
-        assert!(app.engine.keyed_providers().is_empty(), "every key is unreadable, yet an old one is still in use");
+        assert!(
+            hand_over(app, vec![bad("openrouter"), bad("groq")])
+                .is_err_and(|problem| problem.contains("openrouter"))
+        );
+        assert!(
+            app.engine.keyed_providers().is_empty(),
+            "every key is unreadable, yet an old one is still in use"
+        );
         hand_over(app, vec![ok("openrouter")]).unwrap();
         hand_over(app, vec![]).unwrap();
-        assert!(app.engine.keyed_providers().is_empty(), "no key is saved, yet an old one is still in use");
+        assert!(
+            app.engine.keyed_providers().is_empty(),
+            "no key is saved, yet an old one is still in use"
+        );
     }
 
     fn bundled_pi() -> PiRuntime {
@@ -394,52 +410,106 @@ mod tests {
     /// Locks the throwaway keyring of the isolated rig over its own session bus.
     fn lock_keyring() {
         let done = std::process::Command::new("gdbus")
-            .args(["call", "--session", "-d", "org.freedesktop.secrets", "-o", "/org/freedesktop/secrets",
-                "-m", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']"])
-            .output().unwrap();
+            .args([
+                "call",
+                "--session",
+                "-d",
+                "org.freedesktop.secrets",
+                "-o",
+                "/org/freedesktop/secrets",
+                "-m",
+                "org.freedesktop.Secret.Service.Lock",
+                "['/org/freedesktop/secrets/collection/login']",
+            ])
+            .output()
+            .unwrap();
         assert!(done.status.success(), "the fixture keyring was not locked");
     }
 
     async fn provider(app: &Arc<App>, id: &str) -> (Value, Value) {
         let Json(board) = list(extract::State(app.clone())).await.unwrap();
-        assert!(!board.to_string().contains("fixture-saved-key"), "the list returned a key");
-        let row = board["providers"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+        assert!(
+            !board.to_string().contains("fixture-saved-key"),
+            "the list returned a key"
+        );
+        let row = board["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone();
         (row, board["problem"].clone())
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
     async fn a_keyring_locked_while_running_is_shown_and_its_keys_stay_in_use() {
-        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
         let runtime = PathBuf::from(root).join("profile-locked-later");
         fs::create_dir_all(&runtime).unwrap();
-        NamedKeys::providers(&runtime).save("openrouter", "fixture-saved-key").await.unwrap();
-        let runner = Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
+        NamedKeys::providers(&runtime)
+            .save("openrouter", "fixture-saved-key")
+            .await
+            .unwrap();
+        let runner =
+            Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
         let (row, problem) = provider(&runner.app, "openrouter").await;
-        assert_eq!((&row["keyed"], &row["locked"], &problem), (&json!(true), &json!(false), &Value::Null), "control: unlocked");
+        assert_eq!(
+            (&row["keyed"], &row["locked"], &problem),
+            (&json!(true), &json!(false), &Value::Null),
+            "control: unlocked"
+        );
 
         lock_keyring();
         let (row, problem) = provider(&runner.app, "openrouter").await;
         assert_eq!(row["locked"], true);
-        assert!(problem.as_str().is_some_and(|text| text.contains("keyring")));
-        assert_eq!(runner.app.engine.keyed_providers(), ["openrouter"], "a key in memory stays in use");
+        assert!(
+            problem
+                .as_str()
+                .is_some_and(|text| text.contains("keyring"))
+        );
+        assert_eq!(
+            runner.app.engine.keyed_providers(),
+            ["openrouter"],
+            "a key in memory stays in use"
+        );
         let (other, _) = provider(&runner.app, "groq").await;
-        assert_eq!(other["locked"], false, "a provider without a key is not called locked");
+        assert_eq!(
+            other["locked"], false,
+            "a provider without a key is not called locked"
+        );
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated system keyring"]
     async fn a_keyring_already_locked_at_start_is_shown() {
-        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST").expect("run under the isolated keyring rig");
+        let root = env::var_os("TILLER_ISOLATED_KEYRING_TEST")
+            .expect("run under the isolated keyring rig");
         let runtime = PathBuf::from(root).join("profile-locked-first");
         fs::create_dir_all(&runtime).unwrap();
-        NamedKeys::providers(&runtime).save("openrouter", "fixture-saved-key").await.unwrap();
+        NamedKeys::providers(&runtime)
+            .save("openrouter", "fixture-saved-key")
+            .await
+            .unwrap();
         lock_keyring();
-        let runner = Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
+        let runner =
+            Runner::open_with_pi(&runtime, "tiller://app".into(), Some(bundled_pi())).unwrap();
         runner.start_queued().await;
         let (row, problem) = provider(&runner.app, "openrouter").await;
-        assert_eq!(row["locked"], true, "Settings must say which provider has a key it cannot read");
-        assert!(problem.as_str().is_some_and(|text| text.contains("keyring")));
-        assert!(runner.app.engine.keyed_providers().is_empty(), "no key was readable, so none may be in use");
+        assert_eq!(
+            row["locked"], true,
+            "Settings must say which provider has a key it cannot read"
+        );
+        assert!(
+            problem
+                .as_str()
+                .is_some_and(|text| text.contains("keyring"))
+        );
+        assert!(
+            runner.app.engine.keyed_providers().is_empty(),
+            "no key was readable, so none may be in use"
+        );
     }
 }

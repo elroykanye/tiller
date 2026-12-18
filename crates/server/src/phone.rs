@@ -743,21 +743,41 @@ mod tests {
         chat.title = "Deploy with 0123456789abcdef0123456789abcdefFixture today".into();
         app.data.lock().await.chats.push(chat);
         let worker = tokio::spawn(std::future::pending::<()>()).abort_handle();
-        *app.remote.lock().await = Some(Remote { addr: "100.64.0.1:88".into(), login_url: None, status: "ready".into(), run_id: None,
-            failure: None, code: None, expires: 0, key: Some("fixture-key".into()), worker });
+        *app.remote.lock().await = Some(Remote {
+            addr: "100.64.0.1:88".into(),
+            login_url: None,
+            status: "ready".into(),
+            run_id: None,
+            failure: None,
+            code: None,
+            expires: 0,
+            key: Some("fixture-key".into()),
+            worker,
+        });
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "100.64.0.1:88".parse().unwrap());
         headers.insert(header::ORIGIN, "http://100.64.0.1:88".parse().unwrap());
         headers.insert("x-tiller-phone", "fixture-key".parse().unwrap());
         let weak = || Arc::downgrade(&app);
         let Json(list) = chats(State(weak()), headers.clone()).await.unwrap();
-        let Json(one) = transcript(State(weak()), Path(session.id.clone()), headers.clone()).await.unwrap();
+        let Json(one) = transcript(State(weak()), Path(session.id.clone()), headers.clone())
+            .await
+            .unwrap();
         let Json(all) = sessions(State(weak()), headers).await.unwrap();
-        for (shown, title) in [(&list, &list["chats"][0]["title"]), (&one, &one["title"]), (&all, &all["sessions"][0]["title"])] {
+        for (shown, title) in [
+            (&list, &list["chats"][0]["title"]),
+            (&one, &one["title"]),
+            (&all, &all["sessions"][0]["title"]),
+        ] {
             assert_eq!(title, "Deploy with [hidden] today", "{shown}");
             assert!(!shown.to_string().contains("0123456789abcdef"), "{shown}");
         }
-        assert!(app.data.lock().await.chats[0].title.contains("0123456789abcdef"), "the stored title is left as it is");
+        assert!(
+            app.data.lock().await.chats[0]
+                .title
+                .contains("0123456789abcdef"),
+            "the stored title is left as it is"
+        );
     }
     #[tokio::test]
     async fn embedded_phone_transport_uses_private_socket_and_stops_cleanly() {

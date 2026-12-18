@@ -105,16 +105,32 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
             hash.update(target.as_os_str().as_bytes());
             match fs::metadata(&path) {
                 Ok(seen) => hash.update(
-                    format!("\0{}\0{}.{}\0{}.{}\0", seen.len(), seen.mtime(), seen.mtime_nsec(), seen.ctime(), seen.ctime_nsec())
-                        .as_bytes(),
+                    format!(
+                        "\0{}\0{}.{}\0{}.{}\0",
+                        seen.len(),
+                        seen.mtime(),
+                        seen.mtime_nsec(),
+                        seen.ctime(),
+                        seen.ctime_nsec()
+                    )
+                    .as_bytes(),
                 ),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => hash.update(b"\0missing\0"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    hash.update(b"\0missing\0")
+                }
                 Err(_) => return Ok(None),
             }
         } else if meta.is_file() {
             hash.update(
-                format!("\0{}\0{}.{}\0{}.{}\0", meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
-                    .as_bytes(),
+                format!(
+                    "\0{}\0{}.{}\0{}.{}\0",
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec()
+                )
+                .as_bytes(),
             );
             if meta.len() <= HASH_FILE_LIMIT && meta.len() <= budget {
                 budget -= meta.len();
@@ -137,11 +153,18 @@ mod tests {
     use std::process::Command;
 
     fn git(root: &Path, args: &[&str]) {
-        let ok = Command::new("git").args(args).current_dir(root)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.test")
-            .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.test")
-            .status().unwrap().success();
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.test")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.test")
+            .status()
+            .unwrap()
+            .success();
         assert!(ok, "git {args:?}");
     }
 
@@ -150,7 +173,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "one").unwrap();
         let before = digest(dir.path());
-        assert!(!changed(&before, &digest(dir.path())), "reading changes nothing");
+        assert!(
+            !changed(&before, &digest(dir.path())),
+            "reading changes nothing"
+        );
         // What `echo two > b.txt` does: no edit or write event, but a new file.
         fs::write(dir.path().join("b.txt"), "two").unwrap();
         assert!(changed(&before, &digest(dir.path())));
@@ -183,7 +209,12 @@ mod tests {
         let mtime = fs::metadata(&file).unwrap().modified().unwrap();
         let before = digest(dir.path());
         fs::write(&file, "level = 2\n").unwrap();
-        fs::File::options().write(true).open(&file).unwrap().set_modified(mtime).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), mtime);
         assert!(changed(&before, &digest(dir.path())));
     }
@@ -205,7 +236,8 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("big.txt"), "outside").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("big.txt"), dir.path().join("out.txt")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("big.txt"), dir.path().join("out.txt"))
+            .unwrap();
         fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
         fs::create_dir_all(dir.path().join("target/debug")).unwrap();
         // A change inside a tool folder is not a project change, and the walk never enters a linked folder.
@@ -226,7 +258,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("shared.env"), "A=1\n").unwrap();
-        std::os::unix::fs::symlink(outside.path().join("shared.env"), dir.path().join("shared.env")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("shared.env"),
+            dir.path().join("shared.env"),
+        )
+        .unwrap();
         let before = digest(dir.path());
         assert!(!changed(&before, &digest(dir.path())));
         fs::write(outside.path().join("shared.env"), "A=2\n").unwrap();
@@ -237,9 +273,16 @@ mod tests {
     fn a_link_whose_target_goes_missing_or_appears_is_a_change() {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path().join("later.txt"), dir.path().join("later.txt")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("later.txt"),
+            dir.path().join("later.txt"),
+        )
+        .unwrap();
         let dangling = digest(dir.path());
-        assert!(dangling.is_some(), "a missing target is measured, not an error");
+        assert!(
+            dangling.is_some(),
+            "a missing target is measured, not an error"
+        );
         fs::write(outside.path().join("later.txt"), "x").unwrap();
         assert!(changed(&dangling, &digest(dir.path())));
     }
@@ -276,9 +319,16 @@ mod tests {
         let granted = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         fs::write(granted.path().join("app.py"), "x = 1\n").unwrap();
-        let roots = vec![primary.path().to_path_buf(), granted.path().to_path_buf(), second.path().to_path_buf()];
+        let roots = vec![
+            primary.path().to_path_buf(),
+            granted.path().to_path_buf(),
+            second.path().to_path_buf(),
+        ];
         let before = digest_roots(&roots);
-        assert!(!changed(&before, &digest_roots(&roots)), "an unchanged turn stays unchanged");
+        assert!(
+            !changed(&before, &digest_roots(&roots)),
+            "an unchanged turn stays unchanged"
+        );
         // Edit, add, rename and delete in the granted folders.
         fs::write(granted.path().join("app.py"), "x = 2\n").unwrap();
         let edited = digest_roots(&roots);
@@ -286,7 +336,11 @@ mod tests {
         fs::write(second.path().join("new.txt"), "n").unwrap();
         let added = digest_roots(&roots);
         assert!(changed(&edited, &added));
-        fs::rename(second.path().join("new.txt"), second.path().join("moved.txt")).unwrap();
+        fs::rename(
+            second.path().join("new.txt"),
+            second.path().join("moved.txt"),
+        )
+        .unwrap();
         let renamed = digest_roots(&roots);
         assert!(changed(&added, &renamed));
         fs::remove_file(second.path().join("moved.txt")).unwrap();
@@ -301,7 +355,10 @@ mod tests {
         let both = vec![primary.path().to_path_buf(), granted.path().to_path_buf()];
         assert!(changed(&digest_roots(&only), &digest_roots(&both)));
         assert!(changed(&digest_roots(&both), &digest_roots(&only)));
-        assert!(!changed(&digest_roots(&only), &digest_roots(&only)), "a primary-only turn with no change stays unchanged");
+        assert!(
+            !changed(&digest_roots(&only), &digest_roots(&only)),
+            "a primary-only turn with no change stays unchanged"
+        );
     }
 
     #[test]
@@ -311,15 +368,24 @@ mod tests {
         let before = (digest_roots(&roots), 7);
         // Mid-turn: a folder is granted (count 8), written to, and revoked (count 9). It is in neither snapshot.
         let after = (digest_roots(&roots), 9);
-        assert_eq!(before.0, after.0, "the folder sets and contents look the same at both ends");
+        assert_eq!(
+            before.0, after.0,
+            "the folder sets and contents look the same at both ends"
+        );
         assert!(turn_changed(&before, &after));
-        assert!(!turn_changed(&before, &(digest_roots(&roots), 7)), "no grant change and no edit stays unchanged");
+        assert!(
+            !turn_changed(&before, &(digest_roots(&roots), 7)),
+            "no grant change and no edit stays unchanged"
+        );
     }
 
     #[test]
     fn a_granted_folder_that_cannot_be_measured_fails_closed() {
         let primary = tempfile::tempdir().unwrap();
-        let roots = vec![primary.path().to_path_buf(), "/nonexistent/tiller-granted".into()];
+        let roots = vec![
+            primary.path().to_path_buf(),
+            "/nonexistent/tiller-granted".into(),
+        ];
         assert!(digest_roots(&roots).is_none());
     }
 

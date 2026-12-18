@@ -1531,6 +1531,9 @@ mod shown_title_tests {
         app.data.lock().await.chats.push(chat);
         let Json(board) = overview(State(app.clone())).await.unwrap();
         assert!(!board.to_string().contains("0123456789abcdef"), "{board}");
-        assert!(board.to_string().contains("Deploy with [hidden] today"), "{board}");
+        assert!(
+            board.to_string().contains("Deploy with [hidden] today"),
+            "{board}"
+        );
     }
 }

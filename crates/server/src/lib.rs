@@ -1975,7 +1975,10 @@ async fn message_action(
                 id: id.clone(),
                 title: format!(
                     "Branch · {}",
-                    chat_titles::shown(&source.title).chars().take(88).collect::<String>()
+                    chat_titles::shown(&source.title)
+                        .chars()
+                        .take(88)
+                        .collect::<String>()
                 ),
                 model: message.speaker.clone(),
                 busy: false,
@@ -8185,8 +8188,7 @@ impl Runner {
         let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
         let mut shown = serde_json::to_value(&data)?;
         chat_titles::shown_view(&mut shown);
-        let workspace_sync = workspace_sync::WorkspaceSync::new(shown)
-            .with_ledger(runtime.clone());
+        let workspace_sync = workspace_sync::WorkspaceSync::new(shown).with_ledger(runtime.clone());
         let pdf_references = pdf_reference::Cache::open(&runtime);
         let image_references = image_reference::Library::open(&runtime)?;
         let operations = SyncMutex::new(operations::Policy::load(&runtime)?);

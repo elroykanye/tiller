@@ -4,15 +4,36 @@ use tiller_channel::conceal;
 #[test]
 fn secrets_are_hidden_and_their_labels_stay() {
     for (text, shown) in [
-        ("use sk-fixture-made-up-0123456789, please", "use [hidden], please"),
-        ("ghp_SyntheticFixtureOnly12 and xoxb-12-fixture", "[hidden] and [hidden]"),
-        ("Authorization: Bearer abcdefghijklmnopqrstuvwx", "Authorization: Bearer [hidden]"),
-        ("api_key=\"abcdefghijkl\" in the file", "api_key=\"[hidden]\" in the file"),
+        (
+            "use sk-fixture-made-up-0123456789, please",
+            "use [hidden], please",
+        ),
+        (
+            "ghp_SyntheticFixtureOnly12 and xoxb-12-fixture",
+            "[hidden] and [hidden]",
+        ),
+        (
+            "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+            "Authorization: Bearer [hidden]",
+        ),
+        (
+            "api_key=\"abcdefghijkl\" in the file",
+            "api_key=\"[hidden]\" in the file",
+        ),
         ("my password is hunter2!", "my password is [hidden]"),
-        ("https://ada:s3cret-word@example.com/a", "https://ada:[hidden]"),
-        ("key 0123456789abcdef0123456789abcdef.Fixture works", "key [hidden] works"),
+        (
+            "https://ada:s3cret-word@example.com/a",
+            "https://ada:[hidden]",
+        ),
+        (
+            "key 0123456789abcdef0123456789abcdef.Fixture works",
+            "key [hidden] works",
+        ),
         ("ATATT3xFixtureMadeUp-_=12AB then", "[hidden] then"),
-        ("look:\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nthanks", "look:\n[hidden]\nthanks"),
+        (
+            "look:\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nthanks",
+            "look:\n[hidden]\nthanks",
+        ),
         ("cut -----BEGIN PRIVATE KEY-----\nabc", "cut [hidden]"),
     ] {
         assert_eq!(conceal(text).0, shown);
@@ -45,10 +66,22 @@ fn a_percent_encoded_secret_is_hidden_like_a_plain_one() {
     for (text, shown) in [
         (format!("use {once}, please"), "use [hidden], please"),
         (format!("use {twice}, please"), "use [hidden], please"),
-        ("use sk%2Dfixture%2Dmade%2Dup%2D0123456789 ü".into(), "use [hidden] ü"),
-        (format!("{} then", escaped("password: hunter2!")), "%70%61%73%73%77%6f%72%64%3a%20[hidden] then"),
-        ("https://example.com/?next=a%26api_key%3Dabcdefghijkl".into(), "https://example.com/?next=a%26api_key%3D[hidden]"),
-        (format!("ü {} é", escaped("0123456789abcdef0123456789abcdef")), "ü [hidden] é"),
+        (
+            "use sk%2Dfixture%2Dmade%2Dup%2D0123456789 ü".into(),
+            "use [hidden] ü",
+        ),
+        (
+            format!("{} then", escaped("password: hunter2!")),
+            "%70%61%73%73%77%6f%72%64%3a%20[hidden] then",
+        ),
+        (
+            "https://example.com/?next=a%26api_key%3Dabcdefghijkl".into(),
+            "https://example.com/?next=a%26api_key%3D[hidden]",
+        ),
+        (
+            format!("ü {} é", escaped("0123456789abcdef0123456789abcdef")),
+            "ü [hidden] é",
+        ),
     ] {
         assert_eq!(conceal(&text).0, shown, "{text}");
     }
