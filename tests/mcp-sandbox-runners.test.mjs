@@ -217,3 +217,16 @@ test('the launcher is not started from a file another program could swap', () =>
   assert.ok(!config.args.some(arg => /mcp-launch/.test(arg)));
   assert.equal(run(config).stdout, 'public\n');
 }));
+
+// Reviewer, 18 Dec (06:31Z): 200 short arguments made one launch spec too long for a single argument (E2BIG).
+// Long names make the old single spec far larger than the kernel's 128 KiB limit for one argument.
+test('a command naming 320 long-named files still starts, each file there', () => scene(async (base, root) => {
+  const paths = [];
+  for (let n = 0; n < 320; n += 1) {
+    const path = join(base, `part-${String(n).padStart(3, '0')}-${'x'.repeat(220)}.txt`);
+    await writeFile(path, `${n}\n`); paths.push(path);
+  }
+  const result = run(sandboxStdio('fixture', {command:'/bin/cat', args:paths}, root));
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.stdout, paths.map((_, n) => `${n}\n`).join(''), result.stderr);
+}));

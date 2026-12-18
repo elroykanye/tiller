@@ -58,8 +58,16 @@ function launch() {
     process.stderr.write("Tiller: a file named in this server's command changed after it was checked. Add the server again.\n");
     process.exit(126);
   };
-  let spec;
-  try { spec = JSON.parse(process.argv[1]); } catch { refuse(); }
+  // The plan arrives as separate short arguments (count, then copy, hash, mode, target per file, then bwrap's own), never
+  // one long string: one argument is capped at 128 KiB, so 200 files overflowed it (Reviewer, 18 Dec).
+  const plan = process.argv.slice(1);
+  const count = Number(plan[0]);
+  if (!Number.isInteger(count) || count < 1 || plan.length < 1 + count * 4) refuse();
+  const spec = { files: [], args: plan.slice(1 + count * 4) };
+  for (let n = 0; n < count; n += 1) {
+    const [copy, sha, mode, target] = plan.slice(1 + n * 4, 5 + n * 4);
+    spec.files.push({ copy, sha, mode: parseInt(mode, 8), target });
+  }
   const contents = spec.files.map(({ copy, sha }) => {
     let folder, fd;
     try { folder = lstatSync(dirname(copy)); } catch { refuse(); }
@@ -248,5 +256,6 @@ export function sandboxStdio(name, config, root, mounts = []) {
     "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...passed,
   );
   if (!staged.length) return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
-  return { ...config, command: process.execPath, args: ["-e", `(${launch.toString()})()`, JSON.stringify({ files: staged, args })], cwd: "/" };
+  return { ...config, command: process.execPath, args: ["-e", `(${launch.toString()})()`, "--", String(staged.length),
+    ...staged.flatMap(({ copy, sha, mode, target }) => [copy, sha, mode.toString(8), target]), ...args], cwd: "/" };
 }
