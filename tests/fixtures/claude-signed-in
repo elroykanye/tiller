@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$*" = 'auth status --json' ] || exit 42
+printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai"}'

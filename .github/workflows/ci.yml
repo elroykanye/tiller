@@ -34,7 +34,21 @@ jobs:
         run: |
           cargo fmt --all --check
           npm run check --prefix web
+      # Pi's tool sandbox gives each command its own network namespace. Ubuntu 24.04 runners refuse that to
+      # unprivileged users, so every shell call in the team tests failed with "Failed RTM_NEWADDR".
+      - name: Let the tool sandbox create namespaces
+        run: |
+          probe() {
+            /usr/bin/bwrap --unshare-all --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 -- /usr/bin/true
+          }
+          if ! probe; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            probe
+          fi
       - name: Run Rust and tool guard tests
+        # The runner has no Claude Code; this stand-in answers only "auth status" as a signed-in account.
+        env:
+          WORKBENCH_CLAUDE: ${{ github.workspace }}/tests/fixtures/claude-signed-in
         run: |
           cargo test --locked --workspace
           node --test tests/*.test.mjs
