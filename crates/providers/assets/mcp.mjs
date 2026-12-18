@@ -1,7 +1,7 @@
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
 export async function piMcp() {
@@ -44,6 +44,7 @@ export async function piMcp() {
 }
 
 
+const launcher = fileURLToPath(new URL("./mcp-launch.mjs", import.meta.url));
 const systemPaths = ["/usr", "/bin", "/lib", "/lib64"];
 const systemFiles = [
   "/etc/ssl", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
@@ -80,6 +81,16 @@ function commandFiles(exe) {
     try { return [exe, realpathSync(join(dirname(exe), "uv"))]; } catch { /* uvx reports a missing uv itself. */ }
   }
   return [exe];
+}
+
+// A folder only this user can write: made 0700, never a link, never another user's. Staged copies live here, so nobody
+// else can swap one between staging and the start (Reviewer, 18 Dec).
+function privateDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const found = lstatSync(path);
+  if (found.isSymbolicLink() || !found.isDirectory() || found.uid !== process.getuid()) return false;
+  if (found.mode & 0o077) chmodSync(path, 0o700);
+  return (lstatSync(path).mode & 0o077) === 0;
 }
 
 // Keep local connector code outside the agent's approval and credential directories.
@@ -129,6 +140,7 @@ export function sandboxStdio(name, config, root, mounts = []) {
   // its folder (on-screen check, 18 Dec). Tiller opens the file itself and copies what it opened, so a later swap of the
   // path cannot change what the sandbox gets; links and files with a second name are refused, because the name checked
   // would not be the only way in (Reviewer, 18 Dec). Only regular files of this user, in the home folder or /tmp.
+  const staged = [];
   const passed = (config.args ?? []).map((arg, index) => {
     if (typeof arg !== "string" || !(arg.startsWith("/") || arg.startsWith("~/"))) return arg;
     const target = resolve(expandHome(arg));
@@ -143,13 +155,21 @@ export function sandboxStdio(name, config, root, mounts = []) {
     if (link.isDirectory()) return target;
     let real;
     try { real = realpathSync(target); } catch { throw fault("refused"); }
-    if (real === target && systemPaths.some(directory => inside(target, directory))) return target;
+    // A system program or file, also through a link: the root-owned file itself is bound at the typed path, so the link
+    // is never read again and swapping it changes nothing (Reviewer, 18 Dec).
+    if (systemPaths.some(directory => inside(real, directory))) {
+      let system;
+      try { system = statSync(real); } catch { throw fault("refused"); }
+      if (!system.isFile()) throw fault("refused");
+      if (real !== target) args.push("--ro-bind", real, target);
+      return target;
+    }
     const home = realpathSync(homedir());
     if (link.isSymbolicLink() || !link.isFile() || real !== target || !(inside(target, home) || inside(target, "/tmp"))
         || blocked.some(directory => inside(target, directory) || inside(directory, target))) throw fault("refused");
     let fd;
     try { fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw fault("refused"); }
-    let copy;
+    let copy, sha, mode;
     try {
       const opened = fstatSync(fd);
       let at;
@@ -158,12 +178,17 @@ export function sandboxStdio(name, config, root, mounts = []) {
           || opened.ino !== link.ino || opened.dev !== link.dev || at !== target) throw fault("refused");
       const bytes = readFileSync(fd);
       const files = join(root, "stdio-files", name);
-      mkdirSync(files, { recursive: true, mode: 0o700 });
-      copy = join(files, `${createHash("sha256").update(bytes).digest("hex")}-${opened.mode & 0o555}`);
-      writeFileSync(`${copy}.${process.pid}`, bytes, { mode: (opened.mode & 0o555) | 0o400 });
-      renameSync(`${copy}.${process.pid}`, copy);
+      if (!privateDir(root) || !privateDir(dirname(files)) || !privateDir(files)) throw fault("refused");
+      sha = createHash("sha256").update(bytes).digest("hex");
+      mode = (opened.mode & 0o555) | 0o400;
+      copy = join(files, `${sha}-${mode.toString(8)}`);
+      const temporary = `${copy}.${process.pid}.${randomBytes(8).toString("hex")}`;
+      writeFileSync(temporary, bytes, { mode, flag: "wx" });
+      renameSync(temporary, copy);
     } finally { closeSync(fd); }
-    args.push("--ro-bind", copy, target);
+    // The launcher opens the copy again at the start, without following links, checks its bytes against this hash and
+    // hands those bytes to bwrap through a pipe: a name swapped after staging is never what the server reads.
+    staged.push({ copy, sha, mode, target });
     return target;
   });
   args.push(
@@ -172,5 +197,6 @@ export function sandboxStdio(name, config, root, mounts = []) {
     "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
     "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...passed,
   );
-  return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
+  if (!staged.length) return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
+  return { ...config, command: process.execPath, args: [launcher, JSON.stringify({ files: staged, args })], cwd: "/" };
 }

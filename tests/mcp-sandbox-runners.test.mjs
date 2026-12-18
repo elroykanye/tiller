@@ -2,7 +2,7 @@
 // and uv from its installer both sit in the home folder, which the sandbox hides, so every such server failed (walk, 17 Dec).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -117,8 +117,7 @@ test('a link, a hard link, a folder link and a file outside home and /tmp are re
   await symlink(secret, join(base, 'soft.txt'));
   await link(secret, join(base, 'hard.txt'));
   await symlink(join(base, 'profile'), join(base, 'via'));
-  await symlink('/usr/bin/dash', join(base, 'dash'));
-  for (const path of ['soft.txt', 'hard.txt', join('via', 'secret.txt'), 'dash']) {
+  for (const path of ['soft.txt', 'hard.txt', join('via', 'secret.txt')]) {
     assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:['-n', join(base, path)]}, root), fault('refused', 2), path);
   }
   assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:[secret]}, root), fault('refused', 1));
@@ -146,4 +145,51 @@ test('a ~/ file is given to the program as the full path it was copied to', () =
     await writeFile(join(base, 'server.sh'), 'echo from home\n');
     assert.equal(run(sandboxStdio('fixture', {command:'/bin/sh', args:['~/server.sh']}, root)).stdout, 'from home\n');
   } finally { process.env.HOME = home; }
+}));
+
+// Interim Reviewer findings, 18 Dec: the staged copy's name was swapped for a link between preparing and starting, and a
+// permitted link to a system program failed because a system source was never bound at the typed path.
+const staged = async root => {
+  const dir = join(root, 'stdio-files', 'fixture');
+  return (await readdir(dir)).filter(name => !name.includes('.')).map(name => join(dir, name));
+};
+
+test('a staged copy swapped for a link before the start is refused, and the private file is never read', () => scene(async (base, root) => {
+  await writeFile(join(base, 'profile', 'secret.txt'), 'SYNTHETIC_PRIVATE\n');
+  const shown = join(base, 'shown.txt'); await writeFile(shown, 'public\n');
+  const config = sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root);
+  const [copy] = await staged(root);
+  await rm(copy); await symlink(join(base, 'profile', 'secret.txt'), copy);
+  const result = run(config);
+  assert.doesNotMatch(result.stdout + result.stderr, /SYNTHETIC_PRIVATE/);
+  assert.notEqual(result.status, 0);
+}));
+
+test('a staged copy replaced by other content before the start is refused', () => scene(async (base, root) => {
+  const shown = join(base, 'shown.txt'); await writeFile(shown, 'public\n');
+  const config = sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root);
+  const [copy] = await staged(root);
+  await rm(copy); await writeFile(copy, 'SYNTHETIC_OTHER\n', {mode:0o400});
+  const result = run(config);
+  assert.doesNotMatch(result.stdout, /SYNTHETIC_OTHER/);
+  assert.notEqual(result.status, 0);
+}));
+
+test('the staged copies sit in a folder only this user can write, and a linked folder is refused', () => scene(async (base, root) => {
+  await mkdir(join(root, 'stdio-files'), {recursive:true, mode:0o777}); await chmod(join(root, 'stdio-files'), 0o777);
+  const shown = join(base, 'shown.txt'); await writeFile(shown, 'public\n');
+  sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root);
+  for (const dir of [join(root, 'stdio-files'), join(root, 'stdio-files', 'fixture')]) {
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, dir);
+  }
+  await rm(join(root, 'stdio-files'), {recursive:true});
+  await mkdir(join(base, 'elsewhere'));
+  await symlink(join(base, 'elsewhere'), join(root, 'stdio-files'));
+  assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root), fault('refused', 1));
+}));
+
+test('a link to a system program is given as that program at the typed path', () => scene(async (base, root) => {
+  await symlink('/usr/bin/dash', join(base, 'dash'));
+  const result = run(sandboxStdio('fixture', {command:'/bin/sh', args:['-c', '[ -f "$1" ] && [ -x "$1" ] && echo there', 'sh', join(base, 'dash')]}, root));
+  assert.equal(result.stdout, 'there\n', result.stderr);
 }));

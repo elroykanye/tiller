@@ -639,6 +639,7 @@ impl Engine {
             ("redact-text.mjs", include_str!("../assets/redact-text.mjs")),
             ("lifecycle.mjs", include_str!("../assets/lifecycle.mjs")),
             ("mcp.mjs", include_str!("../assets/mcp.mjs")),
+            ("mcp-launch.mjs", include_str!("../assets/mcp-launch.mjs")),
             ("mcp-secrets.mjs", include_str!("../assets/mcp-secrets.mjs")),
             ("mcp-approval.mjs", include_str!("../assets/mcp-approval.mjs")),
             ("mcp-discovery.mjs", include_str!("../assets/mcp-discovery.mjs")),
