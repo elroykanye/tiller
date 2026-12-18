@@ -2,16 +2,21 @@
 
 ## Repository layout
 
-| Component | Responsibility | Dependencies within this repo |
+| Crate | Responsibility | Depends on (within this repo) |
 | --- | --- | --- |
-| `tiller-core` | Chat, project, and run records, task intake, local JSON state | None |
-| `tiller-providers` | Pi processes, provider sign-in, scoped file tools, and response events | None |
-| `tiller-integrations` | Read-only service clients, browser OAuth, and Linux keyring storage | None |
-| `tiller-connectors` | MCP server catalog, per-project tool grants, and one-time approval records | None |
+| `tiller-core` | Chat, project and run records, task intake, local JSON state | None |
+| `tiller-native-sessions` | Reading and controlling Pi's own sessions | None |
+| `tiller-providers` | Pi processes, provider sign-in and keys, scoped file tools, MCP sandboxing and response events | Native sessions |
+| `tiller-teams` | Team commands, revisions and events (the teams contract) | None |
+| `tiller-channel` | Local dated agent mailboxes compatible with the say/hear line protocol | None |
+| `tiller-integrations` | Service clients, browser OAuth, Linux keyring storage and the update check | Channel |
+| `tiller-connectors` | MCP server catalog, per-project tool grants and one-time approval records | Channel |
 | `tiller-terminal` | Pseudoterminal sessions and retained shell output | None |
-| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, run lifecycle, and verification | Core, providers, integrations, connectors, and terminal |
-| `tiller-desktop` | Linux desktop executable with the compiled UI and local runner | Server |
-| `web/` | Next.js and TypeScript frontend source | Runner API |
+| `tiller-scheduler` | Durable local-time schedules for sessions | None |
+| `tiller-background-tasks` | Permission-gated background commands with streamed output | None |
+| `tiller-server` | In-process router and optional HTTP server, isolated Git checkouts, runs, teams and verification | All of the above |
+| `tiller-desktop` | Linux desktop executable with the compiled UI and local runner | Server, providers, connectors, channel, native sessions |
+| `web/` | Next.js, React and Mantine frontend source, exported and embedded in the desktop binary | Runner API |
 
 Use the libraries directly or build a UI against the Rust server. The server runs independently of the web UI.
 
@@ -19,7 +24,7 @@ To reuse the MCP catalog and approval store in your own Rust backend, add this d
 
 ```toml
 [dependencies]
-tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.1.0" }
+tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.2.0" }
 ```
 
 ## Local setup
@@ -53,7 +58,7 @@ A Manager assigning an existing same-folder lane can include `sandbox_checks` wh
 
 After an assigned lane settles, its result can carry the assignment receipt back to the Manager. `review_assignment` sends the original request and worker report to an existing reviewer in the same project. The review request carries no new file or command permissions. `return_assignment` accepts a worker result or its bound review and sends correction feedback to the original worker under the original task ID, root, scope, and expiry. The Manager can return each worker result once. A retry with the same feedback reuses the delivery. Returned work checks the original grant again before authorizing edits or local checks. A turn that ends in an error, is stopped, or records a permission denial does not create a correction grant.
 
-For routine use, open **Connections**. ChatGPT uses Pi’s OAuth flow. Claude uses Claude Code’s subscription sign-in via the pinned `claude-code-pi` extension. The runner passes an environment allowlist to providers that excludes API keys and billing overrides.
+For routine use, open **Settings → Accounts**. ChatGPT uses Pi’s OAuth flow. Claude uses Claude Code’s subscription sign-in via the pinned `claude-code-pi` extension. The runner passes an environment allowlist to providers that excludes API keys and billing overrides.
 
 | Setting | Purpose |
 | --- | --- |
@@ -78,7 +83,7 @@ The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node
 
 `proxy-agent-negotiate@1.1.0` is in the bundled Pi archive through the HTTP and HTTPS proxy agents. Its npm attestation gives the exact source commit, and the manifest declares MIT. Neither the published archive nor that release's package or repository root has the full notice. Upgrading to Pi AI 1.7.0 still resolves the same proxy agents. The HTTPS proxy agent's 9.1.0 release also fixes a socket race, so dropping to 9.0.0 would lose that fix. [Upstream notice request](https://github.com/TooTallNate/proxy-agents/issues/479) · [HTTPS proxy agent changelog](https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/https-proxy-agent/CHANGELOG.md)
 
-The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.1.0` must match the binary's stable version. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
+The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.2.0` must match the workspace version in `Cargo.toml`. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
 
 ## OAuth setup for distributors
 
@@ -93,3 +98,20 @@ Register these applications once for a Tiller distribution. Tiller keeps browser
 | Gmail and Calendar | `TILLER_GOOGLE_CLIENT_ID` and, if required, `TILLER_GOOGLE_CLIENT_SECRET` from a Google Desktop OAuth client. Enable each corresponding API and configure consent. | Loopback IPv4 on a dynamically selected port |
 | Linear | `TILLER_LINEAR_CLIENT_ID` with the authorization-code grant and read access. | `http://localhost:48173/oauth/callback` |
 | GitHub App | `TILLER_GITHUB_CLIENT_ID` and `TILLER_GITHUB_CLIENT_SECRET`. Install a GitHub App with read-only permissions for the relevant repositories. | `http://localhost:48174/oauth/callback` |
+
+## Tests
+
+| Command | What it covers |
+| --- | --- |
+| `npm run check --prefix web` | TypeScript for the interface |
+| `npm test --prefix web` | The Vitest suite for the interface (about 1,070 tests; CI does not run it yet) |
+| `cargo test --locked --workspace` | Every Rust crate |
+| `node --test tests/*.test.mjs` | Guard, sandbox and provider-key tests, including real Bubblewrap runs |
+| `scripts/check-native-smoke` | The real desktop window under Xvfb (CI runs `cargo test -p tiller-desktop --test native-smoke`) |
+| `scripts/check-native-tour` | A walk through every screen against the design, with frames and a report |
+
+Native checks refuse display `:0` and run on a private X display, so they never touch your own screen.
+
+## Release a version
+
+See [Cut a release](HANDOVER.md#cut-a-release) in the maintainer handover.

@@ -14,3 +14,13 @@ Two known limits remain:
 
 - **Extensions run inside Pi.** An extension can read any key Pi holds, so install only extensions you trust.
 - **Other programs running as you.** Tiller does not protect against a program under your own user account reading Pi's memory, for example through `ptrace` or `/proc/<pid>/mem`. Whether that is possible depends on your system's settings, and Tiller's tests do not cover it.
+
+## Local MCP servers
+
+Local MCP servers run under Bubblewrap. A server sees read-only system folders, a private writable folder of its own, a fresh `/tmp` and the network. Tiller's data folder, Pi's and Claude's credential folders, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, the keyrings folder, `~/.netrc`, `~/.npmrc` and `~/.gitconfig` are hidden from it, and so is the rest of your home folder. A server's own variables can carry secrets from the keyring. Every tool call asks for your approval with its exact arguments unless you allowed that tool for the project.
+
+A local server is still a program you chose to run with network access, so add only servers you trust.
+
+## Supported versions
+
+Security fixes go into the latest release. Upgrade to it before reporting, and say which version you tested.
