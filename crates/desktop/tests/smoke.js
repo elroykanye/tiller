@@ -104,10 +104,18 @@ async function realInput() {
   const catalog = await (await fetch('/api/settings/pi/models')).json();
   const expected = [['openai-codex', catalog.gpt], ['claude-code-cli', catalog.claude]].filter(([, ids]) => ids && ids.length)
     .map(([p, ids]) => [p, [`Pi default (${p})`, ...ids.map(id => catalog.available?.find(r => r.provider === p && r.id === id)?.name?.trim() || id)]]);
-  const picker = await waitFor(() => main.querySelector('select[aria-label="Model"]'), 'The chats home shows no model picker though Pi lists models');
-  const shown = [...picker.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
-  if (JSON.stringify(shown) !== JSON.stringify(expected)) throw Error(`The model picker differs from Pi's list: ${JSON.stringify(shown)} vs ${JSON.stringify(expected)}`);
-  trace(`The model picker lists Pi's models: ${JSON.stringify(shown)}`);
+  if (expected.length) {
+    const picker = await waitFor(() => main.querySelector('select[aria-label="Model"]'), 'The chats home shows no model picker though Pi lists models');
+    const shown = [...picker.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
+    if (JSON.stringify(shown) !== JSON.stringify(expected)) throw Error(`The model picker differs from Pi's list: ${JSON.stringify(shown)} vs ${JSON.stringify(expected)}`);
+    trace(`The model picker lists Pi's models: ${JSON.stringify(shown)}`);
+  } else {
+    // A machine with no sign-in (CI): Pi lists no models, so the home must not offer a picker with nothing in it.
+    await new Promise((done) => setTimeout(done, 1000));
+    const picker = main.querySelector('select[aria-label="Model"]');
+    if (picker && picker.querySelectorAll('option').length) throw Error('The model picker offers models Pi does not list');
+    trace('Pi lists no models here, and the home offers none');
+  }
   let dialog;
   // The bell, at its centre and at its left edge; then its neighbour, the theme toggle.
   const bell = () => document.querySelector('button[aria-label$="need you"]');
