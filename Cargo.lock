@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-background-tasks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-channel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "regex",
@@ -3053,7 +3053,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-connectors"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "flate2",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-integrations"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-native-sessions"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-scheduler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-teams"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3203,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "tiller-terminal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "portable-pty",
