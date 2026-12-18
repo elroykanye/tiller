@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tiller: a Linux desktop for AI coding agents</title>
+  <meta name="description" content="Tiller runs Pi on your Linux desktop. Chat with any model, work on your Git projects, and run a team of agents while you keep every decision that matters.">
+  <link rel="icon" href="tiller.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./"><img src="tiller.svg" alt="" width="28" height="28"> Tiller</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">Guide</a>
+      <a href="https://github.com/elroykanye/tiller">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Steer your AI agents.<br>Keep the decisions.</h1>
+      <p class="lead">Tiller is a Linux desktop app that runs <a href="https://pi.dev">Pi</a> for you. Chat with ChatGPT, Claude or any provider Pi supports, point it at your Git projects, and let a manager and its lanes split up the work, while you decide what matters.</p>
+      <p class="actions">
+        <a class="button primary" href="https://github.com/elroykanye/tiller/releases/latest">Download 0.2.0</a>
+        <a class="button" href="https://github.com/elroykanye/tiller">View the source</a>
+      </p>
+      <p class="small">Ubuntu 24.04 · amd64 and arm64 · MIT licensed</p>
+      <img class="shot" src="screenshots/home.png" alt="Tiller's chats home: a composer with folder, model and mode choices, and the task list on the left" width="1360" height="860">
+    </section>
+
+    <section id="features" class="features">
+      <article>
+        <h2>Any model, one chat</h2>
+        <p>Sign in with a ChatGPT or Claude subscription, or add a key for DeepSeek, GLM, Kimi, Gemini, Grok, OpenRouter and more. Switch a chat's model mid-conversation.</p>
+      </article>
+      <article>
+        <h2>Your projects, sandboxed</h2>
+        <p>The agent reads, edits and runs checks in a sandboxed view of your Git folder. Watch every step live, review the diff, and leave line comments.</p>
+      </article>
+      <article>
+        <h2>A team, not just a chat</h2>
+        <p>A manager plans and hands out work to lanes, each with its own model, worktree and permissions. An independent reviewer on another vendor checks the work.</p>
+      </article>
+      <article>
+        <h2>You decide what is yours</h2>
+        <p>For each kind of action (merging, pushing, writing to live systems, messaging people), choose whether the manager may, must ask you, or never may.</p>
+      </article>
+      <article>
+        <h2>Tools you trust</h2>
+        <p>Add MCP servers, remote or local. Local ones run in a Bubblewrap sandbox. Keys stay in your keyring, and every tool call can ask first.</p>
+      </article>
+      <article>
+        <h2>Oversight everywhere</h2>
+        <p>PA, your assistant, sees every team across projects. Decisions reach you as cards, desktop alerts, or on your phone over your tailnet.</p>
+      </article>
+    </section>
+
+    <section class="gallery">
+      <figure>
+        <img src="screenshots/board.png" alt="The team board: a manager column and a column for each lane, with state, model and budget" width="1360" height="560" loading="lazy">
+        <figcaption>The board: a manager, its lanes, the backlog and what needs you.</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshots/team-lanes.png" alt="The New team wizard on its Lanes step, with a model, worktree and permissions per lane" width="1360" height="860" loading="lazy">
+        <figcaption>New team: each lane gets its own model, worktree and permissions.</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshots/mcp-servers.png" alt="Settings, MCP servers: the approval queue, and ready servers such as Slack, GitHub and Jira that turn on with a switch" width="1360" height="860" loading="lazy">
+        <figcaption>MCP servers: turn on a ready server, then choose the tools each project may use.</figcaption>
+      </figure>
+    </section>
+
+    <section id="install" class="install">
+      <h2>Install</h2>
+      <ol>
+        <li>Download the <code>.deb</code> for your machine from the <a href="https://github.com/elroykanye/tiller/releases/latest">latest release</a>.</li>
+        <li>Install it: <code>sudo apt install ./tiller_0.2.0_amd64.deb</code></li>
+        <li>Open Tiller, press <kbd>Ctrl</kbd> <kbd>,</kbd> and sign in under <strong>Accounts</strong>. Then add a project and start typing.</li>
+      </ol>
+      <p>Claude needs the official Claude Code CLI. Every package carries signed build provenance you can verify with <code>gh attestation verify</code>. <a href="https://github.com/elroykanye/tiller/blob/main/docs/INSTALL.md">Full install guide</a></p>
+    </section>
+
+    <section class="docs">
+      <h2>Read more</h2>
+      <ul>
+        <li><a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">User guide</a>: every screen, from chats to teams.</li>
+        <li><a href="https://github.com/elroykanye/tiller/blob/main/CHANGELOG.md">Changelog</a>: what changed in 0.2.</li>
+        <li><a href="https://github.com/elroykanye/tiller/blob/main/docs/DEVELOPMENT.md">Development</a>: build from source.</li>
+        <li><a href="https://github.com/elroykanye/tiller/blob/main/CONTRIBUTING.md">Contributing</a> and the <a href="https://github.com/elroykanye/tiller/blob/main/SECURITY.md">security policy</a>.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>Tiller is open source under the <a href="https://github.com/elroykanye/tiller/blob/main/LICENSE">MIT License</a>. Tiller is a preview: expect rough edges.</p>
+  </footer>
+</body>
+</html>
