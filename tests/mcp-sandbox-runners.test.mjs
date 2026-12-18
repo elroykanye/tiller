@@ -2,6 +2,7 @@
 // and uv from its installer both sit in the home folder, which the sandbox hides, so every such server failed (walk, 17 Dec).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
 import { chmod, link, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -192,4 +193,27 @@ test('a link to a system program is given as that program at the typed path', ()
   await symlink('/usr/bin/dash', join(base, 'dash'));
   const result = run(sandboxStdio('fixture', {command:'/bin/sh', args:['-c', '[ -f "$1" ] && [ -x "$1" ] && echo there', 'sh', join(base, 'dash')]}, root));
   assert.equal(result.stdout, 'there\n', result.stderr);
+}));
+
+// Reviewer, 18 Dec (04:10Z): a user-writable file under a system folder, reached through a link, was swapped after
+// staging; and the launcher was started by its file name.
+const writableSystem = '/usr/share/ppd/custom';
+const canWrite = (() => { try { accessSync(writableSystem, constants.W_OK); return true; } catch { return false; } })();
+
+test('a file under a system folder that a user can write is refused, through a link or not', {skip: !canWrite && 'no user-writable system folder here'}, () => scene(async (base, root) => {
+  const planted = join(writableSystem, `tiller-check-${process.pid}`);
+  try {
+    await writeFile(planted, 'SYNTHETIC_PUBLIC\n');
+    await symlink(planted, join(base, 'alias'));
+    assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:[join(base, 'alias')]}, root), fault('refused', 1));
+    assert.throws(() => sandboxStdio('fixture', {command:'/bin/cat', args:[planted]}, root), fault('refused', 1));
+  } finally { await rm(planted, {force:true}); }
+}));
+
+test('the launcher is not started from a file another program could swap', () => scene(async (base, root) => {
+  const shown = join(base, 'shown.txt'); await writeFile(shown, 'public\n');
+  const config = sandboxStdio('fixture', {command:'/bin/cat', args:[shown]}, root);
+  assert.equal(config.args[0], '-e');
+  assert.ok(!config.args.some(arg => /mcp-launch/.test(arg)));
+  assert.equal(run(config).stdout, 'public\n');
 }));

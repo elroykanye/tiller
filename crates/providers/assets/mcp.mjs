@@ -1,7 +1,7 @@
-import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
 export async function piMcp() {
@@ -44,7 +44,52 @@ export async function piMcp() {
 }
 
 
-const launcher = fileURLToPath(new URL("./mcp-launch.mjs", import.meta.url));
+// Starts a sandbox with the files its command names. Run as `node -e` from this function's own text, so no launcher file
+// is read at the start that another program could swap (Reviewer, 18 Dec). Each staged copy is opened again without
+// following links; it must be a regular file of this user with one name, in a folder only this user can write, and its
+// bytes must match the hash taken when it was checked. Those bytes reach bwrap through a pipe (--ro-bind-data), after
+// every other mount, so no path is looked up between this check and the server reading the file.
+function launch() {
+  const { spawn } = require("node:child_process");
+  const { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } = require("node:fs");
+  const { createHash } = require("node:crypto");
+  const { dirname } = require("node:path");
+  const refuse = () => {
+    process.stderr.write("Tiller: a file named in this server's command changed after it was checked. Add the server again.\n");
+    process.exit(126);
+  };
+  let spec;
+  try { spec = JSON.parse(process.argv[1]); } catch { refuse(); }
+  const contents = spec.files.map(({ copy, sha }) => {
+    let folder, fd;
+    try { folder = lstatSync(dirname(copy)); } catch { refuse(); }
+    if (folder.isSymbolicLink() || !folder.isDirectory() || folder.uid !== process.getuid() || folder.mode & 0o077) refuse();
+    try { fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { refuse(); }
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.nlink !== 1 || opened.uid !== process.getuid()) refuse();
+      const bytes = readFileSync(fd);
+      if (createHash("sha256").update(bytes).digest("hex") !== sha) refuse();
+      return bytes;
+    } finally { closeSync(fd); }
+  });
+  const data = spec.files.flatMap(({ mode, target }, index) =>
+    ["--perms", mode.toString(8).padStart(4, "0"), "--ro-bind-data", String(3 + index), target]);
+  const end = spec.args.indexOf("--");
+  if (end < 0) refuse();
+  const child = spawn("/usr/bin/bwrap", [...spec.args.slice(0, end), ...data, ...spec.args.slice(end)], {
+    stdio: ["inherit", "inherit", "inherit", ...spec.files.map(() => "pipe")],
+  });
+  contents.forEach((bytes, index) => {
+    const pipe = child.stdio[3 + index];
+    pipe.on("error", () => {});
+    pipe.end(bytes);
+  });
+  const numbers = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  child.on("error", () => process.exit(127));
+  child.on("exit", (code, signal) => process.exit(code ?? 128 + (numbers[signal] || 1)));
+}
 const systemPaths = ["/usr", "/bin", "/lib", "/lib64"];
 const systemFiles = [
   "/etc/ssl", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
@@ -155,27 +200,32 @@ export function sandboxStdio(name, config, root, mounts = []) {
     if (link.isDirectory()) return target;
     let real;
     try { real = realpathSync(target); } catch { throw fault("refused"); }
-    // A system program or file, also through a link: the root-owned file itself is bound at the typed path, so the link
-    // is never read again and swapping it changes nothing (Reviewer, 18 Dec).
-    if (systemPaths.some(directory => inside(real, directory))) {
-      let system;
-      try { system = statSync(real); } catch { throw fault("refused"); }
-      if (!system.isFile()) throw fault("refused");
-      if (real !== target) args.push("--ro-bind", real, target);
-      return target;
-    }
+    // A system program or file, also through a link. The path is resolved once and that resolved file is opened here;
+    // it and every folder above it must belong to root with no group or other write, so no user can swap it, and what
+    // reaches the sandbox is the opened bytes, staged like any other file (Reviewer, 18 Dec).
+    const system = systemPaths.some(directory => inside(real, directory));
     const home = realpathSync(homedir());
-    if (link.isSymbolicLink() || !link.isFile() || real !== target || !(inside(target, home) || inside(target, "/tmp"))
-        || blocked.some(directory => inside(target, directory) || inside(directory, target))) throw fault("refused");
+    if (!system && (link.isSymbolicLink() || !link.isFile() || real !== target || !(inside(target, home) || inside(target, "/tmp"))
+        || blocked.some(directory => inside(target, directory) || inside(directory, target)))) throw fault("refused");
+    if (system) {
+      for (let folder = dirname(real); ; folder = dirname(folder)) {
+        let above;
+        try { above = lstatSync(folder); } catch { throw fault("refused"); }
+        if (above.isSymbolicLink() || !above.isDirectory() || above.uid !== 0 || above.mode & 0o022) throw fault("refused");
+        if (folder === "/") break;
+      }
+    }
+    const opening = system ? real : target;
     let fd;
-    try { fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw fault("refused"); }
+    try { fd = openSync(opening, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw fault("refused"); }
     let copy, sha, mode;
     try {
       const opened = fstatSync(fd);
       let at;
       try { at = readlinkSync(`/proc/self/fd/${fd}`); } catch { at = null; }
-      if (!opened.isFile() || opened.nlink !== 1 || opened.uid !== process.getuid() || opened.size > 16 * 1024 * 1024
-          || opened.ino !== link.ino || opened.dev !== link.dev || at !== target) throw fault("refused");
+      const owner = system ? opened.uid === 0 && !(opened.mode & 0o022)
+        : opened.nlink === 1 && opened.uid === process.getuid() && opened.ino === link.ino && opened.dev === link.dev;
+      if (!opened.isFile() || !owner || opened.size > 16 * 1024 * 1024 || at !== opening) throw fault("refused");
       const bytes = readFileSync(fd);
       const files = join(root, "stdio-files", name);
       if (!privateDir(root) || !privateDir(dirname(files)) || !privateDir(files)) throw fault("refused");
@@ -198,5 +248,5 @@ export function sandboxStdio(name, config, root, mounts = []) {
     "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...passed,
   );
   if (!staged.length) return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
-  return { ...config, command: process.execPath, args: [launcher, JSON.stringify({ files: staged, args })], cwd: "/" };
+  return { ...config, command: process.execPath, args: ["-e", `(${launch.toString()})()`, JSON.stringify({ files: staged, args })], cwd: "/" };
 }
