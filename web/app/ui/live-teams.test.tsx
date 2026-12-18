@@ -655,6 +655,27 @@ describe('changing an open chat’s model and name', () => {
     await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: 'gpt-5.6-luna' }));
   });
 
+  it('a send or retry made while a model change is saving waits for it and uses the new model (Reviewer, 18 Dec)', async () => {
+    const c = withModels();
+    const replyAction = vi.fn(async () => ({}));
+    Object.assign(c, { replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.routes.chatPick('chat:c7')).toEqual({ provider: 'openai-codex', id: null }));
+    let answer: (value: { model: string; model_id: string }) => void = () => {};
+    c.setChatModel.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    let change: Promise<unknown> = Promise.resolve(), sent: Promise<unknown> = Promise.resolve(), retried: Promise<unknown> = Promise.resolve();
+    act(() => { change = Promise.resolve(result.current.routes.onChatModel('chat:c7', { provider: 'claude-code-cli', id: 'sonnet' })); });
+    act(() => { sent = Promise.resolve(result.current.routes.onSend!('chat:c7', 'go on')); });
+    act(() => { retried = Promise.resolve(result.current.routes.onRetry!('chat:c7')); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    // Sent now, it would run on the old provider and the engine would move the chat back.
+    expect(c.sendChat).not.toHaveBeenCalled();
+    expect(replyAction).not.toHaveBeenCalled();
+    await act(async () => { answer({ model: 'Claude', model_id: 'sonnet' }); await change; await sent; await retried; });
+    expect(c.sendChat).toHaveBeenLastCalledWith('c7', expect.objectContaining({ chat_model: 'Claude', run_model: 'Claude' }));
+    expect(replyAction).toHaveBeenLastCalledWith('c7', { action: 'retry', model: 'Claude' });
+  });
+
   it('sends two quick changes in order, so the later one is what the chat keeps (Reviewer, 18 Dec)', async () => {
     const c = withModels();
     const { result } = await live(c);

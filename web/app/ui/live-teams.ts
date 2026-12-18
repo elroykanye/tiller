@@ -115,6 +115,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const modelOf = (chatId: string) => chosen.current[chatId] ?? state.current.loose.models?.[chatId];
   // One model change per chat at a time: the next waits for the last answer, so the engine keeps the latest pick (Reviewer, 18 Dec).
   const changing = useRef<Record<string, Promise<unknown>>>({});
+  // A send or retry waits for a model change still saving, then uses that model: sent at once it would run on the old
+  // provider, and the engine would move the chat back (Reviewer, 18 Dec).
+  const settled = (chatId: string) => (changing.current[chatId] ?? Promise.resolve()).catch(() => {});
   const refresh = useCallback(async (fromPoll = false) => {
     const r = reads.current;
     if (fromPoll && r.boardOut) return;
@@ -239,6 +242,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
   const sendSolo = async (solo: SoloTask, text: string) => {
+    await settled(solo.chatId);
     const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
@@ -250,6 +254,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     taskId.startsWith(LOOSE) ? state.current.loose.chats.find((c) => c.id === taskId.slice(LOOSE.length)) : undefined;
   const sendLoose = async (chat: Chat, text: string) => {
     if (!client.sendChat) throw new Error('This engine cannot send to a chat.');
+    await settled(chat.id);
     await intent(`chat|${chat.id}|${text}`, (request_id) => client.sendChat!(chat.id,
       { text, chat_model: modelOf(chat.id)?.model ?? chat.model, run_model: modelOf(chat.id)?.model ?? chat.model, auto: false, manual: false, request_id }));
   };
@@ -313,7 +318,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     onRetry: (taskId) => post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);
       const chat = loose?.id ?? solo?.chatId;
-      const model = loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
+      if (chat) await settled(chat);
+      const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
       if (!chat || !client.replyAction) throw new Error('This engine cannot retry this task’s reply.');
       if (!model) throw new Error('This chat has not been read yet. Try again in a moment.');
       // The engine retries only a reply that is not running (lib.rs:2248-2255): stop the stalled one first. A stop
