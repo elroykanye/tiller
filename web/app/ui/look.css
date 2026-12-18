@@ -526,6 +526,8 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
   appearance: none; -webkit-appearance: none; border: 0; font: inherit; font-size: 12px; cursor: pointer;
   flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.c-crow > .c-model-chip.c-choice-chip { /* Mantine's button styles load later and kept the chip from shrinking, so in PA's
+  narrow panel the send arrow was pushed past the box onto the panel rail (native smoke, 18 Dec). */ flex: 0 1 auto; }
 .c-model-chip:hover { background: var(--sunk); }
 .c-model-chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--teal-soft); }
 .c-model-chip:disabled { color: var(--ink-3); cursor: not-allowed; }
