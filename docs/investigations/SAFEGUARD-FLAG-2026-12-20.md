@@ -74,6 +74,8 @@ The original Manager request declared 84 tools. The saved session profile allows
 
 The managed-session extension now projects the profile onto Pi's model-facing tool declarations before each request. It uses the same predicate as dispatch and preserves the existing team-script exception. On the saved Manager context, the declarations drop from 84 to 17. The Manager keeps its coordination tools and the path and dispatch checks stay in force. Earlier conversation text and Pi's existing prompt prose can still mention tools that a session cannot call.
 
+I reconstructed all three refused requests offline with both changes together and the saved Manager profile. The original bridge placed three, seven and eleven thinking tags respectively in its user messages. The final bridge placed zero in each reconstructed message, and each request offered 17 profile-allowed tools. This checks the request generated from the saved history; it does not check a new live Claude response or execute tools.
+
 The profile regression failed with the hook absent, passed with the filter in place, and failed when I disabled the hook again. `node --test tests/*.test.mjs` passed all 108 tests with the restored change.
 
 The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_source` and `manager_plan_mode_requires_approval_before_dispatch` also passed on this branch. They exercise managed Pi sessions with fixture providers. They do not establish that the original Claude-backed Manager task finishes.
