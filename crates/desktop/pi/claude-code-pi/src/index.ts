@@ -427,7 +427,6 @@ function serializeMessage(message: BridgeMessage, imageLabel?: (mimeType: string
 
   const parts = normalizeContent(message.content).map((part) => {
     if (part.type === "text") return typeof part.text === "string" ? part.text : "";
-    if (part.type === "thinking") return `<thinking>${part.thinking ?? ""}</thinking>`;
     if (part.type === "toolCall") {
       return `<pi_tool_call>${safeJson({ id: part.id, name: part.name, arguments: part.arguments })}</pi_tool_call>`;
     }

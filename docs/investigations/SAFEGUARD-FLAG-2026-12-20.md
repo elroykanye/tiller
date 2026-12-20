@@ -2,7 +2,9 @@
 
 ## What I found
 
-Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. I confirmed that at the CLI boundary with a synthetic project rule and a stand-in for Claude Code. In a later controlled replay, Opus 5.5 accepted the reconstructed first refused turn with the corrected packing and refused the same context with the 0.2.0 packing. That is evidence that the request framing contributed to this case. Two calls do not prove the sole cause or establish a failure rate. Claude Code did not report the classifier category or triggering passage.
+Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. It also rendered earlier assistant thinking blocks as plain `<thinking>` text in that user message. Claude Code reported the category `reasoning_extraction` in all three saved refusals. Three earlier thinking blocks were present before the first refusal, seven before the second and eleven before the third. The bridge's replay of those blocks is a concrete match for the category, although Anthropic did not identify a triggering passage.
+
+In a controlled replay, Opus 5.5 accepted the first refused turn with corrected system-prompt packing and refused the same context with the 0.2.0 packing. Both replay variants still included earlier thinking blocks. The bridge now also omits those blocks from future user messages. This preserves the streamed and saved thinking in Tiller while avoiding resubmission as user text. The corrected combination has not yet been replayed against the original task.
 
 ## What reaches Claude Code
 
@@ -78,6 +80,6 @@ The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_sou
 
 ## What remains open
 
-- The provider did not disclose the classification or triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing once. The corrected packing also succeeded once for the second refused request. The full original workflow, including tool execution after the replay, remains unverified. Provider refusals cannot be ruled out for every future request.
+- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The original tool workflow with both transport changes remains unverified. Provider refusals cannot be ruled out for every future request.
 - The full six-task stress matrix on both aliases would require at least 12 live turns before counting calls to execute tools. This exceeds the brief's approximate 10-request cap.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.

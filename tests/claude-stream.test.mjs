@@ -46,6 +46,7 @@ setTimeout(() => {
     note({ event: 'message', turn, messages: lines.length, streamJson: args.includes('stream-json'),
       rulesInSystem: system.includes('fixture-project-rule'), rulesInUser: prompt.includes('fixture-project-rule'),
       toolsInSystem: system.includes('# Available Pi tools'), toolsInUser: prompt.includes('# Available Pi tools'),
+      priorThinkingInUser: prompt.includes('Let me think about turn number 1.'),
       systemMode: systemFile < 0 ? null : fs.statSync(args[systemFile + 1]).mode & 0o777,
       systemBytes: Buffer.byteLength(system), userBytes: Buffer.byteLength(prompt) });
     const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -143,6 +144,7 @@ for (const [label, extensions] of [['cold', [bridge]], ['with claude-warm', [war
       assert.equal(message.rulesInUser, false, 'Pi project instructions stay out of user text');
       assert.equal(message.toolsInSystem, true, 'Pi tool declarations reach the system prompt');
       assert.equal(message.toolsInUser, false, 'Pi tool declarations stay out of user text');
+      assert.equal(message.priorThinkingInUser, false, 'a prior thinking block is not replayed as user text');
       assert.equal(message.systemMode, 0o600, 'only this user can read the system prompt file');
       console.log(`[transport ${label}] appended system ${message.systemBytes} bytes, user text ${message.userBytes} bytes`);
       const done = calls.find(c => c.event === 'done' && c.pid === message.pid);
