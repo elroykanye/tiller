@@ -35,6 +35,7 @@ The live fixture uses a disposable project with one synthetic evidence file and 
 | 17:44:44, 17:45:45, 17:46:46 | `sonnet` alias | Same fixture and corrected bridge | Unavailable | Both files created with the expected evidence |
 | 17:50:29 | Opus 5.5 | First refused turn reconstructed from its saved context, corrected packing | `req_011CiDQE4YCF8v2FwsAjhbXN` | Accepted, `end_turn`, exit 0 |
 | 17:51:30 | Opus 5.5 | Same reconstructed turn, 0.2.0 packing | `req_011CiDQJmHW7PnGYW6mGP4YZ` | Refused, `refusal`, exit 1 |
+| 17:56:12 | Opus 5.5 | Second refused turn reconstructed from its saved context, corrected packing | `req_011CiDQfYd5srinwWk4hXUUM` | Accepted, `end_turn`, exit 0 |
 
 The first two rows come from the saved session. They are original incidents, not replayed requests. The refusal text says “Opus 5.” The recorded answering model is `claude-opus-5-5`. The session shows completed Claude responses and tool results before the first refusal. The Sonnet starts were spaced 61 seconds apart. The Opus fixture was launched without per-process timing, so I cannot verify spacing or count for its individual tool round trips.
 
@@ -75,6 +76,6 @@ The profile regression failed with the hook absent, passed with the filter in pl
 
 ## What remains open
 
-- The provider did not disclose the classification or triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing once each. The second refused provider request and the full original workflow beyond the first replay remain unverified. Provider refusals cannot be ruled out for every future request.
+- The provider did not disclose the classification or triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing once. The corrected packing also succeeded once for the second refused request. The full original workflow, including tool execution after the replay, remains unverified. Provider refusals cannot be ruled out for every future request.
 - The full six-task stress matrix on both aliases would require at least 12 live turns before counting calls to execute tools. This exceeds the brief's approximate 10-request cap.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
