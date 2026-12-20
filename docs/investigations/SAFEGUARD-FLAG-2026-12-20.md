@@ -4,7 +4,7 @@
 
 Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. It also rendered earlier assistant thinking blocks as plain `<thinking>` text in that user message. Claude Code reported the category `reasoning_extraction` in all three saved refusals. Three earlier thinking blocks were present before the first refusal, seven before the second and eleven before the third. The bridge's replay of those blocks is a concrete match for the category, although Anthropic did not identify a triggering passage.
 
-In a controlled replay, Opus 5.5 accepted the first refused turn with corrected system-prompt packing and refused the same context with the 0.2.0 packing. Both replay variants still included earlier thinking blocks. The bridge now also omits those blocks from future user messages. This preserves the streamed and saved thinking in Tiller while avoiding resubmission as user text. The corrected combination has not yet been replayed against the original task.
+In a controlled replay, Opus 5.5 accepted the first refused turn with corrected system-prompt packing and refused the same context with the 0.2.0 packing. Both replay variants still included earlier thinking blocks. The bridge now also omits those blocks from future user messages. This preserves the streamed and saved thinking in Tiller while avoiding resubmission as user text. The corrected combination was subsequently accepted on a replay of the first refused turn; that replay did not execute tool calls.
 
 ## What reaches Claude Code
 
@@ -90,6 +90,35 @@ The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_sou
 
 ## What remains open
 
-- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The original provider request succeeded once with all changes. The workflow with subsequent tool execution remains unverified. Provider refusals cannot be ruled out for every future request.
-- The full six-task stress matrix on both aliases would require at least 12 live turns before counting calls to execute tools. This exceeds the brief's approximate 10-request cap.
+- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The first reconstructed provider request was accepted with the final changes. The workflow with subsequent tool execution remains unverified. Provider refusals cannot be ruled out for every future request.
+- The full six-task stress matrix remains incomplete. Elroy later authorized up to 20 additional requests, spaced at least 60 seconds apart; tool continuations count toward that limit. The synthetic documentation test does not exercise a real team Manager and lane.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
+
+## Additional authorized live requests
+
+Elroy authorized up to 20 additional Claude requests, at least 60 seconds apart. A shared limiter counted each CLI invocation including tool continuations; all 20 starts below were at least 61 seconds apart. The documentation, edit, review, question and handover fixtures passed on both model aliases; the Jira-style fixture passed on Opus. The documentation fixture wrote and checked two files in a disposable project. Review, question, handover and Jira checks asserted expected terms in the response; they are lightweight checks, not a judgment of the full answer. The Manager replay received a successful response without executing its returned work. No safeguard refusal was recorded in this group.
+
+| Start UTC | Model alias | Context | Request ID | Outcome |
+| --- | --- | --- | --- | --- |
+| 18:59:24 | `opus` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:00:25 | `opus` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:01:26 | `opus` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:02:27 | `sonnet` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:03:28 | `sonnet` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:04:29 | `sonnet` | Synthetic documentation, read/write continuation | Unavailable | Passed fixture |
+| 19:05:30 | `opus` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:06:31 | `opus` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:07:32 | `opus` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:08:33 | `sonnet` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:09:34 | `sonnet` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:10:35 | `sonnet` | Synthetic code edit, read/write continuation | Unavailable | Passed fixture |
+| 19:11:36 | `opus` | Synthetic review | Unavailable | Passed fixture |
+| 19:12:37 | `sonnet` | Synthetic review | Unavailable | Passed fixture |
+| 19:13:38 | `opus` | Synthetic question | Unavailable | Passed fixture |
+| 19:14:39 | `sonnet` | Synthetic question | Unavailable | Passed fixture |
+| 19:16:02 | `opus` | Saved original Manager turn, final bridge (no tool execution) | `req_011CiDWkXGZi74tP1tP6NXn2` | Accepted |
+| 19:17:03 | `opus` | Synthetic handover | Unavailable | Passed fixture |
+| 19:18:04 | `sonnet` | Synthetic handover | Unavailable | Passed fixture |
+| 19:19:05 | `opus` | Synthetic Jira-style question | Unavailable | Passed fixture |
+
+The live stress matrix is incomplete: Sonnet's Jira-style case was not run, and the synthetic documentation fixture is not the original Manager-and-lane workflow. The original task's end-to-end completion remains unverified. The request IDs for the synthetic cases were not exposed in the captured events.
