@@ -17,6 +17,8 @@ In a controlled replay, Opus 5.5 accepted the first refused turn with corrected 
 
 The bridge uses Claude Code's documented `--append-system-prompt-file` flag and retains Claude Code's default system prompt. The temporary file uses mode `0600` in a private directory. The argument carries the path instead of the contents. Identical instructions reuse the file so the warm process can still serve the next turn. The bridge removes the directory on normal process exit. A forced kill can leave files in the temporary directory.
 
+Pi also delivers team messages as `custom` session messages. The old bridge labeled those as assistant replies in its transcript, including the message preceding the first refusal. The bridge now labels them as Pi session messages and retains their content and delivery header. This fixes their attribution. It has not been independently established as a cause of the safeguard refusal.
+
 I used synthetic project text for the capture and kept the test evidence to assertions and byte counts. I did not add an option to save full live prompts. Project documentation, tool results and chat text can contain sensitive values without a recognizable token format.
 
 ## Evidence

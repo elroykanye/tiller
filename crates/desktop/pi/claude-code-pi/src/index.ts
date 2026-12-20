@@ -425,6 +425,10 @@ function serializeMessage(message: BridgeMessage, imageLabel?: (mimeType: string
     ].join("\n");
   }
 
+  if (message.role === "custom") {
+    return `PI SESSION MESSAGE:\n${contentToText(message.content, imageLabel)}`;
+  }
+
   const parts = normalizeContent(message.content).map((part) => {
     if (part.type === "text") return typeof part.text === "string" ? part.text : "";
     if (part.type === "toolCall") {
