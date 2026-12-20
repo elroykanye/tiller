@@ -25,6 +25,7 @@ I used synthetic project text for the capture and kept the test evidence to asse
 - The fixture checks that project rules and the tool declarations are present in the system file and absent from user stdin. It checks the file's access mode and continues to assert that streamed thinking and text match the saved response.
 - The Node suite is the applicable development suite for the TypeScript bridge and its process fixtures. The independent review covered prompt placement, unchanged isolation flags and warm process reuse. Full logs are in the Tiller workspace evidence directory `safeguard-2026-12-20`.
 - `cargo test --locked -j 2 -p tiller-providers` passed all 33 Rust unit tests with the fixture Claude executable. The crate embeds the managed-session extension; this supplements the Node tests of the extension itself.
+- `cargo fmt --all --check` and `npm run check --prefix web` passed on the fix branch.
 - The full workspace run passed 57 enabled `workspace_delivery` cases and failed `terminal_owned_pi_streams_live_work_into_tiller` after its continuation timed out. Eighteen cases were ignored. A focused rerun and three further isolated repeats passed. The failed full run is retained in `workspace-final.log`, with `terminal-focused.log` and `terminal-repeat.log` recording the subsequent passes. The cause of the timeout is unconfirmed.
 
 ## Live checks
