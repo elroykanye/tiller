@@ -2,6 +2,13 @@
 
 All notable changes to Tiller are listed here. Versions follow [semantic versioning](https://semver.org/), and while Tiller is below 1.0 a minor version can change behaviour.
 
+## 0.2.1 - 2026-12-20
+
+### Fixed
+
+- Claude Code requests now pass Pi instructions as system context, omit prior thinking from replayed user messages, and identify team messages correctly. This fixes a reproduced safeguard refusal on an ordinary team task.
+- Managed sessions now offer only tools permitted by the session profile, so a team manager is not offered tools that Tiller would reject.
+
 ## [0.2.0] - 2026-12-18
 
 Tiller 0.2 is a new app on the same engine. The classic interface is gone. Tiller now opens on a chats home and adds teams of agents, a board, PA, and a rebuilt Settings.
