@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   calculateCost,
@@ -543,7 +547,7 @@ export function parseClaudeOutput(stdout: string): ClaudeOutput {
   return output;
 }
 
-export function buildPrompt(context: Pick<Context, "systemPrompt" | "messages" | "tools">): string {
+function buildSystemPrompt(context: Pick<Context, "systemPrompt" | "messages" | "tools">): string {
   const sections: string[] = [];
   sections.push(`# Pi/Claude Code CLI bridge instructions
 
@@ -572,20 +576,43 @@ ${systemPrompt}`);
 
 ${serializeTools(resolveTurnTools(context))}`);
 
+  sections.push("Produce the next assistant message for Pi.");
+  return sections.join("\n\n---\n\n");
+}
+
+let systemPromptDirectory: string | undefined;
+const stagedSystemPrompts = new Map<string, string>();
+
+function stageSystemPrompt(prompt: string): string {
+  const digest = createHash("sha256").update(prompt).digest("hex");
+  const existing = stagedSystemPrompts.get(digest);
+  if (existing) return existing;
+  if (!systemPromptDirectory) {
+    const directory = mkdtempSync(join(tmpdir(), "tiller-claude-prompt-"));
+    systemPromptDirectory = directory;
+    process.once("exit", () => {
+      try { rmSync(directory, { recursive: true, force: true }); } catch { /* process is already exiting */ }
+    });
+  }
+  // A stable path lets the warm worker be reused when the system instructions are unchanged.
+  // Only the path goes in argv, so long project instructions also stay below the per-argument size limit.
+  const file = join(systemPromptDirectory, digest);
+  writeFileSync(file, prompt, { mode: 0o600, flag: "wx" });
+  stagedSystemPrompts.set(digest, file);
+  return file;
+}
+
+export function buildPrompt(context: Pick<Context, "messages">): string {
   // Images are attached to the request in this same order (see contextImages).
   let imageNumber = 0;
   const imageLabel = (mimeType: string) => `[image ${++imageNumber} (${mimeType}): attached to this request]`;
   const conversation = conversationMessages(context.messages);
   if (conversation.length > 0) {
-    sections.push(`# Conversation transcript
+    return `# Conversation transcript
 
-${conversation.map((message) => serializeMessage(message, imageLabel)).join("\n\n---\n\n")}`);
-  } else {
-    sections.push("# Conversation transcript\n\n(no prior messages)");
+${conversation.map((message) => serializeMessage(message, imageLabel)).join("\n\n---\n\n")}`;
   }
-
-  sections.push("Now produce the next assistant message for Pi.");
-  return sections.join("\n\n---\n\n");
+  return "# Conversation transcript\n\n(no prior messages)";
 }
 
 function parseToolCalls(text: string): { calls: Array<{ name: string; arguments: Record<string, any> }>; invalid: string[] } {
@@ -928,7 +955,9 @@ function streamClaudeCode(
       const useStreamJson = true;
       const reasoning = options?.reasoning as ModelThinkingLevel | "max" | undefined;
       const detached = process.platform !== "win32";
-      const child = spawn(claudeBin(), buildClaudeArgs(model.id, reasoning, useStreamJson), {
+      const args = buildClaudeArgs(model.id, reasoning, useStreamJson);
+      args.push("--append-system-prompt-file", stageSystemPrompt(buildSystemPrompt(context)));
+      const child = spawn(claudeBin(), args, {
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...process.env },
         detached,

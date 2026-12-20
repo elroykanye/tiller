@@ -41,7 +41,13 @@ setTimeout(() => {
       ? lines.map(line => JSON.parse(line).message.content.filter(b => b.type === 'text').map(b => b.text).join('')).join('')
       : input;
     const turn = (prompt.match(/turn number (\\d+)/g) ?? []).pop() ?? null;
-    note({ event: 'message', turn, messages: lines.length, streamJson: args.includes('stream-json') });
+    const systemFile = args.indexOf('--append-system-prompt-file');
+    const system = systemFile < 0 ? '' : fs.readFileSync(args[systemFile + 1], 'utf8');
+    note({ event: 'message', turn, messages: lines.length, streamJson: args.includes('stream-json'),
+      rulesInSystem: system.includes('fixture-project-rule'), rulesInUser: prompt.includes('fixture-project-rule'),
+      toolsInSystem: system.includes('# Available Pi tools'), toolsInUser: prompt.includes('# Available Pi tools'),
+      systemMode: systemFile < 0 ? null : fs.statSync(args[systemFile + 1]).mode & 0o777,
+      systemBytes: Buffer.byteLength(system), userBytes: Buffer.byteLength(prompt) });
     const pause = ms => new Promise(r => setTimeout(r, ms));
     const tool = /use a tool/.test(prompt) && !fs.existsSync(${JSON.stringify(state)});
     if (tool) fs.writeFileSync(${JSON.stringify(state)}, '1');
@@ -82,9 +88,10 @@ async function pi(extensions) {
   await writeFile(bin, fake(log, join(tmp, 'tool-used')));
   await chmod(bin, 0o700);
   const sessions = join(tmp, 'sessions');
+  await writeFile(join(tmp, 'AGENTS.md'), 'fixture-project-rule\n');
   const child = spawn(process.execPath, [cli, '--offline', '--mode', 'rpc', '--session-dir', sessions, '--no-extensions', '--no-tools',
     ...extensions.flatMap(extension => ['--extension', extension]), '--provider', 'claude-code-cli', '--model', 'sonnet'],
-  { cwd: tmp, env: { ...process.env, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin }, stdio: ['pipe', 'pipe', 'pipe'] });
+  { cwd: tmp, env: { ...process.env, TMPDIR: tmp, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin }, stdio: ['pipe', 'pipe', 'pipe'] });
   const events = [];
   let diagnostics = '';
   createInterface({ input: child.stdout }).on('line', line => { try { events.push({ ...JSON.parse(line), seen: Date.now() }); } catch {} });
@@ -132,6 +139,12 @@ for (const [label, extensions] of [['cold', [bridge]], ['with claude-warm', [war
       const { sent, events } = await p.turn('This is turn number 2.');
       const calls = await p.calls();
       const message = calls.find(c => c.event === 'message' && c.turn === 'turn number 2');
+      assert.equal(message.rulesInSystem, true, 'Pi project instructions reach the system prompt');
+      assert.equal(message.rulesInUser, false, 'Pi project instructions stay out of user text');
+      assert.equal(message.toolsInSystem, true, 'Pi tool declarations reach the system prompt');
+      assert.equal(message.toolsInUser, false, 'Pi tool declarations stay out of user text');
+      assert.equal(message.systemMode, 0o600, 'only this user can read the system prompt file');
+      console.log(`[transport ${label}] appended system ${message.systemBytes} bytes, user text ${message.userBytes} bytes`);
       const done = calls.find(c => c.event === 'done' && c.pid === message.pid);
       const first = events.find(e => e.type === 'message_update' && ['thinking_delta', 'text_delta'].includes(e.assistantMessageEvent?.type));
       assert.ok(first, `no thinking or text reached Pi during the turn: ${JSON.stringify(updates(events))}`);
