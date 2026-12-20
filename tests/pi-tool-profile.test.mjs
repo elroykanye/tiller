@@ -29,12 +29,32 @@ test('managed terminal and desktop tool-call policy rereads the private allowlis
   assert.deepEqual(activity.active_tools,[{id:'b',name:'read'}]);
   const gate=hooks[0];
   assert.equal(gate({toolName:'read'}),undefined);
+  const transcript=[
+    {role:'system',content:'Keep the project instructions.',toolsAdded:['read','write','bash','read_memory'].map(name=>({name}))},
+    {role:'user',content:'Read the evidence.'},
+    {role:'system',content:'',toolsRemoved:[{name:'write'},{name:'read'}]},
+  ];
+  const project=()=>lifecycle.get('context_with_system')?.({messages:transcript});
+  assert.equal(project(),undefined);
   const path=join(dir,'allowed-tools.json');
   await writeFile(path,JSON.stringify(['read']));
+  const offered=project().messages;
+  assert.deepEqual(offered[0].toolsAdded,[{name:'read'}]);
+  assert.deepEqual(offered[2].toolsRemoved,[{name:'read'}]);
+  assert.equal(offered[0].content,transcript[0].content);
+  assert.equal(offered[1],transcript[1]);
+  assert.equal(transcript[0].toolsAdded.length,4);
   assert.equal(gate({toolName:'read'}),undefined);
   assert.equal(gate({toolName:'write'}).block,true);
+  await writeFile(path,JSON.stringify(['team_status','read']));
+  await writeFile(join(dir,'team-binding.json'),'{}');
+  const scripts=[{role:'system',toolsAdded:[{name:'script_list'},{name:'script_run'},{name:'bash'}]}];
+  assert.deepEqual(lifecycle.get('context_with_system')({messages:scripts}).messages[0].toolsAdded,
+    [{name:'script_list'},{name:'script_run'}]);
+  assert.equal(gate({toolName:'script_run'}),undefined);
   await writeFile(path,'{');
   assert.equal(gate({toolName:'read'}).block,true);
+  assert.deepEqual(project().messages[0].toolsAdded,[]);
 });
 
 test('an assignment requires edit approval even in a direct-edit owner',async t=>{

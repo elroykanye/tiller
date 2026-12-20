@@ -68,13 +68,32 @@ export default function nativeOwner(pi) {
   // A malformed policy denies all tools. Check on every dispatch so terminal
   // and desktop owners enforce the same private, session-bound profile.
   const policy=join(lease.dir,'allowed-tools.json');
+  const readProfile=()=>{
+    try{return JSON.parse(readFileSync(policy,'utf8'))??[];}
+    catch(error){if(error.code==='ENOENT')return undefined;throw error;}
+  };
+  const profileAllows=(names,tool)=>Array.isArray(names)&&(names.includes(tool)
+    || (['script_list','script_run'].includes(tool)&&names.includes('team_status')&&existsSync(join(lease.dir,'team-binding.json'))));
+  // Pi replays tool declarations from the transcript, including older turns.
+  // Filter every request with the same profile used for dispatch.
+  pi.on('context_with_system',({messages})=>{
+    let names;
+    try{names=readProfile();}catch{names=[];}
+    if(names===undefined)return;
+    return {messages:messages.map(message=>{
+      if(message.role!=='system'||(!message.toolsAdded&&!message.toolsRemoved))return message;
+      return {...message,
+        ...(message.toolsAdded&&{toolsAdded:message.toolsAdded.filter(tool=>profileAllows(names,tool.name))}),
+        ...(message.toolsRemoved&&{toolsRemoved:message.toolsRemoved.filter(tool=>profileAllows(names,tool.name))}),
+      };
+    })};
+  });
   pi.on('tool_call',event=>{
     try{
-      const names=JSON.parse(readFileSync(policy,'utf8'));
-      if(Array.isArray(names)&&(names.includes(event.toolName) || (['script_list','script_run'].includes(event.toolName) && names.includes('team_status') && existsSync(join(lease.dir,'team-binding.json')))))return;
+      const names=readProfile();
+      if(names===undefined||profileAllows(names,event.toolName))return;
       return {block:true,reason:'This tool is outside the session profile.'};
-    }catch(e){
-      if(e.code==='ENOENT')return;
+    }catch{
       return {block:true,reason:'The session tool profile could not be read.'};
     }
   });

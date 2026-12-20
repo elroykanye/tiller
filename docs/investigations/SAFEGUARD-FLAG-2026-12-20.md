@@ -2,7 +2,7 @@
 
 ## What I found
 
-Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. I confirmed that at the CLI boundary with a synthetic project rule and a stand-in for Claude Code. The provider error from the original Opus 5 turn gives no category or triggering passage. The role mix-up is a confirmed defect. Its contribution to the original refusal is unknown.
+Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. I confirmed that at the CLI boundary with a synthetic project rule and a stand-in for Claude Code. In a later controlled replay, Opus 5.5 accepted the reconstructed first refused turn with the corrected packing and refused the same context with the 0.2.0 packing. That implicates Tiller's request framing for this case. Claude Code did not report the classifier category or triggering passage.
 
 ## What reaches Claude Code
 
@@ -33,8 +33,12 @@ The live fixture uses a disposable project with one synthetic evidence file and 
 | 17:39:30 | Opus 5.5, via the `opus` alias | Same Manager session with more history, including ten earlier assistant messages and 24 tool results | `req_011CiDPNbAYCF7cnzCbgAVCv` | Refused |
 | 17:43:45 | `opus` alias | Corrected bridge, isolated documentation task and project rule | Unavailable | Both files created with the expected evidence |
 | 17:44:44, 17:45:45, 17:46:46 | `sonnet` alias | Same fixture and corrected bridge | Unavailable | Both files created with the expected evidence |
+| 17:50:29 | Opus 5.5 | First refused turn reconstructed from its saved context, corrected packing | `req_011CiDQE4YCF8v2FwsAjhbXN` | Accepted, `end_turn`, exit 0 |
+| 17:51:30 | Opus 5.5 | Same reconstructed turn, 0.2.0 packing | `req_011CiDQJmHW7PnGYW6mGP4YZ` | Refused, `refusal`, exit 1 |
 
 The first two rows come from the saved session. They are original incidents, not replayed requests. The refusal text says “Opus 5.” The recorded answering model is `claude-opus-5-5`. The session shows completed Claude responses and tool results before the first refusal. The Sonnet starts were spaced 61 seconds apart. The Opus fixture was launched without per-process timing, so I cannot verify spacing or count for its individual tool round trips.
+
+The two controlled calls used the same CLI build, model alias, tool-isolation flags and disposable working-directory conditions. The recorded conversation, Pi instructions and tool declaration text were preserved. The changed variable was where the bridge put its instructions and tool declarations. The replay tested one provider request per call. It did not execute returned tool calls, write to the Elivo workspace, or modify the installed app.
 
 ## Offline reconstruction of the original case
 
@@ -59,10 +63,18 @@ The model, serialized Pi system text and serialized tool inventory were identica
 | 17:39:11 | Returned tool calls | 187,043 bytes | Assistant turn and seven file read or listing results |
 | 17:39:30 | Refused | 206,412 bytes | Assistant turn and five memory, file read or listing results |
 
-Claude accepted the same packing, system text and tool inventory in nine calls, including three after the first refusal. A hard cutoff at the size of the first refused request is also inconsistent with the later successful calls. Both refused turns retained thinking blocks in the transcript. The observation narrows the change between adjacent calls to conversation context, while leaving provider behavior during generation unobserved. It does not identify an offending line or establish that the role correction would make either original request pass.
+Claude accepted the same packing, system text and tool inventory in nine calls, including three after the first refusal. A hard cutoff at the size of the first refused request is inconsistent with the later successful calls. Both refused turns retained thinking blocks in the transcript. The adjacent-call comparison shows the new context at each refusal. The controlled replay tests the framing of the first refusal while keeping its context fixed.
+
+### Manager tools that were offered and then denied
+
+The original Manager request declared 84 tools. The saved session profile allows 17. The model was offered Bash, `read_memory` and file writes, even though the profile would deny them at dispatch. Reads and listings are allowed by the profile, and the path guard can still deny a particular location. These local refusals are separate from the upstream Claude refusal.
+
+The managed-session extension now projects the profile onto Pi's model-facing tool declarations before each request. It uses the same predicate as dispatch and preserves the existing team-script exception. On the saved Manager context, the declarations drop from 84 to 17. The Manager keeps its coordination tools and the path and dispatch checks stay in force. Earlier conversation text and Pi's existing prompt prose can still mention tools that a session cannot call.
+
+The profile regression failed with the hook absent, passed with the filter in place, and failed when I disabled the hook again. `node --test tests/*.test.mjs` passed all 108 tests with the restored change.
 
 ## What remains open
 
-- The exact safeguard trigger is unknown. The offline reconstruction isolates the role placement. It does not isolate the Manager instructions, project rules, user text or individual tool results as triggers.
-- I did not resend the original session history or run a live refusal bisection. The successful live checks used synthetic documentation work. The original task and the full six-task stress matrix on both aliases remain unverified. That matrix alone would require at least 12 live turns, before counting calls to execute tools, which exceeds the brief's approximate 10-request cap.
-- `node --test tests/*.test.mjs` passed all 108 tests. No Rust crate or web code changed. The installed 0.2.0 package and running preview were untouched.
+- The provider still has the exact classification and triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing. The second refused provider request and the full original workflow beyond the first replay remain unverified.
+- The full six-task stress matrix on both aliases would require at least 12 live turns before counting calls to execute tools. This exceeds the brief's approximate 10-request cap.
+- The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
