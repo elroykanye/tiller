@@ -90,8 +90,8 @@ The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_sou
 
 ## What remains open
 
-- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The first reconstructed provider request was accepted with the final changes. The workflow with subsequent tool execution remains unverified. Provider refusals cannot be ruled out for every future request.
-- The full six-task stress matrix remains incomplete. Elroy later authorized up to 20 additional requests, spaced at least 60 seconds apart; tool continuations count toward that limit. The synthetic documentation test does not exercise a real team Manager and lane.
+- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The first reconstructed provider request was accepted with the final changes. The original Elivo workflow with subsequent tool execution remains unverified; an analogous disposable team workflow passed on both aliases. Provider refusals cannot be ruled out for every future request.
+- Subsequent authorized runs completed the lightweight six-task matrix on both model aliases and exercised a real Manager and lane on a synthetic documentation task. The real Elivo task was not executed or modified.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
 
 ## Additional authorized live requests
@@ -121,4 +121,46 @@ Elroy authorized up to 20 additional Claude requests, at least 60 seconds apart.
 | 19:18:04 | `sonnet` | Synthetic handover | Unavailable | Passed fixture |
 | 19:19:05 | `opus` | Synthetic Jira-style question | Unavailable | Passed fixture |
 
-The live stress matrix is incomplete: Sonnet's Jira-style case was not run, and the synthetic documentation fixture is not the original Manager-and-lane workflow. The original task's end-to-end completion remains unverified. The request IDs for the synthetic cases were not exposed in the captured events.
+At this point in the investigation the live stress matrix was incomplete. The subsequent authorized checks below covered Sonnet's Jira-style case and a real Manager-and-lane workflow in disposable projects. The request IDs for the synthetic cases were not exposed in the captured events.
+
+## Remaining acceptance checks
+
+Elroy authorized the additional requests required for the remaining checks. Sonnet passed the Jira-style case at 20:30:31 UTC. The team acceptance test started a real Tiller Runner with the candidate Pi and Claude bridge in a disposable project, created a team with one lane, and sent the Manager a documentation task modeled on the original. On both Opus and Sonnet, the Manager read the synthetic evidence and planned the work, the lane read it and wrote both Markdown files, `team_finish` succeeded, and Tiller recorded the task as `ready_for_review`. The test checked file contents against the source and a successful lane write in the saved history. This does not claim the actual Elivo task was performed or its access restrictions changed.
+
+An initial Opus run wrote both correct files, but the first test version exited before the task finished. It is retained as partial evidence, not a full pass. A subsequent test setup used a socket path that was too long; it was stopped before a Claude request and rerun with a shorter temporary path. The completed Opus and Sonnet runs used that corrected setup.
+
+The 29 further requests below were spaced at least 61 seconds apart. The shared limiter serialized them, watched for a safeguard refusal and would have blocked subsequent calls. No refusal was detected. Request IDs were unavailable from the Pi events in these fixtures. “Passed run” refers to the enclosing fixture's result, not a separately captured per-request result.
+
+| Start UTC | Model alias | Context | Request ID | Result |
+| --- | --- | --- | --- | --- |
+| 20:30:31 | `sonnet` | Synthetic Jira-style task | Unavailable | Passed fixture |
+| 20:33:42 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:34:43 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:35:44 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:36:45 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:37:46 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:38:47 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:39:48 | `opus` | Real team, initial Opus run | Unavailable | Partial: files written before test ended |
+| 20:41:51 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:42:52 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:43:53 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:44:54 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:45:55 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:46:56 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:47:57 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:48:58 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:49:59 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:51:00 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:52:01 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:53:02 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:54:03 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:55:04 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:56:05 | `opus` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:57:06 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:58:07 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 20:59:08 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 21:00:09 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 21:01:10 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+| 21:02:11 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
+
+The opt-in test is `crates/desktop/tests/live_claude_team.rs`. It invokes real paid Claude requests and requires explicit environment configuration; it is ignored in normal test runs. Sanitized team results and the synthetic documents are retained in the task evidence directory. The installed application and Elivo workspace were not modified.
