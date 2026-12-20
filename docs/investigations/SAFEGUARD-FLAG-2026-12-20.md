@@ -2,7 +2,7 @@
 
 ## What I found
 
-Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. I confirmed that at the CLI boundary with a synthetic project rule and a stand-in for Claude Code. In a later controlled replay, Opus 5.5 accepted the reconstructed first refused turn with the corrected packing and refused the same context with the 0.2.0 packing. That implicates Tiller's request framing for this case. Claude Code did not report the classifier category or triggering passage.
+Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. I confirmed that at the CLI boundary with a synthetic project rule and a stand-in for Claude Code. In a later controlled replay, Opus 5.5 accepted the reconstructed first refused turn with the corrected packing and refused the same context with the 0.2.0 packing. That is evidence that the request framing contributed to this case. Two calls do not prove the sole cause or establish a failure rate. Claude Code did not report the classifier category or triggering passage.
 
 ## What reaches Claude Code
 
@@ -75,6 +75,6 @@ The profile regression failed with the hook absent, passed with the filter in pl
 
 ## What remains open
 
-- The provider still has the exact classification and triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing. The second refused provider request and the full original workflow beyond the first replay remain unverified.
+- The provider did not disclose the classification or triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing once each. The second refused provider request and the full original workflow beyond the first replay remain unverified. Provider refusals cannot be ruled out for every future request.
 - The full six-task stress matrix on both aliases would require at least 12 live turns before counting calls to execute tools. This exceeds the brief's approximate 10-request cap.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
