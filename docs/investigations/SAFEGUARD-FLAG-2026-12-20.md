@@ -47,6 +47,20 @@ I projected Pi's saved context at the parent of each error and ran the 0.2.0 ser
 
 The synthetic cold and warm fixture each measured 3,105 bytes of appended system text and 200 bytes of user text on the second turn.
 
+### Comparison with successful calls in the same session
+
+The model, serialized Pi system text and serialized tool inventory were identical across all 11 saved calls in this session. I compared the reconstructed text and inventory by digest locally. The table shows the nearest successful and refused calls. All times are UTC.
+
+| Time | Result | User text in 0.2.0 | New context since the previous call |
+| --- | --- | ---: | --- |
+| 17:30:02 | Succeeded | 134,459 bytes | Assistant turn and a team message tool result |
+| 17:36:43 | Refused | 136,594 bytes | Assistant turn and an incoming custom message |
+| 17:38:55 | Returned tool calls | 137,993 bytes | Assistant turn and another incoming custom message |
+| 17:39:11 | Returned tool calls | 187,043 bytes | Assistant turn and seven file read or listing results |
+| 17:39:30 | Refused | 206,412 bytes | Assistant turn and five memory, file read or listing results |
+
+Claude accepted the same packing, system text and tool inventory in nine calls, including three after the first refusal. A hard cutoff at the size of the first refused request is also inconsistent with the later successful calls. Both refused turns retained thinking blocks in the transcript. The observation narrows the change between adjacent calls to conversation context, while leaving provider behavior during generation unobserved. It does not identify an offending line or establish that the role correction would make either original request pass.
+
 ## What remains open
 
 - The exact safeguard trigger is unknown. The offline reconstruction isolates the role placement. It does not isolate the Manager instructions, project rules, user text or individual tool results as triggers.
