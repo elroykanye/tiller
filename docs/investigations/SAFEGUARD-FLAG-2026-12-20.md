@@ -19,6 +19,8 @@ The bridge uses Claude Code's documented `--append-system-prompt-file` flag and 
 
 Pi also delivers team messages as `custom` session messages. The old bridge labeled those as assistant replies in its transcript, including the message preceding the first refusal. The bridge now labels them as Pi session messages and retains their content and delivery header. This fixes their attribution. It has not been independently established as a cause of the safeguard refusal.
 
+After this change, the offline reconstruction of the three refused turns retained and labeled all three, four and six session messages respectively. The corresponding requests still contained zero replayed thinking blocks and 17 allowed tool declarations.
+
 I used synthetic project text for the capture and kept the test evidence to assertions and byte counts. I did not add an option to save full live prompts. Project documentation, tool results and chat text can contain sensitive values without a recognizable token format.
 
 ## Evidence
