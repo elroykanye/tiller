@@ -24,6 +24,7 @@ I used synthetic project text for the capture and kept the test evidence to asse
 - The Pi RPC test drives the actual bridge with a stand-in CLI. It failed on both cold and warm paths before the fix. It then passed on both and showed that the second warm turn used the waiting process. Removing the appended-system argument made the cold test fail again.
 - The fixture checks that project rules and the tool declarations are present in the system file and absent from user stdin. It checks the file's access mode and continues to assert that streamed thinking and text match the saved response.
 - The Node suite is the applicable development suite for the TypeScript bridge and its process fixtures. The independent review covered prompt placement, unchanged isolation flags and warm process reuse. Full logs are in the Tiller workspace evidence directory `safeguard-2026-12-20`.
+- `cargo test --locked -j 2 -p tiller-providers` passed all 33 Rust unit tests with the fixture Claude executable. The crate embeds the managed-session extension; this supplements the Node tests of the extension itself.
 
 ## Live checks
 
