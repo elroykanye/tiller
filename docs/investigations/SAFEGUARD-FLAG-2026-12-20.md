@@ -74,6 +74,8 @@ The managed-session extension now projects the profile onto Pi's model-facing to
 
 The profile regression failed with the hook absent, passed with the filter in place, and failed when I disabled the hook again. `node --test tests/*.test.mjs` passed all 108 tests with the restored change.
 
+The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_source` and `manager_plan_mode_requires_approval_before_dispatch` also passed on this branch. They exercise managed Pi sessions with fixture providers. They do not establish that the original Claude-backed Manager task finishes.
+
 ## What remains open
 
 - The provider did not disclose the classification or triggering passage. The controlled replay reproduced the first refusal with the old packing and succeeded with the corrected packing once. The corrected packing also succeeded once for the second refused request. The full original workflow, including tool execution after the replay, remains unverified. Provider refusals cannot be ruled out for every future request.
