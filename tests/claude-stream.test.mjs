@@ -47,6 +47,9 @@ setTimeout(() => {
       rulesInSystem: system.includes('fixture-project-rule'), rulesInUser: prompt.includes('fixture-project-rule'),
       toolsInSystem: system.includes('# Available Pi tools'), toolsInUser: prompt.includes('# Available Pi tools'),
       priorThinkingInUser: prompt.includes('Let me think about turn number 1.'),
+      priorTextInUser: prompt.includes('Checking the file.'),
+      priorCallInUser: prompt.includes('<pi_tool_call>'),
+      priorResultInUser: prompt.includes('PI TOOL RESULT (read,'),
       systemMode: systemFile < 0 ? null : fs.statSync(args[systemFile + 1]).mode & 0o777,
       systemBytes: Buffer.byteLength(system), userBytes: Buffer.byteLength(prompt) });
     const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -188,6 +191,12 @@ test('a tool call streams its text, never the raw marker, and runs after it', as
     // The streamed text is the text Pi saved, whole and once.
     const saved = (await p.saved())[0];
     assert.equal(saved.content.filter(b => b.type === 'text').map(b => b.text).join(''), text);
+    const requests = (await p.calls()).filter(call => call.event === 'message');
+    const continuation = requests.find(request => request.priorResultInUser);
+    assert.ok(continuation, 'the tool result is sent on the next model call');
+    assert.equal(continuation.priorThinkingInUser, false);
+    assert.equal(continuation.priorTextInUser, true);
+    assert.equal(continuation.priorCallInUser, true);
   } finally { await p.close(); }
 });
 
