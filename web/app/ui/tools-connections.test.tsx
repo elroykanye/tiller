@@ -66,6 +66,19 @@ it('does not pull open setup panels back into view on a settings refresh', async
   expect(scroll.mock.contexts.filter((node) => (node as Element)?.classList?.contains('c-tools-details'))).toHaveLength(0);
 });
 
+it('takes you back to connector setup when it is already open', async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
+  render(<ToolsConnections project="p1" projects={[{ id: 'p1', name: 'Alpha' }]} onProjectChange={() => {}} />);
+  await screen.findByRole('group', { name: 'atlas' });
+  fireEvent.click(screen.getByRole('button', { name: 'Manage connectors and keys' }));
+  await screen.findByText('Service sign-ins');
+  scroll.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect(scroll).toHaveBeenCalledWith({ block: 'start' });
+});
+
 it('updates the summary when an MCP server is added from setup', async () => {
   const servers: Record<string, object> = {};
   const original = vi.mocked(request).getMockImplementation()!;
