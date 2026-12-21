@@ -50,3 +50,17 @@ it('lets one project disable a script while keeping general approval defaults', 
   fireEvent.click(within(row).getByRole('button', { name: 'Disable for project' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/scripts/atlassian/access', { action: 'project', project: 'p1', enabled: false }));
 });
+
+it('does not pull open setup panels back into view on a settings refresh', async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const props = { project: 'p1', projects: [{ id: 'p1', name: 'Alpha' }], onProjectChange: () => {} };
+  const view = render(<ToolsConnections {...props} />);
+  await screen.findByRole('group', { name: 'atlas' });
+  fireEvent.click(screen.getByRole('button', { name: 'Add or manage MCP servers' }));
+  await screen.findByRole('region', { name: 'MCP servers' });
+  fireEvent.click(screen.getByRole('button', { name: 'Manage connectors and keys' }));
+  scroll.mockClear();
+  view.rerender(<ToolsConnections {...props} />);
+  expect(scroll.mock.contexts.filter((node) => (node as Element)?.classList?.contains('c-tools-details'))).toHaveLength(0);
+});

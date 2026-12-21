@@ -30,6 +30,7 @@ export function ToolsConnections({ project, projects, onProjectChange }: { proje
   const [showMcp, setShowMcp] = useState(false);
   const [showConnectors, setShowConnectors] = useState(false);
   const [connectorSection, setConnectorSection] = useState<'services' | 'ready' | 'scripts'>('services');
+  const showSetup = useCallback((node: HTMLDivElement | null) => { node?.scrollIntoView?.({ block: 'nearest' }); }, []);
   const read = useCallback(async () => {
     const [servers, connections, scriptList, keyList] = await Promise.allSettled([
       request<Catalog>('connectors'), request<Record<string, Service>>('integrations'),
@@ -132,7 +133,7 @@ export function ToolsConnections({ project, projects, onProjectChange }: { proje
     })}
     {catalog && Object.keys(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added yet.</p>}
     <div className="c-tools-actions"><Button type="button" variant="default" disabled={busy !== null} onClick={() => { setProblem(null); setNotice(null); void read(); }}>Refresh</Button><Button type="button" variant="default" onClick={() => setShowMcp((open) => !open)}>{showMcp ? 'Hide MCP setup' : 'Add or manage MCP servers'}</Button><Button type="button" variant="default" onClick={() => setShowConnectors((open) => !open)}>{showConnectors ? 'Hide connector setup' : 'Manage connectors and keys'}</Button></div>
-    {showMcp && <div className="c-tools-details" ref={(node) => node?.scrollIntoView?.({ block: 'nearest' })}><McpSettings project={project} compact /></div>}
-    {showConnectors && <div className="c-tools-details" ref={(node) => node?.scrollIntoView?.({ block: 'nearest' })}><ConnectorsSection key={connectorSection} compact section={connectorSection} /></div>}
+    {showMcp && <div className="c-tools-details" ref={showSetup}><McpSettings project={project} compact /></div>}
+    {showConnectors && <div className="c-tools-details" ref={showSetup}><ConnectorsSection key={connectorSection} compact section={connectorSection} /></div>}
   </section>;
 }
