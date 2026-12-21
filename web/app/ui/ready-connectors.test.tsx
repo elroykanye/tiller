@@ -54,7 +54,7 @@ it('says plainly when this Tiller build has not installed the connector yet, and
   scripts = [{ name: 'atlassian', command: 'python3 -I atlassian.py', keys: ['ATLASSIAN_SITE', 'ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN'] }];
   keys = [{ name: 'ATLASSIAN_SITE', usedBy: ['atlassian'] }, { name: 'ATLASSIAN_EMAIL', usedBy: ['atlassian'] }, { name: 'ATLASSIAN_API_TOKEN', usedBy: ['atlassian'] }];
   render(<ReadyConnectors />);
-  expect(await screen.findByText(/Ready\. Lanes and chats can use it/)).toBeInTheDocument();
+  expect(await screen.findByText(/Details saved\. Connection has not been checked/)).toBeInTheDocument();
 });
 
 it('gives the reason when the connector cannot run on this computer', async () => {

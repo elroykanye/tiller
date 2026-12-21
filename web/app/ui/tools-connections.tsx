@@ -98,7 +98,7 @@ export function ToolsConnections({ project, projects, onProjectChange }: { proje
       const hasOverride = !!overrides && Object.hasOwn(overrides, script.name);
       const allowed = scope === 'general' ? (catalog?.scriptDefaults?.[script.name] ?? true) : (overrides?.[script.name] ?? catalog?.scriptDefaults?.[script.name] ?? true);
       const origin = scope === 'general' ? 'General default' : hasOverride ? 'Project override' : 'Uses general default';
-      const setup = script.unavailable ?? (builtin ? ready === null ? 'Status unavailable' : ready ? 'Ready' : 'Needs setup' : 'Configured');
+      const setup = script.unavailable ?? (builtin ? ready === null ? 'Status unavailable' : ready ? 'Details saved; connection not checked' : 'Needs setup' : 'Configured');
       return <div className="c-tools-row" role="group" aria-label={`${label} connector`} key={script.name}><div><b>{label}</b><p className="c-meta">Connector · {setup} · {origin}: {allowed ? 'Requests approval' : 'Disabled'}</p></div><div className="c-tools-actions">
         <Button variant="default" type="button" onClick={() => { setConnectorSection(builtin ? 'ready' : 'scripts'); setShowConnectors(true); }}>{builtin ? 'Set up connector' : 'Manage'}</Button>
         <Button variant="default" type="button" disabled={!catalog || busy !== null || (scope === 'project' && !project)} onClick={() => void setScriptAccess(script.name, !allowed)}>{allowed ? 'Disable' : 'Enable'}{scope === 'project' ? ' for project' : ''}</Button>
@@ -133,7 +133,7 @@ export function ToolsConnections({ project, projects, onProjectChange }: { proje
     })}
     {catalog && Object.keys(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added yet.</p>}
     <div className="c-tools-actions"><Button type="button" variant="default" disabled={busy !== null} onClick={() => { setProblem(null); setNotice(null); void read(); }}>Refresh</Button><Button type="button" variant="default" onClick={() => setShowMcp((open) => !open)}>{showMcp ? 'Hide MCP setup' : 'Add or manage MCP servers'}</Button><Button type="button" variant="default" onClick={() => setShowConnectors((open) => !open)}>{showConnectors ? 'Hide connector setup' : 'Manage connectors and keys'}</Button></div>
-    {showMcp && <div className="c-tools-details" ref={showSetup}><McpSettings project={project} compact /></div>}
-    {showConnectors && <div className="c-tools-details" ref={showSetup}><ConnectorsSection key={connectorSection} compact section={connectorSection} /></div>}
+    {showMcp && <div className="c-tools-details" ref={showSetup}><McpSettings project={project} compact onChanged={() => void read()} /></div>}
+    {showConnectors && <div className="c-tools-details" ref={showSetup}><ConnectorsSection key={connectorSection} compact section={connectorSection} onChanged={() => void read()} /></div>}
   </section>;
 }

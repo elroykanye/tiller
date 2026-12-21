@@ -43,7 +43,7 @@ function SetupSection({ compact, title, open, children }: { compact: boolean; ti
   return compact ? <details className="c-tools-section" open={open || undefined}><summary>{title}</summary>{children}</details> : <>{children}</>;
 }
 
-export function ConnectorsSection({ compact = false, section = 'services' }: { compact?: boolean; section?: 'services' | 'ready' | 'scripts' }) {
+export function ConnectorsSection({ compact = false, section = 'services', onChanged }: { compact?: boolean; section?: 'services' | 'ready' | 'scripts'; onChanged?: () => void }) {
   const [status, setStatus] = useState<Statuses | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const read = useCallback(() => request<Statuses>('integrations')
@@ -60,6 +60,7 @@ export function ConnectorsSection({ compact = false, section = 'services' }: { c
     try {
       const { status: next } = await request<{ status: Status }>(`integrations/${tool}`, { action });
       setStatus((s) => ({ ...s, [tool]: next }));
+      onChanged?.();
       if (action === 'start' && next.url && window.location.protocol === 'tiller:') {
         await request('desktop/open-sign-in', { url: next.url }, { 'x-tiller-desktop': 'open-sign-in' });
       }
@@ -105,9 +106,9 @@ export function ConnectorsSection({ compact = false, section = 'services' }: { c
         {problem && <p className="c-meta" role="alert">{problem}</p>}
       </section></SetupSection>
 
-      <SetupSection compact={compact} title="Jira and Confluence connector" open={section === 'ready'}><ReadyConnectors compact={compact} /></SetupSection>
-      <SetupSection compact={compact} title="Your script connectors" open={section === 'scripts'}><ScriptConnectors onChange={() => setScriptsAt((n) => n + 1)} /></SetupSection>
-      <SetupSection compact={compact} title="Manage keys"><Keys scriptsAt={scriptsAt} /></SetupSection>
+      <SetupSection compact={compact} title="Jira and Confluence connector" open={section === 'ready'}><ReadyConnectors compact={compact} onChanged={onChanged} /></SetupSection>
+      <SetupSection compact={compact} title="Your script connectors" open={section === 'scripts'}><ScriptConnectors onChange={() => { setScriptsAt((n) => n + 1); onChanged?.(); }} /></SetupSection>
+      <SetupSection compact={compact} title="Manage keys"><Keys scriptsAt={scriptsAt} onChanged={onChanged} /></SetupSection>
       <SetupSection compact={compact} title="Ticket board"><TicketBoard connected={!!jira?.connected} unbuilt={jira?.available === false} /></SetupSection>
     </div>
   );
@@ -159,7 +160,7 @@ function ScriptConnectors({ onChange }: { onChange: () => void }) {
 }
 
 /** `scriptsAt` changes when a script is added or removed, so "Used by" is read again (walk, 17 Dec). */
-function Keys({ scriptsAt }: { scriptsAt: number }) {
+function Keys({ scriptsAt, onChanged }: { scriptsAt: number; onChanged?: () => void }) {
   const [keys, setKeys] = useState<StoredKey[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -170,11 +171,11 @@ function Keys({ scriptsAt }: { scriptsAt: number }) {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    try { await send('PUT', `keys/${encodeURIComponent(name.trim())}`, { value }); setValue(''); setName(''); setProblem(null); await read(); }
+    try { await send('PUT', `keys/${encodeURIComponent(name.trim())}`, { value }); setValue(''); setName(''); setProblem(null); await read(); onChanged?.(); }
     catch (err) { setProblem(message(err)); } finally { setBusy(false); }
   };
   const remove = async (key: string) => {
-    try { await send('DELETE', `keys/${encodeURIComponent(key)}`); setProblem(null); await read(); }
+    try { await send('DELETE', `keys/${encodeURIComponent(key)}`); setProblem(null); await read(); onChanged?.(); }
     catch (err) { setProblem(message(err)); }
   };
   return (

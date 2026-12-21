@@ -38,7 +38,7 @@ const STATE: Record<string, string> = { connected: 'Connected', failed: 'Failed'
 // button is not enough to be seen (walk, 17 Dec).
 const showIt = (node: HTMLElement | null) => { node?.scrollIntoView?.({ block: 'nearest' }); };
 
-export function McpSettings({ project: selectedProject, compact = false }: { project?: string; compact?: boolean } = {}) {
+export function McpSettings({ project: selectedProject, compact = false, onChanged }: { project?: string; compact?: boolean; onChanged?: () => void } = {}) {
   const [showHistory, setShowHistory] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [inspection, setInspection] = useState<Record<string, Inspection>>({});
@@ -64,6 +64,7 @@ export function McpSettings({ project: selectedProject, compact = false }: { pro
   const [grantServer, setGrantServer] = useState<string | null>(null);
   const [stored, setStored] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [addedServer, setAddedServer] = useState<string | null>(null);
   // Shown in the server's own section, where the Save button was: the page notice sits far above it (on-screen check, 18 Dec).
   const [savedTools, setSavedTools] = useState<string | null>(null);
   const [piRoots, setPiRoots] = useState<Project[]>([]);
@@ -97,7 +98,7 @@ export function McpSettings({ project: selectedProject, compact = false }: { pro
     try {
       const result = await request<Inspection>(`connectors/server/${encodeURIComponent(server)}`, { action: kind });
       if (kind === 'inspect') setInspection((current) => ({ ...current, [server]: result }));
-      else { await read(); if (kind === 'remove') await readPi(piRoot); }
+      else { await read(); if (kind === 'remove') await readPi(piRoot); onChanged?.(); }
     } catch (e) { failed(at)(e); }
     finally { setBusy(null); setRemove(null); }
   };
@@ -112,24 +113,25 @@ export function McpSettings({ project: selectedProject, compact = false }: { pro
   const saveTools = async () => {
     if (!grantServer || !project) return;
     setBusy(grantServer); setProblem(null); setNotice(null); setSavedTools(null);
-    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); setSavedTools(grantServer); }
+    try { await request(`connectors/server/${encodeURIComponent(grantServer)}`, { action: 'tools', project, tools: grants }); await read(); setGrantServer(null); setSavedTools(grantServer); onChanged?.(); }
     catch (e) { failed(grantServer)(e); }
     finally { setBusy(null); }
   };
   const add = async () => {
-    setBusy('new'); setProblem(null);
+    setBusy('new'); setProblem(null); setAddedServer(null);
     try {
       const server = kind === 'http' ? { name, type: 'http', url, piAccount: true } : { name, type: 'stdio', command, args: args.split('\n').filter(Boolean), trusted, ...(variables.length ? { values: variables } : {}) };
       await request('connectors', server);
       setName(''); setUrl(''); setCommand(''); setArgs(''); setTrusted(false); setVariables([]);
       await read();
+      setAddedServer(server.name); onChanged?.();
     }
     catch (e) { failed('new')(e); }
     finally { setBusy(null); }
   };
   const changeVariable = async (server: string, body: object) => {
     setBusy(server); setProblem(null);
-    try { await request(`connectors/server/${encodeURIComponent(server)}`, body); await read(); return true; }
+    try { await request(`connectors/server/${encodeURIComponent(server)}`, body); await read(); onChanged?.(); return true; }
     catch (e) { failed(server)(e); return false; } finally { setBusy(null); }
   };
   const switchOn = async (ready: ReadyServer) => {
@@ -142,12 +144,12 @@ export function McpSettings({ project: selectedProject, compact = false }: { pro
         await request(`connectors/server/${encodeURIComponent(ready.name)}`, { action: 'remove' });
         setNotice(`This Tiller build cannot pass keys to MCP servers yet, so ${ready.label} was not added.`);
         await read();
-      } else setCatalog(next);
+      } else { setCatalog(next); onChanged?.(); }
     } catch (e) { failed(`ready:${ready.name}`)(e); } finally { setBusy(null); }
   };
   const adopt = async (server: PiServer) => {
     setBusy(server.name); setProblem(null);
-    try { await request('connectors/pi/adopt', { project: piRoot, name: server.name }); await read(); await readPi(piRoot); }
+    try { await request('connectors/pi/adopt', { project: piRoot, name: server.name }); await read(); await readPi(piRoot); onChanged?.(); }
     catch (e) { failed(`pi:${server.name}`)(e); } finally { setBusy(null); }
   };
   if (!catalog) return <p className="c-meta" role={problem ? 'alert' : undefined}>{problem?.text ?? 'Reading MCP servers…'}</p>;
@@ -252,6 +254,7 @@ export function McpSettings({ project: selectedProject, compact = false }: { pro
       <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings and the variables above, and no others."><Toggle label="I trust this executable" checked={trusted} onChange={setTrusted} /></Field>
     </>}
     {problemAt('new')}
+    {addedServer && <p role="status" className="c-meta">Added {addedServer}. Choose its tools above to use it.</p>}
     <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted || !variablesReady(variables)) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
     </details>
   </section>;

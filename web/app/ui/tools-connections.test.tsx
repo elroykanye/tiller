@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from './test-render';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ToolsConnections } from './tools-connections';
 import { request } from '../../lib/runner';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
@@ -16,6 +16,7 @@ beforeEach(() => {
     return {} as never;
   });
 });
+afterEach(() => vi.unstubAllGlobals());
 
 it('shows real general access and lets a project return to its inherited default', async () => {
   render(<ToolsConnections project="p1" projects={[{ id: 'p1', name: 'Alpha' }]} onProjectChange={() => {}} />);
@@ -63,4 +64,43 @@ it('does not pull open setup panels back into view on a settings refresh', async
   scroll.mockClear();
   view.rerender(<ToolsConnections {...props} />);
   expect(scroll.mock.contexts.filter((node) => (node as Element)?.classList?.contains('c-tools-details'))).toHaveLength(0);
+});
+
+it('updates the summary when an MCP server is added from setup', async () => {
+  const servers: Record<string, object> = {};
+  const original = vi.mocked(request).getMockImplementation()!;
+  vi.mocked(request).mockImplementation(async (path, body, ...rest) => {
+    if (path === 'connectors' && body) { const server = body as { name: string }; servers[server.name] = { ...server, type: 'http' }; return {} as never; }
+    if (path === 'connectors') return { servers, sign_in: {} } as never;
+    return original(path, body, ...rest);
+  });
+  render(<ToolsConnections project="p1" projects={[{ id: 'p1', name: 'Alpha' }]} onProjectChange={() => {}} />);
+  await screen.findByText('No MCP servers added yet.');
+  fireEvent.click(screen.getByRole('button', { name: 'Add or manage MCP servers' }));
+  await screen.findByRole('region', { name: 'MCP servers' });
+  fireEvent.click(screen.getByText('Add a custom server'));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'example' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Server URL' }), { target: { value: 'https://example.invalid/mcp' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+  expect(await screen.findByText('Added example. Choose its tools above to use it.')).toBeInTheDocument();
+  expect(await screen.findByRole('group', { name: 'example' })).toBeInTheDocument();
+  expect(screen.queryByText('No MCP servers added yet.')).not.toBeInTheDocument();
+});
+
+it('updates the connector summary after saving details and does not claim a connection was verified', async () => {
+  const names: string[] = [];
+  const original = vi.mocked(request).getMockImplementation()!;
+  vi.mocked(request).mockImplementation(async (path, body, ...rest) => {
+    if (path === 'keys') return { keys: names.map((name) => ({ name })) } as never;
+    if (path === 'connectors/scripts') return { scripts: [{ name: 'atlassian', builtin: true }] } as never;
+    return original(path, body, ...rest);
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => { names.push(url.split('/').pop()!); return new Response('{}', { status: 200 }); }));
+  render(<ToolsConnections project="p1" projects={[{ id: 'p1', name: 'Alpha' }]} onProjectChange={() => {}} />);
+  const row = await screen.findByRole('group', { name: 'Jira and Confluence connector' });
+  fireEvent.click(within(row).getByRole('button', { name: 'Set up connector' }));
+  const form = await screen.findByRole('form', { name: 'Set up Jira and Confluence' });
+  for (const label of ['Site address', 'Account email', 'API token']) fireEvent.change(within(form).getByLabelText(label, { selector: 'input' }), { target: { value: 'test' } });
+  fireEvent.click(within(form).getByRole('button', { name: 'Save details' }));
+  await waitFor(() => expect(within(row).getByText(/Details saved; connection not checked/)).toBeInTheDocument());
 });
