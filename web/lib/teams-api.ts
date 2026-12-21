@@ -154,6 +154,7 @@ export interface ArchivedTask { teamId: Id; teamName: string; task: Task }
 export interface EditPrompt {
   id: Id; teamId: Id; laneId: Id | null; sessionId: Id; projectId: Id;
   entryId: Id; epoch: string; atMs: number; path: string; patch: string;
+  tool?: string; input?: Record<string, unknown>;
 }
 export interface EditAnswer { epoch: string; approved: boolean }
 export interface NativeEntry {

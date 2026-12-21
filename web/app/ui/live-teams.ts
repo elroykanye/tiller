@@ -229,7 +229,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     if (!edit) throw new Error('This edit is no longer pending.');
     await client.answerEdit(edit.projectId, edit.sessionId, edit.id, { epoch: edit.epoch, approved: answer !== 'Rejected' });
     const team = state.current.snapshot?.teams.find((t) => t.id === edit.teamId);
-    if (answer !== ALLOW_ALL || !edit.laneId || !team) return;
+    if (answer !== ALLOW_ALL || !edit.laneId || !team || (edit.tool && !['edit', 'write'].includes(edit.tool))) return;
     // Two writes: the edit is already allowed when the lane change is sent, so a failure says both outcomes.
     try {
       await command(team, { kind: 'edit_lane', laneId: edit.laneId, changes: { mode: 'allow_edits' } });

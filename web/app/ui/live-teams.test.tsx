@@ -180,6 +180,17 @@ describe('useLiveTeams', () => {
     expect(c.command).toHaveBeenLastCalledWith('pi-workbench', expect.objectContaining({ command: { kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } } }));
   });
 
+  it('never changes a lane edit mode when answering a script request', async () => {
+    const snapshot = structuredClone(mockSnapshot);
+    snapshot.pendingEdits![0].tool = 'script_run';
+    snapshot.pendingEdits![0].input = { name: 'jira', arguments: ['search'] };
+    const c = fake(snapshot);
+    const { result } = await live(c);
+    await act(async () => { await result.current.routes.onAnswerEdit('ed-restore', 'Allowed, and this lane edits without asking'); });
+    expect(c.answerEdit).toHaveBeenCalledWith('pi-workbench', 's-platform', 'ed-restore', expect.objectContaining({ approved: true }));
+    expect(c.command).not.toHaveBeenCalled();
+  });
+
   // Audit: "report each outcome if the mode change fails after the edit was approved."
   it('reports both outcomes when the edit was allowed but the lane change failed', async () => {
     const c = fake();

@@ -9,7 +9,7 @@
 //   engine has it, and no stored value is ever read back or shown.
 // - Ticket board: GET /api/integrations/jira/board?jql=&next= (lib.rs:237-240), grouped by Jira's status category and
 //   paged with the engine's next cursor. Without a Jira connection the board is an empty state that says so.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@mantine/core';
 import { Actions, Field, Sub, Text } from './settings-parts';
 import { request } from '../../lib/runner';
@@ -39,7 +39,11 @@ export async function send<T>(method: 'PUT' | 'DELETE', path: string, body?: obj
 const CATEGORIES: [string, string][] = [['new', 'To do'], ['indeterminate', 'In progress'], ['done', 'Done']];
 const DEFAULT_JQL = 'sprint in openSprints() AND assignee = currentUser()';
 
-export function ConnectorsSection() {
+function SetupSection({ compact, title, open, children }: { compact: boolean; title: string; open?: boolean; children: ReactNode }) {
+  return compact ? <details className="c-tools-section" open={open || undefined}><summary>{title}</summary>{children}</details> : <>{children}</>;
+}
+
+export function ConnectorsSection({ compact = false, section = 'services' }: { compact?: boolean; section?: 'services' | 'ready' | 'scripts' }) {
   const [status, setStatus] = useState<Statuses | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const read = useCallback(() => request<Statuses>('integrations')
@@ -70,7 +74,7 @@ export function ConnectorsSection() {
 
   return (
     <div className="c-connectors">
-      <section aria-labelledby="c-conn-acc-h">
+      <SetupSection compact={compact} title="Service sign-ins" open={section === 'services'}><section aria-labelledby="c-conn-acc-h">
         {/* "Services", not "Accounts": the Accounts section holds the ChatGPT and Claude subscriptions (sweep c5363ff S9). */}
         <Sub id="c-conn-acc-h">Services</Sub>
         <p className="c-meta">Tiller keeps each service&apos;s sign-in in your system keyring. Lanes use them through the engine.</p>
@@ -99,12 +103,12 @@ export function ConnectorsSection() {
           <p key={tool} className="c-meta"><a href={status[tool].url!} target="_blank" rel="noreferrer">Continue connecting {name} in your browser</a></p>
         ))}
         {problem && <p className="c-meta" role="alert">{problem}</p>}
-      </section>
+      </section></SetupSection>
 
-      <ReadyConnectors />
-      <ScriptConnectors onChange={() => setScriptsAt((n) => n + 1)} />
-      <Keys scriptsAt={scriptsAt} />
-      <TicketBoard connected={!!jira?.connected} unbuilt={jira?.available === false} />
+      <SetupSection compact={compact} title="Jira and Confluence connector" open={section === 'ready'}><ReadyConnectors compact={compact} /></SetupSection>
+      <SetupSection compact={compact} title="Your script connectors" open={section === 'scripts'}><ScriptConnectors onChange={() => setScriptsAt((n) => n + 1)} /></SetupSection>
+      <SetupSection compact={compact} title="Manage keys"><Keys scriptsAt={scriptsAt} /></SetupSection>
+      <SetupSection compact={compact} title="Ticket board"><TicketBoard connected={!!jira?.connected} unbuilt={jira?.available === false} /></SetupSection>
     </div>
   );
 }

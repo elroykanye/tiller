@@ -4,7 +4,8 @@
 // crates/connectors/src/lib.rs:282-288,399-405; the request is written by crates/providers/assets/mcp-session.mjs:21-24).
 import { describe, expect, it, vi } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
-import { useAttention } from './attention';
+import { teamScriptAttention, useAttention } from './attention';
+import { mockSnapshot } from './teams-mock';
 import type { TeamsClient } from './teams-client';
 
 const rec = { id: 'r1', kind: 'new_team', title: 'Create Docs team?', proposed: 'The docs are stale.', recommendation: 'Approve the proposed team if its settings match your intent.',
@@ -93,4 +94,17 @@ describe('script runs waiting for you', () => {
     await a.answer('allow');
     expect(c.answerEdit).toHaveBeenLastCalledWith('p1', 's1', 'a1', { epoch: 'ep1', approved: true });
   });
+});
+
+
+it('offers a team script request as a one-time decision with its exact details', async () => {
+  const answer = vi.fn(async () => ({}));
+  const edit = { ...mockSnapshot.pendingEdits![0], tool: 'script_run', input: { name: 'jira', arguments: ['search'] }, patch: 'Executable: /usr/bin/jira\nArguments: search' };
+  const card = teamScriptAttention(edit, mockSnapshot.teams[0], answer);
+  expect(card.item.title).toBe('Run script jira?');
+  expect(card.item.proposed).toContain('Arguments: search');
+  expect(card.item.choices.map((choice) => choice.label)).toEqual(['Allow once', 'Deny']);
+  await card.answer('allow');
+  await card.answer('deny');
+  expect(answer.mock.calls).toEqual([[edit.id, true], [edit.id, false]]);
 });

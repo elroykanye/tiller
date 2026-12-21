@@ -149,7 +149,7 @@ pub async fn list(State(app): State<Arc<App>>) -> ResultJson {
         }
     }
     Ok(Json(
-        json!({"servers":servers, "projects":catalog.projects, "sign_in":sign_in,"slack_registration":slack}),
+        json!({"servers":servers, "defaults":catalog.defaults, "projects":catalog.projects, "scriptDefaults":catalog.script_defaults, "projectScripts":catalog.project_scripts, "sign_in":sign_in,"slack_registration":slack}),
     ))
 }
 
@@ -655,6 +655,12 @@ pub enum Action {
         project: String,
         tools: Vec<String>,
     },
+    DefaultTools {
+        tools: Vec<String>,
+    },
+    InheritTools {
+        project: String,
+    },
     SetVariable {
         variable: String,
         value: String,
@@ -884,7 +890,57 @@ pub async fn action(
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             Ok(Json(json!({})))
         }
+        Action::DefaultTools { mut tools } => {
+            if matches!(&server.transport, Transport::Pi { scope, .. } if scope == "project") {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "This server belongs to one Pi project; choose tools for that project instead.",
+                ));
+            }
+            if tools.len() > 200
+                || tools.iter().any(|tool| {
+                    tool.is_empty()
+                        || tool.len() > 256
+                        || tool.contains('*')
+                        || tool.contains(char::is_control)
+                })
+            {
+                return Err(error(StatusCode::BAD_REQUEST, "Invalid MCP tool names."));
+            }
+            tools.sort();
+            tools.dedup();
+            catalog.defaults.insert(name, tools);
+            app.connectors.save(&catalog).map_err(|_| unavailable())?;
+            Ok(Json(json!({})))
+        }
+        Action::InheritTools { project } => {
+            if !app
+                .data
+                .lock()
+                .await
+                .projects
+                .iter()
+                .any(|entry| entry.id == project && !entry.archived)
+            {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "Open a project to choose its tools.",
+                ));
+            }
+            if let Some(overrides) = catalog.projects.get_mut(&project) {
+                overrides.remove(&name);
+            }
+            app.connectors.save(&catalog).map_err(|_| unavailable())?;
+            Ok(Json(json!({})))
+        }
         Action::Tools { project, mut tools } => {
+            if matches!(&server.transport, Transport::Pi { project: source, scope, .. } if scope == "project" && source != &project)
+            {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "This Pi server belongs to a different project.",
+                ));
+            }
             if !app
                 .data
                 .lock()
@@ -1888,6 +1944,122 @@ mod variable_tests {
                 .expect("run under the isolated keyring rig"),
         )
         .join(name)
+    }
+
+    #[tokio::test]
+    async fn general_tools_and_project_inheritance_are_persisted() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let folder = runtime.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        app.data.lock().await.projects.push(
+            serde_json::from_value(json!({"id":"p", "name":"Project", "root":folder})).unwrap(),
+        );
+        let mut catalog = app.connectors.load().unwrap();
+        catalog
+            .add(
+                serde_json::from_value(
+                    json!({"name":"example","type":"http","url":"https://example.test/mcp"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        app.connectors.save(&catalog).unwrap();
+        assert!(
+            act(
+                app,
+                "example",
+                json!({"action":"default_tools","tools":["read","read"]})
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(
+            app.connectors.load().unwrap().session_config("p")[0]["config"]["toolExposure"],
+            json!({"read":"direct"})
+        );
+        assert!(
+            act(
+                app,
+                "example",
+                json!({"action":"tools","project":"p","tools":[]})
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            app.connectors
+                .load()
+                .unwrap()
+                .session_config("p")
+                .is_empty()
+        );
+        assert!(
+            act(
+                app,
+                "example",
+                json!({"action":"inherit_tools","project":"p"})
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(
+            app.connectors.load().unwrap().session_config("p")[0]["config"]["toolExposure"],
+            json!({"read":"direct"})
+        );
+        assert!(
+            act(
+                app,
+                "example",
+                json!({"action":"inherit_tools","project":"missing"})
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            act(
+                app,
+                "example",
+                json!({"action":"default_tools","tools":["*"]})
+            )
+            .await
+            .is_err()
+        );
+        let Json(result) = list(State(app.clone())).await.unwrap();
+        assert_eq!(result["defaults"]["example"], json!(["read"]));
+        let mut catalog = app.connectors.load().unwrap();
+        catalog
+            .add(Server {
+                name: "pi-local".into(),
+                transport: Transport::Pi {
+                    project: "p".into(),
+                    pi_name: "pi-local".into(),
+                    scope: "project".into(),
+                    kind: "http".into(),
+                    binding: "a".repeat(64),
+                },
+            })
+            .unwrap();
+        app.connectors.save(&catalog).unwrap();
+        assert!(
+            act(
+                app,
+                "pi-local",
+                json!({"action":"default_tools","tools":["read"]})
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            act(
+                app,
+                "pi-local",
+                json!({"action":"tools","project":"other","tools":["read"]})
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

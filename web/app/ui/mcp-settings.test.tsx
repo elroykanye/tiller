@@ -244,3 +244,16 @@ it('says why a server did not start instead of listing no tools', async () => {
   expect(await screen.findByText(/Failed · The server did not start/)).toBeInTheDocument();
   expect(screen.queryByText('No tools reported.')).toBeNull();
 });
+
+it('uses the selected settings project for Pi server discovery', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => {
+    if (path === 'state') return { projects: [{ id: 'p1', name: 'First', root: '/first' }, { id: 'p2', name: 'Second', root: '/second' }] } as never;
+    if (path === 'connectors') return { servers: {}, sign_in: {} } as never;
+    if (path === 'keys') return { keys: [] } as never;
+    if (path === 'connectors/approvals') return { approvals: [] } as never;
+    return { servers: [] } as never;
+  });
+  render(<McpSettings project="p2" compact />);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors/pi?project=%2Fsecond'));
+  expect(request).not.toHaveBeenCalledWith('connectors/pi?project=%2Ffirst');
+});

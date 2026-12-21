@@ -493,7 +493,15 @@ fn safe_key(name: &str) -> bool {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Catalog {
     pub servers: BTreeMap<String, Server>,
+    /// Explicit general tool access; projects inherit unless they have an override.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, Vec<String>>,
     pub projects: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// Script access defaults to the existing behavior: requests still require explicit approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub script_defaults: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_scripts: BTreeMap<String, BTreeMap<String, bool>>,
     /// Counts how often trust in a project was taken back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trust_epochs: BTreeMap<String, u64>,
@@ -519,33 +527,51 @@ impl Catalog {
 
     pub fn remove(&mut self, name: &str) {
         self.servers.remove(name);
+        self.defaults.remove(name);
         for project in self.projects.values_mut() {
             project.remove(name);
         }
     }
 
-    /// Servers this project may use whose saved setup breaks a rule made since, and the rule. They do not start.
-    pub fn refused(&self, project: &str) -> Vec<(&str, &'static str)> {
+    /// Missing script settings retain the existing per-run approval behavior.
+    pub fn script_enabled(&self, project: &str, name: &str) -> bool {
+        self.project_scripts
+            .get(project)
+            .and_then(|p| p.get(name))
+            .or_else(|| self.script_defaults.get(name))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    /// An explicit empty project list disables a server even if a general default exists.
+    pub fn effective_tools(&self, project: &str, name: &str) -> Option<&Vec<String>> {
         self.projects
             .get(project)
-            .into_iter()
-            .flatten()
-            .filter(|(_, tools)| !tools.is_empty())
-            .filter_map(|(name, _)| {
-                Some((name.as_str(), self.servers.get(name)?.validate().err()?))
+            .and_then(|p| p.get(name))
+            .or_else(|| self.defaults.get(name))
+    }
+
+    /// Servers this project may use whose saved setup breaks a rule made since, and the rule. They do not start.
+    pub fn refused(&self, project: &str) -> Vec<(&str, &'static str)> {
+        self.servers
+            .iter()
+            .filter_map(|(name, server)| {
+                let tools = self.effective_tools(project, name)?;
+                if tools.is_empty() {
+                    return None;
+                }
+                Some((name.as_str(), server.validate().err()?))
             })
             .collect()
     }
 
     pub fn session_config(&self, project: &str) -> Vec<Value> {
-        self.projects.get(project).into_iter().flatten().filter_map(|(name, tools)| {
-            let server = self.servers.get(name)?;
-            // A server saved before a validation rule existed (an unpinned package runner) does not start.
+        self.servers.iter().filter_map(|(name, server)| {
+            let tools = self.effective_tools(project, name)?;
             if tools.is_empty() || server.validate().is_err() { return None; }
             let mut config = server.config();
             if let Transport::Pi { project: source, scope, .. } = &server.transport && scope == "project" {
                 if source != project { return None; }
-                // Part of what an approval is checked against, so revoking trust refuses every request made before it.
                 config["trustEpoch"] = json!(self.trust_epochs.get(project).copied().unwrap_or_default());
             }
             config["exposure"] = json!("hidden");
@@ -1131,6 +1157,94 @@ mod tests {
             .or_default()
             .insert("pinned".into(), vec!["jira_search".into()]);
         assert!(catalog.session_config("p").is_empty());
+    }
+
+    #[test]
+    fn general_tools_are_inherited_and_explicit_project_overrides_win() {
+        let mut catalog = Catalog::default();
+        catalog
+            .add(Server {
+                name: "shared".into(),
+                transport: Transport::Http {
+                    pi_account: false,
+                    url: "https://example.test/mcp".into(),
+                    oauth: None,
+                    header_key_refs: BTreeMap::new(),
+                },
+            })
+            .unwrap();
+        catalog
+            .defaults
+            .insert("shared".into(), vec!["read".into()]);
+        assert_eq!(
+            catalog.session_config("first")[0]["config"]["toolExposure"],
+            json!({"read":"direct"})
+        );
+        catalog
+            .projects
+            .entry("first".into())
+            .or_default()
+            .insert("shared".into(), vec!["search".into()]);
+        assert_eq!(
+            catalog.session_config("first")[0]["config"]["toolExposure"],
+            json!({"search":"direct"})
+        );
+        assert_eq!(
+            catalog.session_config("second")[0]["config"]["toolExposure"],
+            json!({"read":"direct"})
+        );
+        catalog
+            .projects
+            .get_mut("first")
+            .unwrap()
+            .insert("shared".into(), vec![]);
+        assert!(catalog.session_config("first").is_empty());
+        catalog.projects.get_mut("first").unwrap().remove("shared");
+        assert_eq!(
+            catalog.session_config("first")[0]["config"]["toolExposure"],
+            json!({"read":"direct"})
+        );
+        let old: Catalog = serde_json::from_value(json!({"servers":{},"projects":{}})).unwrap();
+        assert!(old.defaults.is_empty());
+        catalog.remove("shared");
+        assert!(catalog.defaults.is_empty());
+    }
+
+    #[test]
+    fn inherited_defaults_never_expose_a_project_scoped_pi_server_elsewhere() {
+        let mut catalog = Catalog::default();
+        catalog
+            .add(Server {
+                name: "local".into(),
+                transport: Transport::Pi {
+                    project: "first".into(),
+                    pi_name: "local".into(),
+                    scope: "project".into(),
+                    kind: "http".into(),
+                    binding: "a".repeat(64),
+                },
+            })
+            .unwrap();
+        catalog.defaults.insert("local".into(), vec!["read".into()]);
+        assert_eq!(catalog.session_config("first").len(), 1);
+        assert!(catalog.session_config("second").is_empty());
+    }
+
+    #[test]
+    fn script_access_defaults_preserve_existing_behavior_and_can_be_overridden() {
+        let mut catalog = Catalog::default();
+        assert!(catalog.script_enabled("p", "jira"));
+        catalog.script_defaults.insert("jira".into(), false);
+        assert!(!catalog.script_enabled("p", "jira"));
+        catalog
+            .project_scripts
+            .entry("p".into())
+            .or_default()
+            .insert("jira".into(), true);
+        assert!(catalog.script_enabled("p", "jira"));
+        assert!(!catalog.script_enabled("other", "jira"));
+        catalog.project_scripts.get_mut("p").unwrap().remove("jira");
+        assert!(!catalog.script_enabled("p", "jira"));
     }
 
     #[test]

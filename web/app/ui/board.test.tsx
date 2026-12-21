@@ -398,3 +398,14 @@ it('requests a fresh edit approval from the Board without moving the stopped Bui
     kind: 'retry_task', taskId: 'build', checkpointEntryId: 'expired-turn',
   });
 });
+
+it('shows a script approval as a one-time script decision, not a file edit', async () => {
+  const original = mockSnapshot.pendingEdits![0];
+  const onAnswerEdit = vi.fn();
+  setup({ pendingEdits: [{ ...original, tool: 'script_run', path: '.', input: { name: 'jira', arguments: ['search'] }, patch: 'Executable: /usr/bin/jira\nArguments: search' } as typeof original], onAnswerEdit });
+  const card = screen.getByRole('article', { name: 'Run script jira?' });
+  expect(within(card).getByText(/Executable: \/usr\/bin\/jira/)).toBeInTheDocument();
+  expect(within(card).queryByRole('button', { name: /allow all edits/i })).not.toBeInTheDocument();
+  await userEvent.click(within(card).getByRole('button', { name: 'Allow once' }));
+  expect(onAnswerEdit).toHaveBeenCalledWith(original.id, 'Allowed');
+});

@@ -101,8 +101,8 @@ describe('Connectors (once Integrations) live in Settings', () => {
     render(<CalmFrame opensOn="task" workspace={ws} />);
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
-    await user.click(within(settings).getByRole('tab', { name: 'Connectors' }));
-    expect(within(settings).getByRole('tabpanel', { name: 'Connectors' })).toBeInTheDocument();
+    await user.click(within(settings).getByRole('tab', { name: 'Tools & connections' }));
+    expect(within(settings).getByRole('tabpanel', { name: 'Tools & connections' })).toBeInTheDocument();
   });
 });
 

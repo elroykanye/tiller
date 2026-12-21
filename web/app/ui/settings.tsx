@@ -6,12 +6,11 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { request, type Login } from '../../lib/runner';
 import { Kbd, Segmented } from './frame-parts';
 import { SectionList } from './layout-parts';
-import { ConnectorsSection } from './connectors';
 import { ProviderKeys } from './provider-keys';
 import { PhoneAccess } from './phone-access';
 import { GamingMode, Updates } from './gaming-updates';
 import { PiRuntimeSettings } from './pi-runtime-settings';
-import { McpSettings } from './mcp-settings';
+import { ToolsConnections } from './tools-connections';
 import { PiModelProfiles } from './pi-model-profiles';
 import { BackupSettings } from './backup-settings';
 import { HarnessSettings } from './harness-settings';
@@ -30,7 +29,7 @@ import { Choice, Field, Sub, providerName, modelName, type Catalog } from './set
 export const SETTINGS_GROUPS = [
   { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
   { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides', 'Diagnostics'] },
-  { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
+  { label: 'Extensions', sections: ['Tools & connections', 'Project resources', 'Packages'] },
   { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
   { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Gaming mode', 'Workspace backup'] },
 ] as const;
@@ -39,12 +38,12 @@ const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
   Accounts: 'api key provider openrouter openai anthropic gemini google mistral deepseek groq xai glm zai z.ai kimi moonshot qwen grok sign in',
-  Models: 'model gpt claude chat build review thinking glm zai z.ai deepseek kimi moonshot qwen gemini grok xai openrouter mistral groq provider api key add', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', Connectors: 'integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
+  Models: 'model gpt claude chat build review thinking glm zai z.ai deepseek kimi moonshot qwen gemini grok xai openrouter mistral groq provider api key add', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', 'Tools & connections': 'mcp servers integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
   'Project overrides': 'project compaction retry transport folders access outside directory read edit commands', 'Project resources': 'rules skills extensions prompts tools cache inventory',
   Packages: 'install update pin rollback extension', Diagnostics: 'about version commit build subscription export update install upgrade',
-  'MCP servers': 'connector integration tools sign in approvals', Harness: 'prompt routing manager lane reviewer',
+  Harness: 'prompt routing manager lane reviewer',
   Operations: 'freeze quiet hours stop notifications', 'Background tasks': 'commands output stop',
   Schedules: 'cron recurring loop', Appearance: 'theme dark light', 'Workspace backup': 'export import restore', Keyboard: 'shortcuts',
 };
@@ -73,8 +72,7 @@ export const INTRO: Record<SettingsSection, string> = {
   Diagnostics: 'What is running, and a report to attach when something goes wrong.',
   'Project resources': 'The rules, skills, prompts and tools Pi found in a project.',
   Packages: 'Pi packages installed in a project.',
-  'MCP servers': 'Tool servers lanes and chats can use, and the approvals they ask for.',
-  Connectors: 'Accounts, your own script connectors, their keys, and your ticket board.',
+  'Tools & connections': 'Connect services, manage MCP servers and choose the tools projects can use.',
   Harness: 'The instructions Tiller gives the manager, lanes and reviewers. Pi sessions find their project instructions through Pi.',
   Operations: 'Stop everything at once, pause new work for a while, and choose when notifications stay quiet.',
   'Background tasks': 'Long-running commands started in a chat’s project.',
@@ -179,9 +177,10 @@ function AccountsSection() {
 type Item = { id: string; name?: string; title?: string; archived?: boolean };
 /** The project or chat a scoped page shows, chosen once in the page header and kept while moving between those pages
  *  (sweep c5363ff S7: Project resources, Packages, Background tasks and Schedules were each a lone select on an empty page). */
-function useScope() {
+function useScope(initialProject?: string | null) {
   const [state, setState] = useState<{ projects: Item[]; chats: Item[] } | null>(null);
-  const [project, setProject] = useState('');
+  const [scopeError, setScopeError] = useState<string | null>(null);
+  const [project, setProject] = useState(initialProject ?? '');
   const [chat, setChat] = useState('');
   useEffect(() => {
     let live = true;
@@ -189,19 +188,19 @@ function useScope() {
       if (!live) return;
       const projects = (value.projects ?? []).filter((p) => !p.archived);
       setState({ projects, chats: (value.chats ?? []).filter((c) => !c.archived) });
-      setProject((current) => current || projects[0]?.id || '');
-    }).catch(() => { if (live) setState({ projects: [], chats: [] }); });
+      setProject((current) => projects.some((project) => project.id === current) ? current : projects[0]?.id || '');
+    }).catch((error: unknown) => { if (live) { setState({ projects: [], chats: [] }); setScopeError(error instanceof Error ? error.message : String(error)); } });
     return () => { live = false; };
   }, []);
-  return { state, project, setProject, chat, setChat };
+  return { state, project, setProject, chat, setChat, error: scopeError };
 }
 
-export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () => {} }: {
-  theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; onClose?: () => void;
+export function CalmSettings({ theme, onTheme, initial = 'Models', initialProject, onClose = () => {} }: {
+  theme: Theme_; onTheme: (t: Theme_) => void; initial?: SettingsSection; initialProject?: string | null; onClose?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initial);
   const [search, setSearch] = useState('');
-  const scope = useScope();
+  const scope = useScope(initialProject);
   const visible = ALL.filter((item) => matchesSettings(item, search));
   const groups = SETTINGS_GROUPS.map((g) => ({ title: g.label, items: g.sections.filter((item) => visible.includes(item)) as string[] })).filter((g) => g.items.length > 0);
   const projectScoped = PROJECT_SCOPED.includes(section);
@@ -233,9 +232,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', onClose = () 
         {section === 'Project resources' && scope.state && <PiResources project={scope.project} />}
         {section === 'Packages' && scope.state && <PiPackages project={scope.project} />}
         {section === 'Diagnostics' && <><PiDiagnostics /><Updates /></>}
-        {section === 'MCP servers' && <McpSettings />}
-        {/* Moved from the rail (plan 3.7); row 6 makes it Connectors: every account, your scripts, keys and the ticket board. */}
-        {section === 'Connectors' && <ConnectorsSection />}
+        {section === 'Tools & connections' && <>{scope.error && <p className="c-meta" role="alert">Could not load projects: {scope.error}</p>}{scope.state ? <ToolsConnections project={scope.project} projects={scope.state.projects} onProjectChange={scope.setProject} /> : <p className="c-meta">Loading projects…</p>}</>}
         {/* Row 7: the phone page over your tailnet, turned on and paired from here. */}
         {section === 'Phone access' && <PhoneAccess />}
         {/* Row 8: gaming mode, said plainly to come in a later version, never shown as a switch that cannot switch. */}

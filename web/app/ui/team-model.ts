@@ -87,7 +87,7 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   const inbox = openInbox(team).filter((i) => i.kind !== 'plan')
     .map((i): Decision => ({ key: `inbox:${i.id}`, teamId: team.id, title: i.title, taskId: i.taskId, kind: 'inbox' }));
   const edits = pendingEdits.filter((e) => e.teamId === team.id).map((e): Decision => ({
-    key: `edit:${e.id}`, teamId: team.id, title: `Apply edit to ${e.path}`, kind: 'edit',
+    key: `edit:${e.id}`, teamId: team.id, title: e.tool === 'script_run' ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`, kind: 'edit',
     taskId: team.lanes.find((l) => l.id === e.laneId)?.taskId ?? null,
   }));
   const retries = team.tasks.filter((task) => task.editApproval && task.state === 'blocked' && retryTaskCommand(team, task)).map((task): Decision => ({

@@ -350,6 +350,14 @@ fn team_lane_runs_approved_script_connector_through_real_pi() {
 }
 
 #[test]
+fn team_manager_requests_script_approval_and_resumes() {
+    run_managed_chat_fixture(
+        "team_manager_requests_script_approval_and_resumes",
+        ManagedFixture::TeamScript,
+    );
+}
+
+#[test]
 fn team_outside_edits_require_exact_human_approval() {
     run_managed_chat_fixture(
         "team_outside_edits_require_exact_human_approval",
@@ -610,6 +618,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
         == "expired_review_approval_does_not_override_a_later_verified_pass_in_the_same_claim"
     {
         fs::write(root.path().join("expired-review-case"), "1").unwrap();
+    }
+    if test_name == "team_manager_requests_script_approval_and_resumes" {
+        fs::write(root.path().join("manager-script-case"), "1").unwrap();
     }
     if test_name == "a_denied_review_write_cannot_complete_a_team_task" {
         fs::write(root.path().join("denied-review-case"), "1").unwrap();
@@ -903,6 +914,10 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                         return fixture_completion(messages.len(),tool,"Build turn settled.").into_response();
                     }
 
+                    if scenario == ManagedFixture::TeamScript && dossier.join("manager-script-case").exists() && !assignment && latest.contains("Run the manager fixture script") {
+                        let tool = if invoked("script_run") { None } else { Some(("script_run",json!({"name":"fixture","arguments":["check"]}))) };
+                        return fixture_completion(messages.len(),tool,"Manager script finished.").into_response();
+                    }
                     if scenario==ManagedFixture::TeamChat && dossier.join("manager-live-case").exists() && latest.contains("Hello manager") {
                         fs::write(dossier.join("manager-live-started"),"1").unwrap();
                         while !dossier.join("manager-live-release").exists() {tokio::time::sleep(Duration::from_millis(25)).await;}
@@ -1731,7 +1746,11 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         return;
     }
     if scenario == ManagedFixture::TeamScript {
-        team_script_fixture(&router, root).await;
+        if root.join("manager-script-case").exists() {
+            manager_script_fixture(&router, root).await;
+        } else {
+            team_script_fixture(&router, root).await;
+        }
         server.abort();
         return;
     }
@@ -4675,6 +4694,121 @@ async fn team_phone_grant_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(
         fs::read_to_string(folder.join("lane-edit-1.txt")).unwrap(),
         "edit 1\n"
+    );
+}
+
+async fn manager_script_fixture(router: &Router, root: &std::path::Path) {
+    let folder = root.join("manager-script-project");
+    fs::create_dir(&folder).unwrap();
+    let script = root.join("manager-script");
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf manager-done > manager-result.txt\nprintf MANAGER_DONE\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    request(
+        router,
+        "/api/connectors/scripts",
+        Some(json!({"name":"fixture","command":script,"keys":[]})),
+    )
+    .await;
+    let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
+    let project_id = project["id"].as_str().unwrap();
+    let url = format!("/api/v1/projects/{project_id}/teams");
+    let commands = format!("{url}/commands");
+    let board = request(router, &url, None).await;
+    let mut spec = board["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "review")
+        .unwrap()["spec"]
+        .clone();
+    spec["limits"]["dailyTokens"] = json!(1_000_000);
+    spec["managerModel"] = json!({"provider":"openai-codex","id":"fixture-chat"});
+    spec["source"] = json!({"kind":"conversation"});
+    spec["jobs"] = json!(["idle"]);
+    spec["lanes"].as_array_mut().unwrap().truncate(1);
+    spec["lanes"][0]["dailyTokens"] = json!(200_000);
+    spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
+    spec["rules"]["cmd"] = json!("ask");
+    let created = request(router,&commands,Some(json!({"requestId":"manager-script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
+    let team_id = created["teamId"].as_str().unwrap();
+    let team = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let team = request(router, &url, None).await["teams"][0].clone();
+            if team["state"] == "active" && team["manager"]["id"].is_string() {
+                break team;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let manager = team["manager"]["id"].as_str().unwrap();
+    request(
+        router,
+        &format!("/api/chats/{manager}"),
+        Some(json!({"action":"mode","mode":"allow_all"})),
+    )
+    .await;
+    request(router,&commands,Some(json!({"requestId":"manager-script-message","teamId":team_id,"revision":team["revision"],"command":{"kind":"message","to":"team","text":"Run the manager fixture script"}}))).await;
+    let route = format!("/api/v1/projects/{project_id}/sessions/{manager}");
+    let approval = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if let Some(item) = history["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["tool"] == "script_run")
+            {
+                break item.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("manager script approval did not appear");
+    assert!(!folder.join("manager-result.txt").exists());
+    assert_eq!(approval["input"]["arguments"], json!(["check"]));
+    let snapshot = request(router, &url, None).await;
+    assert!(
+        snapshot["pendingEdits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == approval["id"]
+                && item["tool"] == "script_run"
+                && item["input"]["name"] == "fixture")
+    );
+    request(
+        router,
+        &format!("{route}/edits/{}", approval["id"].as_str().unwrap()),
+        Some(json!({"approved":true,"epoch":approval["epoch"]})),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let history = request(router, &route, None).await;
+            if history["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["tool"] == "script_run"
+                    && entry["error"] == false
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("MANAGER_DONE"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("manager script did not resume after approval");
+    assert_eq!(
+        fs::read_to_string(folder.join("manager-result.txt")).unwrap(),
+        "manager-done"
     );
 }
 

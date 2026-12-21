@@ -35,7 +35,7 @@ import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
 import { ADD_MODELS, ModelPicker, noModelsText, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
 import { PaScreen, usePaChat, usePaOverview } from './pa';
-import { useAttention, type Attention } from './attention';
+import { teamScriptAttention, useAttention, type Attention } from './attention';
 import { RecordsPanel } from './records';
 import { PreviewPanel } from './preview-panel';
 import { CodeAgentEdits, CodeBottomPane } from './code-agent';
@@ -490,6 +490,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     ...questions.map((q) => ({ key: q.item.id, item: q.item, who: q.who, teamName: q.teamName,
       answer: (choiceId: string) => Promise.resolve(answerQuestion(q.teamId, q.item, choiceId)),
       open: () => openDecision({ key: `inbox:${q.item.id}`, teamId: q.teamId, title: q.item.title, taskId: q.item.taskId, kind: 'inbox' }) })),
+    ...((routes.onAnswerEdit && team) ? (team.pendingEdits ?? []).filter((edit) => edit.tool === 'script_run').flatMap((edit) => {
+      const owner = team.teams.find((item) => item.id === edit.teamId);
+      if (!owner) return [];
+      return [teamScriptAttention(edit, owner, async (id, approved) => { await routes.onAnswerEdit!(id, approved ? 'Allowed' : 'Rejected'); })];
+    }) : []),
     ...attention,
   ];
   const [later, setLater] = useState<Set<string>>(() => new Set());
@@ -842,7 +847,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 <li key={q.key} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
                   onAnswer={q.answer} onOpen={q.open} /></li>
               ))}
-              {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`)).map((d) => (
+              {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`) && !cards.some((card) => card.key === d.key)).map((d) => (
                 <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
                   <span>{d.title}</span><span className="c-meta">{workspace.tasks.find((t) => t.id === d.taskId)?.title ?? (team?.teams.find((t) => t.id === d.teamId)?.name ?? 'Team')}</span></button></li>
               ))}
@@ -1253,7 +1258,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
 
       {overlay === 'settings' && (
         <Dialog label="Settings" onClose={() => setOverlay(null)} wide>
-          <CalmSettings theme={theme} onTheme={chooseTheme} initial={settingsSection} onClose={() => setOverlay(null)} />
+          <CalmSettings theme={theme} onTheme={chooseTheme} initialProject={projectId} initial={settingsSection} onClose={() => setOverlay(null)} />
         </Dialog>
       )}
     </Box>

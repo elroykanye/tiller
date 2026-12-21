@@ -50,7 +50,38 @@ export function KeyField({ need, saved, onSaved }: { need: Need; saved: boolean;
   </form>;
 }
 
-export function ReadyConnectors() {
+function ReadySetup({ ready, saved, onSaved }: { ready: Ready; saved: string[]; onSaved: () => Promise<void> }) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    const entered = ready.keys.filter((need) => values[need.name]?.trim());
+    if (!entered.length || busy) return;
+    setBusy(true); setProblem(null); setStatus(null);
+    const savedLabels: string[] = [];
+    try {
+      for (const need of entered) {
+        await storeKey(need.name, values[need.name]);
+        savedLabels.push(need.label);
+        setValues((current) => ({ ...current, [need.name]: '' }));
+      }
+      setStatus('Details saved.');
+    } catch (error) {
+      setProblem(`${savedLabels.length ? `Saved ${savedLabels.join(', ')}. ` : ''}Could not save the remaining details: ${message(error)}`);
+    } finally { await onSaved(); setBusy(false); }
+  };
+  return <form onSubmit={(event) => void save(event)} aria-label={`Set up ${ready.label}`}>
+    {ready.keys.map((need) => <Field key={need.name} label={need.label} hint={<>{saved.includes(need.name) ? 'Saved; enter a value only to replace it.' : 'Not saved'}{need.hint ? ` · ${need.hint}` : ''}</>}>
+      <Text label={need.label} type={need.secret ? 'password' : 'text'} value={values[need.name] ?? ''} onChange={(value) => setValues((current) => ({ ...current, [need.name]: value }))} placeholder={saved.includes(need.name) ? 'Saved' : need.placeholder} disabled={busy} />
+    </Field>)}
+    <Actions><Button variant="filled" type="submit" disabled={busy || !ready.keys.some((need) => values[need.name]?.trim())}>{busy ? 'Saving…' : 'Save details'}</Button></Actions>
+    {status && <p role="status" className="c-meta">{status}</p>}{problem && <p role="alert" className="c-meta">{problem}</p>}
+  </form>;
+}
+
+export function ReadyConnectors({ compact = false }: { compact?: boolean } = {}) {
   const [stored, setStored] = useState<string[] | null>(null);
   const [installed, setInstalled] = useState<Installed[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -74,7 +105,7 @@ export function ReadyConnectors() {
         <p className="c-meta">{!script ? 'This Tiller build does not include the connector yet. Keys you save now are used once it does.'
           : script.unavailable ? script.unavailable
           : missing.length ? `Save the ${missing.map((k) => k.label === 'API token' ? k.label : k.label.toLowerCase()).join(', ').replace(/, ([^,]*)$/, ' and $1')} to use it.` : 'Ready. Lanes and chats can use it.'}</p>
-        {r.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void read()} />)}
+        {compact ? <ReadySetup ready={r} saved={stored} onSaved={read} /> : r.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void read()} />)}
       </div>;
     })}
   </section>;

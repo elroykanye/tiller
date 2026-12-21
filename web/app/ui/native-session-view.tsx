@@ -142,11 +142,11 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {working && !pending && <p className="c-working-line" role="status" aria-label="Pi working"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span><span>{data?.context?.model ?? data?.owner?.model ?? 'Pi'} is working</span></p>}
     <div ref={end} aria-hidden="true" /></div>
     {data?.held?.map((held) => <article key={held.key}><b>Message from another session</b><MessageMarkdown text={held.text} project={project === 'no-project' ? undefined : project} /></article>)}
-    {data?.approvals?.map((approval) => <article key={approval.id} aria-label={`Edit approval ${approval.path}`}><h2>Review edit: {approval.path}</h2>
+    {data?.approvals?.map((approval) => <article key={approval.id} aria-label={approval.tool === 'script_run' ? `Script approval ${String(approval.input.name ?? '')}` : `Edit approval ${approval.path}`}><h2>{approval.tool === 'script_run' ? `Run script ${String(approval.input.name ?? '')}?` : `Review edit: ${approval.path}`}</h2>{approval.tool === 'script_run' && <p className="c-meta">Review this exact request. Allowing it continues the waiting work. The request expires 10 minutes after it was made.</p>}
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>
       {approval.id in decisions ? <p className="c-meta">{decisions[approval.id] ? 'Allowed' : 'Rejected'} · Waiting for Pi to consume the decision.</p> : <>
-      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>Reject edit</Button>
-      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>Allow edit</Button></>}
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>{approval.tool === 'script_run' ? 'Deny' : 'Reject edit'}</Button>
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>{approval.tool === 'script_run' ? 'Allow once' : 'Allow edit'}</Button></>}
     </article>)}
     {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
     {draftError && <p className="c-meta" role="status">{draftError}</p>}

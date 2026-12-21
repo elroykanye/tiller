@@ -36,7 +36,7 @@ describe('Settings sections', () => {
     expect(SETTINGS_GROUPS).toEqual([
       { label: 'Models and access', sections: ['Models', 'Accounts', 'Permissions', 'Phone access'] },
       { label: 'Running Pi', sections: ['Pi launch', 'Compaction and retries', 'Project overrides', 'Diagnostics'] },
-      { label: 'Extensions', sections: ['Project resources', 'Packages', 'MCP servers', 'Connectors'] },
+      { label: 'Extensions', sections: ['Tools & connections', 'Project resources', 'Packages'] },
       { label: 'Automation', sections: ['Harness', 'Operations', 'Background tasks', 'Schedules'] },
       { label: 'Workspace', sections: ['Appearance', 'Keyboard', 'Gaming mode', 'Workspace backup'] },
     ]);
@@ -216,7 +216,7 @@ it('filters settings sections by name', async () => {
   serve();
   const user = open('Models');
   await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'mcp');
-  expect(screen.getByRole('tab', { name: 'MCP servers' })).toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Tools & connections' })).toBeInTheDocument();
   expect(screen.queryByRole('tab', { name: 'Models' })).not.toBeInTheDocument();
 });
 

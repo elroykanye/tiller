@@ -120,7 +120,8 @@ export default function nativeOwner(pi) {
   const approvals=join(lease.dir,'approvals');
   mkdirSync(approvals,{recursive:true,mode:0o700});
   async function askApproval(payload,ctx){
-    payload.expires_ms=payload.requested_ms+120000;
+    // Give people time to inspect a script request; it remains bound to this exact call.
+    payload.expires_ms=payload.requested_ms+(payload.tool==='script_run'?600000:120000);
     const bytes=JSON.stringify(payload);
     if(Buffer.byteLength(bytes)>512*1024)throw Error('This request is too large to review.');
     const pending=join(approvals,payload.id+'.pending.json');
@@ -227,8 +228,13 @@ export default function nativeOwner(pi) {
       const contextDetail=event.toolName==='script_run' && approvalContext ? '\nExecutable: '+approvalContext.pin.executable+'\nSHA-256: '+approvalContext.pin.sha256+'\nKeys: '+JSON.stringify(approvalContext.pin.keys) : approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
         tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
-      if(await askApproval(payload,ctx)!=='approved'){
-        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id});
+      const decision=await askApproval(payload,ctx);
+      if(decision!=='approved'){
+        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id,reason:decision});
+        if(event.toolName==='script_run'){
+          const reason=decision==='expired'?'The script approval expired. Ask to run it again to receive a new request.':decision==='interrupted'?'The script request was interrupted. Ask to run it again when ready.':'You denied this script request. It was not run.';
+          return {block:true,reason};
+        }
         return {block:true,reason:'Command denied or approval expired.'};
       }
     }

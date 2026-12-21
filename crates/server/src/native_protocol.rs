@@ -430,6 +430,205 @@ fn worker_authority_requires_a_current_bound_assignment() {
 }
 
 #[tokio::test]
+async fn team_manager_can_request_exact_script_approval_from_a_delivered_message() {
+    let fixture = tempfile::tempdir().unwrap();
+    let project_root = fixture.path().join("project");
+    fs::create_dir(&project_root).unwrap();
+    let runner = Runner::open(&fixture.path().join("state"), "tiller://app".into()).unwrap();
+    let app = &runner.app;
+    let registry = app.engine.native_registry();
+    let manager = registry.create(&project_root).unwrap();
+    {
+        let mut data = app.data.lock().await;
+        data.projects.push(
+            serde_json::from_value(json!({"id":"project","name":"Fixture","root":project_root}))
+                .unwrap(),
+        );
+        let mut chat = new_chat(manager.id.clone(), Some("project".into()));
+        chat.role = tiller_core::SessionRole::Manager;
+        data.chats.push(chat);
+    }
+    let team = json!({"id":manager.id,"projectId":"project","state":"active","manager":{"id":manager.id},"lanes":[],"tasks":[],"rules":{"cmd":"ask"}});
+    rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+            rusqlite::params!["project", manager.id, team.to_string()],
+        )
+        .unwrap();
+    let dir = registry.directory(&manager.id).unwrap();
+    fs::write(
+        dir.join("team-binding.json"),
+        json!({"project":"project","team":manager.id,"lane":null}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("allowed-tools.json"),
+        "[\"team_status\",\"script_run\"]",
+    )
+    .unwrap();
+    let writer = fs::File::create(dir.join("writer.lock")).unwrap();
+    writer.lock().unwrap();
+    let pid = std::process::id() as i32;
+    fs::write(
+        dir.join("owner.json"),
+        json!({"epoch":"fixture","pid":pid,"permission":"project","edit_mode":"direct"})
+            .to_string(),
+    )
+    .unwrap();
+    let history = [
+        json!({"type":"session","id":manager.id,"cwd":manager.cwd}),
+        json!({"type":"custom_message","id":"delivery","customType":"tiller.delivery","details":{"key":"team-message"}}),
+    ];
+    fs::write(
+        dir.join(format!("fixture_{}.jsonl", manager.id)),
+        history
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    tiller_connectors::scripts::Catalog::at(app.connectors.root())
+        .save(tiller_connectors::scripts::Script {
+            name: "fixture".into(),
+            command: "/usr/bin/true".into(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        })
+        .unwrap();
+    let input = json!({"name":"fixture","arguments":["sample"]});
+    let call = |operation: &str, args: Value| Call {
+        v: 1,
+        session: manager.id.clone(),
+        epoch: "fixture".into(),
+        entry: "delivery".into(),
+        operation: operation.into(),
+        request: "call-1".into(),
+        args,
+    };
+    let gate = handle(
+        app,
+        pid,
+        call(
+            "check_effect",
+            json!({"tool":"script_run","tool_input":input}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gate["command_review_required"], true);
+    assert_eq!(gate["approval_context"]["arguments"], json!(["sample"]));
+    let execution = call("script_run", input.clone());
+    assert!(
+        handle(app, pid, call("script_run", input.clone()))
+            .await
+            .unwrap_err()
+            .contains("approval")
+    );
+    let approval = Uuid::new_v4().to_string();
+    let approvals = dir.join("approvals");
+    fs::create_dir_all(&approvals).unwrap();
+    fs::write(approvals.join(format!("{approval}.closed.json")), json!({"id":approval,"session":manager.id,"epoch":"fixture","entry":"delivery","tool":"script_run","call":"call-1","input":input,"approval_context":gate["approval_context"]}).to_string()).unwrap();
+    fs::write(approvals.join(format!("{approval}.answer.json")), json!({"id":approval,"session":manager.id,"epoch":"fixture","entry":"delivery","approved":true}).to_string()).unwrap();
+    assert!(approved_exact(&dir, &execution, &gate["approval_context"], "script_run").is_ok());
+    let mut settings = app.connectors.load().unwrap();
+    settings.script_defaults.insert("fixture".into(), false);
+    app.connectors.save(&settings).unwrap();
+    assert!(
+        handle(app, pid, call("script_run", input.clone()))
+            .await
+            .unwrap_err()
+            .contains("disabled for this project")
+    );
+    settings
+        .project_scripts
+        .entry("project".into())
+        .or_default()
+        .insert("fixture".into(), true);
+    app.connectors.save(&settings).unwrap();
+    assert_eq!(handle(app, pid, execution).await.unwrap()["exitCode"], 0);
+    let db = rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3")).unwrap();
+    let mut blocked = team.clone();
+    blocked["rules"]["cmd"] = json!("never");
+    db.execute(
+        "UPDATE teams SET data=?1 WHERE project=?2 AND id=?3",
+        rusqlite::params![blocked.to_string(), "project", manager.id],
+    )
+    .unwrap();
+    assert!(
+        handle(
+            app,
+            pid,
+            call(
+                "check_effect",
+                json!({"tool":"script_run","tool_input":input})
+            )
+        )
+        .await
+        .unwrap_err()
+        .contains("command policy")
+    );
+    blocked["rules"]["cmd"] = json!("ask");
+    blocked["state"] = json!("paused");
+    db.execute(
+        "UPDATE teams SET data=?1 WHERE project=?2 AND id=?3",
+        rusqlite::params![blocked.to_string(), "project", manager.id],
+    )
+    .unwrap();
+    assert!(
+        handle(app, pid, call("script_run", input.clone()))
+            .await
+            .unwrap_err()
+            .contains("current state")
+    );
+    db.execute(
+        "UPDATE teams SET data=?1 WHERE project=?2 AND id=?3",
+        rusqlite::params![team.to_string(), "project", manager.id],
+    )
+    .unwrap();
+    app.data
+        .lock()
+        .await
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == manager.id)
+        .unwrap()
+        .mode = tiller_core::ChatMode::Plan;
+    assert!(
+        handle(
+            app,
+            pid,
+            call(
+                "check_effect",
+                json!({"tool":"script_run","tool_input":input})
+            )
+        )
+        .await
+        .unwrap_err()
+        .contains("Plan mode")
+    );
+    assert!(
+        handle(app, pid, call("script_run", input.clone()))
+            .await
+            .unwrap_err()
+            .contains("Plan mode")
+    );
+    assert!(
+        approved_exact(
+            &dir,
+            &call(
+                "script_run",
+                json!({"name":"fixture","arguments":["changed"]})
+            ),
+            &gate["approval_context"],
+            "script_run"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
 async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let fixture = tempfile::tempdir().unwrap();
     let project_root = fixture.path().join("project");
@@ -1278,6 +1477,25 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         )
         .await;
     }
+    // General and project script settings limit whether a request can be made; they never grant execution.
+    let script_input = if op == "script_run" {
+        Some(args)
+    } else if op == "check_effect" && args["tool"] == "script_run" {
+        Some(&args["tool_input"])
+    } else {
+        None
+    };
+    if let Some(input) = script_input
+        && let Some(name) = input["name"].as_str()
+    {
+        let catalog = app
+            .connectors
+            .load()
+            .map_err(|_| "Could not read connector settings")?;
+        if !catalog.script_enabled(&project, name) {
+            return Err("This script is disabled for this project. Open Settings → Tools & connections → Project settings to change its access, then ask again.".into());
+        }
+    }
     let session_mode = app
         .data
         .lock()
@@ -1289,12 +1507,20 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         .unwrap_or_default();
     // A team lane's live policy is read by teams::effect below. Its saved chat
     // metadata can lag a concurrent lane-mode edit, so it must not override it.
-    let team_lane = registry
+    let team_binding = registry
         .directory(source)
         .ok()
         .and_then(|directory| fs::read(directory.join("team-binding.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let team_lane = team_binding
+        .as_ref()
         .is_some_and(|binding| binding["lane"].is_string());
+    let team_manager = team_binding
+        .as_ref()
+        .is_some_and(|binding| binding["lane"].is_null() && binding["team"] == *source);
+    if op == "script_run" && !team_lane && session_mode == tiller_core::ChatMode::Plan {
+        return Err("Plan mode cannot run a script. Change this chat's mode, then request the script again.".into());
+    }
     let team_npm_hash = if op == "prepare_npm_dependencies" && team_lane {
         let policy = super::teams::effect(
             app,
@@ -1319,7 +1545,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     } else {
         None
     };
-    let team_script_approved = if op == "script_run" && team_lane {
+    let team_script_approved = if op == "script_run" && (team_lane || team_manager) {
         let policy = super::teams::effect(
             app,
             source,
@@ -1593,6 +1819,13 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 && !team_script_approved
                 && continuation.is_none()))
     {
+        if requested_effect == "script_run" {
+            return Err(if owner["permission"] != "project" {
+                "This session cannot run project scripts. Open a project chat with permission to run commands, then request the script again."
+            } else {
+                "This script request cannot be approved from this message. Ask to run the script directly in the project chat so Tiller can show you an approval."
+            }.into());
+        }
         return Err("This action requires a human turn with project permissions".into());
     }
     if !read_only && let Some(reason) = operations::held(app) {

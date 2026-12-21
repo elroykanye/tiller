@@ -305,7 +305,7 @@ pub(super) async fn snapshot(
                     "Could not read pending Pi edits",
                 )
             })? {
-                pending.push(json!({"id":edit["id"],"teamId":team["id"],"laneId":lane,"projectId":project_id,"sessionId":id,"epoch":edit["epoch"],"entryId":edit["entry"],"atMs":edit["requested_ms"],"path":edit["path"],"patch":edit["patch"]}));
+                pending.push(json!({"id":edit["id"],"teamId":team["id"],"laneId":lane,"projectId":project_id,"sessionId":id,"epoch":edit["epoch"],"entryId":edit["entry"],"atMs":edit["requested_ms"],"path":edit["path"],"patch":edit["patch"],"tool":edit["tool"],"input":edit["input"]}));
             }
         }
     }
@@ -2704,6 +2704,7 @@ pub(super) async fn effect(
     if tool.starts_with("team_") {
         return Ok(Some(json!({"allowed":true})));
     }
+    let manager = binding.lane.is_none();
     if let Some(lane_id) = binding.lane {
         let lane = team["lanes"]
             .as_array()
@@ -2875,6 +2876,17 @@ pub(super) async fn effect(
                     "auto_edits":approved || (matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits")) && team["rules"]["routine"]=="manager")}),
             ));
         }
+    }
+    if manager && tool == "script_run" {
+        if team["state"] != "active"
+            || !matches!(team["rules"]["cmd"].as_str(), Some("manager" | "ask"))
+        {
+            return Err("This team cannot run script connectors in its current state or command policy. Check Team settings before trying again.".into());
+        }
+        let (_, context) = super::script_connectors::prepare(app, &input["tool_input"])?;
+        return Ok(Some(
+            json!({"allowed":true,"command_review_required":true,"approval_context":context}),
+        ));
     }
     Ok(None)
 }

@@ -5,13 +5,25 @@
 // snapshot's pendingEdits instead). Each is a card with its choices; it pops up once and stays in Needs you until answered.
 import { connectorTool } from './steps';
 import { useCallback, useEffect, useState } from 'react';
-import type { InboxItem, NativeEditApproval } from '../../lib/teams-api';
+import type { EditPrompt, InboxItem, NativeEditApproval, Team } from '../../lib/teams-api';
 import type { ConnectorApproval, PaInboxItem, TeamsClient } from './teams-client';
 
 export type AttentionItem = Pick<InboxItem, 'id' | 'title' | 'proposed' | 'tried' | 'recommendation' | 'choices'>;
 /** One card: who asks, from which team or project, and how its answer reaches the engine. */
 export type Attention = { key: string; item: AttentionItem; who: string; teamName: string; answer: (choiceId: string) => Promise<unknown> };
 export type AttentionNames = { project: (id: string) => string | null; owner: (id: string) => string | null };
+
+/** A team script request is an exact, one-time decision; it is not an edit-mode grant. */
+export function teamScriptAttention(edit: EditPrompt, team: Team, answer: (id: string, approved: boolean) => Promise<unknown>): Attention {
+  const script = typeof edit.input?.name === 'string' ? edit.input.name : 'connector';
+  const who = team.lanes.find((lane) => lane.id === edit.laneId)?.name ?? 'Manager';
+  return {
+    key: `edit:${edit.id}`, who, teamName: team.name,
+    item: { id: edit.id, title: `Run script ${script}?`, proposed: `${edit.patch}\nThis one-time request expires 10 minutes after it was made.`, tried: '', recommendation: '',
+      choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] },
+    answer: (choice) => answer(edit.id, choice === 'allow'),
+  };
+}
 
 const REFRESH_MS = 5_000;
 const INPUT_MAX = 400;

@@ -6,7 +6,7 @@ import { request } from '../../lib/runner';
 
 const PLACEHOLDER = 'placeholder-value-for-tests';
 let keys: { name: string; usedBy: string[] }[] = [];
-let scripts: { name: string; command: string; keys: string[]; unavailable?: string }[] = [];
+let scripts: { name: string; command: string; keys: string[]; unavailable?: string; builtin?: boolean }[] = [];
 const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
   const name = decodeURIComponent(String(_url).split('/').pop() ?? '');
   if (init?.method === 'PUT') keys = [...keys, { name, usedBy: [] }];
@@ -62,4 +62,31 @@ it('gives the reason when the connector cannot run on this computer', async () =
   render(<ReadyConnectors />);
   expect(await screen.findByText(/Needs Python 3/)).toBeInTheDocument();
   expect(screen.queryByText(/Ready\. Lanes/)).not.toBeInTheDocument();
+});
+
+it('saves all entered setup details together and clears their inputs', async () => {
+  scripts = [{ name: 'atlassian', command: '/usr/bin/true', keys: [], builtin: true }];
+  render(<ReadyConnectors compact />);
+  const form = await screen.findByRole('form', { name: 'Set up Jira and Confluence' });
+  fireEvent.change(within(form).getByLabelText('Site address', { selector: 'input' }), { target: { value: 'https://example.atlassian.net' } });
+  fireEvent.change(within(form).getByLabelText('Account email', { selector: 'input' }), { target: { value: 'person@example.test' } });
+  fireEvent.change(within(form).getByLabelText('API token', { selector: 'input' }), { target: { value: PLACEHOLDER } });
+  fireEvent.click(within(form).getByRole('button', { name: 'Save details' }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  expect(await within(form).findByRole('status')).toHaveTextContent('Details saved.');
+  for (const label of ['Site address', 'Account email', 'API token']) expect(within(form).getByLabelText(label, { selector: 'input' })).toHaveValue('');
+});
+
+it('reports partial setup failure without discarding the value that was not saved', async () => {
+  scripts = [{ name: 'atlassian', command: '/usr/bin/true', keys: [] }];
+  fetchMock.mockImplementationOnce(async () => { keys.push({ name: 'ATLASSIAN_SITE', usedBy: [] }); return new Response('{}', { status: 200 }); });
+  fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({ error: 'Keyring unavailable' }), { status: 503 }));
+  render(<ReadyConnectors compact />);
+  const form = await screen.findByRole('form', { name: 'Set up Jira and Confluence' });
+  fireEvent.change(within(form).getByLabelText('Site address', { selector: 'input' }), { target: { value: 'https://example.atlassian.net' } });
+  fireEvent.change(within(form).getByLabelText('Account email', { selector: 'input' }), { target: { value: 'person@example.test' } });
+  fireEvent.click(within(form).getByRole('button', { name: 'Save details' }));
+  expect(await within(form).findByRole('alert')).toHaveTextContent('Saved Site address. Could not save the remaining details: Keyring unavailable');
+  expect(within(form).getByLabelText('Site address', { selector: 'input' })).toHaveValue('');
+  expect(within(form).getByLabelText('Account email', { selector: 'input' })).toHaveValue('person@example.test');
 });

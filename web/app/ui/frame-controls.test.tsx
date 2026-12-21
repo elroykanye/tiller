@@ -499,3 +499,16 @@ it('groups the main-pane views apart from PA in the header', () => {
     .map((e) => e.getAttribute('aria-label') ?? 'divider');
   expect(order).toEqual(['Sessions', 'Board: manager and lanes', 'divider', 'PA: oversight of every team']);
 });
+
+it('surfaces a team script request as a one-time decision', async () => {
+  const team = structuredClone(mockSnapshot.teams[0]);
+  team.inbox = []; team.plan = null;
+  const script = { ...mockSnapshot.pendingEdits![0], tool: 'script_run', input: { name: 'jira', arguments: ['search'] }, patch: 'Executable: /usr/bin/jira\nArguments: search' };
+  const onAnswerEdit = vi.fn(async () => {});
+  render(<CalmFrame workspace={sampleWorkspace} team={{ teams: [team], templates: [], models: [], pendingEdits: [script] }} routes={{ onAnswerEdit }} />);
+  const dialog = await screen.findByRole('dialog', { name: 'A decision for you' });
+  expect(within(dialog).getByText('Run script jira?')).toBeInTheDocument();
+  expect(within(dialog).getByText(/Arguments: search/)).toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Allow once' }));
+  expect(onAnswerEdit).toHaveBeenCalledWith(script.id, 'Allowed');
+});

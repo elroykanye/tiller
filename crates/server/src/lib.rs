@@ -8574,6 +8574,10 @@ impl Runner {
                 "/api/connectors/scripts/{name}",
                 axum::routing::delete(script_connectors::delete_script),
             )
+            .route(
+                "/api/connectors/scripts/{name}/access",
+                post(script_connectors::script_access),
+            )
             .route("/api/keys", get(script_connectors::keys))
             .route(
                 "/api/keys/{name}",

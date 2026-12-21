@@ -37,6 +37,80 @@ pub(super) async fn delete_script(
     }
     Ok(Json(json!({"name":name,"deleted":true})))
 }
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(super) enum ScriptAccess {
+    Default { enabled: bool },
+    Project { project: String, enabled: bool },
+    Inherit { project: String },
+}
+
+pub(super) async fn script_access(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(action): Json<ScriptAccess>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.connector_update.lock().await;
+    if !catalog(&app)
+        .list_all()
+        .map_err(problem)?
+        .iter()
+        .any(|script| script.name == name)
+    {
+        return Err(error(StatusCode::NOT_FOUND, "Script connector not found."));
+    }
+    let project = match &action {
+        ScriptAccess::Project { project, .. } | ScriptAccess::Inherit { project } => Some(project),
+        _ => None,
+    };
+    if let Some(project) = project
+        && !app
+            .data
+            .lock()
+            .await
+            .projects
+            .iter()
+            .any(|item| item.id == *project && !item.archived)
+    {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "Open a project to change its script access.",
+        ));
+    }
+    let mut settings = app.connectors.load().map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not read connector settings.",
+        )
+    })?;
+    match action {
+        ScriptAccess::Default { enabled } => {
+            settings.script_defaults.insert(name, enabled);
+        }
+        ScriptAccess::Project { project, enabled } => {
+            settings
+                .project_scripts
+                .entry(project)
+                .or_default()
+                .insert(name, enabled);
+        }
+        ScriptAccess::Inherit { project } => {
+            if let Some(overrides) = settings.project_scripts.get_mut(&project) {
+                overrides.remove(&name);
+            }
+        }
+    }
+    app.connectors.save(&settings).map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not save connector settings.",
+        )
+    })?;
+    Ok(Json(json!({"saved":true})))
+}
+
 /// Whether an MCP server takes this saved key, as a variable or in a header.
 fn names_key(server: &tiller_connectors::Server, key: &str) -> bool {
     let saved = serde_json::to_value(&server.transport).unwrap_or_default();
@@ -143,6 +217,81 @@ pub(super) fn list_for_pi(app: &App) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn script_access_defaults_and_project_overrides_are_persisted() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let folder = runtime.path().join("project");
+        fs::create_dir(&folder).unwrap();
+        app.data.lock().await.projects.push(
+            serde_json::from_value(json!({"id":"p","name":"Project","root":folder})).unwrap(),
+        );
+        catalog(&app)
+            .save(Script {
+                name: "fixture".into(),
+                command: "/usr/bin/true".into(),
+                keys: vec![],
+                builtin: false,
+                unavailable: None,
+            })
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let change = |body: Value| {
+            script_access(
+                State(app.clone()),
+                Path("fixture".into()),
+                headers.clone(),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+        };
+        assert!(
+            change(json!({"action":"default","enabled":false}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            !app.connectors
+                .load()
+                .unwrap()
+                .script_enabled("p", "fixture")
+        );
+        assert!(
+            change(json!({"action":"project","project":"p","enabled":true}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            app.connectors
+                .load()
+                .unwrap()
+                .script_enabled("p", "fixture")
+        );
+        assert!(
+            !app.connectors
+                .load()
+                .unwrap()
+                .script_enabled("other", "fixture")
+        );
+        assert!(
+            change(json!({"action":"inherit","project":"p"}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            !app.connectors
+                .load()
+                .unwrap()
+                .script_enabled("p", "fixture")
+        );
+        assert!(
+            change(json!({"action":"project","project":"missing","enabled":true}))
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn script_endpoints_validate_and_persist_without_credentials() {
         let runtime = tempfile::tempdir().unwrap();

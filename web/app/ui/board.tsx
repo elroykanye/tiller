@@ -238,14 +238,17 @@ export function TeamBoard(props: TeamBoardProps) {
 
   const editCard = (e: EditPrompt) => {
     const lane = team.lanes.find((l) => l.id === e.laneId);
+    const script = e.tool === 'script_run';
+    const title = script ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`;
     return (
-      <article key={e.id} className="c-inb" aria-label={`Apply edit to ${e.path}`}>
+      <article key={e.id} className="c-inb" aria-label={title}>
         <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode)}`}>lane permissions: {modeLabel(lane.mode)}</span>}</div>
-        <b>Apply edit to {e.path}</b>
+        <b>{title}</b>
+        {script && <><p className="c-meta">This request applies only to this exact script and arguments. It expires 10 minutes after it was requested.</p><pre className="c-meta" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.patch}</pre></>}
         <div className="c-inb-acts">
           {onAnswerEdit && <>
-            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>Allow</Button>
-            {lane && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
+            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>{script ? 'Allow once' : 'Allow'}</Button>
+            {lane && !script && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
  onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</Button>}
             <Button variant="default" type="button" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</Button>
           </>}

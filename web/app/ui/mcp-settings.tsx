@@ -19,7 +19,7 @@ export function piLabel(server: PiServer): string {
   return [server.transport === 'http' ? 'Remote' : 'Local', where, server.adopted ? 'added' : ''].filter(Boolean).join(' · ');
 }
 type SignIn = { pending?: boolean; finished?: boolean; cancelled?: boolean; error?: string };
-type Catalog = { servers: Record<string, Server>; sign_in: Record<string, SignIn>; projects?: Record<string, Record<string, string[]>> };
+type Catalog = { servers: Record<string, Server>; sign_in: Record<string, SignIn>; projects?: Record<string, Record<string, string[]>>; defaults?: Record<string, string[]> };
 type Project = { id: string; name: string; archived?: boolean };
 type Inspection = { state: string; tools: string[]; error?: string | null };
 
@@ -38,7 +38,7 @@ const STATE: Record<string, string> = { connected: 'Connected', failed: 'Failed'
 // button is not enough to be seen (walk, 17 Dec).
 const showIt = (node: HTMLElement | null) => { node?.scrollIntoView?.({ block: 'nearest' }); };
 
-export function McpSettings() {
+export function McpSettings({ project: selectedProject, compact = false }: { project?: string; compact?: boolean } = {}) {
   const [showHistory, setShowHistory] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [inspection, setInspection] = useState<Record<string, Inspection>>({});
@@ -75,9 +75,9 @@ export function McpSettings() {
   useEffect(() => {
     void request<{ projects: (Project & { root?: string })[] }>('state').then((s) => {
       const open = (s.projects ?? []).filter((p) => !p.archived && (p as { root?: string }).root);
-      setPiRoots(open); setPiRoot((current) => current || ((open[0] as { root?: string } | undefined)?.root ?? ''));
+      setPiRoots(open); setPiRoot((current) => selectedProject ? ((open.find((item) => item.id === selectedProject) as { root?: string } | undefined)?.root ?? '') : current || ((open[0] as { root?: string } | undefined)?.root ?? ''));
     }, () => setPiRoots([]));
-  }, []);
+  }, [selectedProject]);
   const readPi = useCallback(async (root: string) => {
     if (!root) { setPiServers(null); return; }
     try { setPiServers((await request<{ servers: PiServer[] }>(`connectors/pi?project=${encodeURIComponent(root)}`)).servers); }
@@ -106,7 +106,7 @@ export function McpSettings() {
     try {
       const workspace = await request<{ projects: Project[] }>('state');
       setProjects(workspace.projects.filter((item) => !item.archived));
-      setProject(''); setGrants([]); setGrantServer(server); setSavedTools(null);
+      setProject(selectedProject && workspace.projects.some((item) => item.id === selectedProject && !item.archived) ? selectedProject : ''); setGrants((selectedProject ? catalog?.projects?.[selectedProject]?.[server] : undefined) ?? catalog?.defaults?.[server] ?? []); setGrantServer(server); setSavedTools(null);
     } catch (e) { failed(server)(e); }
   };
   const saveTools = async () => {
@@ -163,7 +163,7 @@ export function McpSettings() {
     {showHistory && <McpHistory />}
     {problemAt('page')}
     {notice && <p className="c-meta" role="status">{notice}</p>}
-    <Sub>Ready servers</Sub>
+    <details open={compact ? undefined : true} className="c-tools-section"><summary>Ready servers</summary>
     <p className="c-meta">Servers that already exist, set up the way their makers publish them. Turn one on, then choose which tools each project may use.</p>
     {READY_SERVERS.map((ready) => {
       const on = ready.name in catalog.servers;
@@ -178,10 +178,11 @@ export function McpSettings() {
         {ready.keys.map((k) => <KeyField key={k.name} need={k} saved={stored.includes(k.name)} onSaved={() => void readKeys()} />)}
       </section>;
     })}
-    {piServers && <>
-      <Sub>From Pi</Sub>
+    </details>
+    {piServers && <details open={compact ? undefined : true} className="c-tools-section">
+      <summary>Servers from Pi</summary>
       <p className="c-meta">Servers already set up in Pi for this project. Turn one on to give it to lanes and chats here.</p>
-      {piRoots.length > 1 && <Field label="Pi project"><Choice label="Pi project" value={piRoot} onChange={setPiRoot}
+      {!selectedProject && piRoots.length > 1 && <Field label="Pi project"><Choice label="Pi project" value={piRoot} onChange={setPiRoot}
         data={piRoots.map((p) => ({ value: (p as { root?: string }).root ?? '', label: p.name }))} /></Field>}
       {piServers.length === 0 && <p className="c-meta">Pi has no MCP servers set up for this project.</p>}
       {piServers.map((server) => {
@@ -197,8 +198,8 @@ export function McpSettings() {
           {note && <p className="c-meta">{note}</p>}
         </div>;
       })}
-    </>}
-    <Sub>Servers</Sub>
+    </details>}
+    <details open={compact ? undefined : true} className="c-tools-section"><summary>Configured servers</summary>
     {Object.values(catalog.servers).length === 0 && <p className="c-meta">No MCP servers added.</p>}
     {Object.values(catalog.servers).map((server) => {
       const result = inspection[server.name];
@@ -227,8 +228,8 @@ export function McpSettings() {
           {result.tools.length ? <><ul>{result.tools.map((tool) => <li key={tool}>{tool}</li>)}</ul>
             <Actions><Button variant="default" type="button" onClick={() => void chooseTools(server.name)}>Choose project tools</Button></Actions></> : result.state === 'connected' && <p className="c-meta">No tools reported.</p>}</div>}
         {grantServer === server.name && projects && <div role="group" aria-label={`Project access for ${server.name}`}>
-          <Field label="Project"><Choice label="Project" value={project} placeholder="Choose a project" onChange={(id) => { setProject(id); setGrants(catalog.projects?.[id]?.[server.name] ?? []); }}
-            data={projects.map((item) => ({ value: item.id, label: item.name }))} /></Field>
+          <Field label="Project">{selectedProject ? (projects.find((item) => item.id === selectedProject)?.name ?? 'Project unavailable') : <Choice label="Project" value={project} placeholder="Choose a project" onChange={(id) => { setProject(id); setGrants(catalog.projects?.[id]?.[server.name] ?? catalog.defaults?.[server.name] ?? []); }}
+            data={projects.map((item) => ({ value: item.id, label: item.name }))} />}</Field>
           {project && <Field label="Tools">{result?.tools.map((tool) => <Checkbox key={tool} label={tool} checked={grants.includes(tool)} onChange={(event) => { const on = event.currentTarget.checked; setGrants((current) => on ? [...current, tool] : current.filter((item) => item !== tool)); }} />)}</Field>}
           <Actions>
             <Button variant="filled" type="button" disabled={!project || busy !== null} onClick={() => void saveTools()}>Save tool access</Button>
@@ -237,10 +238,11 @@ export function McpSettings() {
         </div>}
       </section>;
     })}
+    </details>
     {logout && <div ref={showIt} role="dialog" aria-modal="true" aria-label="Sign out of MCP server"><p>Sign out of {logout}?</p>
       <Actions><Button variant="default" type="button" onClick={() => setLogout(null)}>Cancel</Button>
       <Button variant="filled" type="button" onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</Button></Actions></div>}
-    <Sub>Add server</Sub>
+    <details open={compact ? undefined : true} className="c-tools-section"><summary>Add a custom server</summary>
     <Field label="Transport"><Choice label="Transport" value={kind} onChange={(v) => setKind(v as 'http' | 'stdio')} data={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local executable' }]} /></Field>
     <Field label="Name"><Text label="Name" value={name} onChange={setName} /></Field>
     {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} onChange={setUrl} /></Field> : <>
@@ -251,5 +253,6 @@ export function McpSettings() {
     </>}
     {problemAt('new')}
     <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted || !variablesReady(variables)) || busy !== null} onClick={() => void add()}>Add server</Button></Actions>
+    </details>
   </section>;
 }
